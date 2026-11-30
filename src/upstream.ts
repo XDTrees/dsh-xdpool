@@ -950,7 +950,10 @@ function contentOfFrame(frame: string): string {
 const RISK_BLOCK_CODES: readonly string[] = ['11140', '11141']
 
 export function classifyUpstreamError(status: number, body: string): UpstreamErrorKind {
+  // 确定性的 HTTP 状态先判：402 是明确的额度耗尽（整账号冷却），429 是明确的
+  // 限流（per-model 冷却）。这两个不能被正文里的字样翻案。
   if (status === 402) return 'hard_credit'
+  if (status === 429) return 'soft_rate'
   // An HTTP 401/403 from either gateway means THIS credential is no longer
   // accepted — a stale sign-in, a revoked token, or a key the upstream has
   // dropped. It says nothing about the other accounts in the pool, so it must
@@ -978,6 +981,14 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
     }
   }
   if (status === 401 || status === 403) return 'session_dead'
+  // 正文里的限流标记必须早于额度/会话的"字样"匹配。上游把 6004 写成
+  // "使用量已超出频率限制"，一旦先命中"额度不足"之类的文案，就会被当成
+  // hard_credit 冷却整个账号；而真实限流是 per-model
+  // ("可切换其他模型继续使用")，账号级冷却会让免费模型再也切不到其他
+  // 账号的同名模型。业务码 6004 / soft_rate / "频率限制"都是明确的限流信号。
+  if (body.includes('soft_rate') || body.includes('"code":6004') || body.includes('"code": 6004') || body.includes('频率限制')) {
+    return 'soft_rate'
+  }
   const lower = body.toLowerCase()
   // Business codes BEFORE prose. `14018` is what the gateway actually sends for
   // a drained account, and the number outlives the sentence around it — matching
@@ -993,11 +1004,6 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
   }
   for (const marker of SESSION_DEAD_MARKERS) {
     if (body.includes(marker)) return 'session_dead'
-  }
-  // The 429 the user hits ("频率限制 / soft_rate / code 6004") routes here.
-  if (status === 429) return 'soft_rate'
-  if (body.includes('soft_rate') || body.includes('"code":6004') || body.includes('频率限制')) {
-    return 'soft_rate'
   }
   if (status === 404) return 'not_found'
   if (status >= 500) return 'server'
