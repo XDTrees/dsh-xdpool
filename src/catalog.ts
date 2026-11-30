@@ -237,8 +237,18 @@ export class WorkBuddyCatalog {
      * is recoverable in one click whereas "nothing" looks like a broken install.
      */
     const allow = enabled === undefined || enabled.length === 0 ? undefined : new Set(enabled)
+    /**
+     * Same reading, and here it is the difference between "images on" and "images off".
+     *
+     * `enabledModelIds` degrades safely when an empty list is misread — the "everything is
+     * enabled" recovery is one click away. `imageModelIds` does not: an empty set overrides
+     * every `supportsImages: true` the upstream gateway reported, so a config that never chose
+     * (the schema used to write `[]` by default) published the whole pool as text-only and
+     * the host refused image attachments. A host that HAS saved a selection still wins — the
+     * set is only consulted once something is actually in it.
+     */
     const images = this.selection.imageModelIds
-    const imageSet = images === undefined ? undefined : new Set(images)
+    const imageSet = images === undefined || images.length === 0 ? undefined : new Set(images)
     const budgets = this.selection.contextBudgets
     return this.models
       .filter(model => allow === undefined || allow.has(model.id))
