@@ -32,7 +32,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { POOL_CREDITS_SPEND_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+import { POOL_CREDITS_SPEND_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { brandKey, brandName } from './ledger-charts.tsx'
 import { balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
@@ -519,6 +519,13 @@ export interface SessionRouteAnswer {
   model: string
   account: string
   at: number
+  /**
+   * 这个会话被用户固定的账号 id（服务端记下的 pin），没有固定时 undefined。
+   *
+   * 和 `account` 分开：`account` 是实际服务者的 label，pin 是用户「只让/优先让这个号
+   * 服务」的选择。角标要靠它区分「用户固定到这个号」和「池子正好轮换到这个号」。
+   */
+  pinnedAccountId?: string | undefined
 }
 
 /** 读一次会话归属。失败一律读成「未知」：这是角标上的小字，不是错误页。 */
@@ -528,8 +535,12 @@ async function fetchSessionRoute(sessionId: string): Promise<SessionRouteAnswer 
     .catch(() => undefined)
   if (response === undefined || !response.ok) return undefined
   const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
-  if (body === undefined || body['known'] !== true) {
-    return body === undefined ? undefined : { known: false, channel: '', region: '', model: '', account: '', at: 0 }
+  if (body === undefined) return undefined
+  const pinnedAccountId = typeof body['pinnedAccountId'] === 'string' && body['pinnedAccountId'] !== ''
+    ? body['pinnedAccountId'] as string
+    : undefined
+  if (body['known'] !== true) {
+    return { known: false, channel: '', region: '', model: '', account: '', at: 0, pinnedAccountId }
   }
   const text = (key: string): string => (typeof body[key] === 'string' ? body[key] as string : '')
   return {
@@ -539,7 +550,57 @@ async function fetchSessionRoute(sessionId: string): Promise<SessionRouteAnswer 
     model: text('model'),
     account: text('account'),
     at: typeof body['at'] === 'number' ? body['at'] as number : 0,
+    pinnedAccountId,
   }
+}
+
+/**
+ * 一个会话的账号列表里，用来显示的那一行文字。
+ *
+ * 优先用户看得懂的 label，其次昵称，最后才是 id —— 和账号池卡片上的顺序一致。
+ */
+function accountLabel(account: { id: string; label?: string; nickname?: string }): string {
+  return (account.label || account.nickname || account.id).trim() || account.id
+}
+
+/** 账号池状态里的一行，够下拉框用就行（不复制整份凭据状态）。 */
+interface AccountChoice {
+  id: string
+  label: string
+}
+
+/** 从 `POOL_STATUS_PATH` 的原始响应里取账号列表；别的形状一律读成空，不让坏数据撑破面板。 */
+function accountChoicesOf(status: Record<string, unknown> | undefined): AccountChoice[] {
+  if (status === undefined) return []
+  const accounts = status['accounts']
+  if (!Array.isArray(accounts)) return []
+  const choices: AccountChoice[] = []
+  const seen = new Set<string>()
+  for (const raw of accounts) {
+    if (raw === null || typeof raw !== 'object') continue
+    const row = raw as Record<string, unknown>
+    const id = typeof row['id'] === 'string' ? row['id'] as string : ''
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    const label = typeof row['label'] === 'string' ? row['label'] as string : ''
+    const nickname = typeof row['nickname'] === 'string' ? row['nickname'] as string : ''
+    choices.push({ id, label: accountLabel({ id, label, nickname }) })
+  }
+  return choices
+}
+
+/**
+ * 当前下拉框里该选哪一项。
+ *
+ * 固定优先（用户明确选过）；没固定但服务端记下了实际服务者时，按 label 反查它的 id，
+ * 让下拉框显示「现在这个号」而不是空白 —— 但底层仍是自动切换（value 不是 pin）。
+ * 两者都没有就回到「自动（不固定）」。
+ */
+function selectValueOf(pinnedId: string | undefined, accountName: string, choices: readonly AccountChoice[]): string {
+  if (pinnedId !== undefined && pinnedId !== '') return pinnedId
+  if (accountName === '') return ''
+  const matched = choices.find(choice => choice.label === accountName || choice.id === accountName)
+  return matched?.id ?? ''
 }
 
 export function CreditDot(input: {
@@ -557,6 +618,12 @@ export function CreditDot(input: {
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const [route, setRoute] = useState<SessionRouteAnswer | undefined>(undefined)
+  /** 账号池状态里的账号列表，下拉框的选项；和 status 同一次请求拿到，不另发请求。 */
+  const [accountChoices, setAccountChoices] = useState<readonly AccountChoice[]>([])
+  /** 本地记下的固定账号 id：POST 成功后立刻更新；刷新后由 GET 的 pinnedAccountId 补上。 */
+  const [pinnedId, setPinnedId] = useState<string | undefined>(undefined)
+  /** 固定 / 取消失败时的一行小字，和读取失败一样不弹错误页。 */
+  const [pinFailed, setPinFailed] = useState(false)
   const anchorRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | undefined>(undefined)
@@ -677,6 +744,7 @@ export function CreditDot(input: {
         throw new Error('nothing readable')
       }
       rawRef.current = { status, spendChannels, spendRows, usage }
+      setAccountChoices(accountChoicesOf(status))
       void activeChannels
       /*
         会话归属单独一读，和上面三个并发请求分开。
@@ -687,7 +755,12 @@ export function CreditDot(input: {
       */
       if (sessionId !== undefined && sessionId !== '') {
         const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
-        if (mounted.current) setRoute(answered)
+        if (mounted.current) {
+          setRoute(answered)
+          // 服务端是 pin 的权威来源：刷新后从这里补回真实的固定状态，
+          // 也在外部取消（别的标签页）后跟着回退，不让本地状态说谎。
+          if (answered !== undefined) setPinnedId(answered.pinnedAccountId)
+        }
       }
       recompose()
       setFailed(false)
@@ -697,6 +770,37 @@ export function CreditDot(input: {
     // `sessionId` is a dependency because the id is what the route is asked
     // about: a session switch must re-ask, not reuse the previous chat's answer.
   }, [recompose, sessionId])
+
+  /**
+   * 固定 / 取消这个会话的账号。
+   *
+   * POST 是写操作，和只读的归属分开：成功就本地记下新 pin、重新读一次归属，让
+   * 「已固定」和下拉框的选中项立刻跟上；失败只写一行小字，不把角标或面板打掉。
+   */
+  const changePin = useCallback(async (value: string): Promise<void> => {
+    if (sessionId === undefined || sessionId === '') return
+    const accountId = value === '' ? null : value
+    try {
+      const response = await fetch(
+        `${POOL_SESSION_PIN_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ accountId }),
+        },
+      )
+      if (!response.ok) throw new Error('pin rejected')
+      if (!mounted.current) return
+      setPinnedId(accountId ?? undefined)
+      setPinFailed(false)
+      // 重新读一次归属：固定后服务端可能立刻换了服务者，角标要显示真值。
+      const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
+      if (mounted.current) setRoute(answered)
+    } catch {
+      if (mounted.current) setPinFailed(true)
+    }
+  }, [sessionId])
 
   useEffect(() => {
     mounted.current = true
@@ -836,6 +940,16 @@ export function CreditDot(input: {
       none   当前渠道本来就不按积分计费（免密通道、填 key 的聚合厂商）
   */
   const ready = snapshot !== undefined && !failed
+  /** 会话归属存在，且这个会话有 id —— 只有这时下拉框才是真控件，不是摆设。 */
+  const routeKnown = route !== undefined && route.known && sessionId !== undefined && sessionId !== ''
+  /** 已经固定了账号（本地刚设，或服务端读回来的）。 */
+  const isPinned = pinnedId !== undefined && pinnedId !== ''
+  /** 当前账号行上显示的固定标记，短到能塞进角标旁的两行里。 */
+  const pinnedBadge = isPinned
+    ? <span className="dsm-xdpool-dotpin" title={t?.('dot.accountPinned') ?? '已固定，不会自动切换'}>📌 {t?.('dot.pinnedShort') ?? '固定'}</span>
+    : null
+  /** 下拉框当前值：固定优先，其次按实际服务者的 label 反查 id，都没有就是自动。 */
+  const selectedAccount = selectValueOf(pinnedId, route?.account ?? '', accountChoices)
   const total = snapshot?.channel?.total ?? 0
   const alive = ready && snapshot.channel !== undefined && snapshot.channel.metered && total > 0
   const unmetered = ready && snapshot.channel !== undefined && !snapshot.channel.metered
@@ -902,6 +1016,7 @@ export function CreditDot(input: {
               title={route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '这个渠道的账号由它自己挑选') : route.account}
             >
               {route.account === '' ? (t?.('dot.sessionAccountUnknownShort') ?? '由渠道自行挑选') : route.account}
+              {pinnedBadge}
             </span>
           </span>
         </span>
@@ -983,8 +1098,41 @@ export function CreditDot(input: {
                     <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionAccount') ?? '本会话账号'}</span>
                     <span className="dsm-xdpool-dotpanel-v" title={route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '这个渠道的账号由它自己挑选') : route.account}>
                       {route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '由渠道自行挑选') : route.account}
+                      {pinnedBadge}
                     </span>
                   </div>
+                  {/*
+                    固定到某个账号，防止池子在会话中途自动换号。
+                    只在真有会话归属时才渲染：没有归属却画一个下拉框，会让人以为
+                    「选了就能生效」，而服务端根本没有这个会话的记录。
+                    「自动（不固定）」发 {accountId:null}，把选择权还给池子的轮换机制。
+                  */}
+                  {routeKnown ? (
+                    <div className="dsm-xdpool-dotpanel-sec">
+                      <span className="dsm-xdpool-dotpanel-k">{t?.('dot.accountPinLabel') ?? '账号选择'}</span>
+                      <span className="dsm-xdpool-dotpanel-v">
+                        <select
+                          className="dsm-xdpool-dotpin-select"
+                          aria-label={t?.('dot.accountPinLabel') ?? '账号选择'}
+                          value={selectedAccount}
+                          onChange={event => { void changePin(event.target.value) }}
+                        >
+                          <option value="">{t?.('dot.accountAuto') ?? '自动（不固定）'}</option>
+                          {accountChoices.map(choice => (
+                            <option value={choice.id} key={choice.id}>{choice.label}</option>
+                          ))}
+                        </select>
+                      </span>
+                    </div>
+                  ) : null}
+                  {routeKnown && isPinned ? (
+                    <span className="dsm-xdpool-dotpanel-k-sub">
+                      {t?.('dot.accountPinTo') ?? '固定到'} {accountChoices.find(choice => choice.id === pinnedId)?.label ?? pinnedId}
+                    </span>
+                  ) : null}
+                  {pinFailed ? (
+                    <span className="dsm-xdpool-dotpanel-k-sub">{t?.('dot.accountPinFailed') ?? '固定失败，请重试'}</span>
+                  ) : null}
                 </>
               )}
               {/* 同一个模型还能走的其他渠道：今天用过的名字亮一点 */}

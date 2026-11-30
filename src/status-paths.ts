@@ -884,6 +884,14 @@ export interface PoolWebSessionRoute {
   account?: string
   /** Epoch milliseconds of the last answered call. */
   at?: number
+  /**
+   * 这个会话被强制指定的账号 id，没有指定时为 undefined。
+   *
+   * 和上面的 `account` 是两件事：`account` 是服务端记下的「实际服务者」，pin 是用户
+   * 的「只允许/优先用这个号」。角标要靠它区分「用户固定到这个号」和「池子正好轮换
+   * 到这个号」，并在刷新后仍能把下拉框放回固定项、显示「已固定」。
+   */
+  pinnedAccountId?: string
 }
 /** Body of the reserve route: exactly one account per request. */
 export interface PoolWebCreditReserve {

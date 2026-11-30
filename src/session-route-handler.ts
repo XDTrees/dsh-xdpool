@@ -102,8 +102,16 @@ export function registerSessionRoute(ctx: Context, deps: SessionRouteOptions): v
         `known: false`：前者没有记录可读，后者读到的就是空。把区别写进响应会让浏览器
         那一半分支出一个它无法处理的分支 —— 两种情况角标都该显示「还没有调用」。
       */
-      const route = deps.book()?.of(sessionId)
-      if (route === undefined) return json(res, 200, { sessionId, known: false } satisfies PoolWebSessionRoute)
+      const book = deps.book()
+      const route = book?.of(sessionId)
+      // pin 是独立于「有没有被服务过」的用户选择：会话还没说过话（known:false）
+      // 也可能已经固定了账号，所以两种回答都带上它，角标才能显示「已固定」。
+      const pinnedAccountId = book?.pinned(sessionId)
+      if (route === undefined) return json(res, 200, {
+        sessionId,
+        known: false,
+        ...pinnedAccountId === undefined ? {} : { pinnedAccountId },
+      } satisfies PoolWebSessionRoute)
       return json(res, 200, {
         sessionId,
         known: true,
@@ -112,6 +120,7 @@ export function registerSessionRoute(ctx: Context, deps: SessionRouteOptions): v
         model: route.model,
         account: route.account,
         at: route.at,
+        ...pinnedAccountId === undefined ? {} : { pinnedAccountId },
       } satisfies PoolWebSessionRoute)
     },
   }))

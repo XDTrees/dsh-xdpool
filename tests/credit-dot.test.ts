@@ -209,3 +209,47 @@ describe('the credit dot', () => {
     expect(dot).toContain('` · x${rate(snapshot.multiplier)}`')
   })
 })
+
+describe('the session account picker (pin)', () => {
+  it('draws a real <select> from the status accounts, not a fresh request', () => {
+    // 选项直接复用 status 那一次请求拿到的 accounts：再发一个独立请求既慢又容易
+    // 和面板里的数字对不上。常驻归属有真会话 id 才画下拉框，避免假控件。
+    expect(dot).toContain('accountChoicesOf(status)')
+    expect(dot).toContain('className="dsm-xdpool-dotpin-select"')
+    expect(dot).toContain('accountChoices.map(choice =>')
+    expect(dot).toContain('{routeKnown ? (')
+    expect(dot).toContain("const routeKnown = route !== undefined && route.known && sessionId !== undefined && sessionId !== ''")
+  })
+
+  it('posts an accountId to the pin route — null puts the pool back on auto rotation', () => {
+    // 用户诉求的两个核心动作：固定到某个号（防止自动换号）和放弃指定（回到自动切换）。
+    // 两者都走同一条 POST，区别只在 body 的 accountId 是 id 还是 null。
+    expect(dot).toContain('POOL_SESSION_PIN_PATH')
+    expect(dot).toContain("method: 'POST'")
+    expect(dot).toContain("'content-type': 'application/json'")
+    expect(dot).toContain("credentials: 'same-origin'")
+    expect(dot).toContain('const accountId = value === \'\' ? null : value')
+    expect(dot).toContain('JSON.stringify({ accountId })')
+    // 「自动（不固定）」选项的 value 是空串，对应上面的 null。
+    expect(dot).toContain('<option value="">')
+    expect(dot).toContain("'dot.accountAuto'")
+  })
+
+  it('shows a fixed badge and reads the pin back after a refresh', () => {
+    // 服务端 GET 带上 pinnedAccountId，角标据此显示「已固定」，下拉框刷新后仍选中
+    // 固定项；POST 成功后本地立刻记 pinnedId，不必等下一次轮询。
+    expect(dot).toContain('pinnedAccountId')
+    expect(dot).toContain('setPinnedId(answered.pinnedAccountId)')
+    expect(dot).toContain('setPinnedId(accountId ?? undefined)')
+    expect(dot).toContain('const isPinned = pinnedId !== undefined && pinnedId !== \'\'')
+    expect(dot).toContain('className="dsm-xdpool-dotpin"')
+    expect(dot).toContain("'dot.accountPinned'")
+    expect(dot).toContain("'dot.pinnedShort'")
+  })
+
+  it('keeps a pin failure as a small hint, never as a broken panel', () => {
+    expect(dot).toContain('setPinFailed(true)')
+    expect(dot).toContain('pinFailed ? (')
+    expect(dot).toContain("'dot.accountPinFailed'")
+  })
+})

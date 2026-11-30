@@ -137,6 +137,33 @@ describe('读', () => {
     expect(answer.body).toEqual({ sessionId: 'brand-new', known: false })
   })
 
+  it('把会话固定的账号 id 一起读出来（刷新后角标仍能显示「已固定」）', async () => {
+    // pin 是独立于「有没有被服务过」的用户选择。角标要在刷新后还把下拉框放回
+    // 固定项、显示「已固定」，就必须能从 GET 里读到它；只在 POST 之后本地记一份
+    // 是读不到上一轮会话的。
+    const book = new SessionRouteBook()
+    book.pin('session-pinned', 'acct-A')
+    const handle = fakeCtx()
+    registerSessionRoute(handle.ctx, { book: () => book })
+
+    const known = await call(handle.captured, 'GET', { query: '?sessionId=session-pinned' })
+    expect(known.status).toBe(200)
+    expect(known.body).toEqual({ sessionId: 'session-pinned', known: false, pinnedAccountId: 'acct-A' })
+
+    // 还没有被服务过也要读得到：用户可能在第一次请求前就固定好了账号。
+    book.record({
+      sessionId: 'session-pinned', channel: 'workbuddy', region: 'cn',
+      model: 'hy4-preview', account: 'Account0', at: 1,
+    })
+    const served = await call(handle.captured, 'GET', { query: '?sessionId=session-pinned' })
+    expect(served.body['pinnedAccountId']).toBe('acct-A')
+
+    // 取消后不再回显，角标据此回到「自动切换」。
+    book.unpin('session-pinned')
+    const cleared = await call(handle.captured, 'GET', { query: '?sessionId=session-pinned' })
+    expect(cleared.body).not.toHaveProperty('pinnedAccountId')
+  })
+
   it('回答里回显问的那个 id，晚到的答复不会被贴到别的聊天上', async () => {
     const handle = fakeCtx()
     registerSessionRoute(handle.ctx, { book: () => new SessionRouteBook() })
