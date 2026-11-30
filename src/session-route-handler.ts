@@ -22,7 +22,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
-import { POOL_SESSION_ROUTE_PATH, type PoolWebSessionRoute } from './status-paths.ts'
+import { POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, type PoolWebSessionRoute } from './status-paths.ts'
 import { normalizeSessionId, type SessionRouteBook } from './session-route.ts'
 
 /** What the handler needs from the plugin. */
@@ -47,7 +47,43 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-/** Register `GET /plugins/dsh-xdpool/session`. */
+/**
+ * 一个 pin body 最大能有多大。
+ *
+ * `{accountId}` 是一个 id，几百字节封顶；这个限制比「读个 JSON」更重要的原因是
+ * 这是一个会改变选号行为的写接口，不能让本机上的任意页面用几十 MB 的 body
+ * 把路由线程耗在解析上。超限直接 413，不读完整条。
+ */
+const PIN_BODY_LIMIT = 1024
+
+/**
+ * 读 pin 的 JSON body，超长 / 非法一律返回 undefined。
+ *
+ * 与 channel-usage 那种宽容的 `readJson` 不同：这里必须能区分「没给 accountId」
+ * 和「给了一个不认识的字段」，所以坏 body 不是空对象，而是明确的失败。
+ */
+async function readPinBody(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  const declared = req.headers['content-length']
+  if (typeof declared === 'string' && Number(declared) > PIN_BODY_LIMIT) return undefined
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer
+    size += buffer.length
+    if (size > PIN_BODY_LIMIT) return undefined
+    chunks.push(buffer)
+  }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Register `GET /plugins/dsh-xdpool/session` and `POST /session/pin`. */
 export function registerSessionRoute(ctx: Context, deps: SessionRouteOptions): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -77,6 +113,41 @@ export function registerSessionRoute(ctx: Context, deps: SessionRouteOptions): v
         account: route.account,
         at: route.at,
       } satisfies PoolWebSessionRoute)
+    },
+  }))
+  // 指定账号是写操作，和上面的只读路由挂在不同的路径上：同一条 exact 路由里
+  // 按方法分流会让 405 的语义和「不允许的方法」混在一起，分开挂也让「这条会
+  // 改选号」在路由表上一眼可见。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: POOL_SESSION_PIN_PATH,
+    handler: async (req: IncomingMessage, res: ServerResponse) => {
+      if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'method not allowed' })
+      if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { ok: false, error: 'origin-not-trusted' })
+
+      const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('sessionId')
+      const sessionId = normalizeSessionId(requested)
+      if (sessionId === undefined) {
+        return json(res, 400, { ok: false, error: 'sessionId must be a non-empty id' })
+      }
+      const book = deps.book()
+      if (book === undefined) {
+        // 装了插件但没装面板的部署：pin 无处可存，明说失败，不要假装成功。
+        return json(res, 503, { ok: false, sessionId, error: 'session route book unavailable' })
+      }
+      const body = await readPinBody(req)
+      if (body === undefined) return json(res, 400, { ok: false, sessionId, error: 'invalid JSON body' })
+      const raw = body['accountId']
+      if (raw === null) {
+        book.unpin(sessionId)
+        return json(res, 200, { ok: true, sessionId, accountId: null })
+      }
+      const accountId = normalizeSessionId(raw)
+      if (accountId === undefined) {
+        return json(res, 400, { ok: false, sessionId, error: 'accountId must be a non-empty id or null' })
+      }
+      book.pin(sessionId, accountId)
+      return json(res, 200, { ok: true, sessionId, accountId })
     },
   }))
 }

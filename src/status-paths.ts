@@ -858,6 +858,14 @@ export const POOL_USAGE_PATH = '/plugins/dsh-xdpool/usage'
  * （这里只有一条记录，账本是一份多表文档）。
  */
 export const POOL_SESSION_ROUTE_PATH = '/plugins/dsh-xdpool/session'
+/**
+ * 强制某个会话用指定账号：`POST /plugins/dsh-xdpool/session/pin?sessionId=<id>`，
+ * body `{accountId: string | null}`，`null` 表示取消。
+ *
+ * 与只读的归属路由分开：这一条会改选号行为，所以只收 POST、只信本机 origin、
+ * 只接一个很小的 JSON body。它只存账号 id 字符串，不碰凭据（见 session-route.ts）。
+ */
+export const POOL_SESSION_PIN_PATH = '/plugins/dsh-xdpool/session/pin'
 /** The session-route answer, mirrored by the browser half. */
 export interface PoolWebSessionRoute {
   /** Echoes the id that was asked for, so a late answer cannot be applied to the wrong chat. */

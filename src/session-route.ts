@@ -126,6 +126,16 @@ export function sessionIdFromHeaders(
  */
 export class SessionRouteBook {
   private readonly routes = new Map<string, SessionRoute>()
+  /**
+   * 会话 → 强制指定的账号 id。
+   *
+   * 只存 id 字符串，不碰凭据：这是用户「这个会话就用这个号」的选择，不是号的
+   * 登录态。账号被删掉、被换掉、冷却、被关掉时 pin 都照旧留着 —— 选号时若这个
+   * id 不可用就 fail-open 回退普通选号，而不是让会话卡死（见 shim 的
+   * `acquireForRequest`）。和 `routes` 一样是 LRU，共用 SESSION_ROUTE_LIMIT，
+   * 因为一个长期运行的宿主不能让「指定过一次」的记录无限长地留下去。
+   */
+  private readonly pins = new Map<string, string>()
   private readonly limit: number
 
   constructor(limit: number = SESSION_ROUTE_LIMIT) {
@@ -166,8 +176,43 @@ export class SessionRouteBook {
     return this.routes.size
   }
 
+  /**
+   * 强制这个会话使用某个账号。
+   *
+   * 会话 id 与账号 id 都按 id 的规则校验：前者来自请求参数，后者来自 body，
+   * 放任意文本进来只会让面板显示一段没人验证过的字。账号 id 只按形状验，
+   * 不查它是否真的存在 —— 池子会在之后 rescan，pin 一个「还不在」的号应当
+   * 在它出现后自动生效。重复 pin 同一个号会刷新 LRU 位置。
+   */
+  pin(sessionId: string | undefined, accountId: string | undefined): void {
+    const sid = normalizeSessionId(sessionId)
+    const aid = normalizeSessionId(accountId)
+    if (sid === undefined || aid === undefined) return
+    this.pins.delete(sid)
+    this.pins.set(sid, aid)
+    while (this.pins.size > this.limit) {
+      const oldest = this.pins.keys().next().value
+      if (oldest === undefined) break
+      this.pins.delete(oldest)
+    }
+  }
+
+  /** 取消指定。未知会话也是空操作，不报错。 */
+  unpin(sessionId: string | undefined): void {
+    const sid = normalizeSessionId(sessionId)
+    if (sid === undefined) return
+    this.pins.delete(sid)
+  }
+
+  /** 这个会话被指定用哪个号；没有就是 undefined（不是空字符串）。 */
+  pinned(sessionId: string | undefined): string | undefined {
+    const sid = normalizeSessionId(sessionId)
+    return sid === undefined ? undefined : this.pins.get(sid)
+  }
+
   /** Forget everything. Used by reset paths and by tests. */
   clear(): void {
     this.routes.clear()
+    this.pins.clear()
   }
 }

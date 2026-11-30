@@ -521,9 +521,39 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       at: Date.now(),
     })
   }
-  // Try ordinary eligible accounts first: a reserve on another account must
-  // never put a catalog request on the healthy account's critical path.
-  async function acquireForRequest(modelId: string | undefined, conversationKey: string | undefined, signal: AbortSignal) {
+  /**
+   * 为这一轮请求拿一个账号。
+   *
+   * `sessionId` 来自请求的亲和头。会话被强制指定过账号且那个账号当前可用时，
+   * 直接用它 —— 用户要的是「指定」而不是「建议」。判定可用的四道门与
+   * `pool.acquire` 一致：没被关掉、凭据没死、没在账号级冷却、没在这个模型上
+   * 冷却；地区也必须对得上（这个 shim 只服务自己那一边）。
+   *
+   * 任一门不过就**回退普通选号**（fail-open）：一个过期的 pin 不该把会话卡死。
+   * 回退后实际用的号照旧由 `noteSessionRoute` 记账，面板看到的是真值。
+   *
+   * `conversationKey` 只传给普通选号路径；指定账号优先于粘住会话。
+   */
+  async function acquireForRequest(
+    modelId: string | undefined,
+    sessionId: string | undefined,
+    conversationKey: string | undefined,
+    signal: AbortSignal,
+  ) {
+    const pinnedId = sessionId === undefined ? undefined : sessionRoutes?.pinned(sessionId)
+    if (pinnedId !== undefined) {
+      const now = Date.now()
+      const pinned = pool.list(region).find(account => account.id === pinnedId)
+      if (pinned !== undefined
+        && !pool.isDisabled(pinned.id)
+        && (pinned.credentialDeadUntilMs ?? 0) <= now
+        && pinned.cooldownUntilMs <= now
+        && (modelId === undefined || (pinned.modelCooldowns[modelId] ?? 0) <= now)) {
+        return { account: pinned, reserveExempt: new Set<string>() }
+      }
+    }
+    // Try ordinary eligible accounts first: a reserve on another account must
+    // never put a catalog request on the healthy account's critical path.
     const ordinary = await pool.acquire(modelId, region, conversationKey)
     const reserveExempt = new Set<string>()
     if (ordinary !== undefined || modelId === undefined || signal.aborted) {
@@ -1404,7 +1434,7 @@ function withBareModelId(raw: string, modelId: string): string {
         // Pool member: one account, one attempt. Account rotation inside a chain
         // member would double the attempts and could consume the whole budget on
         // one member, which defeats the chain's reason to exist.
-        const { account, reserveExempt } = await acquireForRequest(member.modelId, conversationKey, memberSignal)
+        const { account, reserveExempt } = await acquireForRequest(member.modelId, sessionId, conversationKey, memberSignal)
         if (account === undefined) {
           const why = pool.unavailableReason(member.modelId, region, reserveExempt)
           last = {
@@ -1745,7 +1775,7 @@ function withBareModelId(raw: string, modelId: string): string {
       : { recorder: usageRecorder, region: region ?? 'cn', model: modelId ?? '(none)', turnId }
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (controller.signal.aborted) return
-      const { account, reserveExempt } = await acquireForRequest(modelId, conversationKey, controller.signal)
+      const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)
       if (account === undefined) {
         // Ask the POOL why, instead of inferring it from this request alone.
         //
@@ -1963,7 +1993,7 @@ function withBareModelId(raw: string, modelId: string): string {
         client,
         pool,
         maxAttempts,
-        acquireAccount: async () => (await acquireForRequest(modelId, conversationKey, controller.signal)).account,
+        acquireAccount: async () => (await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)).account,
         // Both optional fields are spread only when known — see the note above:
         // `usage` and `contextWindow` are `?:`, so an explicit `undefined` is a
         // different thing from an absent key.

@@ -1829,6 +1829,8 @@ function canonicalJson(value: unknown): string {
         book: () => sessionRoutes,
         trustedHosts,
       })
+      // `/session/pin` 由 registerSessionRoute 在同一处一并挂上，两个 region
+      // 的 shim 读的是同一本账：针对于指定账号的选择会同时影响两边。
       recordStartupNote('routes: session ok')
     } catch (error: unknown) {
       recordStartupNote(`routes: session FAILED: ${describeError(error)}`)

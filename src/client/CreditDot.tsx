@@ -879,6 +879,34 @@ export function CreditDot(input: {
         <span className="dsm-xdpool-dot-glyph" aria-hidden="true" />
       </button>
       {/*
+        归属两行常驻在角标旁，不用点开就能看见「本会话走哪家、用哪个号」。
+
+        这是弹出面板里那两行的同一份数据（服务端记下来的事实，不是按模型猜的）：
+        面板里保留原样，这里只是一份紧凑副本，避免用户为了一个账号名去点开卡片。
+        `known === false` / 读不到时不显示 —— 一个刚打开、还没说过话的会话没有
+        归属可画，画占位只会让人以为它真的在用某个号。
+      */}
+      {route === undefined || !route.known ? null : (
+        <span className="dsm-xdpool-dotroute" aria-label={t?.('dot.sessionRouteInline') ?? '本会话归属'}>
+          <span className="dsm-xdpool-dotroute-line">
+            <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionChannel') ?? '本会话走'}</span>
+            <span className="dsm-xdpool-dotroute-v">
+              {route.channel === '' ? '—' : brandName(route.channel)}
+              {route.region === '' ? '' : ` · ${route.region === 'global' ? '国际版' : '国内版'}`}
+            </span>
+          </span>
+          <span className="dsm-xdpool-dotroute-line">
+            <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionAccount') ?? '本会话账号'}</span>
+            <span
+              className="dsm-xdpool-dotroute-v"
+              title={route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '这个渠道的账号由它自己挑选') : route.account}
+            >
+              {route.account === '' ? (t?.('dot.sessionAccountUnknownShort') ?? '由渠道自行挑选') : route.account}
+            </span>
+          </span>
+        </span>
+      )}
+      {/*
         卡片 portal 到 document.body：输入框外层带 will-change: transform，
         fixed 定位会以它为参照，卡片会跑到窗口下面几百像素、还把会话区撑出一块空白。
       */}

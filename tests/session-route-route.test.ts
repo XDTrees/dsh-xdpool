@@ -24,25 +24,28 @@ interface Captured {
   handler: (req: unknown, res: unknown) => Promise<void> | void
 }
 
-/** A fake cordis context that captures the registered route. */
+/** A fake cordis context that captures the registered routes by path. */
 function fakeCtx(): {
   ctx: never
+  /** The GET session-route handler (the pin route is registered alongside it). */
   captured: Captured
+  routes: Map<string, Captured>
   effects: number
 } {
-  let captured: Captured | undefined
+  const routes = new Map<string, Captured>()
   let effects = 0
   const ctx = {
     effect(fn: () => unknown) { effects += 1; return fn() },
     webServer: {
-      register(route: Captured) { captured = route; return () => {} },
+      register(route: Captured) { routes.set(route.path, route); return () => {} },
     },
   }
   return {
     ctx: ctx as never,
-    get captured() { return captured as Captured },
+    get captured() { return routes.get('/plugins/dsh-xdpool/session') as Captured },
+    routes,
     get effects() { return effects },
-  } as unknown as { ctx: never; captured: Captured; effects: number }
+  } as unknown as { ctx: never; captured: Captured; routes: Map<string, Captured>; effects: number }
 }
 
 /** One HTTP exchange against the captured handler. */
@@ -84,7 +87,8 @@ describe('注册', () => {
   it('挂在 context effect 上，路径是那条会话路由', () => {
     const handle = fakeCtx()
     registerSessionRoute(handle.ctx, { book: () => new SessionRouteBook() })
-    expect(handle.effects).toBe(1)
+    // 两条 exact 路由各挂一次 effect：只读的归属路由 + 写 pin 的路由。
+    expect(handle.effects).toBe(2)
     expect(handle.captured.path).toBe('/plugins/dsh-xdpool/session')
   })
 
