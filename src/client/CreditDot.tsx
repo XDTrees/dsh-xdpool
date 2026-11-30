@@ -37,6 +37,12 @@ import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { brandKey, brandName } from './ledger-charts.tsx'
 import { balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
 import { baseName, multiplierOf } from './model-facts.ts'
+import {
+  detectFreeRecoveries,
+  freeCooldownSnapshotOf,
+  type FreeCooldownSnapshot,
+  type FreeRecoveryNotice,
+} from './free-recovery.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -93,6 +99,8 @@ interface Snapshot {
 
 /** 轮询间隔。余额只在花钱时变，不用太勤。 */
 const POLL_MS = 45_000
+/** 同一条免费额度恢复提示的静默期。冷却条目可能连续几轮抖动，别反复弹。 */
+const RECOVERY_NOTICE_COOLDOWN_MS = 30_000
 /** 账号池页面写的本机快照（见 ChannelPoolSection.tsx 的 writeStoredPool）。 */
 const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
 /** Marvis 每个账号每天的 token 额度。 */
@@ -633,6 +641,14 @@ export function CreditDot(input: {
   /** 向 pack 现读到的余额（只读当前那一家），渠道 id → 余额 */
   const liveRef = useRef<Map<string, number>>(new Map())
   const liveAtRef = useRef<Map<string, number>>(new Map())
+  /** 上一轮 poll 里还在冷却的免费模型；和这一轮比就能看出「刚恢复」。 */
+  const prevFreeCooldownRef = useRef<FreeCooldownSnapshot | undefined>(undefined)
+  /** 最近提示过一次的 (账号, 模型) → 时间，30 秒内不重复提示同一条。 */
+  const recoveryNotifiedAtRef = useRef<Map<string, number>>(new Map())
+  /** 当前要显示的恢复提醒；点过「切换」后清掉。 */
+  const [recoveryNotice, setRecoveryNotice] = useState<FreeRecoveryNotice | undefined>(undefined)
+  /** 刚点过「切换」的账号名，用来在原提醒的位置显示一句确认。 */
+  const [recoverySwitchedTo, setRecoverySwitchedTo] = useState<string | undefined>(undefined)
 
   /** 用手上的数据重新合成卡片（换模型、现读余额回来时调用）。 */
   const recompose = useCallback((): void => {
@@ -747,6 +763,31 @@ export function CreditDot(input: {
       setAccountChoices(accountChoicesOf(status))
       void activeChannels
       /*
+        免费额度恢复提醒：只用这一次 poll 已经拿到的 status.accounts，不另发请求。
+        上一轮有冷却、这一轮没了（到期从列表消失或 until 已过），且账号现在可用，
+        就是「刚恢复」；30 秒内同一条不重复提示。
+      */
+      const now = Date.now()
+      // 这一轮没读到 status 就保持上一轮的快照：一次网络抖动读成「全部恢复」
+      // 会弹出假提醒，比晚 45 秒才提示糟糕得多。
+      if (status !== undefined) {
+        const currentCooldowns = freeCooldownSnapshotOf(status, now)
+        const previousCooldowns = prevFreeCooldownRef.current
+        prevFreeCooldownRef.current = currentCooldowns
+        if (previousCooldowns !== undefined) {
+          const recovered = detectFreeRecoveries(previousCooldowns, currentCooldowns)
+          const fresh = recovered.find(entry => {
+            const key = `${entry.accountId}\u0000${entry.modelId}`
+            const last = recoveryNotifiedAtRef.current.get(key) ?? 0
+            return now - last >= RECOVERY_NOTICE_COOLDOWN_MS
+          })
+          if (fresh !== undefined) {
+            recoveryNotifiedAtRef.current.set(`${fresh.accountId}\u0000${fresh.modelId}`, now)
+            setRecoveryNotice(fresh)
+          }
+        }
+      }
+      /*
         会话归属单独一读，和上面三个并发请求分开。
 
         这不是能合并进 `Promise.all` 的一条：会话 id 可能没有（在没有会话的
@@ -802,6 +843,18 @@ export function CreditDot(input: {
     }
   }, [sessionId])
 
+  /**
+   * 提醒上的「切换」：固定到刚恢复免费额度的那个号，复用已有的 pin POST。
+   *
+   * 只有真有会话 id 才有意义（pin 是按会话记的）；提醒本身先收起来，
+   * 固定结果由下拉框上的「已固定」和账号名表达，不再反复问用户点不点。
+   */
+  const switchToFreeAccount = useCallback((notice: FreeRecoveryNotice): void => {
+    setRecoveryNotice(undefined)
+    void changePin(notice.accountId)
+    setRecoverySwitchedTo(notice.accountName)
+  }, [changePin])
+
   useEffect(() => {
     mounted.current = true
     void load()
@@ -811,6 +864,13 @@ export function CreditDot(input: {
       window.clearInterval(timer)
     }
   }, [load])
+
+  /** 「已固定到免费账号」只是一句带过确认，几秒后自己收起，不长期占输入框那一行。 */
+  useEffect(() => {
+    if (recoverySwitchedTo === undefined) return undefined
+    const timer = window.setTimeout(() => { setRecoverySwitchedTo(undefined) }, 6_000)
+    return () => { window.clearTimeout(timer) }
+  }, [recoverySwitchedTo])
 
   /* 打开卡片时立刻刷新一次：读者点开就是要看现在的数 */
   useEffect(() => {
@@ -1019,6 +1079,34 @@ export function CreditDot(input: {
               {pinnedBadge}
             </span>
           </span>
+        </span>
+      )}
+      {/*
+        免费额度恢复提醒：常驻在角标旁，不用点开卡片就能看见并一键切回免费账号。
+        `switchToFreeAccount` 复用面板里那条 pin POST，pin 的 fail-open 行为不变
+        （服务端在该号限流时仍会自动回退，不会把会话卡死）。
+      */}
+      {recoveryNotice === undefined ? null : (
+        <span className="dsm-xdpool-dotrecovery" role="status">
+          <span className="dsm-xdpool-dotrecovery-text">
+            {t?.('dot.freeRecovered', { account: recoveryNotice.accountName, model: recoveryNotice.modelName })
+              ?? `免费额度已恢复：${recoveryNotice.accountName} · ${recoveryNotice.modelName}`}
+          </span>
+          {recoveryNotice.accountId === pinnedId ? null : (
+            <button
+              type="button"
+              className="dsm-xdpool-dotrecovery-btn"
+              onClick={() => { switchToFreeAccount(recoveryNotice) }}
+            >
+              {t?.('dot.freeRecoveredSwitch') ?? '切换'}
+            </button>
+          )}
+        </span>
+      )}
+      {recoverySwitchedTo === undefined ? null : (
+        <span className="dsm-xdpool-dotrecovery-ok" role="status">
+          {t?.('dot.freeRecoveredPinned', { account: recoverySwitchedTo })
+            ?? `已固定到免费账号：${recoverySwitchedTo}`}
         </span>
       )}
       {/*
