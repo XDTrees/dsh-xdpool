@@ -31463,12 +31463,16 @@ var MODEL_REFRESH_INTERVAL_MS = 2 * 36e5;
 var memoryCache;
 var benefitMemoryCache;
 function normalizeModelId(id) {
-  if (id.length > 5) {
-    const suffix = id.slice(-5);
-    if (suffix.startsWith("-") && /^\d{4}$/.test(suffix.slice(1))) {
-      return id.slice(0, -5);
-    }
-  }
+  // Do NOT strip the trailing -NNNN build tag.
+  //
+  // The gateway publishes `deepseek-v4.1-flash-1017` and grants the account the
+  // SAME id. Stripping "-1017" produced `deepseek-v4.1-flash`, which the gateway
+  // rejects with TM.000010051 ("您当前无权调用该模型") — a message that reads like
+  // a broken credential while the credential is perfectly valid. Measured against
+  // the live endpoint: bare `deepseek-v4.1-flash` → TM.000010051,
+  // `deepseek-v4.1-flash-1017` → HTTP 200. Every other builtin id (GLM-5.2,
+  // glm-5.3, kimi-k3, speed, ...) carries no such suffix, so returning the raw id
+  // is correct for the whole catalogue.
   return id;
 }
 function parseModelInfo(m, seen) {
@@ -31480,7 +31484,23 @@ function parseModelInfo(m, seen) {
   const name2 = typeof rawName === "string" && rawName.length > 0 ? normalizeModelId(rawName) : id;
   if (seen.has(id)) return void 0;
   seen.add(id);
-  return { id, name: name2 };
+  // Keep the capacity the gateway actually publishes.
+  //
+  // The builtin catalogue already answers `context_window` and `max_tokens` per
+  // model (deepseek-v4.1-flash-1017 → 1048576/65536, openpangu-2.1-pro →
+  // 524288/65535, kimi-k3 → 1048576/65536, ...), but this function used to
+  // discard them and the adapter fell back to a hand-maintained table listing
+  // only 9 ids. Any model missing from that table resolved with no contextWindow
+  // at all, and the host's compaction planner then refused the switch with
+  // "no context capacity for codearts/<model>". Prefer the vendor number; the
+  // static table stays as the offline fallback.
+  const out = { id, name: name2 };
+  const cw = Number(m["context_window"]);
+  if (Number.isFinite(cw) && cw > 0) out.contextWindow = cw;
+  const mt = Number(m["max_tokens"]);
+  if (Number.isFinite(mt) && mt > 0) out.maxTokens = mt;
+  if (m["supports_images"] === true) out.supportsImages = true;
+  return out;
 }
 function extractJsonArray(text, path2) {
   try {
@@ -31531,7 +31551,13 @@ async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
           const rawId = typeof entry["model_id"] === "string" ? entry["model_id"] : "";
           const mi = parseModelInfo(entry, seen);
           if (mi) {
-            if (rawId.length > 0 && normalizeModelId(rawId) === rawId) benefitIds.push(mi.id);
+            // The original test was `normalizeModelId(rawId) === rawId`, i.e.
+            // "this id carried no -NNNN build tag after normalisation". Now that
+            // normalizeModelId is a pass-through, that test is always true and
+            // every gateway model would be filed as a benefit model. Ask the
+            // question the code actually means instead.
+            const hasBuildTag = /-\d{4}$/u.test(rawId);
+            if (rawId.length > 0 && !hasBuildTag) benefitIds.push(mi.id);
             models.push(mi);
           }
         }
@@ -32905,13 +32931,35 @@ var IMAGE_MODELS = /* @__PURE__ */ new Set([
   "deepseek-v4.1-flash",
   "kimi-k2.6-vl"
 ]);
-/** Window for one id, or undefined when this channel publishes none. */
-function contextWindowFor(model) {
-  return CONTEXT_WINDOWS.get(String(model).toLowerCase());
+/**
+ * Window for one id.
+ *
+ * Order of truth:
+ *   1. the value the gateway published for THIS id (`remote`),
+ *   2. exact match in the static table,
+ *   3. the base id's entry when this id carries a -NNNN build tag.
+ *
+ * The build tag is a release pointer, not a different model: it changes which
+ * build answers, not how much it can hold. Without step 3 a tagged id resolved
+ * with no window at all and the host refused to switch models.
+ */
+function contextWindowFor(model, remote) {
+  const fromRemote = Number(remote);
+  if (Number.isFinite(fromRemote) && fromRemote > 0) return fromRemote;
+  var key = String(model).toLowerCase();
+  var exact = CONTEXT_WINDOWS.get(key);
+  if (exact !== void 0) return exact;
+  var base = key.replace(/-\d{4}$/u, "");
+  return base === key ? void 0 : CONTEXT_WINDOWS.get(base);
 }
 /** Input modalities for one id; text is the floor every model here meets. */
-function modalitiesFor(model) {
-  return IMAGE_MODELS.has(String(model).toLowerCase()) ? ["text", "image"] : ["text"];
+function modalitiesFor(model, remoteSupportsImages) {
+  if (remoteSupportsImages === true) return ["text", "image"];
+  var key = String(model).toLowerCase();
+  if (IMAGE_MODELS.has(key)) return ["text", "image"];
+  // same base-id fallback as contextWindowFor
+  var base = key.replace(/-\d{4}$/u, "");
+  return base !== key && IMAGE_MODELS.has(base) ? ["text", "image"] : ["text"];
 }
 function contentToText(content) {
   if (typeof content === "string") return content;
@@ -33424,12 +33472,12 @@ var CodeArtsAdapter = class extends LlmAdapter {
     const disabled = this.options.accountPool?.disabledModelsFor(PROVIDER);
     const listed = disabled === void 0 || disabled.size === 0 ? visible : visible.filter((m) => !disabled.has(m.id));
     return listed.map((m) => {
-      const contextWindow = contextWindowFor(m.id);
+      const contextWindow = contextWindowFor(m.id, m.contextWindow);
       return {
         provider: PROVIDER,
         id: m.id,
         name: m.name,
-        inputModalities: modalitiesFor(m.id),
+        inputModalities: modalitiesFor(m.id, m.supportsImages),
         maxTokens: CODEARTS_MAX_OUTPUT_TOKENS,
         ...contextWindow === void 0 ? {} : { contextWindow }
       };
@@ -33439,15 +33487,15 @@ var CodeArtsAdapter = class extends LlmAdapter {
     await this.ensureRemoteModels();
     const remoteModel = this.remoteModels?.find((m) => m.id === model);
     const name2 = remoteModel?.name ?? model;
-    const contextWindow = contextWindowFor(model);
+    const contextWindow = contextWindowFor(model, remoteModel?.contextWindow);
     const resolved = {
       provider,
       id: model,
       name: name2,
-      inputModalities: modalitiesFor(model),
+      inputModalities: modalitiesFor(model, remoteModel?.supportsImages),
       // catalogFactsFor() forwards this as fact.maxTokens; without it the host
       // has no way to learn the ceiling and passes its own catalog value through.
-      defaultMaxTokens: CODEARTS_MAX_OUTPUT_TOKENS
+      defaultMaxTokens: remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
     resolved.reasoning = {
