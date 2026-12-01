@@ -530,6 +530,19 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
     const poolMultiplier = typeof row?.['multiplier'] === 'number' ? row['multiplier'] as number : undefined
     const next = compose(raw, liveRef.current, caption, poolMultiplier)
     setSnapshot(next)
+    /*
+     * The lane total is authoritative from the status document itself. When it
+     * differs from the balance we last read from the pack, refresh the live value
+     * and recompose — otherwise the dot keeps showing the old number after a
+     * WorkBuddy account change until the next poll (#205).
+     */
+    const creditLane = next.channel
+    const creditKey = creditLane === undefined ? undefined : creditLane.id
+    if (creditLane !== undefined && creditLane.metered && creditLane.total !== undefined
+      && creditKey !== undefined && liveRef.current.get(creditKey) !== creditLane.total) {
+      liveRef.current.set(creditKey, creditLane.total)
+      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier))
+    }
     /* 当前渠道是走 pack 的登录渠道：现读一次它的余额（45 秒内不重复） */
     const lane = next.channel
     if (lane !== undefined && lane.metered && !OWN_WALLET.has(lane.id)
@@ -549,15 +562,40 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [statusRes, spendRes, usageRes] = await Promise.all([
-        fetch(POOL_STATUS_PATH, { headers: { accept: 'application/json' } }).catch(() => undefined),
+      const [statusCnRes, statusGlobalRes, spendRes, usageRes] = await Promise.all([
+        fetch(`${POOL_STATUS_PATH}?region=cn`, { headers: { accept: 'application/json' } }).catch(() => undefined),
+        fetch(`${POOL_STATUS_PATH}?region=global`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(`${POOL_CREDITS_SPEND_PATH}?days=1`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(POOL_USAGE_PATH, { headers: { accept: 'application/json' }, credentials: 'same-origin' }).catch(() => undefined),
       ])
       if (!mounted.current) return
-      const status = statusRes?.ok === true
-        ? await statusRes.json().catch(() => undefined) as Record<string, unknown> | undefined
-        : undefined
+      const [statusCn, statusGlobal] = await Promise.all([
+        statusCnRes?.ok === true ? await statusCnRes.json().catch(() => undefined) as Record<string, unknown> | undefined : undefined,
+        statusGlobalRes?.ok === true ? await statusGlobalRes.json().catch(() => undefined) as Record<string, unknown> | undefined : undefined,
+      ])
+      const status = statusCn ?? statusGlobal
+      /*
+       * The two regions each publish their own accounts. Merge them by id so the
+       * dot sees every WorkBuddy account: fetching only one region used to hide
+       * the other entirely (#205).
+       */
+      if (status !== undefined) {
+        const seen = new Set<string>()
+        const merged: unknown[] = []
+        const addAccounts = (list: unknown): void => {
+          for (const row of Array.isArray(list) ? list : []) {
+            const id = row !== null && typeof row === 'object' ? (row as Record<string, unknown>)['id'] : undefined
+            if (typeof id === 'string') {
+              if (seen.has(id)) continue
+              seen.add(id)
+            }
+            merged.push(row)
+          }
+        }
+        addAccounts(status['accounts'])
+        addAccounts(statusGlobal?.['accounts'])
+        status['accounts'] = merged
+      }
 
       /* 今天每家渠道花了多少（activeChannels：今天真正服务过请求的渠道） */
       const activeChannels = new Set<string>()
@@ -816,6 +854,15 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
         {/* 插件自己的图标做遮罩，颜色跟着 data-state 走 */}
         <span className="dsm-xdpool-dot-glyph" aria-hidden="true" />
       </button>
+      <span
+        className="dsm-xdpool-dotlabel"
+        data-state={state}
+        title={lane === undefined
+          ? '—'
+          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+      >
+        {lane === undefined ? '—' : `${lane.name} ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+      </span>
       {/*
         卡片 portal 到 document.body：输入框外层带 will-change: transform，
         fixed 定位会以它为参照，卡片会跑到窗口下面几百像素、还把会话区撑出一块空白。

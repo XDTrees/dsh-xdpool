@@ -226,6 +226,11 @@ export function accountsFrom(envelope: ChannelRpcEnvelope): ChannelAccount[] {
         : {},
       ...typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {},
       ...refreshable === true ? { refreshable: true } : {},
+      ...(entry as { credits?: unknown }).credits !== undefined
+        && (entry as { credits?: unknown }).credits !== null
+        && typeof (entry as { credits?: unknown }).credits === 'object'
+        ? { credits: (entry as { credits: NonNullable<ChannelAccount['credits']> }).credits }
+        : {},
     })
   }
   return rows

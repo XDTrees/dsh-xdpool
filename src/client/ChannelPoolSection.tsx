@@ -58,6 +58,7 @@ import {
   type ChannelProviderStatus,
 } from './channel-rpc.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -1521,11 +1522,20 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
        * work, and appear nowhere on this page.
        */
       /* doubaoAccount / marvisSession 已在上面并行读好。Marvis 同理：pack 不认识它，账号只在插件自己的 session 路由里 */
+      /**
+       * Which channels this pass reads accounts and models for.
+       *
+       * Pool-owned lanes are always included, no matter what the pack status says:
+       * `buddy` / `workbuddy` are served by this plugin and stand the pack down at
+       * mount, so the pack reports zero accounts for them. Their accounts and models
+       * come from this plugin own routes instead.
+       */
       const scanProviders = channels
         .map(channel => channel.id)
         .filter(id => (statuses.get(id)?.accountsTotal ?? 0) > 0
           || (id === 'doubao' && doubaoAccount !== undefined)
-          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0))
+          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0)
+          || laneRegionOf(id) !== undefined)
       // Facts are fetched AFTER the model lists below, not before: the host's
       // own listing is gated per provider, and a gated channel answers "no
       // models" even while its card shows nine. The ids this page just rendered
@@ -1553,16 +1563,20 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
          * "0 accounts, 0 models" for a lane that has one session and six models, and the
          * empty numbers would look like a failed sign-in.
          */
-        const accountsPromise = provider === 'doubao'
-          ? Promise.resolve({ ok: true, value: { accounts: doubaoAccount === undefined ? [] : [doubaoAccount] } } as ChannelRpcEnvelope)
-          : provider === 'marvis'
-            ? Promise.resolve({ ok: true, value: { accounts: marvisSession?.accounts ?? [] } } as ChannelRpcEnvelope)
-            : callPack('account.list', { provider })
+        const accountsPromise = laneRegionOf(provider) !== undefined
+          ? readLaneAccounts(laneRegionOf(provider)!)
+          : provider === 'doubao'
+            ? Promise.resolve({ ok: true, value: { accounts: doubaoAccount === undefined ? [] : [doubaoAccount] } } as ChannelRpcEnvelope)
+            : provider === 'marvis'
+              ? Promise.resolve({ ok: true, value: { accounts: marvisSession?.accounts ?? [] } } as ChannelRpcEnvelope)
+              : callPack('account.list', { provider })
         const modelsPromise = provider === 'doubao'
           ? readDoubaoModels().then(models => ({ ok: true, value: { models } } as ChannelRpcEnvelope))
           : provider === 'marvis'
             ? Promise.resolve({ ok: true, value: { models: marvisSession?.models ?? [] } } as ChannelRpcEnvelope)
-            : callPack('model.list', { provider })
+            : laneRegionOf(provider) === undefined
+              ? callPack('model.list', { provider })
+              : readLaneModels(laneRegionOf(provider)!)
         // `callPack` answers an `ok: false` envelope as a value rather than a
         // rejection, so the catch arms only cover the transport itself.
         const [accounts, models] = await Promise.all([
@@ -1574,7 +1588,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         // read with modelsFrom — reading it as a map found no key for this
         // provider and rendered an empty list under a plausible "no models
         // published" line.
-        const modelRows = modelsFrom(models.value)
+        const modelRows = modelsFrom(models.ok === true ? models.value : undefined)
         const modelEmptyBecauseRefused = modelRows.length === 0 && models.ok !== true
         return [
           provider,
@@ -1872,26 +1886,33 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     setEnabled(previous => new Map(previous).set(provider, next))
     markBusy(provider, true)
     try {
-      /**
-       * Doubao's selection is saved HERE, not through the pack.
-       *
-       * `model.setDisabled` is a pack RPC addressed to the pack's own model record, and Doubao
-       * has no entry there — so the call answered "unknown provider", the catch below rolled the
-       * local state back, and the checkbox snapped to its old value the moment the panel was
-       * reopened. Every other channel persists through the pack because the pack owns its
-       * catalogue; this lane owns its own, so it persists its own.
-       */
-      if (provider === 'doubao') {
-        await saveDoubaoSkipped(modelId, !on)
-        // Ticking any one model means "not all off" any more.
-        saveDoubaoHideAll(false)
-        // The localStorage write is only half the save: the host needs the list
-        // or the picker keeps publishing the whole roster (issue #196).
-        await mirrorDoubaoDisabled()
+      const laneRegion = laneRegionOf(provider)
+      if (laneRegion !== undefined) {
+        const ids = entry.models.map(model => model.id).filter(id => next.has(id))
+        const saved = await saveLaneModels(laneRegion, ids.length === 0 ? [POOL_LANE_NONE_ID] : ids)
+        if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
       } else {
-        const envelope = await callPack('model.setDisabled', { provider, modelId, disabled: !on })
-        if (!envelope.ok) {
-          throw new Error(envelope.error?.message ?? 'model.setDisabled refused')
+        /**
+         * Doubao's selection is saved HERE, not through the pack.
+         *
+         * `model.setDisabled` is a pack RPC addressed to the pack own model record, and Doubao
+         * has no entry there — so the call answered "unknown provider", the catch below rolled the
+         * local state back, and the checkbox snapped to its old value the moment the panel was
+         * reopened. Every other channel persists through the pack because the pack owns its
+         * catalogue; this lane owns its own, so it persists its own.
+         */
+        if (provider === 'doubao') {
+          await saveDoubaoSkipped(modelId, !on)
+          // Ticking any one model means "not all off" any more.
+          saveDoubaoHideAll(false)
+          // The localStorage write is only half the save: the host needs the list
+          // or the picker keeps publishing the whole roster (issue #196).
+          await mirrorDoubaoDisabled()
+        } else {
+          const envelope = await callPack('model.setDisabled', { provider, modelId, disabled: !on })
+          if (!envelope.ok) {
+            throw new Error(envelope.error?.message ?? 'model.setDisabled refused')
+          }
         }
       }
     } catch (cause) {
@@ -1967,31 +1988,38 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     ))
     markBusy(provider, true)
     try {
-      /**
-       * Doubao persists its own all-on / all-off.
-       *
-       * Same reason as the single toggle: `model.setAllDisabled` is a pack RPC and Doubao has no
-       * entry in the pack's model record. Calling it answered "unknown provider", the catch
-       * rolled the state back — which is exactly the "I turned them all off, reopened the panel,
-       * they were all on again" report.
-       */
-      if (provider === 'doubao') {
-        const skipped = on ? [] : entry.models.map(model => model.id)
-        globalThis.localStorage?.setItem(DOUBAO_SKIP_KEY, JSON.stringify(skipped))
-        // 全关 also carries an explicit flag: the id list alone cannot say it
-        // when the roster was still loading.
-        saveDoubaoHideAll(!on)
-        /**
-         * Mirrored here as well, not left to the `finally { await load() }`.
-         *
-         * That re-read happens anyway, but it goes through `readDoubaoModels`,
-         * which exits early when the listing fetch fails — and 「全关」 is exactly
-         * the state a user reaches for when the upstream is misbehaving. Pushing
-         * here means the picker stops offering the models even then.
-         */
-        await mirrorDoubaoDisabled()
+      const laneRegion = laneRegionOf(provider)
+      if (laneRegion !== undefined) {
+        const ids = on ? entry.models.map(model => model.id) : [POOL_LANE_NONE_ID]
+        const saved = await saveLaneModels(laneRegion, ids)
+        if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
       } else {
-        await callPack('model.setAllDisabled', { provider, disabled: !on })
+        /**
+         * Doubao persists its own all-on / all-off.
+         *
+         * Same reason as the single toggle: `model.setAllDisabled` is a pack RPC and Doubao has no
+         * entry in the pack model record. Calling it answered "unknown provider", the catch
+         * rolled the state back — which is exactly the "I turned them all off, reopened the panel,
+         * they were all on again" report.
+         */
+        if (provider === 'doubao') {
+          const skipped = on ? [] : entry.models.map(model => model.id)
+          globalThis.localStorage?.setItem(DOUBAO_SKIP_KEY, JSON.stringify(skipped))
+          // 全关 also carries an explicit flag: the id list alone cannot say it
+          // when the roster was still loading.
+          saveDoubaoHideAll(!on)
+          /**
+           * Mirrored here as well, not left to the `finally { await load() }`.
+           *
+           * That re-read happens anyway, but it goes through `readDoubaoModels`,
+           * which exits early when the listing fetch fails — and 「全关」 is exactly
+           * the state a user reaches for when the upstream is misbehaving. Pushing
+           * here means the picker stops offering the models even then.
+           */
+          await mirrorDoubaoDisabled()
+        } else {
+          await callPack('model.setAllDisabled', { provider, disabled: !on })
+        }
       }
       setNotice(t?.('channelpool.modelsSaved') ?? 'Model selection saved.')
     } catch (cause) {
@@ -3110,7 +3138,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               {accounts.map((account, index) => {
                 const shown = accountDisplay(account, channel.name, index)
                 const balance = balanceOf(account.id)
-                const value = balance === undefined ? undefined : balanceAmount(balance.balance)
+                const value = balance === undefined ? account.credits?.total : balanceAmount(balance.balance)
                 const checkin = statusOf(account.id)
                 const buckets = balance === undefined ? [] : balancePackages(balance.balance)
                 const disabled = account.enabled === false
