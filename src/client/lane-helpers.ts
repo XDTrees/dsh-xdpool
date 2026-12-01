@@ -11,7 +11,7 @@
  * @module dsh-xdpool/client/lane-helpers
  */
 import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
-import { modelsFrom, type ChannelModel } from './channel-rpc.ts'
+import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 
 /** Which settings region a pool-owned lane belongs to, or undefined when not a lane. */
@@ -75,7 +75,7 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
 }
 
 /** Accounts of one lane, in the shape `accountsFrom` would produce. */
-export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[] } } | { ok: false; error: { message: string } }> {
+export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] } } | { ok: false; error: { message: string } }> {
   const status = await readLaneStatus(region)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
@@ -89,7 +89,20 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
     enabled: !row.disabled,
     ...row.credits !== undefined ? { credits: row.credits } : {},
   }))
-  return { ok: true, value: { accounts } }
+  // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
+  // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。
+  const checkin: ChannelCreditStatus[] = []
+  for (const row of rows) {
+    const today = row.checkin
+    if (today === undefined) continue
+    checkin.push({
+      accountId: row.id,
+      ...(typeof row.nickname === 'string' && row.nickname !== '' ? { nickname: row.nickname } : {}),
+      ...today.todayCheckedIn ? { todayCheckedIn: true } : {},
+      ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
+    })
+  }
+  return { ok: true, value: { accounts, checkin } }
 }
 
 async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | undefined> {

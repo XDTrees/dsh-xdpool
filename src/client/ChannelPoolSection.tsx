@@ -472,14 +472,16 @@ async function readDoubaoAccount(): Promise<ChannelAccount | undefined> {
   try {
     const response = await fetch(POOL_DOUBAO_SESSION_PATH, { credentials: 'same-origin' })
     const body = await response.json().catch(() => undefined) as
-      | { signedIn?: boolean; savedAt?: string; name?: string }
+      | { signedIn?: boolean; accounts?: { id?: string; name?: string; active?: boolean }[] }
       | undefined
     if (body?.signedIn !== true) return undefined
+    // 会话路由给的是 accounts 列表，不是扁平的 name —— 旧写法读 body.name 永远是 undefined。
+    const first = Array.isArray(body.accounts) ? body.accounts.find(a => a.active !== false) ?? body.accounts[0] : undefined
     return {
       id: 'doubao:session',
       provider: 'doubao',
       // The vendor's own name for the user, so two Doubao accounts are distinguishable.
-      nickname: typeof body.name === 'string' && body.name !== '' ? body.name : '豆包账号',
+      nickname: typeof first?.name === 'string' && first.name !== '' ? first.name : '豆包账号',
       enabled: true,
     }
   } catch {
@@ -557,9 +559,11 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
     if (body?.signedIn !== true) return []
     const windows = Array.isArray(body.windows) ? body.windows : []
     if (windows.length === 0) {
+      // 额度窗口还没建立时余额就是 0，不是「未上报」；留在卡上应显示 0。
       return [{
         accountId: 'doubao:session',
         nickname: '豆包账号',
+        balance: { total: 0 },
         ...(typeof body.error === 'string' && body.error !== '' ? { error: body.error } : {}),
       }]
     }
@@ -591,7 +595,7 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
     return [{
       accountId: 'doubao:session',
       nickname: '豆包账号',
-      balance: pointsLeft > 0 ? pointsLeft : Math.round(lowestPercent),
+      balance: { total: pointsLeft > 0 ? pointsLeft : Math.round(lowestPercent) },
       extra: { unit: pointsLeft > 0 ? '点' : '%', windows: windows.length },
       packages,
     }]
@@ -987,8 +991,10 @@ function creditUnitLabel(channel: PoolWebChannel, t: Translate | undefined): str
  * 对象会抛「Objects are not valid as a React child」，整张账号卡消失。
  * 宁可显示 id 或一个占位，也不让卡片不见。
  */
-function accountLabel(account: { id?: unknown; nickname?: unknown }): string {
+function accountLabel(account: { id?: unknown; nickname?: unknown; label?: unknown }): string {
   if (typeof account.nickname === 'string' && account.nickname !== '') return account.nickname
+  // 国内版第二个账号只有 label（y#e7f7b1cd），没有 nickname —— 它才是能区分账号的名字。
+  if (typeof account.label === 'string' && account.label !== '') return account.label
   if (typeof account.id === 'string' && account.id !== '') return account.id
   if (typeof account.id === 'number') return String(account.id)
   return '（未命名账号）'
@@ -1031,7 +1037,7 @@ function looksLikeMachineId(text: string): boolean {
  *   - 鼠标悬停（title）永远给完整的原始 id。
  */
 function accountDisplay(
-  account: { id?: unknown; nickname?: unknown },
+  account: { id?: unknown; nickname?: unknown; label?: unknown },
   channelName: string,
   index: number,
 ): { name: string; tail?: string; full: string } {
@@ -1590,6 +1596,11 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         // published" line.
         const modelRows = modelsFrom(models.ok === true ? models.value : undefined)
         const modelEmptyBecauseRefused = modelRows.length === 0 && models.ok !== true
+        // 两条 WorkBuddy lane 的签到状态从 lane 自己的 status 文档来；pack 对它们 stand down，
+        // credits.status 没有对应行，不接回去「今日已领」就永远是 0/N。
+        const laneCheckin: readonly ChannelCreditStatus[] = laneRegionOf(provider) !== undefined && accounts.ok === true
+          ? (accounts.value as { checkin?: readonly ChannelCreditStatus[] }).checkin ?? []
+          : []
         return [
           provider,
           {
@@ -1604,7 +1615,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             // existed in the render, but the writer hard-coded `false`, so it
             // was unreachable dead code and the wait was invisible.
             balances: [] as readonly ChannelBalance[],
-            statuses: [] as readonly ChannelCreditStatus[],
+            statuses: laneCheckin,
             balancePending: wantBalances,
             balanceError: undefined,
             modelError: modelEmptyBecauseRefused
@@ -2682,7 +2693,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   const chosenCredit = chosenEntry.balancePending && chosenBalanceTotal === undefined
     ? (t?.('channelpool.balanceLoading') ?? '…')
     : chosenBalanceTotal === undefined
-      ? '—'
+      ? '0'
       : amount(chosenBalanceTotal)
   const modelsEnabled = models.filter(model => enabledIds.has(model.id)).length
   const statusOf = (accountId: string): ChannelCreditStatus | undefined =>
@@ -3178,7 +3189,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                               <span className="acct-total-v num">{amount(value)}</span>
                               <span className="acct-total-u">{unit}</span>
                             </>
-                          : <span className="acct-total-v">{chosenEntry.balancePending ? '…' : '—'}</span>}
+                          : <span className="acct-total-v">{chosenEntry.balancePending ? '…' : '0'}</span>}
                       {soon === undefined ? null : <span className="acct-soon">{soon}</span>}
                     </div>
                     {pct === undefined ? null : (
