@@ -32967,7 +32967,7 @@ function contentToText(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-function serializeMessages(messages) {
+async function serializeMessages(messages, readImage) {
   const normalized = normalizeHarnessMessages(messages);
   const wire = [];
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
@@ -33002,7 +33002,24 @@ function serializeMessages(messages) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
+    const images = content.filter((block) => block?.type === "image");
+    if (images.length > 0) {
+      if (typeof readImage !== "function") throw new Error("codearts: image attachment bridge is unavailable");
+      const parts = [];
+      let imageBytes = 0;
+      for (const block of content) {
+        if (block.type === "text") parts.push({ type: "text", text: String(block.text) });
+        if (block.type !== "image") continue;
+        const image = await readImage(block.attachment);
+        if (!image?.data?.length || !/^image\/(png|jpeg|webp|gif)$/.test(image.mediaType)) {
+          throw new Error("codearts: invalid image attachment");
+        }
+        imageBytes += image.data.length;
+        if (imageBytes > 20971520) throw new Error("codearts: image attachment budget exceeded");
+        parts.push({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}` } });
+      }
+      wire.push({ role: "user", content: parts });
+    } else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
       wire.push({
@@ -33535,7 +33552,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    const messages = serializeMessages(options.messages);
+    const messages = await serializeMessages(options.messages, this.options.readImage);
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
@@ -69035,6 +69052,7 @@ function apply(ctx, config = {}) {
     ctx.logger.warn(`[channel-pack] \u6E05\u7406 WorkBuddy \u65E7\u7248\u8D26\u53F7\u5931\u8D25\uFF1A${String(error)}`);
   });
   const codearts = registerCodeArtsLlm(ctx, {
+    readImage: makeReadImage(ctx),
     credentialRef: credentialRef16(CODEARTS_CREDENTIAL_REF),
     resolveCredential: async () => {
       const available2 = await pool.getAvailableAccount("codearts", "");
