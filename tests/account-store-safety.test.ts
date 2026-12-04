@@ -59,6 +59,19 @@ it('serializes two independent pool read-modify-write cycles, not just their fin
   const stored = JSON.parse(await readFile(path, 'utf8'))
   expect(stored.accounts.map((a: { credential: WorkBuddyCredential }) => a.credential.uid).sort()).toEqual(['one', 'two'])
 })
+it('does not let unchanged old memory roll back another instance token rotation', async () => {
+  const path = await setup()
+  const first = pool('one')
+  await first.scan()
+  first.applyExternalSource(async () => [])
+  const second = pool('one')
+  second.applyExternalSource(async () => [{ ...credential('one'), accessToken: 'rotated',
+    refreshToken: 'rotated', lastRefreshAtMs: Date.now() }])
+  await second.scan()
+  await first.scan()
+  expect(first.list()[0]!.credential.accessToken).toBe('rotated')
+  expect(JSON.parse(await readFile(path, 'utf8')).accounts[0].credential.accessToken).toBe('rotated')
+})
 it('leaves the primary intact when its backup cannot be replaced', async () => {
   const path = await setup()
   await pool('first').scan()

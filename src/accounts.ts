@@ -1035,6 +1035,8 @@ export class WorkBuddyAccountPool {
    */
   private lastUsedAt = new Map<string, number>()
   private refreshInflight = new Map<string, Promise<boolean>>()
+  /** Three-way reconciliation anchor: only advanced after a successful store write. */
+  private persistedCredentials = new Map<string, string>()
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1360,10 +1362,26 @@ export class WorkBuddyAccountPool {
     // accounts first, and the `has` check below means a stored entry can only
     // ADD an account, never overwrite a fresher in-memory credential.
     if (this.persistent) {
-      const stored = await loadStoredAccounts(this.storePath, message => this.logger?.warn?.(message))
+      const stored = await loadStoredAccounts(this.storePath, message => {
+        if (this.logger?.warn !== undefined) this.logger.warn(message)
+        else process.emitWarning(message)
+      })
       for (const entry of stored) {
         if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) continue
-        if (byId.has(entry.id)) continue
+        const existing = byId.get(entry.id)
+        if (existing !== undefined) {
+          const anchor = this.persistedCredentials.get(entry.id)
+          const memory = JSON.stringify(existing.credential)
+          const disk = JSON.stringify(entry.credential)
+          if (anchor !== undefined && disk !== anchor && memory !== disk) {
+            if (memory !== anchor) throw new Error(`Account store conflict for ${entry.id}; both versions preserved, no write performed`)
+            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label,
+              credentialDeadUntilMs: 0 })
+          } else if (anchor === undefined && isFresher(entry.credential, existing.credential, liveCredentials)) {
+            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label })
+          }
+          continue
+        }
         byId.set(entry.id, {
           id: entry.id,
           label: entry.label,
@@ -1479,6 +1497,7 @@ export class WorkBuddyAccountPool {
           )
         }
         await saveStoredAccounts(this.storePath, this.accounts)
+        this.persistedCredentials = new Map(this.accounts.map(account => [account.id, JSON.stringify(account.credential)]))
         this.lastPersistedIds = new Set(this.accounts.map(account => account.id))
       } catch (error: unknown) {
         this.logger?.warn?.('dsh-xdpool: could not persist the account store', error)

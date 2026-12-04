@@ -1242,6 +1242,8 @@ export declare class WorkBuddyAccountPool {
    */
   private lastUsedAt;
   private refreshInflight;
+  /** Three-way reconciliation anchor: only advanced after a successful store write. */
+  private persistedCredentials;
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
