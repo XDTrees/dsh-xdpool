@@ -229,6 +229,8 @@ export function createChannelLane(options: {
 interface IncomingMessage {
   role?: unknown
   content?: unknown
+  tool_calls?: unknown
+  tool_call_id?: unknown
 }
 
 /** The roles the host understands; anything else is a user turn. */
@@ -266,6 +268,20 @@ async function toHostMessage(
 ): Promise<{ role: string; content: Record<string, unknown>[] }> {
   const role = normalizeRole(message.role)
   const content = message.content
+  if (role === 'tool') {
+    if (typeof message.tool_call_id !== 'string' || message.tool_call_id === '') throw new ChannelRequestError('tool result requires tool_call_id')
+    const inner = await toHostMessage({ role: 'user', content }, attachments)
+    return { role: 'user', content: [{ type: 'tool-result', toolCallId: message.tool_call_id, content: inner.content }] }
+  }
+  if (role === 'assistant' && Array.isArray(message.tool_calls)) {
+    const inner = await toHostMessage({ role, content }, attachments)
+    for (const call of message.tool_calls) {
+      if (call?.type !== 'function' || typeof call.id !== 'string' || typeof call.function?.name !== 'string'
+        || typeof call.function.arguments !== 'string') throw new ChannelRequestError('invalid assistant tool call')
+      inner.content.push({ type: 'tool-call', id: call.id, name: call.function.name, arguments: call.function.arguments })
+    }
+    return inner
+  }
   if (typeof content === 'string') {
     return { role, content: content === '' ? [] : [{ type: 'text', text: content }] }
   }
@@ -440,7 +456,18 @@ async function* runTurn(input: {
    * request is refused with a path (`properties.show`) the caller cannot act on. Cutting the
    * cycle here keeps the tool callable and the request sendable.
    */
-  if (Array.isArray(body.tools) && body.tools.length > 0) options.tools = sanitizeToolSchemas(body.tools)
+  if (body.tool_choice !== undefined && body.tool_choice !== 'auto' && body.tool_choice !== 'none') {
+    throw new ChannelRequestError('this host cannot represent forced tool_choice; use auto or none')
+  }
+  if (body.tool_choice !== 'none' && Array.isArray(body.tools) && body.tools.length > 0) {
+    const tools = body.tools.map((tool: Record<string, any>) => {
+      const fn = tool.type === 'function' ? tool.function : tool
+      if (typeof fn?.name !== 'string' || fn.name === '') throw new ChannelRequestError('invalid function tool name')
+      return { name: fn.name, description: typeof fn.description === 'string' ? fn.description : '',
+        parameters: fn.parameters ?? { type: 'object', properties: {} } }
+    })
+    options.tools = sanitizeToolSchemas(tools)
+  }
 
   for await (const chunk of llm.stream(options)) {
     const event = toChannelEvent(chunk)
