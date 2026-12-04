@@ -404,9 +404,11 @@ function isChannelPackSource(path: string): boolean {
  * cleared. The live file stays on top: that is the session the running desktop
  * app is genuinely using right now, and it is newer than anything we mint.
  */
-function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential): number {
+function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): number {
   const rankOf = (credential: WorkBuddyCredential): number => {
-    if (isLiveAuthFile(credential.sourcePath)) return 2
+    // Only the exact credential parsed in THIS scan is live. A remembered
+    // filename (even one that still exists but contains a different login) is not.
+    if (liveCredentials.has(credential)) return 2
     if (isChannelPackSource(credential.sourcePath)) return 1
     return 0
   }
@@ -422,8 +424,8 @@ function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential): numbe
 }
 
 /** True when `candidate` should replace `incumbent` for the same account. */
-function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential): boolean {
-  return compareFreshness(candidate, incumbent) < 0
+function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): boolean {
+  return compareFreshness(candidate, incumbent, liveCredentials) < 0
 }
 
 export function workbuddyAccountId(
@@ -1333,6 +1335,7 @@ export class WorkBuddyAccountPool {
       }
     }
 
+    const liveCredentials = new Set(found.filter(credential => isLiveAuthFile(credential.sourcePath)))
     const byId = new Map<string, WorkBuddyAccount>()
     // Seed with existing accounts so cooldown state survives a rescan.
     for (const account of this.accounts) byId.set(account.id, account)
@@ -1421,7 +1424,7 @@ export class WorkBuddyAccountPool {
       // Keep whichever credential the app/upstream considers current. The stored
       // expiry alone is not a freshness signal, so this goes through `isFresher`
       // rather than comparing expiry values directly.
-      if (isFresher(credential, existing.credential)) {
+      if (isFresher(credential, existing.credential, liveCredentials)) {
         // A different refresh token means the user signed in again, which is the
         // one thing that revives an account the upstream had rejected. Without
         // this the dead mark would outlive the very fix it is waiting for.
@@ -1441,7 +1444,7 @@ export class WorkBuddyAccountPool {
     // credential, then the newest expiry. `byId` already preserves the order
     // accounts were first discovered, so re-scans do not shuffle the queue.
     const ordered = [...byId.values()]
-    ordered.sort((a, b) => compareFreshness(a.credential, b.credential))
+    ordered.sort((a, b) => compareFreshness(a.credential, b.credential, liveCredentials))
     this.accounts = ordered
     this.lastScanAtMs = Date.now()
     // Fill the deadline readings the pick depends on. Deliberately NOT awaited:
