@@ -42,7 +42,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool } from './accounts.ts'
-import { WorkBuddyCatalog } from './catalog.ts'
+import { WorkBuddyCatalog, legacyModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -710,7 +710,7 @@ export const Config: z<Config> = z.object({
   disabledAccountIds: asVolatile(z.array(z.string()).default([]).description('Account ids excluded from the pool (empty = every discovered account participates)')),
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
-  imageModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
+  imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -1039,11 +1039,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Every region reads its OWN key. A region that has never been saved falls
     // back to the legacy flat keys, so an upgrade keeps the list the user was
     // already using instead of resetting one side to "everything".
-    const legacySelection = {
+    const legacySelection = legacyModelSelection({
       ...enabledModelIds === undefined ? {} : { enabledModelIds },
       ...imageModelIds === undefined ? {} : { imageModelIds },
       ...contextBudgets === undefined ? {} : { contextBudgets },
-    }
+    })
     // When NEITHER the region key NOR the legacy keys name anything, keep the
     // selection already in force instead of applying an empty one.
     //

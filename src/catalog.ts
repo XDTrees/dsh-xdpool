@@ -350,6 +350,15 @@ export interface ModelSelection {
   contextBudgets?: Readonly<Record<string, number | undefined>>
 }
 
+/** Legacy host defaults wrote []; regional selections retain [] as an explicit off switch.
+ * Source-PR: https://github.com/XDTrees/dsh-xdpool/pull/235
+ * Source-Commit: d3b764815f5ea80480c3413a887d78135c6de9ee (adapted to preserve explicit regional off).
+ */
+export function legacyModelSelection(selection: ModelSelection): ModelSelection {
+  const { imageModelIds, ...rest } = selection
+  return { ...rest, ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds } }
+}
+
 /** Convert one upstream catalog entry into the plugin's model-info shape. */
 export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
   return {
