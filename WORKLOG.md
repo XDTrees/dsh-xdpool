@@ -181,3 +181,12 @@
 - `af87dbf` / `fix/account-store-reconcile`：多实例内存旧 token 覆盖磁盘轮换 token 已复现；以成功持久化凭据为三方比较锚点，未变内存接收磁盘变化，两端同时变化拒绝覆盖。相关 17 项通过，host tsc/build 退出 0。无 logger 时损坏账本也会 emitWarning。
 - 日志在 `repair-artifacts/s3-*.log`，真实退出码汇总 `repair-artifacts/exit-codes.log`。没有使用真实账号、宿主或远端。
 - 下一步：阶段 4 图片配置三态、CodeArts 目录/图片通路、图像预算。仅在可证据支持范围内修改；缺少真实上游、设计源和 vendor TS 源的边界保留。
+
+## 阶段 4 执行记录
+
+- `e79dd94` / `fix/image-selection-semantics`：#212/#235 legacy 默认 [] 迁移为未配置，区域显式 [] 仍全部关闭，删除 legacy schema 默认 []。继承 #235 思想并标明来源，未整包吸收；9 项通过、build 0。首次失败为新 helper 未实现，不等同端到端配置复现；行为契约在 catalog 层验证，真实宿主待验收。
+- `1206309` + `0c54e67` / `fix/codearts-model-catalog`：复用 #237 完整来源 `e413bc7e4fe4eea037fb5df485493d159d2acad3`，保留作者；补 false 模态、目录中间层丢元数据、远端输出值与 65536 硬上限一致性。初次整合有 2 项旧字符串契约失败，已纠正并加执行实际 listing 函数的行为测试，18 项通过。两个提交必须一起交接，不单独发布未通过的中间提交。
+- `0bd7910` / `fix/codearts-image-transport`：#215 用户图片附件读取并序列化为 data URL，缺桥接/非法图片拒绝，不静默发纯文本；先 2 项失败，后相关 7 项通过。VM 执行 bundle 实际函数，依赖用夹具；不是完整 adapter/真实端点验收。
+- #239 未改：当前安装 `dsh-llm-pi-ai/lib/types/config.d.ts`、配置 schema 与消费者只有 maxRequestImageBytes/requestImagePixelBudget/requestImageMaxBytes，没有 requestImageBudgetCount；不能凭 Issue 名称添加未消费字段。需目标宿主版本/协议后继续。
+- vendor 只有 bundle，未声称从缺失 TS 源重建。重放方式为按顺序 cherry-pick 两项目录提交与图片提交；前像为原始基线 vendor blob，可从 Git 精确校验。最终交接补完整 blob/hash。
+- 阶段 4 自动化边界已记录，进入阶段 5；所有真实上游图片验收仍未执行。
