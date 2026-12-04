@@ -163,7 +163,7 @@ export function splitPlatforms(models: readonly string[]): ComboPlatform[] {
       : channelMember.channel
     const model = channelMember === undefined
       ? (parsed === null ? id : parsed.modelId)
-      : channelMember.model
+      : id
     let bucket = groups.get(owner)
     if (bucket === undefined) {
       bucket = []
