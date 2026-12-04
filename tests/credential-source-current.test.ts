@@ -4,6 +4,17 @@ import { tmpdir } from 'node:os'
 import { expect, it } from 'vitest'
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 
+it('reports an available pool when a different account has a revoked session', async () => {
+  const pool = new WorkBuddyAccountPool({ authDirs: [] })
+  pool.applyExternalSource(async () => ['a', 'b'].map(uid => ({
+    uid, accessToken: uid, refreshToken: uid, domain: '', sourcePath: `channel-pack:buddy:${uid}`,
+    expiresAtMs: Date.now() + 3600000,
+  })))
+  await pool.scan()
+  pool.penalizeCredentialDead(pool.list()[0]!.id)
+  expect(pool.unavailableReason('hy4-preview', 'cn').reason).toBe('none')
+})
+
 it.each(['missing', 'replaced'])('does not rank a remembered live credential over the current sign-in (%s)', async kind => {
   const dir = await mkdtemp(join(tmpdir(), 'xd-current-'))
   try {

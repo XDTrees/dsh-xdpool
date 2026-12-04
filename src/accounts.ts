@@ -1781,6 +1781,8 @@ export class WorkBuddyAccountPool {
       }
       usable += 1
     }
+    // A blocked sibling cannot make a healthy pool unavailable.
+    if (usable > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'none' }
     // A rejected sign-in outranks a cooldown: waiting does not fix it.
     if (dead > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'session_dead' }
     if (cooling > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'cooling' }
