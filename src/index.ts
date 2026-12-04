@@ -1464,6 +1464,7 @@ function canonicalJson(value: unknown): string {
       | undefined,
     logger: ctx.logger,
   })
+  channelLaneForChains = channelLane
   /**
    * The gateway allowlist, re-read per request.
    *

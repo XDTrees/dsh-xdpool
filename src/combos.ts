@@ -115,7 +115,7 @@ export function flattenPlatforms(platforms: readonly ComboPlatform[]): string[] 
       if (model === '' || isComboId(model)) continue
       // Derived here rather than stored, so a platform's models never carry a
       // prefix that could disagree with its owner.
-      const id = owner === POOL_OWNER ? model : `${owner}/${model}`
+      const id = owner === POOL_OWNER || model.startsWith(`${owner}:`) ? model : `${owner}/${model}`
       if (seen.has(id)) continue
       seen.add(id)
       out.push(id)

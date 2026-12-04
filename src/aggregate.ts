@@ -471,10 +471,9 @@ export class AggregateCatalog {
       host: await this.hostRows(),
     })
     pruneRotation(combosOf(store))
-    const same = next.length === this.rows.length
-      && chains.length === this.chainRows.length
-      && next.every((row, index) => row.id === this.rows[index]?.id)
-      && chains.every((row, index) => row.id === this.chainRows[index]?.id)
+    // IDs alone miss edited members, model limits and modality changes (#191/#219).
+    const same = JSON.stringify(next) === JSON.stringify(this.rows)
+      && JSON.stringify(chains) === JSON.stringify(this.chainRows)
     if (same) return this.current()
     this.rows = next
     this.chainRows = chains
