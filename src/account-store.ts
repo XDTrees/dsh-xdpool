@@ -13,11 +13,13 @@
  * @module dsh-xdpool/account-store
  */
 
-import { readFile, rename } from 'node:fs/promises'
+import { open, readFile, rename, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { WorkBuddyAccount, WorkBuddyCredential } from './accounts.ts'
 import { ensureSecretDir, writeSecretFile } from './file-perms.ts'
 import { PLUGIN_DATA_DIR_NAME, dshHome } from './ignored.ts'
+import { withStoreLock } from './store-lock.ts'
 
 /** File name of the durable account list, inside the plugin data directory. */
 export const ACCOUNTS_FILE_NAME = 'accounts.json'
@@ -68,44 +70,86 @@ function isStoredAccount(value: unknown): value is StoredAccount {
     && typeof credential === 'object' && credential !== null
     && typeof (credential as Record<string, unknown>)['accessToken'] === 'string'
     && typeof (credential as Record<string, unknown>)['refreshToken'] === 'string'
+    && typeof (credential as Record<string, unknown>)['sourcePath'] === 'string'
+    && typeof (credential as Record<string, unknown>)['domain'] === 'string'
+    && Number.isFinite((credential as Record<string, unknown>)['expiresAtMs'])
 }
 
-/**
- * Read the durable list. Tolerant on purpose: a malformed or half-written file
- * yields `[]` and the pool simply rediscovers from disk, rather than a corrupt
- * store taking the whole pool down.
- */
-export async function loadStoredAccounts(path: string): Promise<StoredAccount[]> {
+async function inspectStore(path: string): Promise<{ text?: string; accounts: StoredAccount[]; safe: boolean }> {
   let text: string
+  try { text = await readFile(path, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { accounts: [], safe: true }
+    throw error // Unreadable is not the same thing as absent.
+  }
   try {
-    text = await readFile(path, 'utf8')
-  } catch {
-    return []
-  }
-  let parsed: unknown
+    const document = JSON.parse(text) as { version?: unknown; accounts?: unknown }
+    if (document?.version !== 1 || !Array.isArray(document.accounts)) return { text, accounts: [], safe: false }
+    const accounts: StoredAccount[] = []
+    const seen = new Set<string>()
+    let safe = true
+    for (const entry of document.accounts) {
+      if (!isStoredAccount(entry) || seen.has(entry.id)) { safe = false; continue }
+      seen.add(entry.id)
+      accounts.push(entry)
+    }
+    return { text, accounts, safe }
+  } catch { return { text, accounts: [], safe: false } }
+}
+
+/** Keep the old primary present until replacement; every temporary has a unique name. */
+async function replaceSecret(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`
   try {
-    parsed = JSON.parse(text)
-  } catch {
-    return []
+    await writeSecretFile(temporary, text)
+    await rename(temporary, path)
+  } finally {
+    await unlink(temporary).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
   }
-  const entries = (parsed as { accounts?: unknown } | null)?.['accounts']
-  if (!Array.isArray(entries)) return []
-  const out: StoredAccount[] = []
-  const seen = new Set<string>()
-  for (const entry of entries) {
-    if (!isStoredAccount(entry)) continue
-    if (seen.has(entry.id)) continue
-    seen.add(entry.id)
-    out.push(entry)
-  }
-  return out
+}
+
+/** Serialize the entire scan/read/merge/write, including across cooperating processes.
+ * An orphaned lock fails closed; never steal a lock based on age or a reused PID.
+ */
+export async function withAccountStoreTransaction<T>(path: string, work: () => Promise<T>): Promise<T> {
+  return withStoreLock(path, async () => {
+    await ensureSecretDir(join(path, '..'))
+    const lockPath = `${path}.lock`
+    const deadline = Date.now() + 5000
+    let handle
+    while (handle === undefined) {
+      try { handle = await open(lockPath, 'wx', 0o600) } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (Date.now() >= deadline) throw new Error('Account store is locked; preserve it and inspect the lock owner before recovery')
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+    }
+    try { return await work() } finally { await handle.close(); await unlink(lockPath) }
+  })
 }
 
 /**
- * Atomically write the durable list: `${path}.tmp` first, then rename. A crash
- * mid-write leaves the previous generation intact.
+ * Read valid records with diagnostics. A damaged primary is never rewritten;
+ * a validated previous generation can supply missing records in memory.
+ */
+export async function loadStoredAccounts(path: string, warn: (message: string) => void = message => process.emitWarning(message)): Promise<StoredAccount[]> {
+  const primary = await inspectStore(path)
+  if (primary.safe) return primary.accounts
+  warn('Account store has invalid entries or structure; preserving the original and blocking replacement')
+  const backup = await inspectStore(`${path}.bak`)
+  if (!backup.safe) throw new Error('Account store and backup are invalid; manual recovery required')
+  const merged = new Map(primary.accounts.map(account => [account.id, account]))
+  for (const account of backup.accounts) if (!merged.has(account.id)) merged.set(account.id, account)
+  return [...merged.values()]
+}
+
+/**
+ * Back up the validated primary before replacing it with a unique temporary.
+ * The caller must hold the transaction over its entire read/merge/write cycle.
  */
 export async function saveStoredAccounts(path: string, accounts: readonly WorkBuddyAccount[]): Promise<void> {
+  // Caller holds withAccountStoreTransaction over the read/merge/write cycle.
+  const previous = await inspectStore(path)
+  if (!previous.safe) throw new Error('Refusing to overwrite an invalid account store; original preserved for recovery')
   const stored: StoredAccount[] = accounts.map(account => ({
     id: account.id,
     label: account.label,
@@ -119,7 +163,6 @@ export async function saveStoredAccounts(path: string, accounts: readonly WorkBu
   // created, so the rename carries it to the destination — no window where the
   // real path exists with the old permissions.
   await ensureSecretDir(join(path, '..'))
-  const tmp = `${path}.tmp`
-  await writeSecretFile(tmp, document)
-  await rename(tmp, path)
+  if (previous.text !== undefined) await replaceSecret(`${path}.bak`, previous.text)
+  await replaceSecret(path, document)
 }

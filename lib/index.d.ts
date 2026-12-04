@@ -1325,6 +1325,7 @@ export declare class WorkBuddyAccountPool {
   private pruneExpiredSnapshots;
   /** Rescan the auth directories and merge newly discovered accounts. */
   scan(): Promise<WorkBuddyAccount[]>;
+  private scanTransaction;
   /**
    * Warm the deadline readings that `expiry` mode sorts on.
    *

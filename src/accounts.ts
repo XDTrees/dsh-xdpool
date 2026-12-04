@@ -16,7 +16,7 @@ import { readFile, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
-import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath } from './account-store.ts'
+import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath, withAccountStoreTransaction } from './account-store.ts'
 import {
   encryptedFieldKeyId,
   isEncryptedFieldWrapper,
@@ -1209,6 +1209,11 @@ export class WorkBuddyAccountPool {
 
   /** Rescan the auth directories and merge newly discovered accounts. */
   async scan(): Promise<WorkBuddyAccount[]> {
+    if (this.persistent) return withAccountStoreTransaction(this.storePath, () => this.scanTransaction())
+    return this.scanTransaction()
+  }
+
+  private async scanTransaction(): Promise<WorkBuddyAccount[]> {
     const found: WorkBuddyCredential[] = []
     const skipped: WorkBuddySkippedFile[] = []
     // The plugin's own data directory is a scan source too: `import` writes
@@ -1352,7 +1357,7 @@ export class WorkBuddyAccountPool {
     // accounts first, and the `has` check below means a stored entry can only
     // ADD an account, never overwrite a fresher in-memory credential.
     if (this.persistent) {
-      const stored = await loadStoredAccounts(this.storePath)
+      const stored = await loadStoredAccounts(this.storePath, message => this.logger?.warn?.(message))
       for (const entry of stored) {
         if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) continue
         if (byId.has(entry.id)) continue
