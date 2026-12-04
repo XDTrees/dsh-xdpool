@@ -68,23 +68,21 @@ describe('the CodeArts adapter keeps its output ceiling at 65536', () => {
     // listModels() feeds the host's model catalog; without maxTokens here the
     // host has no reason to cap its own 384000.
     const adapter = codeArtsAdapterWindow()
-    expect(adapter).toContain('maxTokens: CODEARTS_MAX_OUTPUT_TOKENS,')
+    expect(adapter.includes('maxTokens: Math.min(m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),')).toBe(true)
   })
 
   it('reports the ceiling through resolveModel, where the host reads facts', () => {
     // catalogFactsFor() only forwards `fact.maxTokens` when
     // `resolved.defaultMaxTokens` is a positive safe integer.
     const adapter = codeArtsAdapterWindow()
-    expect(adapter).toContain('defaultMaxTokens: CODEARTS_MAX_OUTPUT_TOKENS')
+    expect(adapter.includes('defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)')).toBe(true)
   })
 
   it('clamps the final wire request instead of trusting the caller', () => {
     // This is the actual regression: `options.maxTokens ?? 65536` forwards a
     // caller-supplied 384000 untouched.
     const adapter = codeArtsAdapterWindow()
-    expect(adapter).toContain(
-      'max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),'
-    )
+    expect(adapter.includes('max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),')).toBe(true)
     expect(adapter).not.toContain('max_tokens: options.maxTokens ?? 65536,')
   })
 

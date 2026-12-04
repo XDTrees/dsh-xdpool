@@ -19,3 +19,18 @@ it('honors explicit image false and ignores invalid capacities', () => {
   expect(model.contextWindow).toBeUndefined()
   expect(Array.from(api.modalitiesFor(model.id, model.supportsImages))).toEqual(['text'])
 })
+it.each([[384000, 65536], [65535, 65535], [1024, 1024]])('clamps remote output %s to %s', (remote, expected) => {
+  const start = pack.indexOf('  async listModels(_provider)', pack.indexOf('var CodeArtsAdapter ='))
+  const end = pack.indexOf('  async resolveModel(', start)
+  const body = pack.slice(start, end).replace('async listModels(_provider)', 'async function(_provider)')
+  const list = runInNewContext(`(${body.trim()})`, { providerCatalogVisible: async () => true,
+    PROVIDER: 'codearts', CODEARTS_MAX_OUTPUT_TOKENS: 65536,
+    contextWindowFor: api.contextWindowFor, modalitiesFor: api.modalitiesFor })
+  return list.call({ options: {}, ensureRemoteModels: async () => {}, listAllModels: () => [
+    { id: 'deepseek-v4.1-flash-1017', contextWindow: 1048576, maxTokens: remote, supportsImages: false },
+  ] }).then((models: any[]) => {
+    expect(models[0].maxTokens).toBe(expected)
+    expect(models[0].contextWindow).toBe(1048576)
+    expect(Array.from(models[0].inputModalities)).toEqual(['text'])
+  })
+})

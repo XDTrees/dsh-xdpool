@@ -33464,7 +33464,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
    */
   listAllModels() {
     const source = this.remoteModels ?? DEFAULT_MODELS.map((id) => ({ id, name: id }));
-    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ id: m.id, name: m.name }));
+    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ ...m }));
   }
   async listModels(_provider) {
     if (!await providerCatalogVisible(this.options.accountPool, PROVIDER)) return [];
@@ -33479,7 +33479,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
         id: m.id,
         name: m.name,
         inputModalities: modalitiesFor(m.id, m.supportsImages),
-        maxTokens: m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS,
+        maxTokens: Math.min(m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
         ...contextWindow === void 0 ? {} : { contextWindow }
       };
     });
@@ -33496,7 +33496,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       inputModalities: modalitiesFor(model, remoteModel?.supportsImages),
       // catalogFactsFor() forwards this as fact.maxTokens; without it the host
       // has no way to learn the ceiling and passes its own catalog value through.
-      defaultMaxTokens: remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS
+      defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
     resolved.reasoning = {
@@ -33583,7 +33583,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       // 因此这是上限而不只是默认值：调用方传来的更大值（宿主模型目录里别的
       // provider 带 384000）会被原样发出并触发 INVALID_REQUEST，必须收回；
       // 调用方主动设的较小值保留。
-      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
+      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),
       ...wireTools !== void 0 && wireTools.length > 0 ? { tools: wireTools } : {}
     });
     const url = `${CHAT_API_BASE}/chat/completions`;
