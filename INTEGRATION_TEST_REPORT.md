@@ -1,7 +1,22 @@
 # dsh-xdpool 阶段 8：Integration 全量验收报告
 
 日期：2026-12-05（Asia/Shanghai）。身份：独立贡献者；仅本地验证，未推送、未建 PR、未访问 GitHub。
-分支：`integration`；验收起点 `83aa439`（阶段 7 文档提交），本轮新增 `3b9aab5`。
+分支：`integration`。本文件记录两次验收：**最新一次（核心 BIG 轮）在 `3bdb0aa` 上**；下面 §1–§7 是阶段 8 的历史记录（`24ad6d2`，172 文件 / 1822 项），保留以便追溯。
+
+## 0. 最新一次验收（核心 BIG 轮，`3bdb0aa`）
+
+| 步骤 | 命令 | 退出码 | 结果 | 日志 |
+|---|---|---:|---|---|
+| 主 TypeScript | `tsc -p tsconfig.json --noEmit` | 0 | 通过 | `repair-artifacts/s10-host-types.log` |
+| 客户端 TypeScript | `tsc -p tsconfig.client.json --noEmit` | 0 | 通过 | `repair-artifacts/s10-client-types.log` |
+| 构建 | `tsdown` | 0 | 通过 | `repair-artifacts/s10-build.log` |
+| Vitest | `vitest run`（全量） | 0 | **174 文件 / 1838 项通过**，22.48 秒 | `repair-artifacts/s10-vitest.log` |
+
+与基线的对比：161 → **174** 文件、1753 → **1838** 项；失败/跳过均为 0。
+本轮新增 2 个测试文件（`account-store-recovery` 5 项、`credit-package-semantics` 10 项），并在 `non-streaming` 增补 1 项。
+**没有失败项需要处理；第一次全量运行即为全绿**（历史那次的回归见 §3）。
+
+首次全量之后只增加了 Markdown 文档与一份 `chore(build)` 产物提交，未再改源码或测试。
 
 ## 1. 结论
 

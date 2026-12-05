@@ -3,7 +3,7 @@
 ## 当前检查点
 
 - 日期：2026-12-05，Asia/Shanghai。
-- 当前阶段：**阶段 8/9 已完成：integration 全量验收通过，交接书已生成。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
+- 当前阶段：**核心 BIG 集中修复轮已完成**：账号账本恢复、金额量纲、stream 三态覆盖已提交并通过全量（174 文件 / 1838 项）。上一轮的阶段 8/9 记录保留在下方。 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
 - 阶段 5 之后的断点恢复核对见 [RECOVERY_STATE.md](RECOVERY_STATE.md)：HEAD `ffc7b99`、分支 `fix/openai-channel-tools`、工作区无未提交源码修改、`main..HEAD` 为 14 个线性提交 / 22 文件 / +1344 −163。
 - 身份：独立贡献者。本地修复与交接，不承担维护者权限，不发布远端 PR。
 - 阶段 0 仅核对资料与环境；下文阶段 0 的环境表和准备计划保留为历史快照，当前结果以本节及阶段 1 记录为准。
@@ -387,3 +387,43 @@
 
 
 
+
+## 核心 BIG 集中修复轮（2026-12-05，第二轮追加）
+
+用户要求在不新增渠道/功能的前提下，集中完成现有渠道的稳定性、数据可靠性与实际调用能力修复，并产出用户验收清单。本轮先核对既有成果，未重复实现已完成项。
+
+### 核对结论（未改动）
+
+- A 账号存储：#183/#200/#206 的加固大多已到位（唯一临时名、跨进程锁、拒绝覆盖损坏主文件、只把有效记录并入内存），但发现**损坏后永久不可写**的缺口，见下。
+- B 凭据优先级：#240 的优先级只授予本次读到的 live 凭据、诊断与选号资格统一、并发三方比较；测试在全量中通过。
+- C 图片：`catalog.ts` 的三态语义正确；CodeArts 的 vendor 补丁经 `git show 0bd7910` 确认是真实传输（`readImage` → 校验 MIME → 20 MiB 预算 → data URL），不是只加类型声明。
+- D Stream：三态实现已齐（缺省 SSE、显式 false → JSON、显式 true → SSE），只缺显式 true 的端到端用例。
+- E：`origin-trust.ts` 仍拒绝 `Origin: null`；`saveSelection()` 只写本区域键并回读校验，未发现区域污染。
+- `#222` 的任务分派修复未被回退。
+
+### 本轮实际修复
+
+1. **`faa8179` / `fix/account-store-recovery`**（#183 #200 #206）
+   问题：主账本损坏时 `saveStoredAccounts()` 永久拒绝写入——池子靠内存里的备份数据继续跑，但新登录的账号重启即丢，且没有任何修复路径。
+   修改：主文件损坏且 `.bak` 存在、合法、非空时，把损坏文件移到 `accounts.json.corrupt-<时间戳>`（绝不删除），用合并后的有效列表重建主文件；损坏文本不写入 `.bak`（不把一份坏变成两份）；备份缺失/损坏/为空仍拒绝。
+   测试：`tests/account-store-recovery.test.ts` 5 项 + 既有 safety 6 项 = 11 项通过；host tsc 0。
+   契约迁移：`account-store-safety.test.ts` 中原断言“扫描后主文件仍是损坏内容”改为“损坏字节保存在隔离文件、`.bak` 未被改写”，保证的核心仍是“不丢用户数据”。
+
+2. **`23793a3` / `fix/credit-package-units`**（#227 金额部分）
+   问题：明细行用 `total * remaining / 100`，把通道包的**绝对值**当百分比。证据：vendor pack 里 12 处 `remaining` 全是绝对量（`CycleCapacityRemain`、`creditsLimit - used`、`balance.total`…），只有豆包窗口按百分比。
+   修改：`balancePackages()` 把包值归入 `amount`；新增纯函数 `packageFigures()` 统一“绝对值优先”；豆包窗口同时给 `amount`；进度条按 `amount/total` 折算；缓存快照版本 2 → 3。
+   测试：`tests/credit-package-semantics.test.ts` 10 项通过；客户端 tsc 0。
+   未做：明细区的限高/换行仍缺设计源。
+
+3. **`c40ead1` / `fix/stream-three-state`**（#233）
+   只补测试：显式 `stream:true` 的端到端用例（原先只测了缺省与 false）。缺省默认值**未改**，因为改成 OpenAI 规范的“缺省=false”会破坏 Harness，属方案分叉，记录在 `DEFERRED_AND_FORKED.md`。
+
+4. **`3bdb0aa`**：重建 `lib/bin.js`、`lib/index.js`（`lib/client.js` 已在金额修复提交中重建；重建后仅时间戳/换行标记，内容 diff 为空）。
+
+### 全量验收
+
+主 tsc 0、客户端 tsc 0、tsdown 0、Vitest **174 文件 / 1838 项通过**（`repair-artifacts/s10-*.log`，`exit-codes.log` 已追加）。
+
+### 交付文档
+
+`CORE_BIG_REPAIR_REPORT.md`、`REPAIR_BRANCH_REPORT.md`、`USER_ACCEPTANCE_CHECKLIST.md`、`DEFERRED_AND_FORKED.md`；本文件与 `INTEGRATION_TEST_REPORT.md`、`LOCAL_REPAIR_HANDOFF.md` 已更新。

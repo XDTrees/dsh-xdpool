@@ -388,3 +388,34 @@ node '..\baseline-toolchain\node_modules\pnpm\bin\pnpm.cjs' install --frozen-loc
 1. **不要 rebase / squash / 重排**：分支是线性堆叠，每个 `fix/*` 依赖下层全部提交。
 2. **证据不在 Git 里**：`repair-artifacts/`、`baseline-artifacts/` 被 `*.log` 忽略，必须整目录保存。
 3. **未验证的不要写成通过**：§10 的九项、§11 的九项都以本文件为准；`#239`、`#244`、`#223` 续期是“有明确证据的未实现”，不是遗漏。
+
+---
+
+## 附：核心 BIG 集中修复轮（2026-12-05，本文件之后的增量）
+
+本节的 SHA 与数字覆盖前面各处提到的 `20b4229` / 26 提交 / 172 文件，其余结论不变。
+
+| 项目 | 最新值 |
+|---|---|
+| 基线 | `81cb4e0fa08d4ee46eac9d9308c09a13844cf7ae`（不变） |
+| `integration` 验收提交 | `3bdb0aa78da72e9e0be95cc2bd12238d7df7c3f0` |
+| 相对基线提交数 | **31** |
+| 全量结果 | 主 tsc 0、客户端 tsc 0、tsdown 0、Vitest **174 文件 / 1838 项通过** |
+| 本地分支数 | 24 |
+
+新增分支与提交：
+
+| 分支 | 提交 | 依赖 | 内容 |
+|---|---|---|---|
+| `fix/account-store-recovery` | `faa8179` | `20b4229` | 损坏账本隔离 + 从有效备份重建（#183 #200 #206） |
+| `fix/credit-package-units` | `23793a3` | `faa8179` | 包金额量纲：绝对值不再按百分比换算（#227 金额部分） |
+| `fix/stream-three-state` | `c40ead1` | `23793a3` | 补齐 `stream:true` 端到端用例（#233） |
+| `integration` | `3bdb0aa` | `c40ead1` | 重建 host 产物 |
+
+发布注意：
+
+1. `fix/autoclaw-accounts` 仍需带 `3b9aab5`（integration-only）。
+2. `fix/credit-package-units` 同时改了客户端渲染与缓存版本（v3），必须与 `lib/client.js` 一起发布。
+3. `faa8179` 改变了账本恢复契约：损坏主文件会被移到 `accounts.json.corrupt-*` 并重建；`.bak` 不被污染。发布说明里应写明这条行为变化与回滚方式（把隔离文件改回 `accounts.json`）。
+4. 仍未实现/未改的项与恢复条件见 `DEFERRED_AND_FORKED.md`；需要真人操作的验收见 `USER_ACCEPTANCE_CHECKLIST.md`。
+5. 本轮的构建/测试日志在 `repair-artifacts/s10-*.log`，同样被 `*.log` 忽略；需要随仓库迁移时更新 `evidence` 分支（`git add -f`）。
