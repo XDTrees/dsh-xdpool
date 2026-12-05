@@ -901,6 +901,35 @@ const AUTOMATABLE_BY_OTHER_JOB: ReadonlySet<string> = new Set<string>([
   'chat_5',
 ])
 
+export const ACCOUNT_PROBE_CONCURRENCY = 4
+
+/**
+ * Run `work` over `items` with at most `limit` in flight, preserving order.
+ *
+ * Results land at their input index, so callers that build an ordered document
+ * do not have to re-sort: the card's account list must not reshuffle because
+ * one account answered first.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  const width = Math.max(1, Math.min(Math.trunc(limit) || 1, items.length))
+  let cursor = 0
+  const workers = Array.from({ length: width }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await work(items[index] as T, index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 async function taskBoardOf(
   deps: PoolStatusRouteOptions,
   account: WorkBuddyAccount,
