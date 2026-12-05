@@ -7,25 +7,9 @@
   <a href="https://github.com/XDTrees/dsh-xdpool/stargazers"><img src="https://img.shields.io/github/stars/XDTrees/dsh-xdpool?style=flat-square" alt="GitHub stars"></a>
 </p>
 
-## 更新公告
-
-**3.0.8** — 账号昵称与模型列表按渠道读取、优先账号开关、CodeArts 图片输入、登录签到提速。
-
-- 修复账号池页整页错乱：账号卡回到详情列里，只在选中 WorkBuddy 国内版/国际版时显示
-- 修复一键更新「更新了但版本号一直没变」：现在会同步 lockfile 和 node_modules，不再被 DSH 启动时装回旧版
-- pi-ai 代际守卫修正宿主路径，mismatch / aligned / unknown 都会写进启动日志，切 xdpool 模型崩溃时不再毫无线索
-
-**3.0.6** — 账号卡重做。
-
-- 账号池页的账号卡重画成自包含的卡片：昵称、状态徽章（当前使用 / 已停用 / 冷却中）、令牌到期、积分、以及优先/停用/签到/移出池子一排按钮
-- 3.0.4 那一版卡片沿用了旧组件，会挤成一行、互相重叠 —— 已修
-- 撤掉右上角的关闭按钮（宿主的设置面板认不出它，点了没反应）
-
-**3.0.5** — 没登录不再显示模型；写账号表时拒绝「空表覆盖非空表」。
-
-**3.0.4** — 账号卡回到账号池页、模型选择器不再出现两份、登录通道页算上插件池账号。
-
-**3.0.3** — 豆包每个模型用自己的思考档位、全关真的会空、积分自动化「立即执行」。
+<p align="center">
+  <img src="assets/xdpool-banner.gif" alt="XD Pool 字标扫光动画">
+</p>
 
 ## 先加群
 
@@ -35,11 +19,15 @@
   <img src="assets/community-qr-qq.jpg" width="240" alt="QQ 群二维码：直接扫码加入 XD 交流群">
   <br>
   <b>左：微信（机器人）</b> —— 扫码添加机器人后<b>发送「XD」</b>，它才会拉你进群；只扫码不加不发是不会有反应的。<br>
-  <b>右：QQ 群</b> —— 直接扫码即可加入，群号 1103463688。
+  <b>右：QQ 群</b> —— 直接扫码即可加入（2 群），群号 1139040898。
   <br>
   <sub>两个群都在，哪个方便用哪个。二维码失效了在 <a href="https://github.com/XDTrees/dsh-xdpool/issues">issues</a> 说一声会换新。</sub>
   <br>
   <sub>卡片右上角「点Star」旁边的「交流群」按钮打开的是同样这两张码 —— 不用回头找 README。</sub>
+</p>
+
+<p align="center">
+  <sub>觉得这个池子有用？<a href="https://afdian.com/a/XDtrees">在爱发电上支持一下</a>。</sub>
 </p>
 
 <p align="center">
