@@ -12,8 +12,7 @@
  * Both are cropped to the code plus its quiet zone and re-encoded as palette
  * PNGs. The crops differ because the sources do:
  *   - the WeChat source is a bare 640×640 code on white;
- *   - the QQ source is a share card with the group name, the group number and a
- *     divider above the code, so its crop starts below all of that.
+ *   - the QQ source is already a square 724×724 code plus quiet zone.
  *
  * Nearest-neighbour downscale plus hard binarisation on the WeChat one: it is
  * already two-tone, and interpolation would soften module edges. The QQ code is
@@ -53,7 +52,8 @@ const JOBS = [
   {
     label: 'qq',
     source: join(ROOT, 'assets', 'community-qr-qq.jpg'),
-    crop: { left: 74, top: 394, right: 986, bottom: 1305 },
+    // The asset is already cropped to the code plus its quiet zone (724×724).
+    crop: { left: 0, top: 0, right: 724, bottom: 724 },
     // 520px / 16 colours, not 760 / 64: the coloured code dominated the client
     // bundle at 212 KB (a quarter of the whole script) while the dialog draws it
     // at 260 CSS px. 520 still puts ~13 device pixels on every module — three
