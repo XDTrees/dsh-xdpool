@@ -16,7 +16,12 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    # Both release branches are integration points, so both need the same
+    # gate: `main` for stable releases, `dev` for the Pre-dev channel. A PR
+    # into `dev` without this line would merge with no checks at all — the
+    # ruleset only protects the default branch, and CI is the only thing that
+    # actually runs the suite.
+    branches: [main, dev]
   # 手动留一个入口：不建 PR 也能验证这套环境是不是好的
   workflow_dispatch:
 

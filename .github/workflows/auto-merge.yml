@@ -12,6 +12,10 @@
 ##   - 合并用 PAT（AUTOMERGE_TOKEN）而不是 GITHUB_TOKEN：
 ##     GITHUB_TOKEN 合并产生的事件**不会触发**后续 workflow，
 ##     用它会把「合并 → release-please 刷版」这条链静默掐断。
+##   - 目标分支白名单：只有 `main`（Stable）与 `dev`（Pre-dev）允许自动合并。
+##     `pull_request_target` 对本仓库的所有 PR 都触发，没有白名单时，一个
+##     打上 `automerge` 标签的 PR 无论指向哪条分支都会被合并 —— 包括一条
+##     完全不跑 CI 的分支（`ci.yml` 只监听 main/dev）。
 name: Auto-merge
 
 on:
@@ -38,6 +42,7 @@ jobs:
         env:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           set -euo pipefail
           # 用前后逗号包住做精确匹配，避免 'automerge-old' 之类的误命中
@@ -85,6 +90,17 @@ jobs:
           else
             reason="no-label-and-not-dependabot"
           fi
+
+          # 目标分支白名单：与 `ci.yml` 的 branches 保持一致。自动合并的前提
+          # 是 required check 真的会跑；指向其它分支时它不会跑，所以一律拒绝。
+          case "$PR_BASE" in
+            main|dev) ;;
+            *)
+              allow=false
+              reason="base-not-release-branch:$PR_BASE"
+              ;;
+          esac
+
           echo "allow=$allow"   >> "$GITHUB_OUTPUT"
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
           echo "判定：allow=$allow reason=$reason"
