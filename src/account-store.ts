@@ -149,7 +149,35 @@ export async function loadStoredAccounts(path: string, warn: (message: string) =
 export async function saveStoredAccounts(path: string, accounts: readonly WorkBuddyAccount[]): Promise<void> {
   // Caller holds withAccountStoreTransaction over the read/merge/write cycle.
   const previous = await inspectStore(path)
-  if (!previous.safe) throw new Error('Refusing to overwrite an invalid account store; original preserved for recovery')
+  /**
+   * An invalid primary is quarantined rather than written over.
+   *
+   * Refusing outright left the store permanently unwritable: the pool kept
+   * serving from the backup-derived list in memory, but every new sign-in was
+   * lost on the next restart and nothing ever repaired the file. Moving the bad
+   * generation aside keeps it for diagnosis (it is never deleted) while letting
+   * a validated backup become the new baseline.
+   *
+   * The damaged text deliberately does NOT become the new `.bak`: that slot is
+   * the last known-good generation, and overwriting it with garbage would turn
+   * one corrupt file into two. When even the backup is unusable, nothing is
+   * touched and the caller keeps the manual-recovery error.
+   */
+  let quarantined: string | undefined
+  if (!previous.safe) {
+    const backup = await inspectStore(`${path}.bak`)
+    /**
+     * Rebuilding needs a backup that actually holds something.
+     *
+     * An absent or empty backup would turn "repair" into "replace the user's list with whatever
+     * is in memory", and a damaged file may still be hand-recoverable. Those cases keep refusing.
+     */
+    if (backup.text === undefined || !backup.safe || backup.accounts.length === 0) {
+      throw new Error('Refusing to overwrite an invalid account store; original preserved for recovery')
+    }
+    quarantined = `${path}.corrupt-${new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')}`
+    await rename(path, quarantined)
+  }
   const stored: StoredAccount[] = accounts.map(account => ({
     id: account.id,
     label: account.label,
@@ -163,6 +191,12 @@ export async function saveStoredAccounts(path: string, accounts: readonly WorkBu
   // created, so the rename carries it to the destination — no window where the
   // real path exists with the old permissions.
   await ensureSecretDir(join(path, '..'))
-  if (previous.text !== undefined) await replaceSecret(`${path}.bak`, previous.text)
+  if (quarantined === undefined && previous.text !== undefined) await replaceSecret(`${path}.bak`, previous.text)
   await replaceSecret(path, document)
+  if (quarantined !== undefined) {
+    process.emitWarning(
+      `dsh-xdpool: account store was invalid and has been preserved at ${quarantined}; `
+      + 'the list was rebuilt from the last good backup',
+    )
+  }
 }

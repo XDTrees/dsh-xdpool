@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { afterEach, expect, it } from 'vitest'
 import { WorkBuddyAccountPool, type WorkBuddyCredential } from '../src/accounts.ts'
@@ -41,7 +41,7 @@ it('preserves a partly invalid raw ledger and reports why it cannot be rewritten
   expect(await readFile(path, 'utf8')).toBe(raw)
   expect(warnings.join('\n')).toMatch(/invalid|unsafe|preserv/i)
 })
-it('recovers the previous validated generation in memory without overwriting corrupt evidence', async () => {
+it('recovers the previous validated generation and keeps the corrupt evidence', async () => {
   const path = await setup()
   await pool('first').scan()
   await pool('second').scan()
@@ -50,7 +50,17 @@ it('recovers the previous validated generation in memory without overwriting cor
   await writeFile(path, '{ broken')
   const recovered = await pool('third').scan()
   expect(recovered.some(a => a.credential.uid === 'first')).toBe(true)
-  expect(await readFile(path, 'utf8')).toBe('{ broken')
+  /*
+   * The corrupt bytes are preserved, but not left in the live path.
+   *
+   * Refusing to replace it kept the store permanently unwritable: the pool served from the
+   * backup in memory while every new sign-in was lost on restart. The damaged generation is
+   * moved aside (never deleted) so it can be inspected, and the list is rebuilt from the
+   * validated backup.
+   */
+  const quarantined = (await readdir(dirname(path))).filter(name => name.startsWith('accounts.json.corrupt-'))
+  expect(quarantined).toHaveLength(1)
+  expect(await readFile(join(dirname(path), quarantined[0]!), 'utf8')).toBe('{ broken')
   expect(JSON.parse(await readFile(`${path}.bak`, 'utf8'))).toEqual(backup)
 })
 it('serializes two independent pool read-modify-write cycles, not just their final writes', async () => {
