@@ -1282,7 +1282,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * 多出来的内容挂在 .app 层都会自己占一格，把 list 和 main 顶到第二行，
    * 而 .app 是 height:100vh + overflow:hidden —— 第二行直接被裁掉。
    */
-  readonly regionCards?: ReactNode | undefined
+  readonly regionCards?: ((channelId: string) => ReactNode) | undefined
 }): ReactElement {
   /*
     选中哪一家。外部传了就用外部的（中栏在别的组件里时），
@@ -2638,7 +2638,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
           <div className="mbody" style={{ paddingTop: 'var(--s5)' }}>
             {banner}
-            {regionCards}
+            {regionCards?.(chosen)}
             {error === undefined ? null : (
               <p className="hint">
                 {t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`}
@@ -2787,7 +2787,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
 
       <div className="mbody">
         {banner}
-        {regionCards}
+        {regionCards?.(chosen)}
         {/*
           就地登录的状态条。
           因为不再跳页，读者需要在这一页看到「窗口已经开了 / 还在等 / 失败了为什么」。

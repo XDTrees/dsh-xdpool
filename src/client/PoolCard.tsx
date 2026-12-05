@@ -1508,9 +1508,6 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
    * 这些账号属于那两条 lane，挂在别人的详情上面就会变成「点开 CodeArts 还看到
    * WorkBuddy 的账号」—— 用户反馈的就是这个。
    */
-  const showPoolAccounts = selectedChannel === REGION_CHANNEL_BY_REGION.cn
-    || selectedChannel === REGION_CHANNEL_BY_REGION.global
-
   /*
    * The pool page's own header. The pages that read a different document
    * (channels, providers) render theirs, because each has its own actions and
@@ -1608,7 +1605,20 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                   插件池账号就是 WorkBuddy 的；选中 CodeArts / TRAE 时把 WorkBuddy 的
                   账号卡堆在它的详情上面，用户看到的是两块互不相干的内容挤在一列。
                 */
-                                regionCards={showPoolAccounts ? (['cn', 'global'] as const).map(region => {
+                /*
+                  谁的账号：由 ChannelPoolSection 实际选中的渠道决定，不是由这里
+                  的 `selectedChannel` 决定。
+
+                  那个 state 从来没有人更新（没有 onSelect 回传），所以它永远是
+                  空串，`showPoolAccounts` 永远 false —— 插件池账号卡和「重新检测
+                  账号」按钮整块都渲染不出来。现在改成回调：中栏选中 buddy /
+                  workbuddy 时才把对应 region 的卡片交回去。
+                */
+                regionCards={channelId => {
+                  const region = channelId === REGION_CHANNEL_BY_REGION.cn
+                    ? 'cn'
+                    : channelId === REGION_CHANNEL_BY_REGION.global ? 'global' : undefined
+                  if (region === undefined) return null
                   const here = statusOf(region)
                   const rows = here?.accounts ?? []
                   if (rows.length === 0) return null
@@ -1664,7 +1674,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                       </div>
                     </section>
                   )
-                }) : undefined}
+                }}
                 active={selectedChannel}
                 onAddAccount={() => { setPage('channels') }}
                 autoClaim={statusOf('cn')?.automation?.enabled === true}

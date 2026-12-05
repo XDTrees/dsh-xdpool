@@ -27,6 +27,21 @@ describe('account rescan wiring', () => {
     expect(poolCard).toContain('POOL_RESCAN_PATH')
   })
 
+  /**
+   * The block that CONTAINS the button has to actually reach the DOM.
+   *
+   * It is gated on the channel the user selected, and the gate used to read a
+   * `selectedChannel` state that nothing ever wrote (there is no onSelect to the
+   * middle column), so the whole region-card block - account cards included -
+   * never rendered. PoolCard now hands ChannelPoolSection a channel-aware
+   * renderer, and ChannelPoolSection calls it with its own `chosen`.
+   */
+  it('renders the account block for the channel the section actually selected', () => {
+    expect(poolCard).toMatch(/regionCards=\{channelId\s*=>/)
+    expect(channelPool).toContain('regionCards?.(chosen)')
+    expect(channelPool).not.toContain('showPoolAccounts')
+  })
+
   it('keeps the local refresh labelled separately from the real rescan', () => {
     /* channel detail's recheck() only re-reads status/balances. */
     const recheckButtons = channelPool.match(/onClick=\{\(\)\s*=>\s*\{\s*void recheck\(channel\.id\)\s*\}\}[\s\S]{0,160}?<\/button>/gu) ?? []
