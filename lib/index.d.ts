@@ -1955,7 +1955,7 @@ export declare class WorkBuddyAccountPool {
  * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
  * the prefix before named routes are considered: an unknown asset path is a
  * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
- * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * registered under `/dsh-xdpool/...` were therefore unreachable on that
  * line — status answered 404, the settings card's rescan answered 405 — while
  * the plugin logged "routes ... ok" because registration itself succeeded.
  *
@@ -4580,6 +4580,15 @@ export declare class WorkBuddyScheduler {
    * per-account delays and interleave two runs into one status document.
    */
   startRun(kind: 'all' | AutomationJobKind, force?: boolean): boolean;
+  /**
+   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   *
+   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
+   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
+   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
+   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   */
+  startRunNow(kind: AutomationJobKind, force?: boolean): boolean;
   runAll(): Promise<AutomationRunSummary>;
   status(): AutomationStatus;
   /**
@@ -5197,6 +5206,10 @@ interface PoolStatusRouteOptions {
    * own cadence.
    */
   creditsSpend?: (days: number | undefined) => Promise<unknown>;
+  /** Credits actually spent today, measured by the cost meter. */
+  creditsToday?: () => Promise<unknown>;
+  /** Cached credit history for the dashboard; `refresh=1` bypasses the cache. */
+  spendReport?: (days: number | undefined, refresh: boolean) => Promise<unknown>;
   /**
    * The relay's current state, or undefined when this build has no relay.
    *
