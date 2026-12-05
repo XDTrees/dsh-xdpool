@@ -1308,6 +1308,7 @@ function canonicalJson(value: unknown): string {
           return XDPOOL_SETTINGS_NS
         }
       })()
+  // [xdpool-patch] workbuddy lane model switches (host side) — see setSetting read-back and lanes
   const setSetting = async (key: string, value: unknown, expected?: unknown): Promise<void> => {
     if (value === undefined) return
     const update = settingsService?.update
@@ -1322,8 +1323,27 @@ function canonicalJson(value: unknown): string {
     // accept and drop. Re-read and compare; mismatching is a real failure and
     // must surface, because a silently-reverting value is worse than an error.
     if (expected !== undefined) {
-      const stored = (current() as Record<string, unknown>)[key]
-      if (!stableJsonEqual(stored, expected)) {
+      /**
+       * Read-back verification, bounded in TIME rather than in one shot.
+       *
+       * update() resolves when the write is ACCEPTED, not when the live view this
+       * module reads through (sectionHooks.setSource -> rawCurrent) has been
+       * republished. On 0.1.7 that republication is asynchronous, so a single
+       * immediate read compared the OLD document against the NEW value and threw
+       * "was not persisted" for writes that had in fact landed: the settings file
+       * already held the new selection while the card reverted its switch and
+       * showed an error, and the region model list looked unreachable.
+       *
+       * Polling keeps the check honest — a value that genuinely never lands still
+       * throws once the window closes — while giving the settings service the few
+       * ticks it needs. The window is short because the card awaits this call.
+       */
+      let landed = stableJsonEqual((current() as Record<string, unknown>)[key], expected)
+      for (let attempt = 0; landed !== true && attempt < 20; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        landed = stableJsonEqual((current() as Record<string, unknown>)[key], expected)
+      }
+      if (!landed) {
         throw new Error(`settings field "${key}" was not persisted`)
       }
     }
@@ -1877,12 +1897,35 @@ function canonicalJson(value: unknown): string {
     // rewrite the international picker, because the two gateways advertise
     // different rosters and the user curates them separately.
     saveSelection: async (region, selection) => {
+      /**
+       * Write the WHOLE region selection, never just the fields the request named.
+       *
+       * Two independent reasons, both of which made every WorkBuddy lane toggle
+       * fail with "was not persisted" while the file on disk was correct:
+       *
+       * 1. The schema fills each absent field with its default, so a document
+       *    written from a partial payload reads back as {enabledModelIds,
+       *    imageModelIds: [], contextBudgets: {}} while the value handed to
+       *    setSetting read-back check was the partial object. canonicalJson
+       *    cannot erase that difference, so the check failed by construction.
+       * 2. A partial write would also silently DROP the user image opt-ins and
+       *    per-model context caps, because the section is replaced wholesale.
+       *
+       * Merging against the selection in force fixes both: the payload IS the
+       * complete region selection, so it round-trips exactly and nothing is lost.
+       */
+      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
       const payload = {
-        ...selection.enabledModelIds === undefined ? {} : { enabledModelIds: [...selection.enabledModelIds] },
-        ...selection.imageModelIds === undefined ? {} : { imageModelIds: [...selection.imageModelIds] },
-        ...selection.contextBudgets === undefined ? {} : { contextBudgets: { ...selection.contextBudgets } },
+        enabledModelIds: [...selection.enabledModelIds ?? held.enabledModelIds ?? []],
+        imageModelIds: [...selection.imageModelIds ?? held.imageModelIds ?? []],
+        contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
       }
       await setSetting(modelSelectionKeyFor(region), payload, payload)
+      // [xdpool-patch] 同步旧版扁平键：部分宿主重挂载时只把扁平 enabledModelIds
+      // 交给插件，丢失 modelSelectionCn/Global。镜像保存后重启也能恢复选择。
+      await setSetting('enabledModelIds', payload.enabledModelIds, payload.enabledModelIds)
+      await setSetting('imageModelIds', payload.imageModelIds, payload.imageModelIds)
+      await setSetting('contextBudgets', payload.contextBudgets, payload.contextBudgets)
     },
     // Flip one account in or out of the pool. Read-modify-write rather than a
     // full overwrite: the card sends one account per request, so two tabs

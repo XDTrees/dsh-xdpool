@@ -52,6 +52,7 @@ import {
 } from '../status-paths.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { accountsFrom, callPack, createdFrom, fetchChannels, pollFrom, providerStatusesFrom } from './channel-rpc.ts'
+import { laneRegionOf } from './lane-helpers.ts'
 /* 登录路由表抽到共享模块了 —— 账号池那边也要用它直接发起登录 */
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
 /** 登录成功后要作废账号数缓存，否则账号池还显示旧的计数。 */
@@ -148,7 +149,9 @@ function distinctAccounts(accounts: readonly ChannelAccount[]): readonly Channel
   const order: string[] = []
   for (const account of accounts) {
     const nickname = (account.nickname ?? '').trim()
-    const key = nickname === '' ? `id:${account.id}` : `n:${nickname}`
+    // [xdpool-patch] 已登录数量按账号 id 去重：同一账号的
+    // pack 行与池行（昵称相同）是同一条登录，不能合并成一条再计数。
+    const key = `id:${account.id}`
     if (!byKey.has(key)) order.push(key)
     byKey.set(key, account)
   }
@@ -301,9 +304,12 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     const statuses = providerStatusesFrom(await callPack('provider.status', {
       providers: roster.map(channel => channel.id),
     }))
+    // [xdpool-patch] WorkBuddy 国内/国际版是池自有车道：账户以插件池 status 为准。
+    // pack 的 account.list 会把同一登录再报一次（还含未登录完成的幽灵凭据），
+    // 导致「已登录」数量与账号列表对不上；这里跳过它们，只保留池行。
     const connectedIds = roster
       .map(channel => channel.id)
-      .filter(id => (statuses.get(id)?.accountsTotal ?? 0) > 0)
+      .filter(id => laneRegionOf(id) === undefined && (statuses.get(id)?.accountsTotal ?? 0) > 0)
     const perChannel = await Promise.all(connectedIds.map(id => callPack('account.list', { provider: id })))
     const accounts = [...perChannel.flatMap(accountsFrom), ...await loadPoolAccounts()]
     if (mounted.current) setConnected(accounts)

@@ -16,7 +16,10 @@ export const CREDIT_DOT_CSS = `
    is the whole at-a-glance message — green while the serving channel has credits, grey
    once it does not — and the detail lives behind a click, because that row already
    holds a back button, a model name, a multiplier and a reasoning level. */
-.dsm-xdpool-dotwrap{position:relative;display:inline-flex;align-items:center;flex:none;margin:0 2px}
+.dsm-xdpool-dotwrap{position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;margin:0 2px}
+.dsm-xdpool-dotlabel{font-size:12px;font-weight:500;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-secondary,#b9becd);font-variant-numeric:tabular-nums;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.dsm-xdpool-dotlabel[data-state='alive']{color:#22c55e}
+.dsm-xdpool-dotlabel[data-state='empty']{color:var(--dsw-alias-label-tertiary,#8a90a0)}
 .dsm-xdpool-dot{appearance:none;-webkit-appearance:none;display:grid;place-items:center;width:16px;height:16px;padding:0;margin:0;border:0;background:none;cursor:pointer;flex:none;border-radius:4px;transition:background-color .16s ease}
 .dsm-xdpool-dot:hover{background:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 12%, transparent)}
 .dsm-xdpool-dot-glyph{display:block;width:13px;height:13px;background-color:currentColor;-webkit-mask-image:var(--xdpool-dot-mask, none);mask-image:var(--xdpool-dot-mask, none);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:13px 13px;mask-size:13px 13px;transition:color .18s ease}

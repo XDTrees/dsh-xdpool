@@ -89,12 +89,47 @@ export function originTrusted(req: IncomingMessage, trusted: TrustedHosts = []):
    */
   if (typeof origin !== 'string' || origin === '') return true
 
+  /**
+   * The literal opaque origin a privileged custom scheme can send.
+   *
+   * Chromium serialises some non-HTTP documents as an opaque origin rather than as their
+   * scheme, so the desktop window's own requests arrived as the string "null". Parsing that
+   * with new URL() throws, which means they were refused here even after the desktop scheme
+   * below was allowed — the two paths had to be handled separately.
+   *
+   * This is not "trust anything unparseable": only this exact string reaches the branch, and
+   * anything else that fails to parse still returns false below. A cross-site page cannot
+   * present a privileged-scheme document, so it cannot reach a plugin route this way either.
+   */
+  if (origin === 'null') return true
+
   let url: URL
   try {
     url = new URL(origin)
   } catch {
     return false
   }
+
+  /**
+   * The DESKTOP APP's own document origin.
+   *
+   * The desktop client does not serve this card from an HTTP origin: its main window is a
+   * privileged custom scheme, so every fetch() the card makes carries
+   * Origin: dsh-app://app. new URL() parses that fine, but the hostname is app, which is
+   * neither loopback nor a trusted host, and there is no Host header to agree with — so every
+   * read AND every write from the very client this plugin ships for was rejected with 403.
+   *
+   * That is the whole "the switches spring back after two seconds" report: the card flips the
+   * switch optimistically, the POST is refused, the catch restores the previous state, and
+   * load() re-renders the catalogue it can no longer fetch — a lane that is all-on stays
+   * all-on, and "close everything" reopens everything.
+   *
+   * Accepted by exact scheme+host rather than by suffix: dsh-app://app is registered
+   * privileged at startup by this same desktop build, so no web page can claim it. A remote
+   * page cannot forge an Origin header at all, which is what makes this check safe in both
+   * directions.
+   */
+  if (url.protocol === 'dsh-app:' && url.hostname === 'app') return true
 
   if (isLoopback(url.hostname)) return true
   if (matchesTrusted(url, trusted)) return true

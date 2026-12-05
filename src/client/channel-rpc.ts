@@ -221,11 +221,21 @@ export function accountsFrom(envelope: ChannelRpcEnvelope): ChannelAccount[] {
       ...(entry as { nickname?: unknown }).nickname !== undefined
         ? { nickname: String((entry as { nickname?: unknown }).nickname) }
         : {},
+      // 国内版第二个账号只有 label（y#e7f7b1cd）没有 nickname；accountsFrom 过去把它丢掉，
+      // 卡片就只剩一串机器 id。label 是 ChannelAccount 的正式字段，必须跟着走。
+      ...typeof (entry as { label?: unknown }).label === 'string' && (entry as { label: string }).label !== ''
+        ? { label: (entry as { label: string }).label }
+        : {},
       ...(entry as { enabled?: unknown }).enabled !== undefined
         ? { enabled: (entry as { enabled?: unknown }).enabled === true }
         : {},
       ...typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {},
       ...refreshable === true ? { refreshable: true } : {},
+      ...(entry as { credits?: unknown }).credits !== undefined
+        && (entry as { credits?: unknown }).credits !== null
+        && typeof (entry as { credits?: unknown }).credits === 'object'
+        ? { credits: (entry as { credits: NonNullable<ChannelAccount['credits']> }).credits }
+        : {},
     })
   }
   return rows
