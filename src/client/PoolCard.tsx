@@ -1621,6 +1621,26 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                             : (t?.('row.tabGlobal') ?? 'Global')}
                           {` · ${String(rows.length)}`}
                         </span>
+                        {/*
+                          3.0 重做时这个按钮连同它的事件一起丢了：`rescan()` 还在，
+                          却没有任何 JSX 调它。用户看到的是渠道页上那个「刷新余额」
+                          （只重读本地列表），于是「重新检测账号」在界面上彻底消失。
+
+                          它属于插件池账号这一块（region 明确），所以放回这里的
+                          sec-actions：扫描对象是本机 WorkBuddy 客户端里已登录的
+                          账号文件，写入独立于渠道的插件账号池。
+                        */}
+                        <span className="sec-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={busyRegion !== undefined}
+                            title="重新扫描本机 WorkBuddy 客户端已登录的账号，并写入插件账号池"
+                            onClick={() => { void rescan(region) }}
+                          >
+                            {busyRegion === region ? '检测中…' : '重新检测账号'}
+                          </button>
+                        </span>
                       </div>
                       {/*
                         自包含的小卡片（account-card.tsx），不是 2.x 的 AccountBlock：
