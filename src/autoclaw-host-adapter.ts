@@ -22,7 +22,8 @@ import {
   type AutoclawModel,
   type AutoclawSite,
 } from './autoclaw-protocol.ts'
-import { autoclawCatalog, autoclawChat } from './autoclaw-upstream.ts'
+import { autoclawCatalog, autoclawChat, refreshAutoclawToken } from './autoclaw-upstream.ts'
+import { updateAutoclawCredential } from './autoclaw-store.ts'
 
 /** How long a catalogue read stays usable. */
 const CATALOG_TTL_MS = 10 * 60_000
@@ -40,7 +41,19 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = {
 export interface AutoclawHostAdapterOptions {
   site: AutoclawSite
   credential: () => Promise<AutoclawCredential | undefined>
+  /**
+   * 可注入的续期/写回回调，仅用于测试；默认走 `refreshAutoclawToken` +
+   * `updateAutoclawCredential`（issue #223）。
+   */
+  refreshToken?: (token: string) => Promise<AutoclawCredential>
+  writeCredential?: (previous: AutoclawCredential, next: AutoclawCredential) => Promise<void>
 }
+
+/** 到期前 60 秒就算过期，和上游主池的 refresh margin 一致。 */
+const REFRESH_MARGIN_MS = 60_000
+
+/** 同一份 refresh token 的并发刷新去重：key = site + 旧 accessToken。 */
+const refreshInflight = new Map<string, Promise<AutoclawCredential>>()
 
 export class AutoclawHostAdapter extends LlmAdapter {
   private readonly options: AutoclawHostAdapterOptions
@@ -61,6 +74,46 @@ export class AutoclawHostAdapter extends LlmAdapter {
     this.options = options
   }
 
+  /**
+   * 取一份能用的凭据：过期就先刷新并写回（issue #223）。
+   *
+   * 以前这里只有 `refresh()` 刷模型目录，token 过期后整条渠道在 24 小时后失效。
+   * 现在：到期时间未知（undefined）时不主动刷新（避免每次请求都刷），
+   * 但已知且快到期就续；同一 refresh token 的并发请求共用一次刷新。
+   */
+  private async fresh(current: AutoclawCredential): Promise<AutoclawCredential> {
+    const exp = current.expiresAt
+    if (exp === undefined || exp <= 0 || exp > Date.now() + REFRESH_MARGIN_MS) return current
+    if (current.refreshToken === undefined || current.refreshToken === '') {
+      throw new LlmError('AutoClaw 登录已过期，且没有可用的 refresh token。请重新登录。', 'auth')
+    }
+    const key = `${this.options.site.id}\u0000${current.accessToken}`
+    let pending = refreshInflight.get(key)
+    if (pending === undefined) {
+      pending = (this.options.refreshToken ?? (token => refreshAutoclawToken(this.options.site, token)))(
+        current.refreshToken,
+      ).then((next) => {
+        const merged: AutoclawCredential = {
+          ...next,
+          site: current.site,
+          ...current.nickname === undefined ? {} : { nickname: current.nickname },
+        }
+        return (this.options.writeCredential ?? ((prev, fresh) => updateAutoclawCredential(prev.site, prev.accessToken, fresh)))(
+          current, merged,
+        ).then(() => merged)
+      }).finally(() => { refreshInflight.delete(key) })
+      refreshInflight.set(key, pending)
+    }
+    try {
+      return await pending
+    } catch (error: unknown) {
+      throw new LlmError(
+        `AutoClaw 登录续期失败：${error instanceof Error ? error.message : String(error)}`,
+        'auth',
+      )
+    }
+  }
+
   override providerInfo(_provider: string): LlmProviderInfo {
     return { id: this.options.site.id, name: this.options.site.displayName }
   }
@@ -68,7 +121,8 @@ export class AutoclawHostAdapter extends LlmAdapter {
   override async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const credential = await this.options.credential()
     if (credential === undefined || credential.accessToken === '') return []
-    await this.refresh(credential)
+    const fresh = await this.fresh(credential)
+    await this.refresh(fresh)
     return this.models.map(model => this.describe(model))
   }
 
@@ -87,6 +141,7 @@ export class AutoclawHostAdapter extends LlmAdapter {
     if (credential === undefined || credential.accessToken === '') {
       throw new LlmError('还没有登录态。请在 AutoClaw 卡片里粘贴凭据。', 'auth')
     }
+    const usable = await this.fresh(credential)
     const modelId = typeof options['model'] === 'string' ? options['model'] : ''
     if (modelId === '') throw new LlmError('这条请求没有指定模型', 'invalid')
     const messages = Array.isArray(options['messages']) ? options['messages'] as unknown[] : []
@@ -102,7 +157,7 @@ export class AutoclawHostAdapter extends LlmAdapter {
     let failure: Error | undefined
     const turn = autoclawChat({
       site: this.options.site,
-      credential,
+      credential: usable,
       model: modelId,
       messages,
       ...(system === '' ? {} : { system }),

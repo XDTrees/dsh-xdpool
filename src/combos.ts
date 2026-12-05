@@ -288,7 +288,11 @@ export function comboId(name: string): string {
 }
 /** True when the id names a combo row. */
 export function isComboId(id: string): boolean {
-  return typeof id === 'string' && id.startsWith(COMBO_PREFIX) && id.length > COMBO_PREFIX.length
+  if (typeof id !== 'string') return false
+  // 路由组虚拟模型（group:<id>）与链共用 combo 的执行机制，
+  // 所以这里也认 group: 前缀，让 shim 的分流无需改动就接住它（阶段 B4）。
+  if (id.startsWith('group:') && id.length > 'group:'.length) return true
+  return id.startsWith(COMBO_PREFIX) && id.length > COMBO_PREFIX.length
 }
 /**
  * Narrow one catalog row to the chain kind.

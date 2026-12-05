@@ -18,11 +18,12 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-// The pacing jitter (a slot fires at a hashed minute inside its hour) is a
-// production behaviour pinned by its own commit; these tests assert schedule
-// semantics, so the jitter is zeroed before the scheduler module loads.
+
+/** 关抖动：这些测试用固定时钟断言整点触发（#231/#232 的抖动是另一条测试的事）。 */
 vi.hoisted(() => {
-  process.env.XDPOOL_SCHEDULE_JITTER_MIN = '0'
+  process.env['XDPOOL_SCHEDULE_JITTER_MIN'] = '0'
+  process.env['XDPOOL_ACCOUNT_DELAY_MS'] = '0'
+  process.env['XDPOOL_ACCOUNT_DELAY_JITTER'] = '0'
 })
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 import type { WorkBuddyCredential } from '../src/accounts.ts'
@@ -97,6 +98,8 @@ interface FakeUpstream {
   firstUid: string | undefined
   /** Make check-in answer "already checked in today". */
   alreadyCheckedIn: boolean
+  /** Credits the status endpoint reports as already paid today (issue #221). */
+  todayCredit: number
   /** Streak status the fake reports; default has every tier locked. */
   streak: {
     days: number
@@ -137,6 +140,7 @@ function fakeUpstream(): FakeUpstream {
     firstUid: undefined,
     /** Make check-in answer "already checked in today". */
     alreadyCheckedIn: false,
+    todayCredit: 100,
     streak: {
       days: 1,
       monthTotalDays: 1,
@@ -195,8 +199,8 @@ function fakeUpstream(): FakeUpstream {
     // The read the scheduler now performs BEFORE claiming. Mirrors the upstream:
     // it reports whether today is already collected, so a repeat check-in can be
     // skipped instead of provoked into an error.
-    async fetchCheckinStatus(): Promise<{ todayCheckedIn: boolean }> {
-      return { todayCheckedIn: state.alreadyCheckedIn }
+    async fetchCheckinStatus(): Promise<{ todayCheckedIn: boolean; todayCredit: number }> {
+      return { todayCheckedIn: state.alreadyCheckedIn, todayCredit: state.todayCredit }
     },
     async claimDailyCheckin(): Promise<{ credit: number; streakDays: number; isStreakDay: boolean }> {
       guard('checkin')
@@ -940,6 +944,14 @@ describe('manual run-all', () => {
     // look broken and inflate the summary the card shows.
     const summary = await scheduler.runAll()
     expect(summary.failed).toBe(0)
+    /**
+     * issue #221：桌面端已签到时，状态回「已领 + 100」。以前代码直接 break
+     * 不记账，卡片显示「今日已领 0/1」；现在必须把上游当天实发额写进账本。
+     */
+    const status = scheduler.status()
+    const account = pool.list()[0]
+    expect(status.earningsToday[account.id]?.checkinCredit ?? 0).toBe(100)
+    expect(upstream.calls.filter(call => call === 'checkin').length).toBe(0)
   })
 
   it('still reports a genuine check-in failure', async () => {

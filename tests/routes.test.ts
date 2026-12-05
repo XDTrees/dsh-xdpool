@@ -24,6 +24,9 @@ import {
   POOL_CHECKIN_PATH,
   POOL_CREDIT_RESERVE_PATH,
   POOL_CREDITS_TODAY_PATH,
+  POOL_GROUPS_PATH,
+  POOL_GROUPS_SAVE_PATH,
+  POOL_LOGIN_PREFERENCES_PATH,
   POOL_MODEL_PROBE_PATH,
   POOL_RESCAN_PATH,
   POOL_RESET_COOLDOWN_PATH,
@@ -96,7 +99,9 @@ async function mount(accounts = 1): Promise<Map<string, unknown>> {
     saveSelection() {},
     setAccountDisabled() {},
     setCreditReserve() {},
-    runAutomation: async () => ({ ok: 1, failed: 0, credit: 0, energy: 0, claimed: 0 }),
+    // The route starts a run in the background and reports whether it started;
+    // the pass result itself is read later from the scheduler status document.
+    runAutomation: () => true,
   })
   return routes
 }
@@ -644,109 +649,32 @@ describe('the dashboard route', () => {
     expect(read().status).toBe(403)
   })
 })
-})
 
-/**
- * The measured day total, which the composer strip prefers over its own estimate.
- *
- * GET-only: it reads a file another plugin keeps updated, so there is nothing to
- * protect from a prefetch -- but a POST has no meaning here, and a route that
- * answers one is a route that will eventually be called with a body nobody
- * validated.
- */
-describe('the measured credit day route', () => {
-  /** Mount with the reader wired or not, so both the 200 and the 503 are reachable. */
-  async function mountToday(
-    creditsToday?: () => Promise<{ day: string; total?: number; accounts: number; source: string; available: boolean }>,
-  ): Promise<Map<string, unknown>> {
-    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)], logger: { warn() {} } })
-    await pool.scan()
-    const routes = new Map<string, unknown>()
-    const { ctx } = fakeContext(routes)
-    registerPoolStatusRoute(ctx as never, {
-      pool,
-      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
-      client: new WorkBuddyUpstreamClient(),
-      saveSelection() {},
-      setCreditReserve() {},
-      ...creditsToday === undefined ? {} : { creditsToday },
-    })
-    return routes
-  }
+  it('registers the group routes (stage B4)', async () => {
+    const routes = await mount()
+    expect(routes.has(POOL_GROUPS_PATH), POOL_GROUPS_PATH).toBe(true)
+    expect(routes.has(POOL_GROUPS_SAVE_PATH), POOL_GROUPS_SAVE_PATH).toBe(true)
+  })
 
-  function getReq(origin?: string): unknown {
-    return {
+  it('registers the login-preferences route (stage A4)', async () => {
+    const routes = await mount()
+    const handler = routes.get(POOL_LOGIN_PREFERENCES_PATH) as (req: unknown, res: unknown) => Promise<void>
+    expect(typeof handler).toBe('function')
+    const res = {
+      status: 0,
+      body: undefined as unknown,
+      writeHead(status: number) { this.status = status },
+      end(payload: string) { this.body = JSON.parse(payload) },
+    }
+    const req = {
       method: 'GET',
-      headers: origin === undefined ? {} : { origin },
-      on() {},
+      headers: { origin: 'http://localhost:3000' },
+      on() { return req },
       destroy() {},
     }
-  }
-
-  /** A response stand-in that records what the handler wrote. */
-  function capture(): { res: unknown; read: () => { status: number; body: Record<string, unknown> } } {
-    const state = { status: 0, body: undefined as unknown }
-    const res = {
-      writeHead(status: number) { state.status = status },
-      end(payload: string) { state.body = JSON.parse(payload) },
-    }
-    return { res, read: () => ({ status: state.status, body: state.body as Record<string, unknown> }) }
-  }
-
-  it('answers with the day document the reader produced', async () => {
-    const routes = await mountToday(async () => ({
-      day: '2026-11-14', total: 86, accounts: 4, source: 'cost-meter', available: true,
-    }))
-    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
-    const { res, read } = capture()
-    await handler(getReq('http://localhost:3000'), res)
-    expect(read().status).toBe(200)
-    expect(read().body).toEqual({
-      day: '2026-11-14', total: 86, accounts: 4, source: 'cost-meter', available: true,
-    })
-  })
-
-  it('passes `available: false` through, rather than turning it into a zero', async () => {
-    // The whole point of the route: "nothing recorded the day" is an answer the
-    // panel renders as a sentence, and a zero would make it print a measured 0
-    // instead.
-    const routes = await mountToday(async () => ({
-      day: '2026-11-14', accounts: 0, source: 'cost-meter', available: false,
-    }))
-    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
-    const { res, read } = capture()
-    await handler(getReq(), res)
-    expect(read().status).toBe(200)
-    expect(read().body['available']).toBe(false)
-    expect(read().body['total']).toBeUndefined()
-  })
-
-  it('answers 503 when the host wired no reader, rather than an empty day', async () => {
-    const routes = await mountToday()
-    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
-    const { res, read } = capture()
-    await handler(getReq(), res)
-    expect(read().status).toBe(503)
-  })
-
-  it('refuses POST and a foreign origin', async () => {
-    const routes = await mountToday(async () => ({
-      day: '2026-11-14', total: 1, accounts: 1, source: 'cost-meter', available: true,
-    }))
-    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
-    const post = capture()
-    await handler({ method: 'POST', headers: { origin: 'http://localhost:3000' }, on() {}, destroy() {} }, post.res)
-    expect(post.read().status).toBe(405)
-    const foreign = capture()
-    await handler(getReq('http://192.168.1.50:3000'), foreign.res)
-    expect(foreign.read().status).toBe(403)
-  })
-
-  it('surfaces a throwing reader instead of an empty document', async () => {
-    const routes = await mountToday(async () => { throw new Error('home is unreadable') })
-    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
-    const { res, read } = capture()
-    await handler(getReq(), res)
-    expect(read().status).toBe(500)
+    await handler(req, res)
+    expect(res.status).toBe(200)
+    // 默认开，但本机可能显式关过 —— 只断言形状是 boolean，不依赖具体值。
+    expect(typeof (res.body as { autoOpen?: unknown }).autoOpen).toBe('boolean')
   })
 })

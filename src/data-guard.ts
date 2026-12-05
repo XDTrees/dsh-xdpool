@@ -43,7 +43,7 @@ export function preserveUnreadableJson(path: string, now: number = Date.now()): 
 }
 
 /** aggregate.json 里当前版本认识的顶层字段。 */
-export const KNOWN_AGGREGATE_FIELDS: readonly string[] = ['version', 'enabled', 'providers', 'combos', 'relay']
+export const KNOWN_AGGREGATE_FIELDS: readonly string[] = ['version', 'enabled', 'providers', 'combos', 'groups', 'relay']
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)

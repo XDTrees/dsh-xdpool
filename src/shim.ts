@@ -33,6 +33,7 @@ import {
   type HostModelRow,
 } from './combos.ts'
 import type { AggregateStore } from './store.ts'
+import { recordDecision, type RouteStep } from './routing-trace.ts'
 import { paidAlternativeFor } from './siblings.ts'
 import { inspectSseFrame, StreamTracker, type UsageRecorder } from './stats.ts'
 import {
@@ -1261,8 +1262,11 @@ function withBareModelId(raw: string, modelId: string): string {
      * shape invented for diagnostics would break every client that parses it.
      */
     const switches: string[] = []
+    /** 结构化轨迹（实时路由视图用），与 switches 文案同源。 */
+    const traceSteps: RouteStep[] = []
     const noteSwitch = (member: string, kind: string, status: number): void => {
       switches.push(`${member} → ${kind} (${String(status)})`)
+      traceSteps.push({ member, outcome: 'skipped', kind, status })
       logger?.warn?.(`dsh-xdpool: chain ${row.id} skipped ${member}: ${kind} (${String(status)}); trying next`)
     }
     // The chain path had no conversation identity at all, which meant a combo
@@ -1572,6 +1576,13 @@ function withBareModelId(raw: string, modelId: string): string {
         model: member.modelId,
         account: '',
       })
+
+      // 实时路由视图：记录这次决策（谁被跳过、谁最终命中）。
+      recordDecision({
+        model: row.id,
+        servedBy: member.modelId,
+        steps: [...traceSteps, { member: member.modelId, outcome: 'served' }],
+      })
       if (wantsNonStreaming(raw)) {
         writeJson(res, 200, bufferedFramesToCompletion(frames, member.modelId))
         return
@@ -1600,6 +1611,8 @@ function withBareModelId(raw: string, modelId: string): string {
     // where "which member failed with what" IS the answer the user needs, and
     // sending them to a log file to find it is a worse trade than a long line.
     const trace = switches.length === 0 ? '' : ` [${switches.join('; ')}]`
+    // 实时路由视图：记录这次全员失败的决策。
+    recordDecision({ model: row.id, steps: traceSteps })
     writeOpenAIError(
       res,
       status,
@@ -1751,6 +1764,8 @@ function withBareModelId(raw: string, modelId: string): string {
     // 继续使用"): a 429 on `hy4-preview` only cools that model on the account,
     // never the whole one.
     const tried: string[] = []
+    /** 主池账号级路由轨迹（实时视图）：每次换号的摘要。 */
+    const poolSteps: RouteStep[] = []
     let last: { kind: UpstreamErrorKind; status: number; message: string } | undefined
     // An account gets ONE token refresh per user request (issue #68).
     //
@@ -1878,6 +1893,13 @@ function withBareModelId(raw: string, modelId: string): string {
           model: modelId ?? '(none)',
           account: account.label,
         })
+
+        // 实时路由：记录主池账号切换（当前渠道 + 谁被跳过 + 谁命中）。
+        recordDecision({
+          model: `WorkBuddy ${region === 'global' ? '国际版' : '国内版'}`,
+          servedBy: account.label,
+          steps: [...poolSteps, { member: account.label, outcome: 'served' }],
+        })
         // Success is filed by the stream forwarder, the only place that knows
         // when the stream really ended and what it cost.
         if (wantsNonStreaming(raw)) {
@@ -1901,6 +1923,7 @@ function withBareModelId(raw: string, modelId: string): string {
         ok: false,
       })
       last = { kind: result.kind, status: result.status, message: result.message }
+      poolSteps.push({ member: account.label, outcome: 'skipped', kind: result.kind, status: result.status })
       // A dead session is only recoverable when the refresh token still works.
       // `refreshAccount` asks the upstream and reports back: `true` means the
       // token was renewed (retry the request), `false` means the upstream
@@ -1971,6 +1994,7 @@ function withBareModelId(raw: string, modelId: string): string {
       )
     }
     if (last === undefined) {
+      recordDecision({ model: `WorkBuddy ${region === 'global' ? '国际版' : '国内版'}`, steps: poolSteps })
       writeOpenAIError(res, 500, 'internal', 'chat request exhausted without a result')
       return
     }

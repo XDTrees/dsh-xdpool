@@ -32,7 +32,8 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { POOL_CREDITS_SPEND_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+import { POOL_CREDITS_SPEND_PATH, POOL_ROUTE_TRACE_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { brandKey, brandName } from './ledger-charts.tsx'
 import { balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
@@ -623,6 +624,18 @@ export function CreditDot(input: {
 }): ReactElement | null {
   const { t, sessionId } = input
   const [snapshot, setSnapshot] = useState<Snapshot | undefined>(undefined)
+  /**
+   * 实时路由轨迹（阶段 A4 实时视图）：最近几次请求怎么路由的。
+   * 只在弹窗打开时轮询，关闭时停；读失败就当没有，不影响积分信息。
+   */
+  const [routeTrace, setRouteTrace] = useState<{
+    seq: number
+    routes: readonly {
+      seq: number; model: string; servedBy?: string; steps: readonly {
+        member: string; outcome: string; kind?: string; status?: number
+      }[]
+    }[]
+  } | undefined>(undefined)
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const [route, setRoute] = useState<SessionRouteAnswer | undefined>(undefined)
@@ -691,6 +704,25 @@ export function CreditDot(input: {
         .catch(() => undefined)
     }
   }, [])
+
+  /** 弹窗打开时每 5 秒读一次路由轨迹；关闭即停。 */
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    const read = (): void => {
+      fetch(`${POOL_ROUTE_TRACE_PATH}?limit=4`, { headers: { accept: 'application/json' } })
+        .then(response => response.ok ? response.json() : undefined)
+        .then((body: unknown) => {
+          if (alive && body !== undefined && typeof body === 'object' && Array.isArray((body as { routes?: unknown }).routes)) {
+            setRouteTrace(body as typeof routeTrace)
+          }
+        })
+        .catch(() => undefined)
+    }
+    read()
+    const timer = setInterval(read, 5000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [open])
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -1292,6 +1324,36 @@ export function CreditDot(input: {
               {lane === undefined && snapshot.noStore ? (
                 <p className="dsm-xdpool-dotpanel-hint">打开一次 XD Pool 的账号池页面，这里就能认出登录渠道的模型和积分。</p>
               ) : null}
+              {/* 实时路由：最近几次请求怎么路由的（magpie 式实时视图的精简版） */}
+              {!ready || (routeTrace?.routes ?? []).length === 0 ? null : (
+                <div className="dsm-xdpool-dotpanel-more">
+                  <span className="dsm-xdpool-dotpanel-k-sub">最近一个请求是怎么路由的</span>
+                  {(() => {
+                    const d = routeTrace!.routes[0]!
+                    return (
+                      <div className="dsm-xdpool-dotroute">
+                        <div className="dsm-xdpool-dotroute-node" data-served="true" style={{ borderLeftColor: 'transparent', paddingLeft: 8, marginLeft: 0 }}>
+                          <span className="dsm-xdpool-dotroute-name">{d.model}</span>
+                          <span className="dsm-xdpool-dotroute-why">
+                            {d.steps.length} 次尝试 · {d.servedBy === undefined ? '未命中' : '已命中'}
+                          </span>
+                        </div>
+                        {d.steps.map((step, i) => {
+                          const served = step.outcome === 'served'
+                          return (
+                            <div className="dsm-xdpool-dotroute-node" data-served={served ? 'true' : 'false'} key={`${step.member}-${String(i)}`}>
+                              <span className="dsm-xdpool-dotroute-name">{step.member}</span>
+                              <span className="dsm-xdpool-dotroute-why">
+                                {served ? '命中 · 已接入本次回复' : `${step.kind ?? '失败'} · ${String(step.status ?? '')} · 切下一个`}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )
+                  })()}
+                </div>
+              )}
             </>
           )}
         </div>

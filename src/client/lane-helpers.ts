@@ -12,6 +12,7 @@
  */
 import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
+import { freeBadgeKind } from '../badges.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 
 /** Which settings region a pool-owned lane belongs to, or undefined when not a lane. */
@@ -59,10 +60,14 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
   const models: ChannelModel[] = []
   for (const row of rows) {
     if (typeof row.id !== 'string' || row.id === '') continue
+    // 免费信号在 status 文档里是 multiplier / tags / id 后缀，而渠道卡只认
+    // ChannelModel.isFree —— 在这里折算一次，卡片的排序和「免费」徽标才看得到。
+    const free = freeBadgeKind(row as { id?: string; multiplier?: number; tags?: readonly string[] })
     models.push({
       id: row.id,
       name: typeof row.name === 'string' && row.name !== '' ? row.name : row.id,
       ...(typeof (row as { description?: unknown }).description === 'string' && (row as { description?: unknown }).description !== '' ? { description: (row as unknown as { description: string }).description } : {}),
+      ...free === undefined ? {} : { isFree: true },
       ...row.enabled === false ? { disabled: true } : {},
       ...typeof row.multiplier === 'number' ? { multiplier: row.multiplier } : {},
       ...typeof row.contextWindow === 'number' && row.contextWindow > 0 ? { contextWindow: row.contextWindow } : {},

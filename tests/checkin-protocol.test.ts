@@ -15,7 +15,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { WorkBuddyUpstreamClient, type WorkBuddyCredential } from '../src/upstream.ts'
+import { isAlreadyCheckin, WorkBuddyUpstreamClient, type WorkBuddyCredential } from '../src/upstream.ts'
 
 /** The minimum a credential needs for these two calls. */
 const CREDENTIAL = {
@@ -98,5 +98,22 @@ describe('业务码按语义处理', () => {
     const { client } = clientReturning(0, { credit: 100, streak_days: 7, is_streak_day: true })
     const claim = await client.claimDailyCheckin(CREDENTIAL)
     expect(claim).toEqual({ credit: 100, streakDays: 7, isStreakDay: true })
+  })
+
+  it('业务码是字符串时也能识别（上游会下发 "41000" / "0"）', async () => {
+    const { client } = clientReturning('41000' as never)
+    const status = await client.fetchCheckinStatus(CREDENTIAL)
+    expect(status.active).toBe(false)
+  })
+
+  it('「已签到」只作整句锚定，失败报文不误判为已领', () => {
+    expect(isAlreadyCheckin(new Error('已签到'))).toBe(true)
+    expect(isAlreadyCheckin(new Error('今日已签到'))).toBe(true)
+    expect(isAlreadyCheckin(new Error('Already checked in'))).toBe(true)
+    // 对照组实测：这些报文里都含「已签到」子串，但都是失败，不能吞。
+    expect(isAlreadyCheckin(new Error('今日已签到记录写入失败'))).toBe(false)
+    expect(isAlreadyCheckin(new Error('账号已被限制，今日已签到次数异常'))).toBe(false)
+    expect(isAlreadyCheckin(new Error('当前账号已签出，请重新登录'))).toBe(false)
+    expect(isAlreadyCheckin(new Error('领取名额已签满'))).toBe(false)
   })
 })

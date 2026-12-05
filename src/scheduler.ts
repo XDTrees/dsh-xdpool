@@ -34,14 +34,17 @@ import {
 import type { MarketExpert, TaskEventChain } from './task-events.ts'
 import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-paths.ts'
 
+/** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
+export const AUTOMATION_ACCOUNT_DELAY_MS = 800
+
 /**
- * Read a non-negative millisecond/minute knob from the environment.
+ * 自动化节流旋钮（issue #231/#232，PR 232）。
  *
- * The pacing knobs live in the environment rather than in the settings
- * document because they are a mitigation, not a feature: retuning them after a
- * gateway behaviour change must not require a settings migration, and an
- * operator who has to re-install a patched build to change a number will not
- * change it at all.
+ * 固定 800ms 的账号间隔 + 整点触发是一组机器指纹：实测 38 个 domestic 账号在
+ * 三次 800ms 恒定节奏的自动化之后，59 分钟内有 27 个 refresh token 被撤销。
+ * 抖动打散节奏；旋钮都设 0 可精确恢复旧行为，所以这不是悄悄改默认值。
+ *
+ * 旋钮走环境变量而非设置文档：这是缓解措施不是功能，改一个数不该做设置迁移。
  */
 function pacingEnv(name: string, fallback: number): number {
   const raw = typeof process === 'object' && process !== null ? process.env[name] : undefined
@@ -50,32 +53,14 @@ function pacingEnv(name: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
 }
 
-/** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
-export const AUTOMATION_ACCOUNT_DELAY_MS = 800
-
-/** Base gap between two upstream calls; see {@link pacedDelay}. */
+/** 两次上游调用之间的基础间隔（默认 6s）。 */
 export const PACING_ACCOUNT_DELAY_MS = pacingEnv('XDPOOL_ACCOUNT_DELAY_MS', 6_000)
-
-/** Uniform jitter added on top of the base gap. 0 restores the upstream timing. */
+/** 叠加在基础间隔上的均匀抖动（默认 0..6s）。 */
 export const PACING_ACCOUNT_DELAY_JITTER_MS = pacingEnv('XDPOOL_ACCOUNT_DELAY_JITTER', 6_000)
-
-/**
- * Spread, in minutes, across which a configured hour's job is actually fired.
- * 0 restores the upstream "top of the hour" timing.
- */
+/** 配置小时内的分散分钟数（默认 0..45）。 */
 export const PACING_SCHEDULE_JITTER_MIN = pacingEnv('XDPOOL_SCHEDULE_JITTER_MIN', 45)
 
-/**
- * Gap to sleep between two upstream calls, with optional uniform jitter.
- *
- * WHY THIS EXISTS. A fixed millisecond gap across dozens of accounts sharing
- * one upstream is a machine signature: measured 2026-11-27, 27 of 38 domestic
- * accounts had their refresh token revoked by idsvc inside a 59-minute window
- * that began right after three automation passes had run every account at a
- * constant 800 ms. Jitter makes the cadence irregular without making the pass
- * meaninglessly slow; with the jitter at 0 the behaviour is exactly the
- * original, so the change is a deliberate act rather than a silent default.
- */
+/** 带抖动的调用间隔；jitter=0 时精确等于 base。 */
 export function pacedDelay(baseMs: number): number {
   if (!(baseMs > 0)) return 0
   if (!(PACING_ACCOUNT_DELAY_JITTER_MS > 0)) return baseMs
@@ -83,15 +68,20 @@ export function pacedDelay(baseMs: number): number {
 }
 
 /**
- * Minute offset inside a configured hour at which that slot actually fires.
- *
- * Derived FROM THE SLOT STRING, not rolled per run, so a restart, a re-tick or
- * a manual run cannot re-fire a slot early (which would double-spend a pass)
- * and cannot lose it either. Every job firing on the exact top of its hour is
- * the second machine signature the same revocation event followed.
+ * 一个 slot 在其配置小时内真正触发的分钟偏移。
+ * 由 slot 字符串确定性哈希得到，不是每次随机 —— 重启/重复 tick 不会提前重跑
+ * 同一个 slot（那会重复消费），也不会把它弄丢。
  */
 export function slotMinuteOffset(slot: string): number {
-  const span = Math.min(59, Math.floor(PACING_SCHEDULE_JITTER_MIN))
+  /**
+   * 运行时再读一次旋钮，而不是只用模块加载时的快照。
+   *
+   * `PACING_SCHEDULE_JITTER_MIN` 是加载时固化的默认值；但测试要在 import 之后
+   * 用 process.env 关闭抖动来驱动「整点触发」的历史回归，运营也可能在进程内
+   * 改旋钮。实时读取让这两种场景都成立，而正常运行时值不变。
+   */
+  const live = pacingEnv('XDPOOL_SCHEDULE_JITTER_MIN', PACING_SCHEDULE_JITTER_MIN)
+  const span = Math.min(59, Math.floor(live))
   if (!(span > 0)) return 0
   let hash = 2166136261
   for (let i = 0; i < slot.length; i += 1) {
@@ -526,13 +516,7 @@ function zonedParts(date: Date, timeZone: string = AUTOMATION_TIME_ZONE): {
     hourCycle: 'h23',
   }).formatToParts(date)
   const pick = (type: string): string => parts.find(part => part.type === type)?.value ?? '00'
-  return {
-    year: pick('year'),
-    month: pick('month'),
-    day: pick('day'),
-    hour: pick('hour'),
-    minute: pick('minute'),
-  }
+  return { year: pick('year'), month: pick('month'), day: pick('day'), hour: pick('hour'), minute: pick('minute') }
 }
 
 export function dayKey(date: Date, timeZone: string = AUTOMATION_TIME_ZONE): string {
@@ -905,6 +889,25 @@ export class WorkBuddyScheduler {
     return true
   }
 
+  /**
+   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   *
+   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
+   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
+   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
+   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   */
+  startRunNow(kind: AutomationJobKind, force = false): boolean {
+    if (this.runInFlight || this.busy) return false
+    this.runInFlight = true
+    void this.runNow(kind, force)
+      .catch((error: unknown) => {
+        this.logger.warn?.(`dsh-xdpool automation run ${kind} failed:`, error)
+      })
+      .finally(() => { this.runInFlight = false })
+    return true
+  }
+
   async runAll(): Promise<AutomationRunSummary> {
     const today = dayKey(this.now())
     const before = this.earningsSnapshot()
@@ -1012,9 +1015,7 @@ export class WorkBuddyScheduler {
       if (candidate > current) break
       const slot = `${today}T${String(candidate).padStart(2, '0')}`
       if (fired.has(slot)) continue
-      // Hold the slot until its per-slot minute offset has arrived. Only the
-      // CURRENT hour can be held: a slot whose hour has already passed is a
-      // catch-up and must fire at once, jitter or not.
+      // 当前小时要等到该 slot 的确定性偏移分钟；已过去的小时是补跑，立即执行。
       if (candidate === current && currentMinute < slotMinuteOffset(slot)) break
       return slot
     }
@@ -1273,31 +1274,42 @@ export class WorkBuddyScheduler {
               // classify. The read is allowed to fail — a status endpoint having a
               // bad minute must not cost the user their check-in — in which case
               // the old behaviour (claim, translate the error) is the fallback.
+              /**
+               * 定时签到也必须像手动领取一样先用新鲜凭据（issue: 自动签到全挂）。
+               * 手动路由 web-status.ts 已用 freshCredential，但这条定时路径以前
+               * 直接拿池里的旧 token —— 过期后上游 401，整轮静默失败。
+               */
+              const fresh = await this.pool.freshCredential(account.id)
+              if (fresh === undefined) {
+                detail.push('签到跳过：登录已失效且刷新失败，请重新登录')
+                this.logger.warn?.(`automation checkin ${account.label}: credential could not be refreshed; skipped`)
+                break
+              }
               let alreadyDone = false
               let activityClosed = false
-              let todayCredit = 0
+              let alreadyPaid = 0
               try {
-                const status = await this.client.fetchCheckinStatus(account.credential)
+                const status = await this.client.fetchCheckinStatus(fresh)
                 alreadyDone = status.todayCheckedIn === true
-                todayCredit = status.todayCredit
-                // `active: false` means the gateway runs no check-in activity at
-                // all. Skip the write: claiming would only earn a 400 and a
-                // failure row. Strictly `=== false`: an upstream that omits the
-                // field must fall through to the claim path.
+                // activityClosed: claiming would only earn a 400 and a failure
+                // row; strictly `=== false`, so an upstream that omits the field
+                // falls through to the claim path.
                 activityClosed = status.active === false
+                /**
+                 * issue #221：桌面端通常先签到了，插件 9 点跑到时状态已是已领。
+                 * 以前这里直接 break、不记账，ledger 的 checkinCredit 恒 0，
+                 * 卡片就显示「今日已领 0/1」——明明已领却像没领到。
+                 * `todayCredit` 是上游当天的真实发放额，用它补账；0 不会写入
+                 * （recordEarnings 的 empty 短路），与「重复签到不重复加钱」一致。
+                 */
+                alreadyPaid = Math.max(0, status.todayCredit ?? 0)
               } catch (error: unknown) {
                 this.logger.warn?.(`automation checkin ${account.label}: status read failed, claiming anyway:`, error)
               }
               if (alreadyDone) {
-                // The claim was never spent, but the credits were: the status
-                // read carries today's amount, and not recording it left the
-                // ledger at 0 for every account that checked in elsewhere
-                // (#221 — "今日已领 0/1" while 11 accounts each held 100).
-                this.recordEarnings(account.id, today, { checkinCredit: todayCredit })
-                if (todayCredit > 0) {
-                  detail.push(`今日已领 +${todayCredit}`)
-                }
-                this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed)`)
+                this.recordEarnings(account.id, today, { checkinCredit: alreadyPaid })
+                detail.push(alreadyPaid > 0 ? `签到已领 +${alreadyPaid}` : '签到已在他处完成')
+                this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed, paid ${alreadyPaid})`)
                 break
               }
               if (activityClosed) {
@@ -1306,7 +1318,7 @@ export class WorkBuddyScheduler {
                 break
               }
               try {
-                const claim = await this.client.claimDailyCheckin(account.credential)
+                const claim = await this.client.claimDailyCheckin(fresh)
                 // Check-in pays credits, so it belongs in the earnings ledger. A
                 // repeat check-in pays 0, which records as a no-op.
                 this.recordEarnings(account.id, today, { checkinCredit: claim.credit })
@@ -1318,10 +1330,17 @@ export class WorkBuddyScheduler {
                 // Still translated, because the status read above can fail or
                 // race another client: "already checked in" arriving as an error
                 // is an idempotent success, and counting it as a failure would
-                // make a healthy account look broken. Same for "the activity is
-                // not running here" — nothing was collected, but nothing broke.
-                if (!isAlreadyCheckin(error) && !isCheckinUnavailable(error)) throw error
-                this.logger.info?.(`automation checkin ${account.label}: no check-in to collect on this gateway`)
+                // make a healthy account look broken.
+                if (!isAlreadyCheckin(error)) throw error
+                /**
+                 * 同样补账（#221）：状态读取失败但 claim 回「已签到」时，
+                 * 回读一次当天实发额；读不到就记 0（等于不写），不再让账本空着。
+                 */
+                const after = await this.client.fetchCheckinStatus(fresh).catch(() => undefined)
+                const paid = Math.max(0, after?.todayCredit ?? 0)
+                this.recordEarnings(account.id, today, { checkinCredit: paid })
+                if (paid > 0) detail.push(`签到已领 +${paid}`)
+                this.logger.info?.(`automation checkin ${account.label}: already done today (paid ${paid})`)
               }
               break
             }

@@ -46,6 +46,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   POOL_CHANNELS_PATH,
   POOL_DOUBAO_SESSION_PATH,
+  POOL_LOGIN_PREFERENCES_PATH,
   ROUTE_OWNED_ELSEWHERE,
   type PoolWebChannel,
   type PoolWebChannelsStatus,
@@ -56,6 +57,8 @@ import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberCha
 import { laneRegionOf } from './lane-helpers.ts'
 /* 登录路由表抽到共享模块了 —— 账号池那边也要用它直接发起登录 */
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
+/* magpie 式回调粘贴引导：纯前端校验 + 可操作文案（阶段 A3） */
+import { callbackReasonText, checkManualCallback } from '../manual-callback.ts'
 /** 登录成功后要作废账号数缓存，否则账号池还显示旧的计数。 */
 import { invalidateProviderStatusCache } from './ChannelPoolSection.tsx'
 import type { XdPoolSettingsKey } from './locales.ts'
@@ -84,6 +87,8 @@ interface ChannelUiState {
   accountId?: string | undefined
   /** Where to send the user, once the pack has minted a login page. */
   loginUrl?: string | undefined
+  /** 自动打开登录页的开关关着 —— 引导页改说「手动打开」，不再说「已打开」。 */
+  manualOpen?: boolean | undefined
   /** 引导页 / 卡片上要显示的一行中文。 */
   message?: string | undefined
   /** 粘贴框里正在输入的内容（只在内存里，不落盘）。 */
@@ -492,10 +497,23 @@ export function ChannelsPage(_props: ChannelsPageProps) {
         fail(channel.id, '没有拿到登录页，可以再试一次。', 'pack')
         return
       }
-      // Open the login page in a new tab rather than this one: the pack's flow
-      // ends back on the host origin, and navigating the settings panel away
-      // mid-login would leave the user with no way back to the poll.
-      window.open(created.loginUrl, '_blank', 'noopener')
+      /**
+       * magpie 式「自动打开」开关（阶段 A4）：关掉时不替用户开窗，引导页会显示
+       * loginUrl 让用户手动打开（下面 setUi 已有这一项，UI 结构不变）。
+       * 读偏好失败一律按「开」处理，和后端 login-preferences 的默认一致。
+       */
+      let autoOpen = true
+      try {
+        const res = await fetch(POOL_LOGIN_PREFERENCES_PATH, { credentials: 'same-origin' })
+        const pref = await res.json().catch(() => undefined) as { autoOpen?: unknown } | undefined
+        if (typeof pref?.autoOpen === 'boolean') autoOpen = pref.autoOpen
+      } catch { autoOpen = true }
+      if (autoOpen) {
+        // Open the login page in a new tab rather than this one: the pack's flow
+        // ends back on the host origin, and navigating the settings panel away
+        // mid-login would leave the user with no way back to the poll.
+        window.open(created.loginUrl, '_blank', 'noopener')
+      }
       setUi(prev => ({
         ...prev,
         [channel.id]: {
@@ -503,6 +521,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           via: 'pack',
           accountId: created.accountId,
           loginUrl: created.loginUrl,
+          manualOpen: !autoOpen,
           startCount,
         },
       }))
@@ -601,6 +620,23 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     if (route === undefined) return
     const value = (ui[channelId]?.paste ?? '').trim()
     if (value === '') return
+    /**
+     * magpie 式引导（阶段 A3）：用户可能粘的是「回调地址」而不是凭据。
+     * 这类地址交给凭据接口只会被当成无效 token，报一句看不懂的错。先在前端
+     * 认出来，用设计稿 login-callback.html 里那套可操作文案提示；真正的
+     * 一次性兑换闸门在后端 manual-callback.ts（A4 逐渠道接）。
+     * 只改提示文本，不动任何 DOM 结构或 phase。
+     */
+    if (/^https?:\/\//iu.test(value)) {
+      const check = checkManualCallback(value)
+      if (!check.ok) {
+        fail(channelId, callbackReasonText(check.reason ?? 'not-a-url'), 'paste')
+        return
+      }
+      // 是合法的回调地址但本渠道还没接兑换端点：明确告诉他，而不是拿去当凭据。
+      fail(channelId, '这是一条登录回调地址。本渠道请粘贴凭据（token / cookie），回调地址会在后续版本支持。', 'paste')
+      return
+    }
     const token = bump(channelId)
     setUi(prev => ({ ...prev, [channelId]: { phase: 'signing-in', via: 'paste' } }))
     try {
@@ -746,11 +782,15 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 <span className="banner-icon"><span className="spinner" /></span>
                 <span className="banner-body">
                   <span className="banner-t">
-                    {activeUi.via === 'pack' ? '已打开登录页，请在里面完成登录' : '已打开登录窗口，请在里面完成登录'}
+                    {activeUi.via === 'pack'
+                      ? (activeUi.manualOpen ? '请手动打开登录页并完成登录' : '已打开登录页，请在里面完成登录')
+                      : '已打开登录窗口，请在里面完成登录'}
                   </span>
                   <span className="banner-d">
                     {activeUi.via === 'pack'
-                      ? '登录页在新标签页里，10 分钟没完成就会取消。凭据只留在这台机器上。'
+                      ? (activeUi.manualOpen
+                          ? '按设置没有自动打开登录页，点下面的「打开登录页」。10 分钟没完成就会取消。'
+                          : '登录页在新标签页里，10 分钟没完成就会取消。凭据只留在这台机器上。')
                       : '窗口关掉或长时间没完成就会取消。凭据只留在这台机器上。'}
                   </span>
                 </span>
@@ -785,7 +825,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
               <div className="row">
                 <button type="button" className="btn" onClick={() => { void checkNow(channel) }}>我已完成登录</button>
                 {activeUi.loginUrl !== undefined && (
-                  <a className="btn" href={activeUi.loginUrl} target="_blank" rel="noopener noreferrer">重新打开登录页</a>
+                  <a className="btn" href={activeUi.loginUrl} target="_blank" rel="noopener noreferrer">{activeUi.manualOpen ? '打开登录页' : '重新打开登录页'}</a>
                 )}
                 <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>

@@ -2402,53 +2402,6 @@ interface PoolWebAggregateProbe {
   /** How many ids the discover action wrote back. Absent on a plain probe. */
   committed?: number;
 }
-/**
- * Response of {@link POOL_CREDITS_TODAY_PATH}.
- *
- * `available` is the only field a caller must branch on: when it is false the day has
- * no record at all and `total` is absent, because a zero would claim the day was spent
- * and observed to be nothing. `source` names the observer so a future second observer
- * can be added without the client having to guess which one answered.
- */
-interface PoolWebCreditsToday {
-  /** Local calendar day, `YYYY-MM-DD`. */
-  day: string;
-  /**
-   * The day's bounds, `[00:00:00.000, 24:00:00.000)` local, in epoch milliseconds.
-   *
-   * Spelled out rather than implied: "today" is a local calendar day, not a rolling 24h
-   * window, and a caller must be able to CHECK the reset at 0:00 instead of trusting it.
-   */
-  window?: {
-    from: number;
-    to: number;
-    zone: 'local';
-  };
-  /** Credits booked that day, summed over every observed account. */
-  total?: number;
-  /** How many accounts carried a figure for that day. */
-  accounts: number;
-  /**
-   * Which observer produced the figure.
-   *
-   * `cost-meter` is the sampler's booked drops, `balance-baseline` adds back the drops no
-   * sample witnessed, and the two ledger sources are PRICED from recorded token counts.
-   */
-  source: 'cost-meter' | 'balance-baseline' | 'cost-meter-ledger' | 'pack-ledger';
-  /**
-   * `total` was priced from recorded token counts, not observed as a balance drop.
-   *
-   * The strip draws a priced figure with a `≈` for the same reason this flag exists: an
-   * estimate and a measurement are not interchangeable.
-   */
-  priced?: boolean;
-  /** Credits the day-start baseline recovered that no sample booked. */
-  recovered?: number;
-  /** How many accounts that recovery came from. */
-  recoveredAccounts?: number;
-  /** False when nothing recorded the day; `total` is then absent. */
-  available: boolean;
-}
 /** One account's row, token-free. */
 interface PoolWebAccount {
   id: string;
@@ -3324,6 +3277,34 @@ interface HostModelRow {
   inputModalities?: readonly string[];
 }
 //#endregion
+//#region src/group-routing.d.ts
+/** 可插拔策略名。smart=额度优先（最早过期先用），ordered=按成员顺序。 */
+declare const GROUP_STRATEGIES: readonly ['smart', 'ordered', 'round-robin', 'cheapest', 'free-first'];
+type GroupStrategy = (typeof GROUP_STRATEGIES)[number];
+/** 一个路由组的落盘结构。 */
+interface GroupSetting {
+  /** 稳定 id；对外虚拟模型是 `group:<id>`。 */
+  id: string;
+  name: string;
+  note?: string;
+  /** 有序成员串：`provider/model[:effort][#account]` 或 `group:<id>`。 */
+  members: readonly string[];
+  /** 策略；缺省 smart。 */
+  strategy?: GroupStrategy;
+  /** 关掉的成员（保留位置），便于 A/B。 */
+  off?: readonly string[];
+  /** 手动模式当前指定的成员。 */
+  pick?: string;
+  /** 整组开关；显式 false 才关。 */
+  enabled?: boolean;
+  /** 自动发现组：保存改动即接管（Seen/Hidden 语义留给 B4 存储层）。 */
+  auto?: boolean;
+  /** 用户删掉的自动组。 */
+  hidden?: boolean;
+  /** 接管时见过的成员，用于增量合并新来的 provider。 */
+  seen?: readonly string[];
+}
+//#endregion
 //#region src/store.d.ts
 /**
  * The aggregate section as it lives on disk.
@@ -3338,6 +3319,8 @@ interface HostModelRow {
  */
 type AggregateStore = AggregateSettings & {
   combos?: readonly ComboSetting[];
+  /** 路由组（阶段 B4）：与 combos 同一份文档，删一个文件即可全部撤销。 */
+  groups?: readonly GroupSetting[];
   relay?: RelaySetting;
 };
 /**
@@ -4569,6 +4552,15 @@ export declare class WorkBuddyScheduler {
    * the run already under way covers it.
    */
   startRunAll(job?: AutomationJobKind | 'all', force?: boolean): boolean;
+  /**
+   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   *
+   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
+   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
+   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
+   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   */
+  startRunNow(kind: AutomationJobKind, force?: boolean): boolean;
   runAll(): Promise<AutomationRunSummary>;
   status(): AutomationStatus;
   /**
@@ -5168,6 +5160,15 @@ interface PoolStatusRouteOptions {
    * document. The catalog refresh is what makes a new chain pickable at once.
    */
   saveCombos?: (raw: unknown) => Promise<PoolWebCombosStatus>;
+  /** 路由组文档与保存（阶段 B4-4）：与 combos 同构，写后由 catalog.refresh 立刻生效。 */
+  groupsDocument?: () => {
+    groups: readonly unknown[];
+  } | Promise<{
+    groups: readonly unknown[];
+  }>;
+  saveGroups?: (raw: unknown) => Promise<{
+    groups: readonly unknown[];
+  }>;
   /**
    * Estimated credit spend per channel and model, for the composer strip.
    *
@@ -5177,29 +5178,6 @@ interface PoolStatusRouteOptions {
    * own cadence.
    */
   creditsSpend?: (days: number | undefined) => Promise<unknown>;
-  /**
-   * Credits MEASURED as spent today, for the composer strip.
-   *
-   * Deliberately separate from {@link creditsSpend}: that one is priced from token
-   * samples, so it restarts with the process and reads zero whenever the pack stops
-   * writing its ledger. This one is observed from account balances and is the figure
-   * the strip prefers.
-   */
-  creditsToday?: () => Promise<PoolWebCreditsToday>;
-  /**
-   * The dashboard document: real charges and grants, per account and per day.
-   *
-   * A thunk that takes the requested window and a refresh flag, and answers the
-   * assembled document. The host owns the caching, and owns it as
-   * "last good answer plus its timestamp" rather than as a TTL cache, because the
-   * expensive half is the upstream walk: refreshing 9 accounts × 31 days is ~280
-   * meter requests, and a panel opened twice must not pay for it twice.
-   *
-   * Absent when the host did not wire it: the route then answers 503 and the page
-   * says the dashboard is unavailable in this build, rather than rendering an
-   * empty chart.
-   */
-  spendReport?: (days: number | undefined, refresh: boolean) => Promise<unknown>;
   /**
    * The relay's current state, or undefined when this build has no relay.
    *
@@ -5212,11 +5190,6 @@ interface PoolStatusRouteOptions {
   /** Apply a relay patch, re-evaluate the listener, and answer with the new state. */
   saveRelay?: (patch: PoolWebRelayPatch) => Promise<PoolWebRelayStatus>;
 }
-/**
- * Assemble the card's status document. Per-account credits and check-in state
- * are queried live; a failing query degrades to `creditsError` / `checkinError`
- * rather than failing the whole document. Never throws.
- */
 export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The

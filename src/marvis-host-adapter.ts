@@ -27,6 +27,8 @@ import {
 import type { MarvisAccount } from './marvis-protocol.ts'
 import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
 import { marvisChat, type MarvisDelta } from './marvis-upstream.ts'
+import { refreshMarvisAccount, MarvisRefreshExpiredError } from './marvis-refresh.ts'
+import { saveMarvisAccount } from './marvis-store.ts'
 
 /** The provider id the picker groups by. */
 export const MARVIS_PROVIDER_ID = 'marvis'
@@ -49,6 +51,9 @@ export interface MarvisHostAdapterOptions {
   /** The stored account, read per call so a sign-in is visible without a restart. */
   account: () => Promise<MarvisAccount | undefined>
 }
+
+/** 到期前 5 分钟就算过期，和上游 refresh 的 lead time 一致。 */
+const REFRESH_MARGIN_MS = 5 * 60_000
 
 /**
  * The adapter.
@@ -95,6 +100,23 @@ export class MarvisHostAdapter extends LlmAdapter {
     if (account === undefined || account.accessToken === '') {
       throw new LlmError('还没有登录态。请在 Marvis 卡片里用 QQ 或微信登录一次。', 'auth')
     }
+    /**
+     * 到期前先刷新（用户反馈「Marvis 用不了」：本机 3 个账号凭据已被上游撤权，
+     * 本地 expiresAt 却显示未过期）。refresh token 终态失效时明确提示重登，
+     * 不再拿死 token 去撞上游 401。
+     */
+    let usable = account
+    if (account.expiresAt <= Date.now() + REFRESH_MARGIN_MS) {
+      try {
+        usable = await refreshMarvisAccount(account)
+        await saveMarvisAccount(usable)
+      } catch (error: unknown) {
+        const hint = error instanceof MarvisRefreshExpiredError
+          ? error.message
+          : `Marvis 续期失败：${error instanceof Error ? error.message : String(error)}`
+        throw new LlmError(hint, 'auth')
+      }
+    }
     const modelId = typeof options['model'] === 'string' ? options['model'] : ''
     if (modelId === '') throw new LlmError('这条请求没有指定模型', 'invalid')
 
@@ -113,7 +135,7 @@ export class MarvisHostAdapter extends LlmAdapter {
     let done = false
     let failure: Error | undefined
     const turn = marvisChat({
-      account,
+      account: usable,
       model: modelId,
       messages,
       ...(system === '' ? {} : { system }),

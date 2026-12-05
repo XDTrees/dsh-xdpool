@@ -339,6 +339,15 @@ export const POOL_DOUBAO_CLAIM_PATH = '/plugins/dsh-xdpool/doubao/claim'
  * makes, over a different mechanism.
  */
 export const POOL_DOUBAO_AUTOMATION_PATH = '/plugins/dsh-xdpool/doubao/automation'
+
+/**
+ * 自动打开登录页面的偏好（阶段 A4）：读当前值 / 写入开关。
+ * 默认开，只有显式 `false` 才关 —— 语义见 login-preferences.ts。
+ */
+export const POOL_LOGIN_PREFERENCES_PATH = '/plugins/dsh-xdpool/login-preferences'
+
+/** 实时路由决策轨迹（CreditDot 弹窗轮询）。 */
+export const POOL_ROUTE_TRACE_PATH = '/plugins/dsh-xdpool/route-trace'
 /**
  * The `reason` the channel document carries when the login-channel route is
  * already owned by another plugin.
@@ -372,6 +381,10 @@ export const POOL_COMBOS_PATH = '/plugins/dsh-xdpool/combos'
  * user deleted.
  */
 export const POOL_COMBOS_SAVE_PATH = '/plugins/dsh-xdpool/combos/save'
+
+/** 路由组的读写（阶段 B4-4）：与 combos 同构的文档 + 保存端点。 */
+export const POOL_GROUPS_PATH = '/plugins/dsh-xdpool/groups'
+export const POOL_GROUPS_SAVE_PATH = '/plugins/dsh-xdpool/groups/save'
 /**
  * The LAN relay's own state, and the only way to change it.
  *

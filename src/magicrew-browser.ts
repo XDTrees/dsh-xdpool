@@ -38,16 +38,27 @@ import type { MagicrewProduct } from './magicrew-protocol.ts'
  * 没有 JWT 时返回空串，`waitForCredential` 会继续等 ——
  * 那正是「用户还没登完」的正常状态，不是错误。
  */
-const READ_CREDENTIAL = `(() => {
+export const READ_CREDENTIAL = `(() => {
+  const bare = (k) => { try { return localStorage.getItem(k) || '' } catch (e) { return '' } }
+  /* 现在的 letsmagic 把登录态写在 MAGIC:user: 前缀键里（2026-11-04 取证：
+     leveldb 里 31 条记录全是 MAGIC:user:authorization / MAGIC:user:organizationCode /
+     MAGIC:user:teamshareOrganizationCode）。裸键是旧版形态，两个键集都要读。
+     配对回退、绝不混搭：裸 jwt × 前缀 org 在上游是 HTTP 200 + code:403。 */
+  const prefixed = (k) => bare('MAGIC:user:' + k)
+  const bareJwt = bare('authorization')
+  const bareOrg = bare('organizationCode') || bare('teamshareOrganizationCode')
+  const preJwt = prefixed('authorization')
+  const preOrg = prefixed('organizationCode') || prefixed('teamshareOrganizationCode')
   let jwt = ''
-  try { jwt = localStorage.getItem('authorization') || '' } catch (e) { return '' }
-  if (!jwt) return ''
   let org = ''
-  try { org = localStorage.getItem('organizationCode') || '' } catch (e) { org = '' }
+  if (bareJwt !== '' && bareOrg !== '') { jwt = bareJwt; org = bareOrg }
+  else if (preJwt !== '' && preOrg !== '') { jwt = preJwt; org = preOrg }
+  /* JWT 形状：三个 base64 段。形状不对 ⇒ 还没登完，继续轮询 */
+  if (jwt === '' || !/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(jwt)) return ''
   /* 有的版本把整个登录态放在一个 JSON 里 */
   if (!org) {
     try {
-      const raw = localStorage.getItem('userInfo') || localStorage.getItem('user') || ''
+      const raw = bare('userInfo') || bare('user') || ''
       if (raw) {
         const parsed = JSON.parse(raw)
         org = parsed.organizationCode || parsed.orgCode || parsed.organization_code || ''

@@ -49,11 +49,11 @@ describe('the vendored pack', () => {
   it('sends images as parts on the codearts lane (issue #215)', () => {
     // The adapter used to stringify every user message, so pasted images never reached
     // the model — the wire shape for images is a parts array, not a string.
-    expect(pack).toContain('codeartsCollectImages(message2.content, imageRefs)')
+    expect(pack).toContain('collectImages3(message2.content, imageRefs)')
     expect(pack).toContain('serializeMessages(options.messages, imageUrls)')
     expect(pack).toContain('readImage: makeReadImage(ctx),')
     expect(pack.indexOf('serializeMessages(options.messages, imageUrls)')).toBeGreaterThan(
-      pack.indexOf('codeartsCollectImages(message2.content, imageRefs)'),
+      pack.indexOf('collectImages3(message2.content, imageRefs)'),
     )
   })
 

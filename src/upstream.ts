@@ -527,7 +527,19 @@ const SESSION_DEAD_MARKERS = [
  * reward for today is already collected. Matched against the message, since
  * the code varies by realm.
  */
-const ALREADY_CHECKIN_MARKERS = ['已签到', 'already']
+/**
+ * 「今日已领」必须整句锚定，不能用子串。
+ *
+ * 对照组用真实 13 条报文证明：`已签到` 这一子串会出现在
+ * 「今日已签到记录写入失败」「账号已被限制，今日已签到次数异常」「当前账号已签出，请重新登录」
+ * 「领取名额已签满」里 —— 用子串匹配会把这些失败翻成成功并写入账本，导致当天不再补领。
+ * 这里只认「整句就是已签到」的几种固定措辞，以及明确带「今日已领取/已签」且不含失败词的短句。
+ */
+const ALREADY_CHECKIN_EXACT = new Set([
+  '已签到', '今日已签到', '今天已签到', 'already checked in', 'already checked-in',
+  'already claimed', '今日已领取', '今日已领', '已经签到',
+])
+const CHECKIN_FAILURE_MARKERS = ['失败', '异常', '限制', '签出', '名额已签满', '重新登录', '过期', 'refused', 'error']
 
 /**
  * 签到相关的业务码。
@@ -1064,8 +1076,14 @@ async function readEnvelope(response: Response): Promise<Envelope> {
     throw new Error(`workbuddy upstream returned an unexpected document (http ${response.status})`)
   }
   const document = parsed as Record<string, unknown>
+  /**
+   * 业务码可能是 number 也可能是字符串（上游会下发 `"41000"` / `"0"`）。
+   * 只认 number 会把新登记码全判失败，全天反复重试（对照 hub credits.ts:719）。
+   */
+  const rawCode = document['code']
+  const parsedCode = typeof rawCode === 'string' && rawCode.trim() !== '' ? Number(rawCode) : rawCode
   return {
-    code: typeof document['code'] === 'number' ? document['code'] : 0,
+    code: typeof parsedCode === 'number' && Number.isFinite(parsedCode) ? parsedCode : 0,
     msg: typeof document['msg'] === 'string' ? document['msg'] : '',
     data: 'data' in document ? document['data'] : undefined,
   }
@@ -1227,8 +1245,12 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
  * account behind a false negative.
  */
 export function isAlreadyCheckin(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return ALREADY_CHECKIN_MARKERS.some(marker => message.includes(marker))
+  const message = (error instanceof Error ? error.message : String(error)).trim().toLowerCase()
+  // 失败报文里带「已签到」是常态，先排除，避免假成功。
+  if (CHECKIN_FAILURE_MARKERS.some(marker => message.includes(marker.toLowerCase()))) return false
+  // 整句命中，或「前缀 + 已签到/已领取」这类固定短句（不含失败词）。
+  if (ALREADY_CHECKIN_EXACT.has(message)) return true
+  return /^(?:今日|今天|already )?(?:已签到|已领取|已签|已领)[。.!！]?$/u.test(message)
 }
 
 /**

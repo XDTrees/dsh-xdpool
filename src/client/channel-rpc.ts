@@ -15,6 +15,7 @@
  */
 import { CHANNEL_PACK_RPC_PATH, POOL_CHANNEL_MODELS_PATH, POOL_CHANNELS_PATH } from '../status-paths.ts'
 import type { PoolWebChannel, PoolWebChannelModel } from '../status-paths.ts'
+import { freeBadgeKind } from '../badges.ts'
 import type {
   ChannelAccount,
   ChannelAccountCreated,
@@ -273,6 +274,20 @@ export interface ChannelModel {
    */
   isFree?: boolean | undefined
   /**
+   * Relative credit multiplier the upstream published (0 = free).
+   *
+   * The pool lanes carry it in their status document; the pack answers none.
+   * Kept because the free judgement (`freeBadgeKind`) reads it — a zero
+   * multiplier is the honest "free" signal when no badge tag says so.
+   */
+  multiplier?: number | undefined
+  /**
+   * Upstream tags, verbatim. Only the pool lanes send them, and only the CN
+   * gateway writes `badge:限时免费` inside — but that badge is the one fact
+   * `isFree` cannot be derived from the name, so it travels with the row.
+   */
+  tags?: readonly string[] | undefined
+  /**
    * The pack has marked this model dead (rate-limited past recovery, usually).
    *
    * The pack's own signal, passed through rather than re-derived here: it knows
@@ -314,6 +329,8 @@ function modelFrom(value: unknown): ChannelModel | undefined {
   const description = (value as { description?: unknown }).description
   const disabled = (value as { disabled?: unknown }).disabled
   const isFree = (value as { isFree?: unknown }).isFree
+  const multiplier = (value as { multiplier?: unknown }).multiplier
+  const tags = (value as { tags?: unknown }).tags
   const dead = (value as { dead?: unknown }).dead
   const reasoning = (value as { reasoning?: unknown }).reasoning
   return {
@@ -322,7 +339,12 @@ function modelFrom(value: unknown): ChannelModel | undefined {
     // addresses it by — so the id stands in rather than the row vanishing.
     name: typeof name === 'string' && name !== '' ? name : id,
     ...disabled === true ? { disabled: true } : {},
-    ...isFree === true ? { isFree: true } : {},
+    // The upstream's own free claim (Cline's `isFree`, a zero multiplier, a
+    // `badge:限时免费` tag, an `-free` id) outranks the name sniff below, but a
+    // name-only claim still counts — the vendor wrote the price into the name.
+    ...isFree === true || freeBadgeKind({ id, multiplier, tags }) !== undefined ? { isFree: true } : {},
+    ...typeof multiplier === 'number' && Number.isFinite(multiplier) ? { multiplier } : {},
+    ...Array.isArray(tags) ? { tags: tags.filter((tag): tag is string => typeof tag === 'string') } : {},
     ...dead === true ? { dead: true } : {},
     ...reasoning === true ? { reasoning: true } : {},
     ...typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
@@ -402,8 +424,11 @@ export function modelsFrom(value: unknown): readonly ChannelModel[] {
  * （`Hy3 · x0.00`、`Qwen3.8-Flash · 免费`、`GLM · 限时免费`）。名字里写了免费、
  * 或者倍率是 0，就算免费。规则和卡片上「免费」徽标用的 multiplierTone 一致。
  */
-export function isFreeChannelModel(model: Pick<ChannelModel, 'isFree' | 'name'>): boolean {
+export function isFreeChannelModel(model: Pick<ChannelModel, 'isFree' | 'name' | 'multiplier' | 'tags'>): boolean {
   if (model.isFree === true) return true
+  // 与主池页同一个判定（freeBadgeKind）：badge:限时免费 标签、倍率 0、id 后缀
+  // -free。名字嗅探保留在下面，因为 pack 的目录把价格写进名字时什么都不带。
+  if (freeBadgeKind(model) !== undefined) return true
   const tag = /[·・]\s*(x\s*[\d.]+(?:\s*→\s*x?[\d.]+)?|免费|限时免费)\s*$/iu.exec(model.name ?? '')?.[1]
   if (tag === undefined) return false
   if (/免费/u.test(tag)) return true

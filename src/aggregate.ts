@@ -48,6 +48,7 @@ import {
   type ComboModelRow,
   type HostModelRow,
 } from './combos.ts'
+import { buildGroupCatalog } from './group-catalog.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 /** Registry `format` → the wire vocabulary this module speaks. */
 export type AggregateWire = 'chat' | 'responses' | 'messages'
@@ -426,7 +427,7 @@ export function buildAggregateCatalog(store: AggregateStore): AggregateModelRow[
   return rows
 }
 /**
- * Whether two row sets describe the same roster.
+ * A row set is unchanged only when it is field-for-field equal.
  *
  * Compared field by field rather than by id. An edit can keep every id and still
  * change what the row CLAIMS — a chain member swapped for another while the count
@@ -493,16 +494,24 @@ export class AggregateCatalog {
   async refresh(): Promise<readonly (AggregateModelRow | ComboModelRow)[]> {
     const store = await this.read()
     const next = buildAggregateCatalog(store)
-    const chains = buildComboCatalog(combosOf(store), {
+    const sources = {
       pool: this.poolRows(),
       aggregate: next,
       // The channel half of a chain, without which a chain of channel members vanishes (#177).
       host: await this.hostRows(),
-    })
+    }
+    const chains = buildComboCatalog(combosOf(store), sources)
+    /**
+     * 路由组（阶段 B4）：把 group:<id> 虚拟模型并进 chain 行，共用 combo 的
+     * findCombo → serveComboCompletion 执行机制；shim 分流无需改动。
+     */
+    const groups = buildGroupCatalog(store.groups, sources)
+    const allChains = [...chains, ...groups]
     pruneRotation(combosOf(store))
-    if (sameRows(this.rows, next) && sameRows(this.chainRows, chains)) return this.current()
+    const same = sameRows(this.rows, next) && sameRows(this.chainRows, allChains)
+    if (same) return this.current()
     this.rows = next
-    this.chainRows = chains
+    this.chainRows = allChains
     for (const listener of this.listeners) listener()
     return this.current()
   }

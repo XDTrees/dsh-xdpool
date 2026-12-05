@@ -59,6 +59,7 @@ export const CREDIT_DOT_CSS = `
 /* 认出渠道的依据、「同一模型的其他渠道」这种小字 */
 .dsm-xdpool-dotpanel-k-sub{display:block;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0);margin-top:-3px}
 .dsm-xdpool-dotpanel-more .dsm-xdpool-dotpanel-k-sub{margin:0 0 2px}
+
 /* 工具行里的落位：20px 高，与模型选择器那一排对齐。克劳德风格把工具行收进卡片，
    圆点落在模型名左边；它自家的 seat 自带 4px 内边距，这里再让出 6px 呼吸。 */
 .dsm-xdpool-dotwrap{height:20px}
@@ -85,4 +86,17 @@ body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
 .dsm-xdpool-dotrecovery-btn:hover{background:rgb(34 197 94 / 18%)}
 .dsm-xdpool-dotrecovery-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
 .dsm-xdpool-dotrecovery-ok{margin-left:6px;font-size:10px;line-height:14px;color:#22c55e;white-space:nowrap}
+
+/* 实时路由链路（issue: magpie 式「最近一个请求怎么路由的」精简版）。
+   小弹窗空间有限，用左侧竖线串起账号/成员，命中的那个亮色 + 浅绿底。 */
+.dsm-xdpool-dotroute{display:flex;flex-direction:column;gap:0;padding:2px 0}
+.dsm-xdpool-dotroute-node{position:relative;padding:4px 6px 4px 14px;margin-left:5px;border-left:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent)}
+.dsm-xdpool-dotroute-node::before{content:'';position:absolute;left:-3.5px;top:10px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotroute-node[data-served='true']{border-left-color:#22c55e;background:rgb(34 197 94 / 7%);border-radius:0 6px 6px 0}
+.dsm-xdpool-dotroute-node[data-served='true']::before{background:#22c55e}
+.dsm-xdpool-dotroute-name{display:block;font-size:12px;line-height:16px;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotroute-why{display:block;font-size:12px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotroute-bar{height:3px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 22%, transparent);margin-top:3px;overflow:hidden}
+.dsm-xdpool-dotroute-bar span{display:block;height:100%;border-radius:999px;background:#22c55e}
+.dsm-xdpool-dotroute-bar span[data-full='true']{background:#f59e0b}
 `

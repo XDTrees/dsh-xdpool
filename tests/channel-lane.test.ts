@@ -27,6 +27,30 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { toHostTools } from '../src/channel-lane.ts'
+
+describe('toHostTools (issue #234)', () => {
+  it('把 OpenAI function 形状翻成宿主适配器读的扁平形状', () => {
+    const out = toHostTools([{
+      type: 'function',
+      function: {
+        name: 'get_weather',
+        description: '查询天气',
+        parameters: { type: 'object', properties: { city: { type: 'string' } } },
+      },
+    }])
+    expect(out).toEqual([{
+      name: 'get_weather',
+      description: '查询天气',
+      parameters: { type: 'object', properties: { city: { type: 'string' } } },
+    }])
+  })
+
+  it('已经是扁平形状的保持原样，不二次包装', () => {
+    const flat = { name: 'lookup', description: '查东西', parameters: { type: 'object' } }
+    expect(toHostTools([flat])).toEqual([flat])
+  })
+})
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import {

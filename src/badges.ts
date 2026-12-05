@@ -145,3 +145,20 @@ export function freeBadgeKind(
   if (typeof model.id === 'string' && /-free$/u.test(model.id)) return 'generic'
   return undefined
 }
+/**
+ * 免费优先的稳定排序（模型列表 / 选择器）：免费的排前面，组内保留原顺序。
+ *
+ * 只改展示顺序，不改 id 映射或 enabledModelIds 集合语义。显式带上原 index 兜底，
+ * 避免不同 JS 引擎的 Array.sort 稳定性差异导致同组顺序漂移。
+ */
+export function sortFreeFirst<T extends { id?: string; multiplier?: number; tags?: readonly string[] }>(rows: readonly T[]): T[] {
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const fa = freeBadgeKind(a.row) !== undefined
+      const fb = freeBadgeKind(b.row) !== undefined
+      if (fa !== fb) return fa ? -1 : 1
+      return a.index - b.index
+    })
+    .map(entry => entry.row)
+}

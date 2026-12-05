@@ -275,6 +275,32 @@ async function runCdp(wsUrl: string, commands: readonly object[], timeoutMs = 8_
 }
 
 /**
+ * The first page target's WebSocket URL, for commands that must run inside a page.
+ *
+ * Browser-level calls (`Storage.getCookies`) need no page, but a click does: the
+ * button lives in a document, not in the browser. This file's own page ws is used
+ * directly — the same arrangement `clearSignInCookiesInWindow` already relied on.
+ */
+async function pageTargetWs(port: number): Promise<string | undefined> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${String(port)}/json/list`, {
+      signal: AbortSignal.timeout(2500),
+    })
+    if (!response.ok) return undefined
+    const list = await response.json() as unknown
+    if (!Array.isArray(list)) return undefined
+    for (const entry of list as { type?: unknown; webSocketDebuggerUrl?: unknown }[]) {
+      if (entry?.type !== 'page') continue
+      if (typeof entry.webSocketDebuggerUrl !== 'string') continue
+      return entry.webSocketDebuggerUrl
+    }
+  } catch {
+    // Not listening or mid-navigation; the caller treats this as "no click this round".
+  }
+  return undefined
+}
+
+/**
  * Throw away a dead jar inside the ALREADY-OPEN window and put the page back on the sign-in
  * screen.
  *
@@ -283,30 +309,169 @@ async function runCdp(wsUrl: string, commands: readonly object[], timeoutMs = 8_
  * next attempt reopened the same jar.
  */
 async function clearSignInCookiesInWindow(port: number): Promise<boolean> {
-  let pageWs: string | undefined
-  try {
-    const response = await fetch(`http://127.0.0.1:${String(port)}/json/list`, {
-      signal: AbortSignal.timeout(2500),
-    })
-    if (response.ok) {
-      const list = await response.json() as unknown
-      if (Array.isArray(list)) {
-        for (const entry of list as { type?: unknown; webSocketDebuggerUrl?: unknown }[]) {
-          if (entry?.type !== 'page') continue
-          if (typeof entry.webSocketDebuggerUrl !== 'string') continue
-          pageWs = entry.webSocketDebuggerUrl
-          break
-        }
-      }
-    }
-  } catch {
-    return false
-  }
+  const pageWs = await pageTargetWs(port)
   if (pageWs === undefined) return false
   return await runCdp(pageWs, [
     { method: 'Network.clearBrowserCookies', params: {} },
     { method: 'Page.navigate', params: { url: DOUBAO_LOGIN_URL } },
   ])
+}
+
+/**
+ * 点击结果 —— **三态**：单测靠它区分「走了真鼠标事件」「退化成合成事件」「按钮压根
+ * 没找到」，只断言「没抛错」的话，把整段换成 `loginEl.click()` 也照样绿。
+ */
+export type DoubaoLoginClickOutcome = 'trusted' | 'synthetic' | 'not-found'
+
+/** 找「登录」按钮并取可点中心点（`Input.dispatchMouseEvent` 的口径就是 CSS 像素）。 */
+const LOCATE_LOGIN = `(() => {
+  const btns = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+  const loginEl = btns.find((b) => b.textContent && b.textContent.trim() === '登录')
+  if (!loginEl) return 'not-found'
+  const r = loginEl.getBoundingClientRect()
+  if (!(r.width > 0) || !(r.height > 0)) return 'no-box'
+  const cx = r.left + r.width / 2
+  const cy = r.top + r.height / 2
+  // 遮挡判据：受信任点击打在**坐标**上，被浮层盖住（或滚出视口）时会落到浮层
+  // 而按钮自己收不到任何事件 —— 那种情况下报 'trusted' 就是假成功。合成事件
+  // 用 dispatchEvent 直接派给元素本身，能绕过遮挡 ⇒ 退回它反而对。
+  const hit = document.elementFromPoint(cx, cy)
+  if (!hit || !(hit === loginEl || loginEl.contains(hit))) return 'covered'
+  return { x: cx, y: cy }
+})()`
+
+/** 盒子拿不到时，按豆包处理器监听的顺序合成一整串事件。 */
+const DISPATCH_LOGIN = `(() => {
+  const btns = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+  const loginEl = btns.find((b) => b.textContent && b.textContent.trim() === '登录')
+  if (!loginEl) return false
+  const r = loginEl.getBoundingClientRect()
+  const base = {
+    bubbles: true, cancelable: true, composed: true, button: 0,
+    clientX: r.left + r.width / 2, clientY: r.top + r.height / 2,
+  }
+  loginEl.dispatchEvent(new PointerEvent('pointerdown', { ...base, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true }))
+  loginEl.dispatchEvent(new MouseEvent('mousedown', { ...base, buttons: 1 }))
+  loginEl.dispatchEvent(new PointerEvent('pointerup', { ...base, buttons: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true }))
+  loginEl.dispatchEvent(new MouseEvent('mouseup', base))
+  loginEl.dispatchEvent(new MouseEvent('click', base))
+  return true
+})()`
+
+/**
+ * 点页面上的「登录」按钮（弹出二维码）。
+ *
+ * ## ⚠️ 为什么不能只 `loginEl.click()`
+ *
+ * 豆包登录按钮的处理器挂在 `pointerdown` / `mousedown` 上（报障人实测），而
+ * `HTMLElement.click()` **只派发 `click`**，pointerdown / mousedown / pointerup /
+ * mouseup 一个都不发 ⇒ 处理器不触发、二维码不弹，自动点击形同虚设。
+ *
+ * ⇒ 两级策略：
+ * 1. **真鼠标事件（首选）**：取按钮中心点，`Input.dispatchMouseEvent` 发
+ *    mousePressed + mouseReleased —— 这是**浏览器进程**派发的受信任事件
+ *    （isTrusted === true），Chromium 按标准顺序自行派生完整事件链，与用户
+ *    真点一下等价；
+ * 2. **合成事件（兜底）**：按钮存在但拿不到盒子（0×0、被浮层裁掉、祖先
+ *    display:none）时，按同一顺序 dispatchEvent 一整套。这些事件
+ *    isTrusted === false，但对「只监听事件、不校验 isTrusted」的页面足够。
+ */
+export async function clickDoubaoLoginButton(
+  pageWs: string,
+  log: (msg: string) => void = () => {},
+): Promise<DoubaoLoginClickOutcome> {
+  const located = await evaluateOnPage(pageWs, LOCATE_LOGIN)
+  if (located === 'not-found') {
+    log('页面上没找到「登录」按钮（可能需要手动点）')
+    return 'not-found'
+  }
+  if (located === 'covered') log('登录按钮被浮层遮挡或在视口外，改用合成事件序列')
+  const point = located as { x?: unknown; y?: unknown } | null | undefined
+  /**
+   * 必须是**有限数**：`typeof NaN === 'number'`、`typeof Infinity === 'number'`，
+   * 只判 typeof 会让它们一路走到 `Input.dispatchMouseEvent` —— CDP 收到非法坐标的
+   * 行为是实现细节（静默落空 / 报错），两者都不是我们要的。
+   */
+  const x = typeof point?.x === 'number' && Number.isFinite(point.x) ? point.x : undefined
+  const y = typeof point?.y === 'number' && Number.isFinite(point.y) ? point.y : undefined
+  if (x !== undefined && y !== undefined) {
+    for (const type of ['mousePressed', 'mouseReleased'] as const) {
+      const answer = await callCdp(pageWs, {
+        method: 'Input.dispatchMouseEvent',
+        params: { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 },
+      })
+      if (!answer.ok) return 'not-found'
+    }
+    log(`已用受信任鼠标事件点击「登录」(${String(x)},${String(y)})`)
+    return 'trusted'
+  }
+  // 按钮在、但盒子是 0×0 或被裁 ⇒ 拿不到可点的坐标，退回合成事件序列。
+  const dispatched = await evaluateOnPage(pageWs, DISPATCH_LOGIN)
+  /**
+   * **必须看这次求值的返回值**：两次求值之间页面可能已经变了（二维码自动刷新
+   * 会把按钮换掉），此时合成事件一个都派不出去 —— 还 log「已点击」就是假成功。
+   */
+  if (dispatched !== true) {
+    log('派发合成事件时「登录」按钮已消失，本次未点击')
+    return 'not-found'
+  }
+  log('已用合成事件序列点击「登录」（按钮无可点盒子）')
+  return 'synthetic'
+}
+
+/**
+ * One CDP round-trip that keeps the answer (`runCdp` is boolean-only, built for
+ * cookie batches; the click needs the result or the error).
+ */
+async function callCdp(
+  wsUrl: string,
+  command: { method: string; params: object },
+  timeoutMs = 8_000,
+): Promise<{ ok: true; result: unknown } | { ok: false; error: string }> {
+  const Ctor = (globalThis as { WebSocket?: new (url: string) => SocketLike }).WebSocket
+  if (Ctor === undefined) return { ok: false, error: 'this Node build has no global WebSocket' }
+  const socket = new Ctor(wsUrl)
+  return await new Promise<{ ok: true; result: unknown } | { ok: false; error: string }>((resolve) => {
+    const timer = setTimeout(() => {
+      try { socket.close() } catch { /* already closing */ }
+      resolve({ ok: false, error: 'CDP timeout' })
+    }, timeoutMs)
+    socket.addEventListener('error', () => {
+      clearTimeout(timer)
+      resolve({ ok: false, error: 'CDP socket error' })
+    })
+    socket.addEventListener('open', () => {
+      socket.send(JSON.stringify({ id: 1, ...command }))
+    })
+    socket.addEventListener('message', (event: unknown) => {
+      const data = (event as { data?: unknown }).data
+      if (typeof data !== 'string') return
+      let message: { id?: unknown; result?: unknown; error?: { message?: unknown } }
+      try {
+        message = JSON.parse(data) as typeof message
+      } catch {
+        return
+      }
+      if (message.id !== 1) return
+      clearTimeout(timer)
+      try { socket.close() } catch { /* already closed */ }
+      if (message.error !== undefined) {
+        resolve({ ok: false, error: String(message.error.message ?? 'CDP error') })
+        return
+      }
+      resolve({ ok: true, result: message.result })
+    })
+  })
+}
+
+/** One `Runtime.evaluate` on a page target, returning the expression's value. */
+async function evaluateOnPage(pageWs: string, expression: string): Promise<unknown> {
+  const answer = await callCdp(pageWs, {
+    method: 'Runtime.evaluate',
+    params: { expression, awaitPromise: true, returnByValue: true },
+  })
+  if (!answer.ok) throw new Error(answer.error)
+  return answer.result?.value
 }
 
 /** One Chrome DevTools Protocol cookie, narrowed to the fields read here. */
@@ -567,6 +732,19 @@ export async function browserLogin(options: {
       return { ok: false, reason: `浏览器调试端口 ${String(port)} 没起来（可能被占用）。` }
     }
 
+    /**
+     * 页面加载后自动点「登录」弹二维码。参考实现实测：豆包首页的登录按钮不点
+     * 就不会出二维码，用户得自己找。失败不抛 —— 用户可手动点。
+     */
+    try {
+      const pageWs = await pageTargetWs(port)
+      if (pageWs !== undefined) {
+        await clickDoubaoLoginButton(pageWs, say)
+      }
+    } catch (error: unknown) {
+      say(`自动点击「登录」未成功（可手动点）：${error instanceof Error ? error.message : String(error)}`)
+    }
+
     let lastNote = 0
     let staleNote = 0
     while (Date.now() < deadline) {
@@ -604,7 +782,7 @@ export async function browserLogin(options: {
               ? '窗口里的登录态已被服务端判为过期，正在清除并回到登录页…'
               : '已读到 cookie，但暂时无法向豆包确认登录态，继续等待…')
           }
-          if (verdict === 'dead') await clearSignInCookiesInWindow(DEBUG_PORT)
+          if (verdict === 'dead') await clearSignInCookiesInWindow(port)
           await sleep(2000)
           continue
         }

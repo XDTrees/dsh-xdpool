@@ -65,7 +65,7 @@ export const MAGICREW_CN: MagicrewProduct = Object.freeze({
   */
   host: 'https://i-magic-service.letsmagic.cn',
   webOrigin: 'https://www.letsmagic.cn',
-  needsOrg: false,
+  needsOrg: true,
   defaultRef: 'magicrew',
 })
 

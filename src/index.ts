@@ -86,6 +86,8 @@ import {
   readAggregateSettings,
   readAggregateSettingsSync,
   saveCombos as writeCombos,
+  saveGroups as writeGroups,
+  groupsOf,
   setAggregateEnabled,
   updateProviderSetting,
   updateRelaySetting as writeRelaySetting,
@@ -1669,10 +1671,17 @@ function canonicalJson(value: unknown): string {
     }
     return hostRosterCache
   }
-  // The catalog was constructed before this helper existed (its constructor is
-  // synchronous and the lane is not); the getter closes the loop without moving
-  // either. Without this wiring the catalog's channel half stays empty forever.
-  channelLaneForChains = { rows: hostRoster }
+  /**
+   * issue #219：把目录构建侧的渠道源接上真正的 hostRoster。
+   *
+   * 以前 `channelLaneForChains` 只有声明没有赋值，AggregateCatalog 拿到的是一个
+   * 永远返回空表的回调 —— 于是链的渠道成员在目录里被剪掉，点开链就 503
+   * combo_missing（#177 只修了执行侧 serveComboCompletion，没修这一侧）。
+   *
+   * 这里复用执行侧同一个 `hostRoster()`（带缓存 + 失败时保留上次成功列表），
+   * 保证「选择器看到的」和「真正能调用的」是同一份渠道模型。
+   */
+  channelLaneForChains = { rows: () => hostRoster() as Promise<readonly { id: string; channel: string; modelId: string; name: string }[]> }
   const shims = {
     cn: createWorkBuddyShim({
       pool: core.pool,
@@ -1739,7 +1748,36 @@ function canonicalJson(value: unknown): string {
     read: () => relaySettingsOf(readAggregateSettingsSync()),
     logger: ctx.logger,
   })
+  /**
+   * 模型开关兜底（issue: 开关后选择器没变化）：有些宿主线上 settings volatile
+   * 事件不触发，卡片用 settingsScope.set 写完文件后 `applyConfigFromSource`
+   * 永远不被调用 —— catalog/host provider 快照停在旧的选择上。
+   *
+   * 每 10 秒比对一次 settings 里的选择与 catalog 当前选择，不一致就重新应用。
+   * 这是兜底而非主路径：HTTP /models/save 与 volatile 事件仍会即时生效。
+   * 只在 apply 内建一个 interval，teardown 时清掉。
+   */
+  const selectionWatch = setInterval(() => {
+    if (stopped) return
+    try {
+      const cfg = current()
+      for (const region of ['cn', 'global'] as const) {
+        const stored = region === 'cn' ? cfg.modelSelectionCn : cfg.modelSelectionGlobal
+        const wanted = stored?.enabledModelIds
+        const have = core.catalogs[region].currentSelection().enabledModelIds
+        if (wanted === undefined && have === undefined) continue
+        if (JSON.stringify(wanted ?? null) !== JSON.stringify(have ?? null)) {
+          ctx.logger?.info?.('dsh-xdpool: settings/model selection changed outside the event path; applying')
+          applyConfigFromSource()
+          break
+        }
+      }
+    } catch { /* 比对失败不能影响网关 */ }
+  }, 10_000)
+  selectionWatch.unref?.()
+
   ctx.effect(() => () => {
+    clearInterval(selectionWatch)
     stopped = true
     // Before the shim it points at: a relay must not outlive the listener it
     // forwards to, or it keeps accepting requests it can only answer with 502.
@@ -2173,10 +2211,16 @@ function canonicalJson(value: unknown): string {
     scheduler: () => core.scheduler.status(),
     // Starts the pass in the background and returns immediately: a full run takes
     // tens of seconds, and the card polls the status document for the result.
-    // The route validated the name; this is the type boundary between the web
-    // layer's loose string and the scheduler's job union.
-    runAutomation: (_job: string, _force: boolean) =>
-      core.scheduler.startRunAll(_job as AutomationJobKind | 'all', _force),
+    /**
+     * issue #222：把 job 和 force 真正转发给 scheduler。
+     *
+     * 以前两个参数都被丢弃，点任何任务都全量跑；现在 `all` 走原来的全量入口，
+     * 单个 job 走 startRunNow（带 force 跳过同小时节流）。返回值仍是 boolean，
+     * 由路由层把 false 翻成「已在运行」的理由。
+     */
+    runAutomation: (job: string, force: boolean) => job === 'all'
+      ? core.scheduler.startRunAll()
+      : core.scheduler.startRunNow(job as AutomationJobKind, force),
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.
@@ -2209,11 +2253,17 @@ function canonicalJson(value: unknown): string {
         contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
       }
       await setSetting(modelSelectionKeyFor(region), payload, payload)
-      // [xdpool-patch] 同步旧版扁平键：部分宿主重挂载时只把扁平 enabledModelIds
-      // 交给插件，丢失 modelSelectionCn/Global。镜像保存后重启也能恢复选择。
-      await setSetting('enabledModelIds', payload.enabledModelIds, payload.enabledModelIds)
-      await setSetting('imageModelIds', payload.imageModelIds, payload.imageModelIds)
-      await setSetting('contextBudgets', payload.contextBudgets, payload.contextBudgets)
+      /**
+       * 写盘成功就立刻应用 + 失效宿主缓存，不依赖 settings volatile 事件。
+       *
+       * 有些宿主线上（0.1.7 configure(auto) 路径）不发 0.1.5 的 sectionHooks.onChange，
+       * `loader/volatile-update` 也不是所有写路径都触发 —— 结果文件写对了、卡片下次
+       * 轮询也读到新值，但宿主 pi-ai 的 provider 快照还是旧的：取消勾选后选择器
+       * 仍显示旧模型。宿主只认 `handle.replace()`（invalidateCatalog 做的事），
+       * 所以这里必须显式调一次。
+       */
+      core.catalogs[region].applySelection(selection)
+      invalidateCatalog()
     },
     // Flip one account in or out of the pool. Read-modify-write rather than a
     // full overwrite: the card sends one account per request, so two tabs
@@ -2533,6 +2583,15 @@ function canonicalJson(value: unknown): string {
         core.catalogs.cn.current(),
         await hostRoster(),
       )
+    },
+    /**
+     * 路由组文档与保存（阶段 B4-4）：写后刷新 catalog，让新建的组立刻出现在模型选择器。
+     */
+    groupsDocument: async () => ({ groups: groupsOf(readAggregateSettingsSync()) }),
+    saveGroups: async (raw: unknown) => {
+      await writeGroups(raw)
+      await aggregateCatalog.refresh()
+      return { groups: groupsOf(readAggregateSettingsSync()) }
     },
     /** Estimated credit spend per channel, for the composer strip. */
     creditsSpend: async (days: number | undefined) => await creditSpend(days),

@@ -109,8 +109,8 @@ export function AccountCard({
           onClick={() => { onPrefer(account.preferred ? null : account.id) }}
         >
           {account.preferred
-            ? (t?.('row.accountPreferOn' as never) ?? '优先')
-            : (t?.('row.accountPrefer' as never) ?? '优先')}
+            ? (t?.('row.accountPreferOn' as never) ?? '取消优先')
+            : (t?.('row.accountPrefer' as never) ?? '优先用此账号')}
         </button>
         <button
           type="button"

@@ -28,6 +28,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   POOL_COMBOS_PATH,
+  POOL_GROUPS_PATH,
   POOL_COMBOS_SAVE_PATH,
   type PoolWebCombo,
   type PoolWebComboCandidate,
@@ -202,6 +203,16 @@ function strategyShort(strategy: ChainDraft['strategy']): string {
 const RULE_COLUMNS = 'minmax(0,1fr) minmax(0,1.3fr) 56px 60px 128px'
 export function RoutingPage({ t }: RoutingPageProps) {
   const [status, setStatus] = useState<PoolWebCombosStatus | undefined>(undefined)
+  /**
+   * 路由组（阶段 B5）：只读展示，结构照设计稿 routing.html 的「路由组」表格。
+   * 编辑/拖拽是后续轮次；先把「有哪些组、成员可用数、为什么不可用」显示出来，
+   * 这正是用户截图里「自动发现成员全关闭」看不出原因的痛点。
+   */
+  const [groups, setGroups] = useState<readonly {
+    id: string; name: string; members: readonly string[]
+    strategy?: string; enabled?: boolean; auto?: boolean; hidden?: boolean
+    off?: readonly string[]
+  }[]>([])
   const [error, setError] = useState<string | undefined>(undefined)
   const [flash, setFlash] = useState<{ text: string; ok: boolean } | undefined>(undefined)
   /** 已保存的链（服务器上的那张表）。 */
@@ -249,6 +260,27 @@ export function RoutingPage({ t }: RoutingPageProps) {
     } catch {
       if (signal?.aborted === true) return
       if (mounted.current) setError(failed)
+      return
+    }
+    /**
+     * 路由组只读展示（阶段 B5）：与 combos 分开取，组接口失败不影响规则表。
+     */
+    try {
+      const response = await fetch(POOL_GROUPS_PATH, {
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+        ...signal === undefined ? {} : { signal },
+      })
+      const value = await response.json().catch(() => undefined) as { groups?: unknown } | undefined
+      if (mounted.current && signal?.aborted !== true && Array.isArray(value?.groups)) {
+        setGroups(value.groups.filter((g): g is {
+          id: string; name: string; members: readonly string[]
+          strategy?: string; enabled?: boolean; auto?: boolean; hidden?: boolean
+          off?: readonly string[]
+        } => g !== null && typeof g === 'object' && typeof (g as { id?: unknown }).id === 'string'))
+      }
+    } catch {
+      // 组是新增的可选视图，读不到就当没有，不干扰规则编辑。
     }
   }, [])
   useEffect(() => {
@@ -388,6 +420,50 @@ export function RoutingPage({ t }: RoutingPageProps) {
             <span>{flash.text}</span>
           </p>
         )}
+
+        {/* ── 路由组（阶段 B5）：只读展示，结构照设计稿 routing.html ── */}
+        {groups.length > 0 ? (
+          <section className="sec">
+            <div className="sec-head">
+              <span className="sec-title">路由组</span>
+              <span className="sec-n num">{String(groups.length)}</span>
+            </div>
+            <div className="table">
+              <div className="tr tr-head" style={{ gridTemplateColumns: 'minmax(0,1fr) 96px 88px 72px' }}>
+                <span className="td">组 / 成员</span>
+                <span className="td">策略</span>
+                <span className="td td-num">状态</span>
+                <span className="td td-num">启用</span>
+              </div>
+              {groups.map(group => {
+                const off = new Set(group.off ?? [])
+                const usable = group.members.filter(m => !off.has(m)).length
+                const auto = group.auto === true
+                return (
+                  <div className="tr" key={group.id} style={{ gridTemplateColumns: 'minmax(0,1fr) 96px 88px 72px' }}>
+                    <span className="td stack">
+                      <span className="mono">group:{group.id}</span>
+                      <span className="td-dim" style={{ textAlign: 'left' }}>
+                        {`${String(usable)} 个可用成员 · ${String(group.members.length)} 总计`}
+                      </span>
+                    </span>
+                    <span className="td">
+                      <span className="pill">{group.strategy === 'round-robin' ? '按顺序轮换' : '额度优先'}</span>
+                    </span>
+                    <span className="td td-num">
+                      {auto ? <span className="pill" data-tone="warn">自动发现</span> : '已接管'}
+                    </span>
+                    <span className="td td-num">
+                      <button type="button" className="sw" role="switch"
+                        aria-checked={group.enabled === true} aria-label="启用" disabled={auto} />
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+            <p className="hint">自动发现的组默认关闭。保存任意改动后即归你管理，可正常启用。</p>
+          </section>
+        ) : null}
 
         {/* ── 已建规则 ───────────────────────────────────────────── */}
         <section className="sec">

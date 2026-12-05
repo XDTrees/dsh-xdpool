@@ -1,7 +1,9 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
-## 未发布 — 会话里能看到走的是哪个平台、哪个账号
+## 3.0.8 — 会话归属面板，三个渠道登录修复
+
+### 会话里能看到走的是哪个平台、哪个账号
 
 ### 缺的从来不是数据，是「哪个会话」
 
@@ -40,6 +42,24 @@ pi-ai 的 `detectCompat` 对任何它不认识的端点默认关掉这个开关�
   `conversation.composer.dock` 声明为 `scope: 'session'`，`sessionId` 本来就是它的标准 prop，
   不需要像 `readSelectedCaption()` 那样去扒 DOM。钱的事（余额、倍率、今日用量）和这个
   是两回事：那几行是按模型名猜出来的，这两行是服务端记下来的事实。
+
+### 三个渠道的登录修复（对照 magpie 已装插件的实测）
+
+豆包、marvis、超级麦吉三个渠道在 magpie 里都能登录成功，xdpool 这边不行。逐个查下来各自
+断在一处：
+
+- **超级麦吉（magicrew）**：现在的 letsmagic 前端把登录态写在 `MAGIC:user:` 前缀键里
+  （2026-11-04 取证：leveldb 里 31 条记录全是前缀形态），而读取只认裸键 ⇒ CDP 读到的
+  永远是空，浏览器登录必然超时。现在两个键集都读，且**配对回退、绝不混搭** —— 裸 jwt
+  × 前缀 org 在上游是 HTTP 200 + code:403，看着合法、之后每次调用都失败。
+- **marvis**：cookie 路径不再接受没有 `refreshtoken` 的会话 —— 没有它这个号到期即死、
+  且到期前没有任何信号，宁可当场让用户重走一遍。兜底有效期也按登录类型给：QQ 30 天、
+  微信 2 小时（实测），不再一律猜 30 天 —— 微信账号会被高估 28 天。
+- **豆包**：窗口打开后自动点「登录」按钮弹出二维码（移植 magpie 的做法）。豆包的按钮
+  处理器挂在 `pointerdown`/`mousedown` 上，普通 `.click()` 只发 `click`、触发不了；
+  走两级策略：浏览器进程派发的受信任鼠标事件（`Input.dispatchMouseEvent`），按钮盒子
+  拿不到时退化成合成事件序列。顺手修掉 `clearSignInCookiesInWindow` 引用不存在常量
+  `DEBUG_PORT` 的潜伏 bug（死会话清除路径一执行就是 ReferenceError）。
 
 ### 顺手修掉的老毛病
 

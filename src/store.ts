@@ -33,6 +33,7 @@ import { isDistributionStrategy } from './status-paths.ts'
 import type { AggregateSettings, ProviderRecord, ProviderSetting } from './providers.ts'
 import { getProvider, listProviderIds, PROVIDERS } from './providers.ts'
 import { normalizeCombos, type ComboSetting } from './combos.ts'
+import { normalizeGroups, type GroupSetting } from './group-routing.ts'
 /**
  * The aggregate section as it lives on disk.
  *
@@ -46,6 +47,8 @@ import { normalizeCombos, type ComboSetting } from './combos.ts'
  */
 export type AggregateStore = AggregateSettings & {
   combos?: readonly ComboSetting[]
+  /** 路由组（阶段 B4）：与 combos 同一份文档，删一个文件即可全部撤销。 */
+  groups?: readonly GroupSetting[]
   relay?: RelaySetting
 }
 /** Bumped only if the on-disk shape ever changes incompatibly. */
@@ -93,6 +96,7 @@ export interface AggregateFile {
   enabled?: boolean
   providers?: Record<string, ProviderSetting>
   combos?: unknown
+  groups?: unknown
   relay?: unknown
 }
 /** A trimmed non-empty string, or ''. */
@@ -210,6 +214,9 @@ export function normalizeStore(parsed: unknown): AggregateStore {
   // to also throw away the API keys stored beside it.
   const combos = normalizeCombos(file.combos)
   if (combos.length > 0) store.combos = combos
+  // 路由组：与 combos 一样「规范化而非拒绝」，坏项丢弃、好项保留。
+  const groups = normalizeGroups(file.groups)
+  if (groups.length > 0) store.groups = groups
   const relay = normalizeRelay(file.relay)
   if (relay !== undefined) store.relay = relay
   return store
@@ -433,6 +440,22 @@ export async function saveCombos(raw: unknown): Promise<AggregateStore> {
 export function combosOf(store: AggregateStore): ComboSetting[] {
   return normalizeCombos(store.combos)
 }
+/** Save the routing groups; normalised the same way as combos (阶段 B4). */
+export async function saveGroups(raw: unknown): Promise<AggregateStore> {
+  const current = await readAggregateSettings()
+  const groups = normalizeGroups(raw)
+  const next: AggregateStore = { ...current }
+  if (groups.length === 0) delete next.groups
+  else next.groups = groups
+  await writeAggregateSettings(next)
+  return next
+}
+
+/** The stored groups, normalised; empty when the file has none. */
+export function groupsOf(store: AggregateStore): GroupSetting[] {
+  return normalizeGroups(store.groups)
+}
+
 /** The stored relay section, normalised; undefined when unset. */
 export function relayOf(store: AggregateStore): RelaySetting | undefined {
   return store.relay

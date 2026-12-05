@@ -242,6 +242,30 @@ describe('catalogue facts and the window cap', () => {
     expect(sorted.map(m => m.id)).toEqual(['free-wide', 'free-narrow', 'paid-wide', 'paid-small'])
   })
 
+  it('carries the free signal of a CN gateway row (badge tag / zero multiplier / -free id)', async () => {
+    // The channel card used to read only `isFree` and the price written into the
+    // name, so a CN-gateway row carrying `badge:限时免费` rendered as a plain
+    // paid row — the same free models the account-pool page badges.
+    const rows = [
+      { id: 'glm-5.2', name: 'GLM-5.2', tags: ['badge:限时免费:#FF0000'] },
+      { id: 'hy3', name: 'Hy3', multiplier: 0 },
+      { id: 'hy4flash-free', name: 'Hy4 flash' },
+      { id: 'glm-5.1', name: 'GLM-5.1', multiplier: 0.79 },
+    ]
+    const rpc = { call: vi.fn().mockResolvedValue({ ok: true, value: { models: rows } }) }
+    const mod = await freshModule()
+    mod.installPackRpc(hostileCtx({ rpc }))
+    const models = mod.modelsFrom((await mod.callPack('model.list', { provider: 'zcode' })).value)
+    expect(models.map(m => [m.id, m.isFree])).toEqual([
+      ['glm-5.2', true],
+      ['hy3', true],
+      ['hy4flash-free', true],
+      ['glm-5.1', undefined],
+    ])
+    // And the free ones sort first, keeping vendor order inside the group.
+    expect(mod.sortChannelModels(models).map(m => m.id)).toEqual(['glm-5.2', 'hy3', 'hy4flash-free', 'glm-5.1'])
+  })
+
   it('sends the cap, and reports the applied value back on the row', async () => {
     const mod = await freshModule()
     const rpc = catalogueRpc()

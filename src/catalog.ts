@@ -8,7 +8,7 @@
  * @module dsh-xdpool/catalog
  */
 
-import { BADGE_TAG_PREFIX } from './badges.ts'
+import { BADGE_TAG_PREFIX, sortFreeFirst } from './badges.ts'
 import type { WorkBuddyUpstreamModel } from './upstream.ts'
 import type { PoolWebCatalogSource } from './status-paths.ts'
 
@@ -250,7 +250,7 @@ export class WorkBuddyCatalog {
     const images = this.selection.imageModelIds
     const imageSet = images === undefined || images.length === 0 ? undefined : new Set(images)
     const budgets = this.selection.contextBudgets
-    return this.models
+    return sortFreeFirst(this.models
       .filter(model => allow === undefined || allow.has(model.id))
       .map(model => {
         const next = { ...model }
@@ -258,7 +258,7 @@ export class WorkBuddyCatalog {
         const budget = budgets?.[model.id]
         if (budget !== undefined && budget > 0 && budget < next.contextWindow) next.contextWindow = budget
         return next
-      })
+      }))
   }
 
   /** Replace the catalog and notify the adapter to rebuild its model list. */

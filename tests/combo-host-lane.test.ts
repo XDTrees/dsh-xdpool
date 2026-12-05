@@ -15,6 +15,7 @@
  *      a different error vocabulary and a different code path.
  *   3. A channel member never shadows a pool member, and vice versa.
  */
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   COMBO_DEFAULT_CONTEXT_WINDOW,
@@ -103,5 +104,15 @@ describe('the three lanes stay distinguishable', () => {
     expect(resolveComboMember('hy3', withoutHost)?.modelId).toBe('hy3')
     // And a channel id simply does not resolve, rather than throwing.
     expect(resolveComboMember('trae:doubao-seed', withoutHost)).toBeUndefined()
+  })
+
+  it('wires the catalogue-side channel source to the real host roster', () => {
+    /**
+     * issue #219：`channelLaneForChains` 曾有声明无赋值，AggregateCatalog 的回调
+     * 永远拿到空表，链的渠道成员在目录构建时被剪掉。这里守住赋值语句，防止
+     * 下次重构又把它退回空源。
+     */
+    const entry = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
+    expect(entry).toMatch(/channelLaneForChains\s*=\s*\{\s*rows:\s*\(\)\s*=>\s*hostRoster\(\)/u)
   })
 })

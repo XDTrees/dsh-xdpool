@@ -32981,11 +32981,10 @@ function contentToText(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-/**
- * codearts 的图片部件化（issue #215）：有图时用户消息改发部件数组，无图仍发字符串。
- * 与 buddy 的 userContentParts2 同款逻辑，独立命名避免跨适配器耦合。
- */
-function codeartsUserContentParts(content, imageUrls) {
+// [xdpool-local] issue #215: CodeArts 通道声明支持 image，但旧实现只序列化文本，
+// 图片块被静默丢弃。给本地序列化函数补可选的 imageUrls 参数（与同文件其它
+// openai-compat 适配器一致）：不传时行为与原来完全相同。
+function codeArtsContentParts(content, imageUrls) {
   const parts = [];
   let hasImage = false;
   for (const raw of content) {
@@ -32999,11 +32998,12 @@ function codeartsUserContentParts(content, imageUrls) {
     if (block.type === "image") {
       hasImage = true;
       const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));
+      // 绝不静默丢图：读不到字节时也显式告知模型这里有张图。
       parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });
       continue;
     }
     if (block.type === "tool-result" && Array.isArray(block.content)) {
-      const inner = codeartsUserContentParts(block.content, imageUrls);
+      const inner = codeArtsContentParts(block.content, imageUrls);
       if (inner !== void 0) {
         hasImage = true;
         parts.push(...inner);
@@ -33014,17 +33014,6 @@ function codeartsUserContentParts(content, imageUrls) {
     }
   }
   return hasImage && parts.length > 0 ? parts : void 0;
-}
-function codeartsCollectImages(content, refs) {
-  for (const raw of content) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const block = raw;
-    if (block.type === "image" && typeof block.attachment?.attachmentId === "string") {
-      refs.set(block.attachment.attachmentId, block.attachment);
-      continue;
-    }
-    if (block.type === "tool-result" && Array.isArray(block.content)) codeartsCollectImages(block.content, refs);
-  }
 }
 function serializeMessages(messages, imageUrls) {
   const normalized = normalizeHarnessMessages(messages);
@@ -33061,16 +33050,28 @@ function serializeMessages(messages, imageUrls) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    /* 有图时发部件数组（issue #215），无图仍发纯字符串 —— 上游两种都收。 */
-    const imageParts = imageUrls === void 0 ? void 0 : codeartsUserContentParts(content, imageUrls);
-    if (imageParts !== void 0) wire.push({ role: "user", content: imageParts });
-    else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
+    // [xdpool-local] issue #215: imageUrls 存在时优先发多模态 parts；老的文本路径不变。
+    const regular = content.filter((block) => !(typeof block === "object" && block !== null && block.type === "tool-result"));
+    const parts = imageUrls === void 0 ? void 0 : codeArtsContentParts(regular, imageUrls);
+    if (parts !== void 0) {
+      wire.push({ role: "user", content: parts });
+    } else if (text.length > 0 || toolResults.length === 0) {
+      wire.push({ role: "user", content: text });
+    }
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
+      let resultText = contentToText(result.content) || "(no output)";
+      if (imageUrls !== void 0 && Array.isArray(result.content)) {
+        const resultParts = codeArtsContentParts(result.content, imageUrls);
+        if (resultParts !== void 0) {
+          const joined = resultParts.filter((part) => part.type === "text").map((part) => String(part.text)).join("");
+          if (joined.length > 0) resultText = joined;
+        }
+      }
       wire.push({
         role: "tool",
         tool_call_id: String(result.toolCallId),
-        content: contentToText(result.content) || "(no output)"
+        content: resultText
       });
     }
   }
@@ -33597,33 +33598,48 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    /* Image pipeline (issue #215): collect refs first, then resolve to data URLs below. */
+    // [xdpool-local] issue #215: 照搬 loomy/gemini 的图片收集逻辑。
+    // 模型不支持图片 / readImage 缺失 / 字节读不到时都抛 LlmError，绝不静默丢图。
     const imageRefs = /* @__PURE__ */ new Map();
     for (const message2 of options.messages) {
-      if (Array.isArray(message2.content)) codeartsCollectImages(message2.content, imageRefs);
+      if (Array.isArray(message2.content)) collectImages3(message2.content, imageRefs);
     }
     let imageUrls;
     if (imageRefs.size > 0) {
-      if (!modalitiesFor(options.model, void 0).includes("image")) {
+      if (!modalitiesFor(options.model).includes("image")) {
         throw new LlmError2(
-          `codearts: 模型 "${options.model}" 不支持图片输入`,
-          "UNSUPPORTED_CONTENT"
+          `codearts: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,          "UNSUPPORTED_CONTENT"
         );
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError2("codearts: 图片输入需要附件服务", "UNSUPPORTED_CONTENT");
-      }
+        throw new LlmError2(
+          "codearts: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1\uFF08readImage \u672A\u63D0\u4F9B\uFF09",
+          "UNSUPPORTED_CONTENT"
+        );      }
       imageUrls = /* @__PURE__ */ new Map();
       const readImage = this.options.readImage;
       for (const [id, ref] of imageRefs) {
-        const projected = await projectRequestImage(ref, {
-          readImageRequest: this.options.readImageRequest,
-          pixelBudget: DEFAULT_IMAGE_PIXEL_BUDGET,
-          maxBytes: REQUEST_IMAGE_MAX_BYTES
-        });
-        const image = projected ?? await readImage(ref);
-        if (image === void 0) continue;
-        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
+        let image;
+        try {
+          const projected = await projectRequestImage(ref, {
+            readImageRequest: this.options.readImageRequest,
+            pixelBudget: this.options.imagePixelBudget,
+            maxBytes: this.options.imageMaxBytes
+          });
+          image = projected ?? await readImage(ref);
+        } catch (error) {
+          throw new LlmError2(
+            "codearts: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u5931\u8D25\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\uFF0C\u6216\u8BE5\u5BF9\u8C61\u5DF2\u4E0D\u5B58\u5728\u3002",
+            "UNSUPPORTED_CONTENT",
+            { cause: error }
+          );
+        }
+        if (image === void 0) {
+          throw new LlmError2(
+            "codearts: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u4E0D\u5230\u5185\u5BB9\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\u3002",
+            "UNSUPPORTED_CONTENT"
+          );
+        }        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
       }
     }
     const messages = serializeMessages(options.messages, imageUrls);
@@ -69178,6 +69194,7 @@ function apply(ctx, config = {}) {
       if (available2) await service.refreshAccountCredential(available2.entry.credentialRef, pool, available2.entry.id);
     },
     fetchRemoteModels: () => service.refreshModels(pool),
+    // [xdpool-local] issue #215: 把附件服务桥接给 CodeArtsAdapter，否则图片块会被静默丢弃。
     readImage: makeReadImage(ctx),
     readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool

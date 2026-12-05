@@ -33,6 +33,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { checkManualCallback } from './manual-callback.ts'
 
 /** The public client id. No secret: PKCE is what secures the exchange. */
 export const ACCIO_CLIENT_ID = 'accio-work'
@@ -116,6 +117,7 @@ interface PendingOAuth {
   port: number
   verifier: string
   state: string
+  region: string
   redirectUri: string
   /** Filled by the callback; `undefined` until the browser comes back. */
   result: { code?: string; error?: string } | undefined
@@ -146,7 +148,7 @@ function sweepPending(maxAgeMs = 600_000): void {
  * 「重新打开」 button: a request that only answers when the flow finishes leaves the user looking
  * at a spinner with no way to tell whether a window ever opened.
  */
-export async function startAccioOAuth(input: { loginBaseUrl: string }): Promise<{ authUrl: string; state: string }> {
+export async function startAccioOAuth(input: { loginBaseUrl: string; region?: string }): Promise<{ authUrl: string; state: string }> {
   sweepPending()
   const pkce = createPkcePair()
   const state = createState()
@@ -217,6 +219,7 @@ export async function startAccioOAuth(input: { loginBaseUrl: string }): Promise<
         port,
         verifier: pkce.verifier,
         state,
+        region: input.region ?? 'cn',
         redirectUri,
         result: undefined,
         createdAt: Date.now(),
@@ -246,10 +249,46 @@ export async function startAccioOAuth(input: { loginBaseUrl: string }): Promise<
  * Answers `undefined` while the browser is still open, so the card can show "waiting" rather than
  * a failure it has not established yet.
  */
+/**
+ * 手动存入一条 OAuth 回调地址（阶段 A4：Callback 兑换）。
+ *
+ * 当用户在手机/另一台设备完成登录、浏览器跳不回本机 loopback 端口时，
+ * 把地址栏整条地址粘回来。这里用 `checkManualCallback` 校验 host/path/port/state，
+ * 把 code 写进与浏览器回调**同一个结果槽** —— finishAccioOAuth 消费后会删除 pending，
+ * 所以浏览器自动回调与手动粘贴谁先到谁生效，迟到的一份自然被拒绝（claim 闸门）。
+ *
+ * 返回可操作错误文案（中文），成功返回 undefined。
+ */
+export function submitAccioCallback(state: string, rawUrl: string): string | undefined {
+  const entry = pending.get(state)
+  if (entry === undefined) return '这份登录已经结束（成功或超时）。请重新发起登录。'
+  if (entry.result !== undefined) return undefined // 已结算：幂等，不重复写
+  const check = checkManualCallback(rawUrl, {
+    path: CALLBACK_PATH,
+    port: String(entry.port),
+    state,
+  })
+  if (!check.ok || check.code === undefined) {
+    // 把校验原因翻成可操作文案
+    const reasonMap: Record<string, string> = {
+      empty: '先把浏览器地址栏里那条完整链接复制过来。',
+      'not-a-url': '这不像一条完整地址，请复制以 http:// 开头的整条链接。',
+      'not-loopback': '这条地址不是本机回调地址（127.0.0.1）。',
+      'wrong-path': '这不是本次登录的回调地址，请回到跳转失败的页面重新复制。',
+      'wrong-port': '这条地址的端口和本次登录不一致，请重新发起登录。',
+      'wrong-state': '这条地址属于另一次登录，请用本次登录页面跳出来的地址。',
+      'no-code': '这段地址里找不到授权码，请把地址栏整条链接都复制过来。',
+    }
+    return reasonMap[check.reason ?? 'no-code'] ?? '这条回调地址无法使用。'
+  }
+  entry.result = { code: check.code }
+  return undefined
+}
+
 export async function finishAccioOAuth(input: {
   state: string
   gatewayBaseUrl: string
-}): Promise<AccioTokenResult | { pending: true } | undefined> {
+}): Promise<(AccioTokenResult & { region: string }) | { pending: true } | undefined> {
   const entry = pending.get(input.state)
   if (entry === undefined) return undefined
   if (entry.result === undefined) return { pending: true }
@@ -271,7 +310,7 @@ export async function finishAccioOAuth(input: {
   })
   const text = await response.text()
   if (!response.ok) throw new Error(`换取 token 失败：${text.slice(0, 160)}`)
-  return parseTokenBody(text)
+  return { ...parseTokenBody(text), region: entry.region }
 }
 
 /**
