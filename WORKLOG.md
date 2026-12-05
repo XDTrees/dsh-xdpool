@@ -3,7 +3,7 @@
 ## 当前检查点
 
 - 日期：2026-12-05，Asia/Shanghai。
-- 当前阶段：**阶段 7 已完成并归档，进入阶段 8（integration 全量验收）。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
+- 当前阶段：**阶段 8/9 已完成：integration 全量验收通过，交接书已生成。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
 - 阶段 5 之后的断点恢复核对见 [RECOVERY_STATE.md](RECOVERY_STATE.md)：HEAD `ffc7b99`、分支 `fix/openai-channel-tools`、工作区无未提交源码修改、`main..HEAD` 为 14 个线性提交 / 22 文件 / +1344 −163。
 - 身份：独立贡献者。本地修复与交接，不承担维护者权限，不发布远端 PR。
 - 阶段 0 仅核对资料与环境；下文阶段 0 的环境表和准备计划保留为历史快照，当前结果以本节及阶段 1 记录为准。
@@ -141,7 +141,8 @@
 | 5 | 已完成 | 3 个提交，路由链接线/完整 ID/内容变更发布、OpenAI tools 转换与 tool result 配对 |
 | 6 | 已完成 | 3 个提交，跨平台浏览器发现、MagicRew 组织码、AutoClaw 多账号；#223 续期与 #244 国际站记录为阻塞 |
 | 7 | 已完成 | 2 个提交（任务分派、状态并发）；#227/#232/#236/#238/#224/#221 逐项记录未修改原因 |
-| 8–9 | 未开始 | integration 全量验收、最终交接 |
+| 8 | 已完成 | integration 分支；主/客户端 tsc、构建均 0，Vitest 172 文件 / 1822 项通过 |
+| 9 | 已完成 | INTEGRATION_TEST_REPORT.md、LOCAL_REPAIR_HANDOFF.md、vidence 分支 |
 
 ## 阶段 1 执行记录
 
@@ -366,5 +367,23 @@
 - 新增提交：`8f2a04e`（#222 任务分派）、`07e90e9`（#220 有界并发）。
 - 明确未解决：#220 的 TTL 缓存部分、#227、#232、#236（设计源）、#238、#224、#221。每条都记录了根因位置与下一步所需证据，不以“看起来差不多”的改动替代。
 - 下一步：阶段 8 integration 全量验收。
+
+## 阶段 8 执行记录（integration 全量验收）
+
+- 新建本地 `integration` 分支，从 `83aa439` 起整合全链（线性，无 merge/rebase/squash）。原始 `fix/*` 与 `repair/records` 分支全部保留。
+- 执行顺序：主 tsc → 客户端 tsc → tsdown → Vitest 全量。**第一次全量不是全绿**：`1 failed | 1821 passed`，失败项 `account-nickname.test.ts > autoclaw 构造凭据时带上 nickname`。
+- 根因两层：① 阶段 6 的 #223 把 `userId` 从 `nickname` 移到 `accountId`，破坏“登录写昵称”契约（真实回归）；② 该断言此前命中的是 `strip()` 里的 `credential.nickname`，不是登录写入——测试注释警告过这个反模式，但模式里包含 `credential` 让防护失效。
+- 处理：源码恢复 `nickname` 与 `accountId` 同时写入；测试通用模式移除 `credential` 来源，AutoClaw 单独钉 `nickname: result.userId`。未删除用例、未放宽断言。修复提交 `3b9aab5` 只在 `integration` 上，交接文档已标注发布 #223 时必须一并带上。
+- 最终结果：主 tsc 0、客户端 tsc 0、构建 0、**Vitest 172 文件 / 1822 项通过 0**（用时 23.73 秒）。详细报告见 [INTEGRATION_TEST_REPORT.md](INTEGRATION_TEST_REPORT.md)，日志 `repair-artifacts/s8-*.log`。
+- 与基线对比：161 → 172 文件、1753 → 1822 项，失败/跳过均为 0。
+- 未执行：真实宿主、真实渠道、真实图片端到端、真实 macOS/Linux、真实续期/国际站。报告已逐项标注。
+
+## 阶段 9 执行记录（最终交接）
+
+- 生成 [LOCAL_REPAIR_HANDOFF.md](LOCAL_REPAIR_HANDOFF.md)：基线/最终 SHA、全部分支与提交、依赖图、已吸收 PR 与归属、根因与文件、测试结果、待验收事项、未解决问题、每个修复的建议 PR 标题与正文、发布顺序、复现命令。
+- 证据保留：`repair-artifacts/`、`baseline-artifacts/` 被 `*.log` 忽略，**不在 Git 中**；另建 `evidence` 分支以 `git add -f` 强制纳入日志，供仓库级备份/迁移，该分支不用于发布 PR。
+- 边界遵守：未 push、未建 PR、未访问 GitHub、未用真实账号；未 rebase/reset/clean/删分支；未覆盖 `WORKLOG.md`、`BASELINE_TEST_REPORT.md`、`PR_INTEGRATION_PLAN.md` 的历史记录。
+- 工程在本文件、`RECOVERY_STATE.md`、`INTEGRATION_TEST_REPORT.md`、`LOCAL_REPAIR_HANDOFF.md` 与 Git 分支中完整落盘，可在新会话直接续接。
+
 
 
