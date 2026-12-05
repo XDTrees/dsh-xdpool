@@ -3,7 +3,8 @@
 ## 当前检查点
 
 - 日期：2026-12-05，Asia/Shanghai。
-- 当前阶段：**阶段 3 已完成，进入阶段 4。** 用户最新授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
+- 当前阶段：**阶段 5 已完成并归档，进入阶段 6。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
+- 阶段 5 之后的断点恢复核对见 [RECOVERY_STATE.md](RECOVERY_STATE.md)：HEAD `ffc7b99`、分支 `fix/openai-channel-tools`、工作区无未提交源码修改、`main..HEAD` 为 14 个线性提交 / 22 文件 / +1344 −163。
 - 身份：独立贡献者。本地修复与交接，不承担维护者权限，不发布远端 PR。
 - 阶段 0 仅核对资料与环境；下文阶段 0 的环境表和准备计划保留为历史快照，当前结果以本节及阶段 1 记录为准。
 - 阶段 1 已用局部 Node 24.23.0 / pnpm 11.29.0 安装依赖；主/客户端类型检查、构建、Vitest 均退出 0，161 个文件 / 1753 项测试通过。详见 [BASELINE_TEST_REPORT.md](BASELINE_TEST_REPORT.md)。
@@ -135,7 +136,10 @@
 | 0 | 已完成 | 本文件；继承调查、本地状态与工具链核对 |
 | 1 | 已完成 | `BASELINE_TEST_REPORT.md`、`baseline-artifacts/`；全套自动化通过 |
 | 2 | 已完成，等待指示 | `PR_INTEGRATION_PLAN.md`；本地来源、分类、依赖、风险及验收计划 |
-| 3–9 | 未开始 | 未实施修复、整合或发布 |
+| 3 | 已完成 | 6 个提交，账号数据可靠性、凭据优先级与可用性诊断 |
+| 4 | 已完成 | 5 个提交，图片三态、CodeArts 目录与图片传输；#239 记录为宿主契约缺失 |
+| 5 | 已完成 | 3 个提交，路由链接线/完整 ID/内容变更发布、OpenAI tools 转换与 tool result 配对 |
+| 6–9 | 未开始 | 渠道生命周期、其余问题、integration 验收与最终交接 |
 
 ## 阶段 1 执行记录
 
@@ -190,3 +194,57 @@
 - #239 未改：当前安装 `dsh-llm-pi-ai/lib/types/config.d.ts`、配置 schema 与消费者只有 maxRequestImageBytes/requestImagePixelBudget/requestImageMaxBytes，没有 requestImageBudgetCount；不能凭 Issue 名称添加未消费字段。需目标宿主版本/协议后继续。
 - vendor 只有 bundle，未声称从缺失 TS 源重建。重放方式为按顺序 cherry-pick 两项目录提交与图片提交；前像为原始基线 vendor blob，可从 Git 精确校验。最终交接补完整 blob/hash。
 - 阶段 4 自动化边界已记录，进入阶段 5；所有真实上游图片验收仍未执行。
+
+## 阶段 5 执行记录（路由 / 协议）
+
+阶段 5 只处理渠道链目录与 OpenAI 兼容工具协议两组问题；#237/#215 属阶段 4，随后复核引用，不重复实现。
+
+### 5.1 #177 / #191 / #219 渠道链路由
+
+分三个根因提交，必须按顺序保留：
+
+| 提交 | 分支 | 根因与修改 |
+|---|---|---|
+| `15cc0a0`（`fix/chain-channel-members` 内） | 同上 | ① `src/index.ts`：`channelLaneForChains` 声明后**从未赋值**，链目录刷新拿不到 lane，属接线缺失；补 `channelLaneForChains = channelLane`。② `src/combos.ts` `flattenPlatforms()`：对已带 `owner:` 前缀的完整宿主渠道 ID 又拼一次 `owner/`，`trae:vendor/model` 被还原成 `trae/vendor/model`；改为已含 `owner:` 前缀时不加前缀。③ `src/aggregate.ts` 刷新判定原来只比 `row.id`，成员、容量、模态变化不会重新发布；改为比较完整行内容（#191 的“内容变化才发布”思想）。 |
+| `ee0f6db` / `fix/chain-channel-members` | 独立分支末提交 | `src/combos.ts` 分组成链时保留渠道身份，避免同 ID 跨渠道被合并。 |
+
+- 证据：[`repair-artifacts/s5-chains-before.log`](repair-artifacts/s5-chains-before.log)（14 项中 1 项失败）、[`s5-chains-after.log`](repair-artifacts/s5-chains-after.log)（27 项中 1 项失败，仍为 `trae:vendor/model` ↔ `trae/vendor/model`）、[`s5-chains-corrected.log`](repair-artifacts/s5-chains-corrected.log)（3 文件 **27 项通过**，`EXIT_CODE=0`）。
+- 中间失败是真实失败，由 `15cc0a0` 的 `flattenPlatforms` 修复消除，不是夹具噪声；`s5-chains-after.log` 保留以便复核。
+- 构建：[`s5-chains-build.log`](repair-artifacts/s5-chains-build.log)、[`s5-chains-corrected-build.log`](repair-artifacts/s5-chains-corrected-build.log) 均为 0。
+- 未验证：真实宿主里链目录刷新后 UI 是否即时更新、登录后刷新与失败回退、主目录/UI/执行三处一致性，均无真实宿主证据。
+
+### 5.2 #234 OpenAI Tools 兼容
+
+`ffc7b99` / `fix/openai-channel-tools`，修改 `src/channel-lane.ts` 并重建 `lib/index.js`，四类边界：
+
+1. **assistant tool calls**：把 OpenAI `tool_calls[]` 转成宿主 `tool-call` 内容块（校验 `type==='function'`、`id`、`function.name`、`arguments` 为字符串），非法结构返回 `ChannelRequestError`，不再静默丢弃。
+2. **tool 结果配对**：`role:'tool'` 消息必须带非空 `tool_call_id`，转成 `tool-result` 块并保留内部内容；缺 ID 直接报错，避免宿主侧出现孤立工具结果。
+3. **tools 形状**：原来把 OpenAI 扁平工具对象 sanitize 后直交宿主，宿主读到的是错误形状；改为显式映射为 `{ name, description, parameters }`，`description` 缺省补空串、`parameters` 缺省补空对象 schema，再走原有 `sanitizeToolSchemas`。
+4. **tool_choice**：`none` 不下发工具；`auto` 正常；强制工具（`required`/指定函数）宿主无法表达，明确报错而不是假装支持。
+
+- 证据：[`repair-artifacts/s5-tools-before.log`](repair-artifacts/s5-tools-before.log)（失败）、[`s5-tools-after.log`](repair-artifacts/s5-tools-after.log)（4 文件 **40 项通过**，`EXIT_CODE=0`）、[`s5-tools-build.log`](repair-artifacts/s5-tools-build.log) 构建 0。
+- 覆盖范围：`tests/channel-tools.behavior.test.ts` 为新增行为测试，另 3 个为既有工具/车道/非流式用例。
+- 未验证：真实 Loomy/CodeArts 上游的第二轮工具往返、并行工具、缺描述真实响应；测试均为模拟。
+
+### 5.3 阶段 4 成果复核（不重复实现）
+
+- #237：`fix/codearts-model-catalog`，`1206309` + `0c54e67`，来源 PR #237 `e413bc7e4fe4eea037fb5df485493d159d2acad3`（保留作者）；`repair-artifacts/s4-codearts-corrected.log` 实测 3 文件 **18 项通过**、`EXIT_CODE=0`，构建 0。中间 `s4-codearts-after.log` 退出码 1，已由 corrected 运行取代并保留。
+- #215：`fix/codearts-image-transport`，`0bd7910`（末提交 `e2ff701` 为文档）；`s4-transport-after.log` 实测 2 文件 **7 项通过**、`EXIT_CODE=0`。均为 VM 内模拟 bundle 行为，**不是真实端点/真实看图验收**。
+- 与上轮报告数字一致：18 / 7 / 27 / 40 均能在日志中找到原始行，不是转述。
+
+### 5.4 #239 `requestImageBudgetCount`：核实结论为宿主契约缺失（保持不改）
+
+本轮补做三层核对，取代阶段 4 的单行记录：
+
+1. **安装宿主类型**：`node_modules/@deepseek-ai/dsh-llm-pi-ai@0.1.5-rc.2` 的 `lib/types/config.d.ts` 只有 `maxRequestImageBytes`、`requestImagePixelBudget`、`requestImageMaxBytes`；`ResolvedPiAiProviderProfile` 同样只有这三个。
+2. **宿主 schema 与消费代码**：同包 `lib/index.js` 约 1011–1013 行的 zod schema 只声明这三个键，1063–1068 行只解析这三个；1286–1299 行构造 `offloadRequestImagesWithPolicy` 的策略只有 `representation`、`maxBytes`、`byteQuantum:1`、`byteLength`、`placeholder`，**没有图像计数预算**。
+3. **协议层是否预留**：`@deepseek-ai/dsh-llm` 的 `RequestImageOffloadPolicy` 定义了可选 `maxImages`，但安装宿主适配器从不赋值；在 `node_modules/@deepseek-ai/` 全量检索 `requestImageBudgetCount`、`imageBudgetCount`、`budgetCount` 均无命中。
+
+结论：`requestImageBudgetCount` 不属于当前安装宿主的消费契约，属**宿主版本/契约差异，不是插件实现缺陷**。本项目 `src/adapter.ts` 的 `REQUEST_IMAGE_BUDGETS`（20971520 / 4194304 / 1048576）与宿主默认值一致，无需修改；强行补字段会写入既不校验也不读取的死配置。待目标宿主版本明确 `maxImages` 传动契约后再实现，并补计数边界与有限性测试。
+
+### 5.5 阶段 5 结束状态
+
+- 提交：`15cc0a0`、`ee0f6db`、`ffc7b99`（另阶段 4 的 5 个提交在前）；`lib/` 已随每个源码提交重建并同提交，vendor 补丁单独提交。
+- 当前 HEAD `ffc7b99`，分支 `fix/openai-channel-tools`，工作区无未提交源码修改。
+- 测试文件数由基线 161 增至 167：新增 `account-store-safety`、`credential-source-current`、`image-selection-semantics`、`codearts-catalog.behavior`、`codearts-images.behavior`、`channel-tools.behavior` 共 6 个，另修改 `codearts-max-tokens`、`combo-platforms` 2 个既有文件。
+- 仍未执行：全量 Vitest 回归（留待阶段 8 integration）、真实宿主、真实上游渠道。阶段 5 到此完成，进入阶段 6。
