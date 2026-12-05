@@ -3,7 +3,7 @@
 ## 当前检查点
 
 - 日期：2026-12-05，Asia/Shanghai。
-- 当前阶段：**阶段 5 已完成并归档，进入阶段 6。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
+- 当前阶段：**阶段 6 已完成并归档，进入阶段 7。** 用户授权“直接到阶段9，无需批准，但是限制保留，交付标准不变”，取代下文历史逐阶段暂停门禁；禁止远端操作等边界继续有效。
 - 阶段 5 之后的断点恢复核对见 [RECOVERY_STATE.md](RECOVERY_STATE.md)：HEAD `ffc7b99`、分支 `fix/openai-channel-tools`、工作区无未提交源码修改、`main..HEAD` 为 14 个线性提交 / 22 文件 / +1344 −163。
 - 身份：独立贡献者。本地修复与交接，不承担维护者权限，不发布远端 PR。
 - 阶段 0 仅核对资料与环境；下文阶段 0 的环境表和准备计划保留为历史快照，当前结果以本节及阶段 1 记录为准。
@@ -139,7 +139,8 @@
 | 3 | 已完成 | 6 个提交，账号数据可靠性、凭据优先级与可用性诊断 |
 | 4 | 已完成 | 5 个提交，图片三态、CodeArts 目录与图片传输；#239 记录为宿主契约缺失 |
 | 5 | 已完成 | 3 个提交，路由链接线/完整 ID/内容变更发布、OpenAI tools 转换与 tool result 配对 |
-| 6–9 | 未开始 | 渠道生命周期、其余问题、integration 验收与最终交接 |
+| 6 | 已完成 | 3 个提交，跨平台浏览器发现、MagicRew 组织码、AutoClaw 多账号；#223 续期与 #244 国际站记录为阻塞 |
+| 7–9 | 未开始 | 其余问题、integration 验收与最终交接 |
 
 ## 阶段 1 执行记录
 
@@ -248,3 +249,54 @@
 - 当前 HEAD `ffc7b99`，分支 `fix/openai-channel-tools`，工作区无未提交源码修改。
 - 测试文件数由基线 161 增至 167：新增 `account-store-safety`、`credential-source-current`、`image-selection-semantics`、`codearts-catalog.behavior`、`codearts-images.behavior`、`channel-tools.behavior` 共 6 个，另修改 `codearts-max-tokens`、`combo-platforms` 2 个既有文件。
 - 仍未执行：全量 Vitest 回归（留待阶段 8 integration）、真实宿主、真实上游渠道。阶段 5 到此完成，进入阶段 6。
+
+## 阶段 6 执行记录（渠道生命周期）
+
+### 6.1 #242 跨平台浏览器发现（已修）
+
+`c61eba6` / `fix/browser-discovery`。根因：`src/default-browser.ts` 只在 Windows 实现——候选集来自注册表与 `%PROGRAMFILES%`，`defaultBrowser()` 在非 Windows 直接返回 `undefined`。macOS/Linux 上登录窗口因此退回到各 lane 自带的硬编码列表。
+
+修改：按平台分支候选集（macOS `/Applications` 与用户 Applications，Linux 发行版/snap/`/opt` 路径，三者都补 PATH 查找）；默认浏览器分别从 Windows `UrlAssociations`、macOS LaunchServices plist（`plutil -convert json`）、Linux `xdg-settings` 与 `$BROWSER` 读取；新增可注入的 `DiscoveryHost`，未知平台返回空集而不是 Linux 列表。
+
+- 测试：`tests/default-browser-discovery.test.ts` 13 项（三平台分支、Firefox 排除、PATH 兜底、未知平台），连同既有 `browser-login`(10) 与 `default-browser`(3) 共 **26 项通过**；host tsc 0；tsdown 0。日志 `repair-artifacts/s6-browser-*.log`。
+- 未验证：真实 macOS/Linux 机器上的实际启动（本机 Windows）；跨平台结果来自注入夹具，不是真实运行。
+
+### 6.2 #230 MagicRew 组织码透传（已修）
+
+`c117eea` / `fix/magicrew-org-code`。根因：`organizationCode` 只出现在续 gateway key 的 body 里，`call()` 不带该参数，余额/目录/签到都只带 api_key。国际站因此回 `{"code":2182}`，卡片表现为“账号坏了”。
+
+修改：`call()` 增加 `organizationCode` 参数并设置 `organization-code` 请求头；四处带凭据的调用（余额、目录、签到、续 key）全部透传；2182 的提示改为“组织码缺失或与 API key 不配套（上游 2182）”，不再声称“国际站必需”。是否发送取决于凭据本身，两站一致。
+
+- 测试：`tests/magicrew-org-code.test.ts` 7 项（四个调用点、CN 带码、无码时不发空头、2182 文案），连同 `signin-verification`(6) 共 **13 项通过**；host tsc 0；构建 0。日志 `repair-artifacts/s6-org-*.log`。
+- 未验证：真实国际站账号的实际 2182 消失（无真实账号）。
+
+### 6.3 #223 AutoClaw 多账号（已修）与 Token 续期（阻塞）
+
+`6929b6d` / `fix/autoclaw-accounts`。根因分两层：
+
+1. **多账号**：存储以 site 为键——`save` 覆盖同站记录、`find(site)` 只读第一条、删除按 site 删整站。浏览器登录读到的 `autoglm/userId` 被当作 `nickname` 存下，没有作为稳定标识。
+2. **续期**：`expiresAt` 只写不读，没有任何续期路径；凭据过期后仍去调上游，得到的 401 被显示成账号故障。
+
+修改（多账号）：记录新增 `id`/`accountId`；id 由厂商身份派生（站点 userId → JWT subject → refresh token → access token），轮换保留原 id，因此“同一人重登/换 token”替换原行、“另一个人”新增一行；旧记录读取时派生 id，下次保存写入。GET 会列出该站全部账号（各自 id），`DELETE ?id=` 只删一个，不带 id 时保持旧的整站登出语义。lane 选取时优先未过期的凭据，全部过期仍返回第一条（不因过期判断阻断可用配置）。删除与保存同用 store 锁。
+
+**续期未实现（阻塞）**：本地证据里只有登录端点（`agent-login`/`agent-send-code`），没有 AutoClaw refresh 端点或请求格式；issue 原文评论不在本地快照中。按“不得臆造协议”原则不发明端点，也不做只写不发的死代码。已具备的前置：`expiresAt` 记录、轮换时可原子替换同一 id 的凭据。待补齐：目标宿主/端点契约（refresh 路径、字段、轮换规则），再实现并补轮换失败保留旧 token 的测试。
+
+- 测试：`tests/autoclaw-accounts.test.ts` 16 项（同站两号、同人重登、refresh 轮换、旧记录兼容、按 id/整站删除、跨站隔离、过期回退），`tests/autoclaw-routes.test.ts` 4 项（GET 全量、按 id 删除、旧语义、跨站不串）；连同既有 `autoclaw`(12)、`channels`(10) 共 **42 项通过**；host tsc 0；构建 0。日志 `repair-artifacts/s6-autoclaw-*.log`。
+- 未验证：真实宿主卡片上的多账号渲染与逐个删除（客户端未改，仍按 accounts 数组渲染）；真实 token 过期的续期行为。
+
+### 6.4 #244 国际站与每凭据站点（阻塞，未修改）
+
+定向核对结论：CodeArts 的站点地址全部硬编码在中国站，且**本地没有任何国际站点证据**。
+
+- `vendor/channel-pack/pack.js` 中与 CodeArts/Huawei 相关的地址只有 `auth.huaweicloud.com`、`codearts.huaweicloud.com`、`devcloud.cn-north-4.huaweicloud.com`、`opengw.developer.huaweicloud.com`、`snap-access.cn-north-4.myhuaweicloud.com`、`sts.cn-north-4.huaweicloud.com`。
+- 检索 bundle 内 `codeartsIntl`/`codearts-intl`/`intl.*codearts` 均无命中；`src/channels.ts`、`src/channel-roster.ts`、`src/providers-registry.json` 也没有国际站条目。
+- vendor 只有 bundle（无 TS 源），无法从源码判断是否存在可配置的站点字段。
+
+因此不按 issue 描述替换域名、也不新增“站点”字段充数：那会把未实测的端点写成实现，且违反“不要只替换域名或全进程环境变量”。需要国际站的真实门户/网关/统计端点与功能契约后再实现，并逐项区分登录、目录、调用、统计、签到能力。记录为**未解决**，进入最终交接。
+
+### 6.5 阶段 6 结束状态
+
+- 新增提交：`c61eba6`（#242）、`c117eea`（#230）、`6929b6d`（#223 多账号）。
+- 每项均独立分支、独立提交、独立日志；`lib/index.js` 随源码重建并同提交。
+- 未解决：#223 的 HTTP 续期（缺端点证据）、#244 国际站（缺端点与能力证据）。两项都写明缺少什么，不以占位实现掩盖。
+
