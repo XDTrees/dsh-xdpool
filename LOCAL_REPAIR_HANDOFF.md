@@ -22,8 +22,8 @@
 | 项目 | 值 |
 |---|---|
 | 分支 | `integration` |
-| 验收提交 | `24ad6d2ae77769308ac7ff3a9292c5610a9c5823` |
-| 其上文档提交 | 本交接书（`LOCAL_REPAIR_HANDOFF.md`）为 `integration` 的最后一个提交 |
+| 验收提交 | `24ad6d2ae77769308ac7ff3a9292c5610a9c5823`（全量四步验收就是在这个提交上跑的） |
+| 其后提交 | 只改 Markdown（本交接书、`WORKLOG.md` 阶段 8/9、证据分支说明），不触碰源码/测试/产物，因此不重跑构建与测试。取最新 SHA 用 `git log -1 --format=%H integration` |
 | 工作区 | 仅 `baseline-artifacts/` 未跟踪；无暂存、无未提交源码修改 |
 | 分支性质 | 线性堆叠，无 merge、无 rebase、无 squash |
 
@@ -57,7 +57,10 @@ main 81cb4e0
                                                                └─ docs/phase7  83aa439  docs: record phase 7…
                                                                   └─ integration  3b9aab5  fix(autoclaw): nickname contract (integration-only)
                                                                      └─ integration  24ad6d2  docs: integration acceptance report
+                                                                        └─ evidence  de15ce6  chore(evidence): 日志强制入库（不参与发布）
 ```
+
+`evidence` 不是发布链的一部分：它等于 `integration` 的 `039eac2` 加一个日志提交，只用于仓库级证据备份。
 
 依赖关系（发布时必须遵守）：每个分支必须连它下面的所有提交一起发布，或先发布下层。`integration` 只比 `docs/phase7` 多两个提交：`3b9aab5` 是**只在 integration 上**的回归修复（见 §9），单独发布 `fix/autoclaw-accounts` 时必须一并带上。
 
@@ -128,7 +131,11 @@ main 81cb4e0
 
 各修复分支的定向测试与构建日志在 `repair-artifacts/`（`s3-*`、`s4-*`、`s5-*`、`s6-*`、`s7-*`、`s8-*`），汇总在 `repair-artifacts/exit-codes.log`。上轮报告的 18/7/27/40 项均已在日志中逐条对账。
 
-**重要**：`repair-artifacts/` 与 `baseline-artifacts/` 被仓库 `.gitignore` 的 `*.log` 规则忽略，**不在 Git 里**。交接/备份时必须整目录复制，否则证据只存在于当前机器工作区。
+**重要**：`repair-artifacts/` 与 `baseline-artifacts/` 被仓库 `.gitignore` 的 `*.log` 规则忽略，**不在 `integration` 分支里**（这样发布 PR 不会夹带 400 KB 日志）。它们已用 `git add -f` 提交到独立分支 `evidence`（`de15ce6`，父提交是 `039eac2`），工作区也保留一份。迁移仓库时请连同 `evidence` 分支一起复制，或整目录复制这两个目录；只复制 `integration` 分支会丢证据。
+
+| 证据分支 | 提交 | 内容 |
+|---|---|---|
+| `evidence` | `de15ce6` | `repair-artifacts/`（52 个文件）与 `baseline-artifacts/`（8 个文件），共 60 个日志/记录 |
 
 ## 10. 真实宿主与真实渠道：待验收事项
 

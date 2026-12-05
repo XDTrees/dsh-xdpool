@@ -67,7 +67,7 @@
 
 - 每个源码提交都同提交了重建后的 `lib/`（`lib/bin.js`、`lib/index.js`、`lib/index.d.ts`），满足 `.gitignore` 中“改源码必须重建产物”的约定。
 - vendor 补丁（#237/#215）只改 `vendor/channel-pack/pack.js`，不进入 `lib/`；bundle 无 TS 源，无法从源码重建（见阶段 2 的资源缺失记录）。
-- `baseline-artifacts/` 仍为未跟踪目录；`repair-artifacts/` 全部被 `.gitignore` 的 `*.log` 规则忽略。二者只存在于当前工作区，交接时必须整目录保留（见 `LOCAL_REPAIR_HANDOFF.md`）。
+- `baseline-artifacts/` 与 `repair-artifacts/` 被 `.gitignore` 的 `*.log` 规则忽略，**不在** `integration` 分支里（避免发布 PR 时夹带日志）。它们已用 `git add -f` 提交到独立的 `evidence` 分支（`de15ce6`），并在工作区保留一份；取证时可任选其一。详见 `LOCAL_REPAIR_HANDOFF.md`。
 
 ## 7. 尚未验证的项目（不得当作已通过）
 
