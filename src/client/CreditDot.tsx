@@ -47,6 +47,7 @@ import {
 import {
   formatResetDuration,
   nearestCooldownUntil,
+  normalizeProviderId,
   resolveQuotaTone,
   type QuotaTone,
 } from './quota-indicator.ts'
@@ -202,37 +203,42 @@ function readSelectedModel(): string {
 
 /** 当前模型的按钮文字，拆成「模型名」和「倍率」。 */
 function readSelectedCaption(): { model: string; multiplier: number | undefined } | undefined {
-  if (typeof document === 'undefined') return undefined
-  // 只在输入框那一块找，免得把聊天记录里的模型名当成当前选择
-  const roots = document.querySelectorAll('[data-composer-seat], [data-composer-dock]')
-  for (const root of roots) {
-    for (const button of root.querySelectorAll('button')) {
-      const text = (button.textContent ?? '').trim()
-      if (text === '') continue
-      // 模型按钮的文字带倍率后缀，这是它和返回、发送按钮的区别
-      const priced = /·\s*x\d/u.test(text)
-      // 登录渠道的免费模型写的是「· 免费」而不是倍率
-      const free = /·\s*(?:限时)?免费/u.test(text)
-      if (!priced && !free) continue
-      const model = text.split('·')[0]?.trim() ?? ''
-      if (model === '') continue
-      const mult = /·\s*x\s*([\d.]+)/u.exec(text)?.[1]
-      const multiplier = free ? 0 : mult === undefined ? undefined : Number(mult)
-      return { model, multiplier: multiplier !== undefined && Number.isFinite(multiplier) ? multiplier : undefined }
+  if (typeof document !== 'undefined') {
+    // 只在输入框那一块找，免得把聊天记录里的模型名当成当前选择
+    const roots = document.querySelectorAll('[data-composer-seat], [data-composer-dock]')
+    for (const root of roots) {
+      for (const button of root.querySelectorAll('button')) {
+        const text = (button.textContent ?? '').trim()
+        if (text === '') continue
+        // 模型按钮的文字带倍率后缀，这是它和返回、发送按钮的区别
+        const priced = /·\s*x\d/u.test(text)
+        // 登录渠道的免费模型写的是「· 免费」而不是倍率
+        const free = /·\s*(?:限时)?免费/u.test(text)
+        if (!priced && !free) continue
+        const model = text.split('·')[0]?.trim() ?? ''
+        if (model === '') continue
+        const mult = /·\s*x\s*([\d.]+)/u.exec(text)?.[1]
+        const multiplier = free ? 0 : mult === undefined ? undefined : Number(mult)
+        return { model, multiplier: multiplier !== undefined && Number.isFinite(multiplier) ? multiplier : undefined }
+      }
     }
+  }
+  // 非 WorkBuddy 渠道（如 Doubao / Marvis / Today / 聚合模型等）按钮往往不带倍率后缀，
+  // 退回到宿主保存在 localStorage 里的当前模型选择。
+  const choice = readSelectedChoice()
+  if (choice !== undefined && choice.model !== '') {
+    return { model: choice.model, multiplier: undefined }
   }
   return undefined
 }
 
 /**
- * 宿主自己存的当前选择里带的渠道 id（如果有）。
+ * 宿主自己存的当前选择（provider + model）。
  *
  * 宿主的模型选择存在 localStorage 里，但键名和结构插件拿不到正式说明，所以这里只做
- * 宽松的查找：键名带 model、值是 JSON、里面某层有 current / selected 对象带 provider。
- * 找到的 provider 只有在那家渠道真的发布了当前模型时才会被采用（pickLane 里把关），
- * 找错了也只是退回下一个依据，不会显示错的渠道。
+ * 宽松的查找：键名带 model、值是 JSON、里面某层有 current / selected / active 对象。
  */
-function readSelectedProvider(): string | undefined {
+function readSelectedChoice(): { provider: string; model: string } | undefined {
   try {
     const store = globalThis.localStorage
     if (store === undefined || store === null) return undefined
@@ -241,7 +247,7 @@ function readSelectedProvider(): string | undefined {
       if (key === null || !/model/iu.test(key) || key.startsWith('dsh-xdpool')) continue
       const raw = store.getItem(key)
       if (raw === null || raw.length > 50_000 || !raw.trimStart().startsWith('{')) continue
-      const found = findProvider(JSON.parse(raw) as unknown, 0)
+      const found = findSelectedChoice(JSON.parse(raw) as unknown, 0)
       if (found !== undefined) return found
     }
   } catch {
@@ -250,7 +256,11 @@ function readSelectedProvider(): string | undefined {
   return undefined
 }
 
-function findProvider(node: unknown, depth: number): string | undefined {
+function readSelectedProvider(): string | undefined {
+  return readSelectedChoice()?.provider
+}
+
+function findSelectedChoice(node: unknown, depth: number): { provider: string; model: string } | undefined {
   if (depth > 4 || node === null || typeof node !== 'object' || Array.isArray(node)) return undefined
   const record = node as Record<string, unknown>
   for (const slot of ['current', 'selected', 'active']) {
@@ -259,11 +269,13 @@ function findProvider(node: unknown, depth: number): string | undefined {
       const row = value as Record<string, unknown>
       const provider = row['providerId'] ?? row['provider']
       const model = row['modelId'] ?? row['model']
-      if (typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== '') return provider
+      if (typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== '') {
+        return { provider, model }
+      }
     }
   }
   for (const value of Object.values(record)) {
-    const found = findProvider(value, depth + 1)
+    const found = findSelectedChoice(value, depth + 1)
     if (found !== undefined) return found
   }
   return undefined
@@ -361,6 +373,7 @@ interface Raw {
   spendChannels: readonly { channel: string; credits: number | undefined; requests: number; tokens: number }[]
   spendRows: readonly { channel: string; model: string; requests: number }[]
   usage: readonly { channel: string; region: string; model: string; at: number }[]
+  sessionRoute?: SessionRouteAnswer | undefined
 }
 
 /** 把几处数据合成每家渠道一行。 */
@@ -459,8 +472,11 @@ function pickLane(
   /* 1. 宿主当前选择里的 provider */
   const provider = readSelectedProvider()
   if (provider !== undefined) {
-    const direct = lanes.get(provider)
-    if (direct !== undefined && publishes(direct, key)) return { lane: direct, why: '当前选择', candidates }
+    const normalized = normalizeProviderId(provider)
+    const direct = lanes.get(provider) ?? lanes.get(normalized)
+    if (direct !== undefined && (publishes(direct, key) || direct.models.length === 0)) {
+      return { lane: direct, why: '当前选择', candidates }
+    }
   }
   /* 2. 本次启动以来最近一次调用这个模型的渠道 */
   const latest = [...raw.usage]
@@ -493,13 +509,43 @@ function pickLane(
   }
   const best = [...candidates].sort((a, b) => score(b) - score(a))[0]
   if (best !== undefined) return { lane: best, why: candidates.length > 1 ? '模型目录（多家都有，按倍率和余额推断）' : '模型目录', candidates }
+  // 5. 兜底：优先使用服务端记录的本会话真实渠道，其次使用宿主当前选择里的 provider；
+  //    避免非 WorkBuddy 渠道（如登录渠道、聚合渠道、免密渠道、外部插件渠道）误报「未连接渠道」。
+  const fallbackChannelId = (() => {
+    if (raw.sessionRoute?.known === true && raw.sessionRoute.channel !== '') {
+      return brandKey(raw.sessionRoute.channel, raw.sessionRoute.region)
+    }
+    if (provider !== undefined) return normalizeProviderId(provider)
+    return ''
+  })()
+  if (fallbackChannelId !== '') {
+    const why = raw.sessionRoute?.known === true && raw.sessionRoute.channel !== '' ? '本会话归属' : '当前选择'
+    const existing = lanes.get(fallbackChannelId)
+    if (existing !== undefined) return { lane: existing, why, candidates }
+    return {
+      lane: {
+        id: fallbackChannelId,
+        name: brandName(fallbackChannelId),
+        total: undefined,
+        unit: '',
+        metered: false,
+        accounts: 0,
+        spent: undefined,
+        tokensToday: 0,
+        served: false,
+        models: [],
+      },
+      why,
+      candidates,
+    }
+  }
   return { lane: undefined, why: '', candidates }
 }
 
 /** 把一次轮询的原始数据和当前模型合成卡片。 */
 function compose(raw: Raw, live: ReadonlyMap<string, number>, caption: { model: string; multiplier: number | undefined } | undefined, poolMultiplier: number | undefined): Snapshot {
   const lanes = buildLanes(raw, live)
-  const model = caption?.model ?? ''
+  const model = caption?.model || (raw.sessionRoute?.known === true ? raw.sessionRoute.model : '')
   const multiplier = caption?.multiplier ?? poolMultiplier
   const { lane, why, candidates } = pickLane(model, multiplier, raw, lanes)
   const all = candidates.filter(row => row.id !== lane?.id && (row.accounts > 0 || row.total !== undefined))
@@ -915,6 +961,7 @@ export function CreditDot(input: {
         const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
         if (mounted.current) {
           setRoute(answered)
+          if (rawRef.current !== undefined) rawRef.current = { ...rawRef.current, sessionRoute: answered }
           // 服务端是 pin 的权威来源：刷新后从这里补回真实的固定状态，
           // 也在外部取消（别的标签页）后跟着回退，不让本地状态说谎。
           if (answered !== undefined) setPinnedId(answered.pinnedAccountId)

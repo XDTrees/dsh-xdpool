@@ -7,6 +7,7 @@ import {
   QUOTA_INDICATOR_FIELD,
   formatResetDuration,
   nearestCooldownUntil,
+  normalizeProviderId,
   readQuotaIndicator,
   resolveQuotaTone,
 } from '../src/client/quota-indicator.ts'
@@ -169,13 +170,22 @@ describe('runtime slot mounting and persistence behaviour', () => {
     return { ctx, scope, registered }
   }
 
+  it('normalizes host provider ids to channel lane ids', () => {
+    expect(normalizeProviderId('xdpool')).toBe('buddy')
+    expect(normalizeProviderId('xdpool-global')).toBe('workbuddy')
+    expect(normalizeProviderId('xdpool-free')).toBe('free')
+    expect(normalizeProviderId('xdpool-doubao')).toBe('doubao')
+    expect(normalizeProviderId('channel-pack:trae')).toBe('trae')
+    expect(normalizeProviderId('dsh-today')).toBe('dsh-today')
+  })
+
   it('mounts by default, disposes immediately on toggle off, and remounts on toggle on', async () => {
     const { ctx, scope, registered } = createHarness({})
     apply(ctx)
 
     const dotEntries = () => registered.filter(item => item.id === 'xdpool-credit-dot')
     expect(dotEntries()).toHaveLength(1)
-    expect(dotEntries()[0]?.slot).toBe('conversation.input.right')
+    expect(dotEntries()[0]?.slot).toBe('conversation.composer.dock')
     expect(dotEntries()[0]?.disposed).toBe(false)
 
     // Turn off at runtime: must dispose immediately (stops polling/observers)

@@ -276,8 +276,8 @@ export function apply(ctx: WorkBuddyClientContext): void {
             disposeDot = ctx.slots.register(dotEntry(slotName), CreditDot)
           } catch (error: unknown) {
             console.error(`[dsh-xdpool] the credit dot could not use the ${slotName} slot:`, error)
-            if (slotName !== 'conversation.composer.dock') {
-              disposeDot = ctx.slots.register(dotEntry('conversation.composer.dock'), CreditDot)
+            if (slotName !== 'conversation.input.right') {
+              disposeDot = ctx.slots.register(dotEntry('conversation.input.right'), CreditDot)
             }
           }
         } else if (!wanted && disposeDot !== undefined) {
@@ -285,13 +285,13 @@ export function apply(ctx: WorkBuddyClientContext): void {
           disposeDot = undefined
         }
       }
-      ctx.slots.inject('conversation.input.right', () => {
-        syncQuotaIndicator('conversation.input.right')
+      ctx.slots.inject('conversation.composer.dock', () => {
+        syncQuotaIndicator('conversation.composer.dock')
         // Follow the settings switch at runtime without a restart: turning it off
         // disposes the slot entry so CreditDot unmounts and stops its polling/observers
         // while shared backend quota services stay untouched.
         const unsubscribe = settingsScope?.subscribe?.(() => {
-          syncQuotaIndicator('conversation.input.right')
+          syncQuotaIndicator('conversation.composer.dock')
         })
         return () => {
           unsubscribe?.()

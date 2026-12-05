@@ -105,6 +105,26 @@ export function formatResetDuration(ms: number, locale: 'zh' | 'en' = 'zh'): str
 }
 
 /**
+ * Map a host provider id (e.g. `xdpool`, `xdpool-global`, `xdpool-doubao`,
+ * `channel-pack:trae`) to the channel lane id used by `CreditDot` and the
+ * usage ledger (`buddy`, `workbuddy`, `doubao`, `trae`, ...).
+ */
+export function normalizeProviderId(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const lower = trimmed.toLowerCase()
+  if (lower === 'xdpool' || lower === 'workbuddy-xdpool') return 'buddy'
+  if (lower === 'xdpool-global' || lower === 'workbuddy-xdpool-global') return 'workbuddy'
+  if (lower === 'xdpool-free' || lower === 'workbuddy-xdpool-free') return 'free'
+  if (lower === 'xdpool-aggregate' || lower === 'workbuddy-xdpool-aggregate') return 'aggregate'
+  if (lower.startsWith('xdpool-')) return lower.slice('xdpool-'.length)
+  if (lower.startsWith('workbuddy-xdpool-')) return lower.slice('workbuddy-xdpool-'.length)
+  if (lower.startsWith('channel-pack:')) return lower.slice('channel-pack:'.length)
+  if (lower.startsWith('channel-pack/')) return lower.slice('channel-pack/'.length)
+  return lower
+}
+
+/**
  * Find the earliest future model-cooldown expiry from `status.accounts`.
  *
  * Reuses the already-fetched status payload without issuing any extra request.
