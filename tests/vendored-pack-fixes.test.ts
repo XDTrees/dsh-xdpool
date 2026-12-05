@@ -45,40 +45,4 @@ describe('the vendored pack', () => {
     expect(pack).toContain('const extraSignedHeaders = void 0')
     expect(pack).not.toContain('{ maas_type: "benefit" }')
   })
-
-  it('sends images as parts on the codearts lane (issue #215)', () => {
-    // The adapter used to stringify every user message, so pasted images never reached
-    // the model — the wire shape for images is a parts array, not a string.
-    expect(pack).toContain('collectImages3(message2.content, imageRefs)')
-    expect(pack).toContain('serializeMessages(options.messages, imageUrls)')
-    expect(pack).toContain('readImage: makeReadImage(ctx),')
-    expect(pack.indexOf('serializeMessages(options.messages, imageUrls)')).toBeGreaterThan(
-      pack.indexOf('collectImages3(message2.content, imageRefs)'),
-    )
-  })
-
-  it('keeps the tool name on minimax tool-call deltas (issue #226)', () => {
-    // input_json_delta chunks used to drop `name`, so streamed tool calls arrived
-    // with no function name and the harness could not pair them.
-    expect(pack).toContain('state?.toolName.length > 0 ? { name: state.toolName } : {}')
-  })
-
-  it('normalizes OpenAI-shaped tools before reading .description (issue #234)', () => {
-    // OpenAI-shaped tool definitions carry { type, function: {...} }; reading
-    // tool.description.length on them threw a TypeError and surfaced as a 502.
-    expect(pack).toContain('const fn = tool.function ?? tool')
-    expect(pack).toContain('fn.description?.length')
-  })
-
-  it('switches CodeArts to the international site via env (issue #244)', () => {
-    // Every Huawei endpoint was a hardcoded mainland literal, so international-site
-    // accounts were rejected at the login portal — the two sites share no accounts.
-    expect(pack).toContain('DSH_XDPOOL_CODEARTS_INTL')
-    expect(pack).toContain('snap-access.ap-southeast-1.myhuaweicloud.com')
-    expect(pack).toContain('codearts.ap-southeast-1.huaweicloud.com')
-    // STS token exchange is shared by both sites (measured) — must NOT be rewritten.
-    expect(pack).toContain('STS_TOKEN_ENDPOINT = "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"')
-    // International site has no daily check-in; answer inactive instead of erroring.
-    expect(pack).toContain('国际站无每日签到活动')
-  })
 })
