@@ -54,7 +54,7 @@ import { AggregatePage } from './AggregatePage.tsx'
 import { ChannelsPage } from './ChannelsPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
-import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle, visibleRegionCards } from './region-card.tsx'
+import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
 import type { RegionCardState } from './region-card.tsx'
 import { POOL_CHANNELS_PATH } from '../status-paths.ts'
 import { isFreeNow, promoStatusFor } from '../promo.ts'
@@ -1535,28 +1535,6 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
         : (accountCount > 0 && cooling < accountCount ? 'ok' : 'cooling'),
     }
   }
-  /**
-   * 插件池账号（WorkBuddy）要不要显示。
-   *
-   * **只有选中 `buddy` / `workbuddy` 时才显示**；没选渠道、或选中别的渠道都不显示。
-   * 这些账号属于那两条 lane，挂在别人的详情上面就会变成「点开 CodeArts 还看到
-   * WorkBuddy 的账号」—— 用户反馈的就是这个。
-   */
-  const showPoolAccounts = selectedChannel === REGION_CHANNEL_BY_REGION.cn
-    || selectedChannel === REGION_CHANNEL_BY_REGION.global
-  /**
-   * Which lanes the page actually draws — see {@link visibleRegionCards}.
-   *
-   * Computed from the counts this card already holds rather than from a second
-   * copy of the rule: the pool page and the login-channels page answer "is this
-   * lane bound" from the same document, and two implementations of that answer
-   * is how "shows here, hidden there" gets reported.
-   */
-  const visibleRegions = visibleRegionCards({
-    ...(statusOf('cn') === undefined ? {} : { cn: statusOf('cn')?.accounts.length ?? 0 }),
-    ...(statusOf('global') === undefined ? {} : { global: statusOf('global')?.accounts.length ?? 0 }),
-  })
-
   /*
    * The pool page's own header. The pages that read a different document
    * (channels, providers) render theirs, because each has its own actions and
@@ -1654,7 +1632,11 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                   插件池账号就是 WorkBuddy 的；选中 CodeArts / TRAE 时把 WorkBuddy 的
                   账号卡堆在它的详情上面，用户看到的是两块互不相干的内容挤在一列。
                 */
-                                regionCards={showPoolAccounts ? visibleRegions.map(region => {
+                                regionCards={channelId => {
+                  const region = channelId === REGION_CHANNEL_BY_REGION.cn
+                    ? 'cn'
+                    : channelId === REGION_CHANNEL_BY_REGION.global ? 'global' : undefined
+                  if (region === undefined) return null
                   const here = statusOf(region)
                   const rows = here?.accounts ?? []
                   if (rows.length === 0) return null
