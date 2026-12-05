@@ -471,7 +471,8 @@ async function evaluateOnPage(pageWs: string, expression: string): Promise<unkno
     params: { expression, awaitPromise: true, returnByValue: true },
   })
   if (!answer.ok) throw new Error(answer.error)
-  return answer.result?.value
+  const result = answer.result
+  return result !== null && typeof result === 'object' && 'value' in result ? result.value : undefined
 }
 
 /** One Chrome DevTools Protocol cookie, narrowed to the fields read here. */
