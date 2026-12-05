@@ -160,3 +160,11 @@ maxImageBytes  = min(allocatedBytes, profile.maxImageBytes ?? catalogBytes ?? 10
 - 没有新增渠道、国际站、模型供应商、账号管理功能。
 - 没有整包吸收 #238 / #224。
 - 没有为了让测试变绿而删除或放宽既有断言（唯一改动的既有断言见 `CORE_BIG_REPAIR_REPORT.md` 的契约迁移声明）。
+
+## 13. `#222` 的按任务 UI 与 force 开关（未恢复，缺设计稿）
+
+**现状**：API 完整支持 `{"job":"checkin"|"report"|"tasks"|"streak"|"travel"|"compensation"}` 与 `force`（本轮已实测：只跑指定任务、重复点击不重跑、force 重跑）。卡片上只保留「立即执行」（整轮 `all`）。
+
+**为什么不做**：3.0 重做时按任务的行连同 force 开关一起被删；locale 键（`row.autoJob_*`、`row.autoRun`、`row.autoItem.*`）仍在但无人引用。按本仓库 AGENTS.md 的界面规则，恢复页面级 UI 必须照 `xdpool-design/` 的设计稿搭类名，而设计稿在本机不存在——自造一套会重演 3.0.4/3.0.6 的排版事故。
+
+**恢复条件**：拿到 `xdpool-design/`（或明确允许按现有 `.sec`/`.facts`/`.tiny` 结构补一段）后，加回六行任务（名称、今日状态、上次执行时间、计划小时）+「运行」按钮 + force 开关，并补一条渲染/接线测试。

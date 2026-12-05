@@ -159,6 +159,18 @@
 
 ## 10. 自动化“执行指定任务”（#222）
 
+### 真实档案实测（2026-12-05，HTTP 直调，1 个 WorkBuddy 账号）
+
+| 步骤 | 结果 |
+|---|---|
+| 只跑「签到」 | ✅ `POST /dsh-xdpool/automation/run {"job":"checkin"}` → `started:true`；1 秒完成，`jobs.checkin` 由 0 变 `ok:1`，`lastFiredHour=2026-12-05T17`；`jobs.report` 计数保持 0（没有跑别的任务） |
+| 同小时再点一次 | ✅ 没有重复上游调用（`lastRunAtMs` 未变，仍为第一次的时间）；⚠️ 但接口当时返回 `started:true`，卡片会闪「已开始」——已修（见下） |
+| force 重跑 | ✅ `{"job":"checkin","force":true}` → `started:true`，`lastRunAtMs` 前移，确认重跑 |
+
+**修复**（`scheduler.startRun`）：单任务在「本小时已执行」且未 force 时直接返回 `false`，不再谎报 started；卡片文案改为「已有一次执行正在进行，或本小时已执行过 —— 未重复执行」。`tests/scheduler.test.ts` 57 项全过。
+
+**仍缺**：卡片上只有「立即执行」（整轮 `all`），没有按任务的「签到 / 活跃上报 / …」行和 force 开关——这两块 UI 在 3.0 重做时一并丢失，locale 字符串（`row.autoJob_*` / `row.autoRun`）还在但无人引用。恢复需要设计稿（`xdpool-design/` 缺失），见 `DEFERRED_AND_FORKED.md`。
+
 | 字段 | 内容 |
 |---|---|
 | Issue | #222 |
@@ -273,3 +285,13 @@ POST /dsh-xdpool/models/refresh   -> 200 cn=34 模型 live
 修复：`regionCards` 改成按「中栏实际选中渠道」渲染的回调，由 `ChannelPoolSection` 用自身的 `chosen` 调用；region 映射移进回调，只产出匹配区域且该区域有账号时的卡片。
 
 真实界面复核（无头 CDP，设置 → XD Pool → 账号池 → WorkBuddy 国内版）：标题「国内版 · 1」右侧出现「重新检测账号」，账号卡（Chillpaw / 当前使用 / 4,263 合计）、账号 1、模型 26/26、剩余积分 4263.95 均正常；渠道分区的「刷新余额 / 全部领取」保持不变。
+
+### 真实档案实测（2026-12-05，认证会话直测）
+
+| 请求 | 耗时 | 说明 |
+|---|---|---|
+| `GET /dsh-xdpool/status?region=cn`（1 个账号，含积分） | 883 / 530 / 558 ms（三次） | 时间几乎全在账号探测的上游往返上 |
+| `GET /dsh-xdpool/status?region=global`（0 个账号） | 4 / 5 ms | 空池基线 |
+| `GET /dsh-xdpool/channels`（24 家渠道） | 7 / 9 ms | 列表来自缓存，无扇出 |
+
+**结论**：本机只有 1 个 WorkBuddy 账号，无法复现 issue 的 12.6 秒（那需要 ≥6 个账号）；单账号一次刷新的成本就是一次上游往返。并发与保序由 `tests/web-status-concurrency.test.ts` 5 项锁定（8 账号并发不超过上限、文档保序、limit=0 不死锁）。TTL 缓存按分叉文档不做。
