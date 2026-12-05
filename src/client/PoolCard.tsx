@@ -349,7 +349,13 @@ function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry>
   for (const model of status.models) {
     const entry: ModelDraftEntry = {
       enabled: enabled === undefined || enabled.includes(model.id),
-      images: images === undefined ? model.supportsImages : images.includes(model.id),
+      /*
+       * An EMPTY image list is "the switches were never touched", not "turn
+       * every model off": the card writes that array unconditionally, so
+       * reading it as an explicit off made the tick boxes all start unchecked
+       * and every later save persist that state.
+       */
+      images: images === undefined || images.length === 0 ? model.supportsImages : images.includes(model.id),
     }
     const budget = budgets?.[model.id]
     if (budget !== undefined) entry.budget = budget
@@ -362,7 +368,9 @@ function draftIsDirty(status: PoolWebStatus, draft: Record<string, ModelDraftEnt
   const selection = status.selection
   const enabled = new Set(selection.enabledModelIds ?? status.models.filter(m => m.enabled).map(m => m.id))
   const images = new Set(
-    selection.imageModelIds ?? status.models.filter(m => m.supportsImages).map(m => m.id),
+    selection.imageModelIds === undefined || selection.imageModelIds.length === 0
+      ? status.models.filter(m => m.supportsImages).map(m => m.id)
+      : selection.imageModelIds,
   )
   const budgets = selection.contextBudgets ?? {}
   for (const model of status.models) {

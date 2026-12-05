@@ -42,7 +42,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool } from './accounts.ts'
-import { WorkBuddyCatalog, legacyModelSelection } from './catalog.ts'
+import { WorkBuddyCatalog, legacyModelSelection, normalizeModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -1075,8 +1075,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
     }
-    core.catalogs.cn.applySelection(modelSelectionCn ?? fallbackSelection('cn'))
-    core.catalogs.global.applySelection(modelSelectionGlobal ?? fallbackSelection('global'))
+    /*
+     * Normalised on the way in: an empty image list is "no opinion", not "turn
+     * every model's images off". The card writes that array unconditionally, so
+     * without this one ordinary save from a region whose switch was never
+     * touched made the whole region text-only — see `normalizeModelSelection`.
+     */
+    core.catalogs.cn.applySelection(normalizeModelSelection(modelSelectionCn ?? fallbackSelection('cn')))
+    core.catalogs.global.applySelection(normalizeModelSelection(modelSelectionGlobal ?? fallbackSelection('global')))
     // Publish the same allow-lists where the vendored pack can read them (#121).
     //
     // The card's selection and the pack's `disabledModels` were two switches that
