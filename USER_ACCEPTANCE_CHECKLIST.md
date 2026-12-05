@@ -295,3 +295,5 @@ POST /dsh-xdpool/models/refresh   -> 200 cn=34 模型 live
 | `GET /dsh-xdpool/channels`（24 家渠道） | 7 / 9 ms | 列表来自缓存，无扇出 |
 
 **结论**：本机只有 1 个 WorkBuddy 账号，无法复现 issue 的 12.6 秒（那需要 ≥6 个账号）；单账号一次刷新的成本就是一次上游往返。并发与保序由 `tests/web-status-concurrency.test.ts` 5 项锁定（8 账号并发不超过上限、文档保序、limit=0 不死锁）。TTL 缓存按分叉文档不做。
+
+**重启后复测（2026-12-05 17:19）**：同一小时、空闲状态下再点「签到」→ `started:false`，`lastRunAtMs` 不变（没有重复上游调用）；紧接着 `force:true` → `started:true`，`lastRunAtMs` 前移（确实重跑）；两次运行重叠时接口返回 `started:false`（拒绝重叠，行为正确）；单独跑 `report` 时 `checkin` 的 `lastRunAtMs` 保持不变（只跑指定任务）。#222 真机验收完成。
