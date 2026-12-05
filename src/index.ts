@@ -2828,6 +2828,44 @@ function canonicalJson(value: unknown): string {
       })
       // Discover accounts; the fallback catalog already serves models meanwhile.
       if (stopped) return
+      /**
+       * What the host actually believes about one pool model's capabilities.
+       *
+       * The image gate, the token limits and the picker each read a different
+       * snapshot; when they disagree the user sees "this model does not support
+       * images" for a model the upstream serves with `supportsImages: true`.
+       * Probing both the adapter's published list and the registry's resolve
+       * path puts the three answers in one place instead of guessing which one
+       * is stale.
+       */
+      const probeResolvedCapabilities = async (label: string): Promise<void> => {
+        const modelId = 'deepseek-v4.1-flash'
+        const rows = core.catalogs.cn.visible()
+        const row = rows.find(model => model.id === modelId)
+        const llm = ctx.llm as unknown as {
+          listModels?: (provider: string) => Promise<readonly { id: string; inputModalities?: readonly string[] }[]>
+          resolveModelInfo?: (provider: string, model: string) => Promise<{ inputModalities?: readonly string[] }>
+        }
+        let listed = 'n/a'
+        try {
+          const models = await llm.listModels?.(POOL_PROVIDER_BY_REGION.cn) ?? []
+          listed = JSON.stringify(models.find(model => model.id === modelId)?.inputModalities ?? null)
+        } catch (error: unknown) {
+          listed = `error:${describeError(error)}`
+        }
+        let resolved = 'n/a'
+        try {
+          const info = await llm.resolveModelInfo?.(POOL_PROVIDER_BY_REGION.cn, modelId)
+          resolved = JSON.stringify(info?.inputModalities ?? null)
+        } catch (error: unknown) {
+          resolved = `error:${describeError(error)}`
+        }
+        recordStartupNote(
+          `capability probe [${label}] accounts=${core.pool.list('cn').length}`
+          + ` catalogRows=${rows.length} catalogImages=${String(row?.supportsImages)}`
+          + ` adapterList=${listed} resolved=${resolved}`,
+        )
+      }
       void core.pool.scan().then(
         accounts => {
           ctx.logger.info?.(`dsh-xdpool: ${accounts.length} WorkBuddy account(s) in rotation`)
@@ -2848,6 +2886,7 @@ function canonicalJson(value: unknown): string {
            * catalog to be refreshed by something else.
            */
           invalidateCatalog()
+          void probeResolvedCapabilities('after-scan')
         },
         (error: unknown) => {
           ctx.logger.warn('dsh-xdpool: account discovery failed', error)
@@ -2872,6 +2911,7 @@ function canonicalJson(value: unknown): string {
         // signed-in account keeps its static fallback.
         await seedCatalog()
         invalidateCatalog()
+        void probeResolvedCapabilities('after-seed')
       })().catch((error: unknown) => {
         ctx.logger.warn('dsh-xdpool: account catalog seed failed', error)
       })
