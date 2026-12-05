@@ -97,6 +97,9 @@ const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   requestImagePixelBudget: 4_194_304,
   requestImageMaxBytes: 1_048_576,
+  /* pi-ai 的 allocate() 拿 maxRequestImageBytes / requestImageBudgetCount 算单图字节数；
+     缺这个字段时除数是 undefined → NaN → "maxImageBytes must be a positive integer"（issue #239）。 */
+  requestImageBudgetCount: 20,
 } as const
 /**
  * Inert pi-ai auth plane. The route authenticates only through the shim shared

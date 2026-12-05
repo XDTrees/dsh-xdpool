@@ -17,7 +17,13 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+// The pacing jitter (a slot fires at a hashed minute inside its hour) is a
+// production behaviour pinned by its own commit; these tests assert schedule
+// semantics, so the jitter is zeroed before the scheduler module loads.
+vi.hoisted(() => {
+  process.env.XDPOOL_SCHEDULE_JITTER_MIN = '0'
+})
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 import type { WorkBuddyCredential } from '../src/accounts.ts'
 import { AUTOMATION_JOB_KINDS, WorkBuddyScheduler, dayKey, isFireHour, slotKey } from '../src/scheduler.ts'

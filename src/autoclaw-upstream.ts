@@ -15,6 +15,7 @@ import {
   autoclawSign,
   AUTOCLAW_LOGIN_PATH,
   AUTOCLAW_SEND_CODE_PATH,
+  AUTOCLAW_REFRESH_PATH,
   type AutoclawBucket,
   type AutoclawCredential,
   type AutoclawModel,
@@ -384,6 +385,72 @@ export async function autoclawLoginWithCode(
     ...(refreshToken === undefined || refreshToken === '' ? {} : { refreshToken }),
     ...(nickname === undefined ? {} : { nickname }),
     ...(expiresAt === undefined ? {} : { expiresAt }),
+  }
+}
+
+/**
+ * Exchange a refresh token for a fresh access token (issue #223).
+ *
+ * Without this the lane dies 24h after sign-in: the stored `accessToken` expires and nothing
+ * anywhere rotates it, so the channel goes from green to "invalid token" with no warning.
+ * `data.refresh` carries the refresh token's own new expiry — record it too, or the next
+ * rotation cannot tell whether its `refreshToken` is still usable.
+ */
+export async function autoclawRefresh(
+  site: AutoclawSite,
+  credential: Pick<AutoclawCredential, 'site' | 'accessToken' | 'refreshToken' | 'expiresAt'>,
+  signal?: AbortSignal,
+): Promise<{ ok: true; credential: AutoclawCredential } | { ok: false; error: string }> {
+  if (credential.refreshToken === undefined || credential.refreshToken === '') {
+    return { ok: false, error: '这份凭据没有 refresh_token，请重新登录' }
+  }
+  const response = await fetch(`${site.apiBase}${AUTOCLAW_REFRESH_PATH}`, {
+    method: 'POST',
+    headers: autoclawAuthHeaders(),
+    body: JSON.stringify({
+      refresh_token: credential.refreshToken,
+      source_id: AUTOCLAW_SOURCE_ID,
+      device_id: autoclawDeviceId(),
+    }),
+    signal: signal ?? AbortSignal.timeout(25_000),
+  })
+  const text = await response.text()
+  if (!response.ok) return { ok: false, error: failureMessage(response.status, text) }
+  let body: {
+    code?: number
+    msg?: string
+    data?: { access_token?: string; refresh_token?: string; refresh?: unknown; expires_in?: number }
+  }
+  try {
+    body = JSON.parse(text) as typeof body
+  } catch {
+    return { ok: false, error: '续期响应不是 JSON' }
+  }
+  if (typeof body.code === 'number' && body.code !== 0) {
+    return { ok: false, error: body.msg ?? `续期失败（code ${String(body.code)}）` }
+  }
+  const data = body.data
+  const accessToken = typeof data?.access_token === 'string'
+    ? data.access_token.replace(/^Bearer\s+/iu, '').trim()
+    : ''
+  if (accessToken === '') return { ok: false, error: '续期响应里没有 access_token' }
+  const refreshToken = typeof data?.refresh_token === 'string'
+    ? data.refresh_token.replace(/^Bearer\s+/iu, '').trim()
+    : credential.refreshToken
+  let expiresAt = credential.expiresAt
+  const declared = typeof data?.expires_in === 'number'
+    ? Math.floor(Date.now() / 1000) + data.expires_in
+    : jwtExpiry(accessToken)
+  if (declared !== undefined) expiresAt = declared < 10_000_000_000 ? declared * 1000 : declared
+  return {
+    ok: true,
+    credential: {
+      site: credential.site,
+      accessToken,
+      ...(refreshToken === '' ? {} : { refreshToken }),
+      ...(credential.nickname === undefined ? {} : { nickname: credential.nickname }),
+      ...(expiresAt === undefined ? {} : { expiresAt }),
+    },
   }
 }
 

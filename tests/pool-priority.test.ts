@@ -18,7 +18,7 @@
  * `accounts.ts` has no host (dsh-*) dependencies, so this suite runs standalone.
  */
 
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -271,6 +271,39 @@ describe('credential freshness', () => {
     const [account] = pool.list()
     expect(account).toBeDefined()
     expect(account!.credential.accessToken).toBe('token-live')
+  })
+
+  it('a deleted live file stops outranking the channel-pack credential (issue #240)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'wbp-fresh4-'))
+    const identity = { uid: `uid-${'3'.repeat(24)}`, uin: '10000000003', nickname: 'Same' }
+
+    // First scan: the live file is the session the desktop app is using.
+    const livePath = await writeAuth(dir, 'workbuddy-desktop.info', credentialDocument({
+      accessToken: 'token-live',
+      ...identity,
+      lastRefreshTime: Date.now() - 3_600_000,
+      expiresAt: Date.now() + 24 * 3_600_000,
+    }))
+    const pool = new WorkBuddyAccountPool({ authDirs: [join(dir, 'auth')] })
+    await pool.scan()
+    expect(pool.list()[0]!.credential.accessToken).toBe('token-live')
+
+    // The desktop app is gone and its live file with it; a fresh sign-in then
+    // lands as a new backup file for the same person. Only the basename used to
+    // decide "live", so the in-memory credential kept rank 2 and shadowed the
+    // one the new sign-in had just written.
+    await rm(livePath)
+    await writeAuth(dir, 'workbuddy-desktop.2026-09-06T00-00-00-000Z.1.uuid.info', credentialDocument({
+      accessToken: 'token-new-signin',
+      ...identity,
+      lastRefreshTime: Date.now() - 60_000,
+    }))
+    await pool.scan()
+
+    // The newer sign-in is the only credential on disk now, so it is the account.
+    const [account] = pool.list()
+    expect(account).toBeDefined()
+    expect(account!.credential.accessToken).toBe('token-new-signin')
   })
 
   it('picks the most recently issued credential when no file is live', async () => {

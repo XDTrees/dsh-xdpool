@@ -217,16 +217,18 @@ function combosStatusOf(
      *
      * `usable: true` because a row only appears in this list once the host has
      * already listed it for that channel, i.e. the account exists. The window and
-     * image flag are unknown (the host's listing publishes neither), so they are
-     * left at the documented defaults rather than invented.
+     * image flag come from the row when the host could describe the model, and
+     * stay at the documented defaults when it could not — the same contract
+     * `resolveComboMember` honours, so the candidate card and the chain it builds
+     * cannot disagree about a member's capacity.
      */
     ...hostRows.map(row => ({
       id: row.id,
       name: row.name,
       owner: row.channel,
       usable: true,
-      contextWindow: COMBO_DEFAULT_CONTEXT_WINDOW,
-      supportsImages: false,
+      contextWindow: row.contextWindow ?? COMBO_DEFAULT_CONTEXT_WINDOW,
+      supportsImages: row.inputModalities?.includes('image') ?? false,
       siblings: [] as readonly string[],
     })),
   ]
@@ -258,6 +260,7 @@ import { WorkBuddyScheduler, type AutomationJobKind, type AutomationLedger, type
 import { channelListableAsRows, createWorkBuddyShim, type WorkBuddyShim } from './shim.ts'
 import { createChannelLane, type ChannelLaneLlm } from './channel-lane.ts'
 import { backfillUsageFromLedger, readCreditSpend } from './credit-report.ts'
+import { readCreditsToday } from './credit-today.ts'
 import { ratesFor, type CreditRates } from './credits.ts'
 import { createPoolRelay, newRelayKey, relayDocumentOf, RELAY_DEFAULT_PORT, RELAY_HOSTS, type RelaySettings } from './relay.ts'
 import { UsageRecorder } from './stats.ts'
@@ -268,7 +271,17 @@ export {
   isAutomationJobKind, isFireHour,
   type AutomationLedger, type AutomationRunSummary, type AutomationStatus, type SchedulerLogger,
 } from './scheduler.ts'
-import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion } from './upstream.ts'
+import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion, type WorkBuddyResourceRow } from './upstream.ts'
+import { createMeterGate, readSpendReport, SPEND_MAX_DAYS, spendDayKey, type SpendReport } from './spend-report.ts'
+import {
+  keepFromFor,
+  loadSpendCache,
+  mergeAccount,
+  pruneCache,
+  saveSpendCache,
+  type CachedAccount,
+  type CachedDay,
+} from './spend-cache.ts'
 import {
   dshHome,
   ignoreAccount,
@@ -811,6 +824,12 @@ export function createCore(logger?: { warn(...args: unknown[]): void; info?(...a
     client,
     persistent: true,
     affinityPath: join(pluginDataDir(), 'sticky-affinity.json'),
+    // Mirror the last known balances so the credit-reserve floor survives a
+    // restart. Without it every start begins with an empty `creditBalances`,
+    // and `available()` deliberately lets an account with no reading through —
+    // so the first request after a restart can spend past a floor the user set
+    // (observed 2026-10-30: a 20,000 floor account with 2,869 left was drained).
+    creditBalancePath: join(pluginDataDir(), 'credit-balances.json'),
   })
   const catalogs = {
     cn: new WorkBuddyCatalog('cn'),
@@ -1551,15 +1570,98 @@ function canonicalJson(value: unknown): string {
    * model cannot appear once as a pool row and again as a channel row.
    */
   let hostRosterCache: readonly HostModelRow[] = []
+  /**
+   * What the host's own model picker would enforce for one channel's models.
+   *
+   * The host's `listModels` answer carries id, name, description and input
+   * modalities, and its mapper drops the context window on the way out. The
+   * window lives one call deeper, on `resolveModelInfo(provider, model)` —
+   * where the picker and the compaction planner read it from — so a row that
+   * wants to report a capacity needs a second pass over it.
+   *
+   * Bounded and per-row isolated, the same shape the login card already uses:
+   * an adapter answers from its own cache in the common case, a row that cannot
+   * be described simply carries no facts, and one undescribable model never
+   * holds up the rest.
+   */
+  const channelFactsOf = async (
+    provider: string,
+    ids: readonly string[],
+  ): Promise<Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>> => {
+    const facts = new Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>()
+    // Six at a time rather than all at once: some adapters resolve a model by
+    // asking their upstream, and a channel publishing thirty models would
+    // otherwise open thirty sockets.
+    const resolveConcurrency = 6
+    let next = 0
+    const workers = Array.from({ length: Math.min(resolveConcurrency, ids.length) }, async () => {
+      while (next < ids.length) {
+        const id = ids[next++]
+        // Read the id out first: a shared cursor under
+        // `noUncheckedIndexedAccess` is typed as possibly absent even though the bound check proves it.
+        if (id === undefined) continue
+        try {
+          const info = await ctx.llm.resolveModelInfo(provider, id)
+          facts.set(id, {
+            ...info.context?.contextWindow === undefined ? {} : { contextWindow: info.context.contextWindow },
+            ...info.defaultMaxTokens === undefined ? {} : { maxTokens: info.defaultMaxTokens },
+            ...info.inputModalities === undefined ? {} : { inputModalities: info.inputModalities },
+          })
+        } catch (cause: unknown) {
+          // An adapter that cannot describe one exact model is the norm for the
+          // channels whose catalogue is a bare id list; the row stays usable
+          // without the figures.
+          void cause
+        }
+      }
+    })
+    await Promise.all(workers)
+    return facts
+  }
   const hostRoster = async (): Promise<readonly HostModelRow[]> => {
     try {
       const rows = await channelLane.rows()
-      hostRosterCache = rows.map(row => ({
-        id: row.id,
-        channel: row.channel,
-        modelId: row.modelId,
-        name: row.name,
-      }))
+      const previous = hostRosterCache
+      // Facts, not just ids. A chain reports its window as the intersection over
+      // its members (`buildComboCatalog`), so a channel member carrying no window
+      // pins every chain it joins to the default — and that number is not
+      // cosmetic: the host sizes a turn's budget against it. The rows are
+      // resolved per channel so each adapter is asked about its own models once.
+      const byChannel = new Map<string, string[]>()
+      for (const row of rows) {
+        const ids = byChannel.get(row.channel)
+        if (ids === undefined) byChannel.set(row.channel, [row.modelId])
+        else ids.push(row.modelId)
+      }
+      const facts = new Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>()
+      for (const [channel, ids] of byChannel) {
+        for (const [modelId, fact] of await channelFactsOf(channel, ids)) {
+          facts.set(`${channel}:${modelId}`, fact)
+        }
+      }
+      hostRosterCache = rows.map(row => {
+        const fact = facts.get(row.id)
+        return {
+          id: row.id,
+          channel: row.channel,
+          modelId: row.modelId,
+          name: row.name,
+          ...fact?.contextWindow === undefined ? {} : { contextWindow: fact.contextWindow },
+          ...fact?.maxTokens === undefined ? {} : { maxOutputTokens: fact.maxTokens },
+          ...fact?.inputModalities === undefined ? {} : { inputModalities: fact.inputModalities },
+        }
+      })
+      // The catalog's chain rows were built from this roster BEFORE it existed —
+      // the catalog is constructed at plugin start and the roster only lands
+      // once the host has listed the channels. Rebuilding here is what makes the
+      // picker's chain rows agree with the routing page's. Guarded on an actual
+      // change: this runs per routing-document request, and a rebuild that
+      // republishes identical rows would wake every adapter listener for nothing.
+      if (JSON.stringify(previous) !== JSON.stringify(hostRosterCache)) {
+        void aggregateCatalog.refresh().catch((error: unknown) => {
+          ctx.logger?.warn?.('dsh-xdpool: could not rebuild the routing catalog:', error)
+        })
+      }
     } catch (error: unknown) {
       // Keep whatever the last successful listing produced. An empty list here
       // would silently drop every channel member from every chain on screen.
@@ -1567,6 +1669,10 @@ function canonicalJson(value: unknown): string {
     }
     return hostRosterCache
   }
+  // The catalog was constructed before this helper existed (its constructor is
+  // synchronous and the lane is not); the getter closes the loop without moving
+  // either. Without this wiring the catalog's channel half stays empty forever.
+  channelLaneForChains = { rows: hostRoster }
   const shims = {
     cn: createWorkBuddyShim({
       pool: core.pool,
@@ -1601,7 +1707,7 @@ function canonicalJson(value: unknown): string {
        * one. Without the second, a chain of only channel members resolved to zero members and
        * the executor answered `combo_missing` for a chain the routing page showed as valid.
        */
-      hostRows: () => channelLane.rows(),
+      hostRows: hostRoster,
       // The card's Gateway checkboxes. Enforced only on relay-originated
       // requests, so DSH's own picker is never narrowed by a list meant for
       // other machines.
@@ -1667,6 +1773,150 @@ function canonicalJson(value: unknown): string {
     },
     warn: error => ctx.logger.warn('dsh-xdpool: gateway roster failed', error),
   })
+  /**
+   * The dashboard document, held between reads.
+   *
+   * Declared out here rather than inside the route closure because the CLI and
+   * any second mounting of the routes should share one cache: the expensive half
+   * is the upstream meter walk, and it does not care which entry point asked.
+   */
+  let spendCache: { days: number; at: number; report: SpendReport } | undefined
+  /**
+   * How long a cached dashboard is served without asking the meter again.
+   *
+   * Not a TTL in the usual sense: the numbers only change when a request is
+   * served, and the pool card's own poll already shows live credits. Five minutes
+   * is short enough that a user who spends and comes back sees the charge, and
+   * long enough that flicking between tabs costs nothing.
+   */
+  const SPEND_CACHE_MS = 5 * 60_000
+  /**
+   * A read already in progress, so two panels opening together share one walk.
+   *
+   * Without this, two mounts of the settings card would each start a full meter
+   * walk, and the meter answers a burst with a bare 429 for both — the second
+   * reader would turn the first one's success into a failure.
+   */
+  let spendInFlight: { days: number; promise: Promise<SpendReport> } | undefined
+  /**
+   * The dashboard's real credit history.
+   *
+   * CACHED, and the cache is the point rather than an optimisation. One read of
+   * this document walks the billing meter page by page for every account: nine
+   * accounts over 31 days is a couple of dozen upstream requests, each of which
+   * the meter rate-limits if it is asked too often. A page that re-read it on
+   * every mount — or on a tab switch, or a window reload — would spend the
+   * user's own rate limit to draw a chart that had not changed.
+   *
+   * The cache is keyed by window and holds the last GOOD answer with the time
+   * it was taken. It does not expire on a timer: what makes a stale dashboard
+   * wrong is a new charge, and a charge only happens when a request is served,
+   * so a few minutes of staleness is a few minutes in which the numbers are
+   * still true. `refresh=1` bypasses it entirely — that is the panel's button.
+   *
+   * A FAILED read does not overwrite a good answer. An empty dashboard is worse
+   * than an old one, and the failure is visible on its own via `failedAccounts`.
+   */
+  const spendReport = async (days: number | undefined, refresh: boolean): Promise<SpendReport> => {
+    const requested = days === undefined ? SPEND_MAX_DAYS : Math.max(1, Math.min(days, SPEND_MAX_DAYS))
+    const cached = spendCache
+    if (!refresh && cached !== undefined && cached.days === requested
+      && Date.now() - cached.at < SPEND_CACHE_MS) {
+      return cached.report
+    }
+    // One reader at a time. Two panels opening together would otherwise double
+    // the upstream walk and earn a 429 for both.
+    if (spendInFlight !== undefined && spendInFlight.days === requested) {
+      return await spendInFlight.promise
+    }
+    const accounts = core.pool.list().map(account => ({
+      id: account.id,
+      label: account.label,
+      credential: account.credential,
+    }))
+    /**
+     * Finished days already on disk.
+     *
+     * Read BEFORE the meter is touched, and the reason the window buttons are
+     * cheap: switching 31 -> 7 -> 14 re-derives only the days not already there.
+     * A read failure is not fatal — an empty cache just means the meter answers
+     * everything, which is the behaviour this page had before the cache existed.
+     */
+    const file = await loadSpendCache(dshHome()).catch(() => undefined)
+    const cachedDays: Record<string, Record<string, CachedDay>> = {}
+    if (file !== undefined) {
+      for (const account of accounts) {
+        const slice = file.accounts[account.id]
+        if (slice !== undefined) cachedDays[account.id] = { ...slice.days }
+      }
+    }
+    /**
+     * Days this read had to fetch, collected per account and written once.
+     *
+     * One write per read keeps the file's mtime meaningful and avoids nine rename
+     * dances on a cold 31-day window.
+     */
+    const fresh: Record<string, { days: Record<string, CachedDay>; packages: readonly WorkBuddyResourceRow[]; packagesAt: number }> = {}
+    const promise = readSpendReport({
+      client: core.client,
+      accounts,
+      days: requested,
+      logger: ctx.logger,
+      cachedDays,
+      // One gate per read: the meter limits the SUM of in-flight requests across
+      // all accounts, so the gate has to span every account rather than be
+      // created per account.
+      gate: createMeterGate(),
+      onFresh: (accountId, update) => { fresh[accountId] = { ...update, days: { ...update.days } } },
+    }).then(async report => {
+      // Only a report that actually read something is worth caching: caching an
+      // all-failed document would keep showing it for minutes after the meter
+      // recovered.
+      if (report.failedAccounts < report.accounts.length || report.accounts.length === 0) {
+        spendCache = { days: requested, at: Date.now(), report }
+        /**
+         * Persist what was fetched, best effort.
+         *
+         * Awaited rather than fired and forgotten: a second window request
+         * arriving a moment later would otherwise race the write and re-fetch the
+         * same days. The write is ~200 KB, noise next to the walk it saves.
+         */
+        const home = dshHome()
+        const next = file ?? { version: 1, accounts: {} as Record<string, CachedAccount> }
+        const todayKey = spendDayKey(Date.now())
+        /**
+         * The retention floor, from the window THIS read covered.
+         *
+         * `requested` rather than `SPEND_MAX_DAYS`: a 7-day read must still keep
+         * a 40-day range, so the floor follows what was actually asked for.
+         */
+        const windowStartKey = spendDayKey(Date.now() - (requested - 1) * 86_400_000)
+        const keepFrom = keepFromFor(windowStartKey, requested)
+        for (const [accountId, update] of Object.entries(fresh)) {
+          mergeAccount(next, accountId, {
+            days: update.days,
+            packages: update.packages,
+            packagesAt: update.packagesAt,
+            keepFrom,
+          })
+          // Today must never be stored; `daysToCache` already filters it, and
+          // this is the belt to that pair of braces.
+          const stored = next.accounts[accountId]
+          if (stored !== undefined) {
+            const mutable = stored.days as Record<string, CachedDay>
+            delete mutable[todayKey]
+          }
+        }
+        pruneCache(next, { accountIds: accounts.map(account => account.id), keepFrom })
+        await saveSpendCache(home, next).catch(() => false)
+      }
+      return report
+    }).finally(() => {
+      if (spendInFlight?.promise === promise) spendInFlight = undefined
+    })
+    spendInFlight = { days: requested, promise }
+    return await promise
+  }
   /**
    * Estimated credit spend, read from the pack's own token ledger.
    *
@@ -1923,7 +2173,10 @@ function canonicalJson(value: unknown): string {
     scheduler: () => core.scheduler.status(),
     // Starts the pass in the background and returns immediately: a full run takes
     // tens of seconds, and the card polls the status document for the result.
-    runAutomation: (_job: string, _force: boolean) => core.scheduler.startRunAll(),
+    // The route validated the name; this is the type boundary between the web
+    // layer's loose string and the scheduler's job union.
+    runAutomation: (_job: string, _force: boolean) =>
+      core.scheduler.startRunAll(_job as AutomationJobKind | 'all', _force),
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.
@@ -2283,6 +2536,22 @@ function canonicalJson(value: unknown): string {
     },
     /** Estimated credit spend per channel, for the composer strip. */
     creditsSpend: async (days: number | undefined) => await creditSpend(days),
+    /**
+     * Credits MEASURED as spent today, for the composer strip.
+     *
+     * cost-meter, not this plugin, owns the observation: it samples each pooled
+     * account's balance and books the drop under the local day, so this figure
+     * survives a restart and includes quota burned by anything else on the same
+     * accounts. The strip prefers it over its own token-price estimate.
+     */
+    creditsToday: async () => await readCreditsToday(dshHome()),
+    /**
+     * The dashboard's credit history.
+     *
+     * `?days=N` and `?refresh=1` travel with the request; the caching lives here
+     * rather than in the route, so the CLI and the card share one walk.
+     */
+    spendReport,
       /**
      * Relay state plus the gateway's model picker.
      *
@@ -2634,11 +2903,11 @@ function canonicalJson(value: unknown): string {
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
           releaseAdapterAutoclaw = ctx.llm.registerAdapter(
             [AUTOCLAW_INTL.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL) }),
           )
           releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
             [AUTOCLAW_CN.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN) }),
           )
           /**
            * A sign-in must reach the picker without a restart.

@@ -197,6 +197,8 @@ export function parseAutoclawCredential(input: string): { accessToken?: string; 
 /** The SMS code endpoints. */
 export const AUTOCLAW_SEND_CODE_PATH = '/userapi/v1/agent-send-code'
 export const AUTOCLAW_LOGIN_PATH = '/userapi/v1/agent-login'
+/** 到期前换新 accessToken（issue #223）。 */
+export const AUTOCLAW_REFRESH_PATH = '/userapi/v1/refresh'
 
 /**
  * The device id the login endpoints expect.

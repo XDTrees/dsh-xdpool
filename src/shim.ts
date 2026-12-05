@@ -325,6 +325,9 @@ const REASON_STATUS: Readonly<Record<string, number>> = {
   reserve: 402,
   disabled: 403,
   empty: 503,
+  // No blocking cause in the pool, so the failure is elsewhere — the upstream
+  // answered nothing usable. 502 rather than 503 so the six stay distinct.
+  none: 502,
 }
 function hostnameOfHost(host: string): string {
   let hostname = host.trim().toLowerCase()

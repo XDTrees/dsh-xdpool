@@ -23,9 +23,11 @@ import {
   POOL_CHANNEL_MODELS_PATH,
   POOL_CHECKIN_PATH,
   POOL_CREDIT_RESERVE_PATH,
+  POOL_CREDITS_TODAY_PATH,
   POOL_MODEL_PROBE_PATH,
   POOL_RESCAN_PATH,
   POOL_RESET_COOLDOWN_PATH,
+  POOL_SPEND_REPORT_PATH,
   POOL_STATUS_PATH,
 } from '../src/status-paths.ts'
 import type {
@@ -541,5 +543,210 @@ describe('the per-model routes', () => {
     for (const path of [POOL_MODEL_PROBE_PATH, POOL_CHANNEL_MODELS_PATH]) {
       expect(routes.has(path), path).toBe(false)
     }
+  })
+
+/**
+ * The dashboard's own route.
+ *
+ * It is the one route in this plugin that talks to the billing meter, and the
+ * meter rate-limits a burst with a bare 429 — so the two things worth pinning
+ * are not the payload shape (that belongs to `spend-report.test.ts`) but the
+ * guards around it: it must be GET-only, it must hand the host both knobs
+ * (`days` and `refresh`) rather than deciding for itself, and it must answer 503
+ * rather than an empty document when the host did not wire it.
+ */
+describe('the dashboard route', () => {
+  /** Mount with an optional dep, so "wired" and "unwired" are both reachable. */
+  async function mountSpend(
+    spendReport?: (days: number | undefined, refresh: boolean) => Promise<unknown>,
+  ): Promise<Map<string, unknown>> {
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)], logger: { warn() {} } })
+    await pool.scan()
+    const routes = new Map<string, unknown>()
+    const { ctx } = fakeContext(routes)
+    registerPoolStatusRoute(ctx as never, {
+      pool,
+      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+      client: new WorkBuddyUpstreamClient(),
+      saveSelection() {},
+      setCreditReserve() {},
+      ...spendReport === undefined ? {} : { spendReport },
+    })
+    return routes
+  }
+
+  function getReq(url: string): unknown {
+    return {
+      method: 'GET',
+      url,
+      headers: { origin: 'http://localhost:3000' },
+      on() {},
+      destroy() {},
+    }
+  }
+
+  /** A response stand-in that records what the handler wrote. */
+  function capture(): { res: unknown; read: () => { status: number; body: Record<string, unknown> } } {
+    const state = { status: 0, body: undefined as unknown }
+    const res = {
+      writeHead(status: number) { state.status = status },
+      end(payload: string) { state.body = JSON.parse(payload) },
+    }
+    return { res, read: () => ({ status: state.status, body: state.body as Record<string, unknown> }) }
+  }
+
+  it('is registered, GET-only, and passes both knobs through', async () => {
+    const seen: { days: number | undefined; refresh: boolean }[] = []
+    const routes = await mountSpend(async (days, refresh) => {
+      seen.push({ days, refresh })
+      return { ok: true }
+    })
+    const handler = routes.get(POOL_SPEND_REPORT_PATH) as (req: unknown, res: unknown) => Promise<void>
+    expect(typeof handler).toBe('function')
+    const ok = capture()
+    await handler(getReq(`${POOL_SPEND_REPORT_PATH}?days=7&refresh=1`), ok.res)
+    expect(ok.read().status).toBe(200)
+    // Both knobs arrive intact. A handler that read only `days` would make the
+    // panel's refresh button silently do nothing, which is worse than absent.
+    expect(seen).toEqual([{ days: 7, refresh: true }])
+    // A missing `days` is "whatever the meter keeps", not zero.
+    const bare = capture()
+    await handler(getReq(POOL_SPEND_REPORT_PATH), bare.res)
+    expect(seen[1]).toEqual({ days: undefined, refresh: false })
+    // Anything but GET is refused: this route reads the user's own billing.
+    const rejected = capture()
+    await handler(
+      { method: 'POST', url: POOL_SPEND_REPORT_PATH, headers: { origin: 'http://localhost:3000' }, on() {}, destroy() {} },
+      rejected.res,
+    )
+    expect(rejected.read().status).toBe(405)
+    expect(seen).toHaveLength(2)
+  })
+
+  it('answers 503 rather than an empty dashboard when unwired', async () => {
+    // An empty document would render as "you spent nothing", which is a claim
+    // this build cannot make.
+    const routes = await mountSpend()
+    const handler = routes.get(POOL_SPEND_REPORT_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(getReq(POOL_SPEND_REPORT_PATH), res)
+    expect(read().status).toBe(503)
+  })
+
+  it('refuses a request from an untrusted origin', async () => {
+    const routes = await mountSpend(async () => ({ ok: true }))
+    const handler = routes.get(POOL_SPEND_REPORT_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(
+      { method: 'GET', url: POOL_SPEND_REPORT_PATH, headers: { origin: 'http://evil.example' }, on() {}, destroy() {} },
+      res,
+    )
+    expect(read().status).toBe(403)
+  })
+})
+})
+
+/**
+ * The measured day total, which the composer strip prefers over its own estimate.
+ *
+ * GET-only: it reads a file another plugin keeps updated, so there is nothing to
+ * protect from a prefetch -- but a POST has no meaning here, and a route that
+ * answers one is a route that will eventually be called with a body nobody
+ * validated.
+ */
+describe('the measured credit day route', () => {
+  /** Mount with the reader wired or not, so both the 200 and the 503 are reachable. */
+  async function mountToday(
+    creditsToday?: () => Promise<{ day: string; total?: number; accounts: number; source: string; available: boolean }>,
+  ): Promise<Map<string, unknown>> {
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)], logger: { warn() {} } })
+    await pool.scan()
+    const routes = new Map<string, unknown>()
+    const { ctx } = fakeContext(routes)
+    registerPoolStatusRoute(ctx as never, {
+      pool,
+      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+      client: new WorkBuddyUpstreamClient(),
+      saveSelection() {},
+      setCreditReserve() {},
+      ...creditsToday === undefined ? {} : { creditsToday },
+    })
+    return routes
+  }
+
+  function getReq(origin?: string): unknown {
+    return {
+      method: 'GET',
+      headers: origin === undefined ? {} : { origin },
+      on() {},
+      destroy() {},
+    }
+  }
+
+  /** A response stand-in that records what the handler wrote. */
+  function capture(): { res: unknown; read: () => { status: number; body: Record<string, unknown> } } {
+    const state = { status: 0, body: undefined as unknown }
+    const res = {
+      writeHead(status: number) { state.status = status },
+      end(payload: string) { state.body = JSON.parse(payload) },
+    }
+    return { res, read: () => ({ status: state.status, body: state.body as Record<string, unknown> }) }
+  }
+
+  it('answers with the day document the reader produced', async () => {
+    const routes = await mountToday(async () => ({
+      day: '2026-11-14', total: 86, accounts: 4, source: 'cost-meter', available: true,
+    }))
+    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(getReq('http://localhost:3000'), res)
+    expect(read().status).toBe(200)
+    expect(read().body).toEqual({
+      day: '2026-11-14', total: 86, accounts: 4, source: 'cost-meter', available: true,
+    })
+  })
+
+  it('passes `available: false` through, rather than turning it into a zero', async () => {
+    // The whole point of the route: "nothing recorded the day" is an answer the
+    // panel renders as a sentence, and a zero would make it print a measured 0
+    // instead.
+    const routes = await mountToday(async () => ({
+      day: '2026-11-14', accounts: 0, source: 'cost-meter', available: false,
+    }))
+    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(getReq(), res)
+    expect(read().status).toBe(200)
+    expect(read().body['available']).toBe(false)
+    expect(read().body['total']).toBeUndefined()
+  })
+
+  it('answers 503 when the host wired no reader, rather than an empty day', async () => {
+    const routes = await mountToday()
+    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(getReq(), res)
+    expect(read().status).toBe(503)
+  })
+
+  it('refuses POST and a foreign origin', async () => {
+    const routes = await mountToday(async () => ({
+      day: '2026-11-14', total: 1, accounts: 1, source: 'cost-meter', available: true,
+    }))
+    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const post = capture()
+    await handler({ method: 'POST', headers: { origin: 'http://localhost:3000' }, on() {}, destroy() {} }, post.res)
+    expect(post.read().status).toBe(405)
+    const foreign = capture()
+    await handler(getReq('http://192.168.1.50:3000'), foreign.res)
+    expect(foreign.read().status).toBe(403)
+  })
+
+  it('surfaces a throwing reader instead of an empty document', async () => {
+    const routes = await mountToday(async () => { throw new Error('home is unreadable') })
+    const handler = routes.get(POOL_CREDITS_TODAY_PATH) as (req: unknown, res: unknown) => Promise<void>
+    const { res, read } = capture()
+    await handler(getReq(), res)
+    expect(read().status).toBe(500)
   })
 })

@@ -26,7 +26,7 @@ import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
-import { isAutomationJobKind, type AutomationRunSummary, type AutomationStatus } from './scheduler.ts'
+import { EVENT_CHAIN_BUILDERS, isAutomationJobKind, type AutomationRunSummary, type AutomationStatus } from './scheduler.ts'
 import { hasModelsListing, isProviderId } from './providers.ts'
 import { PROVIDER_NOTES_ZH } from './provider-notes-zh.ts'
 import { listProviderStates, providerApiKeys, providerEnabled, type AggregateStore } from './store.ts'
@@ -50,6 +50,8 @@ import {
   POOL_COMBOS_PATH,
   POOL_COMBOS_SAVE_PATH,
   POOL_CREDITS_SPEND_PATH,
+  POOL_CREDITS_TODAY_PATH,
+  POOL_SPEND_REPORT_PATH,
   POOL_RELAY_PATH,
   POOL_MODELS_SAVE_PATH,
   POOL_MODEL_PROBE_PATH,
@@ -63,8 +65,12 @@ import {
   type PoolWebAccountPrefer,
   type PoolWebAutomationJob,
   type PoolWebCreditReserve,
+  type PoolWebCreditsToday,
   type PoolWebAutomationRun,
   type PoolWebCheckin,
+  type PoolWebTask,
+  type PoolWebTaskBoard,
+  type PoolWebTaskState,
   type PoolWebModel,
   type PoolWebModelSelection,
   type PoolWebStatus,
@@ -308,6 +314,29 @@ export interface PoolStatusRouteOptions {
    */
   creditsSpend?: (days: number | undefined) => Promise<unknown>
   /**
+   * Credits MEASURED as spent today, for the composer strip.
+   *
+   * Deliberately separate from {@link creditsSpend}: that one is priced from token
+   * samples, so it restarts with the process and reads zero whenever the pack stops
+   * writing its ledger. This one is observed from account balances and is the figure
+   * the strip prefers.
+   */
+  creditsToday?: () => Promise<PoolWebCreditsToday>
+  /**
+   * The dashboard document: real charges and grants, per account and per day.
+   *
+   * A thunk that takes the requested window and a refresh flag, and answers the
+   * assembled document. The host owns the caching, and owns it as
+   * "last good answer plus its timestamp" rather than as a TTL cache, because the
+   * expensive half is the upstream walk: refreshing 9 accounts × 31 days is ~280
+   * meter requests, and a panel opened twice must not pay for it twice.
+   *
+   * Absent when the host did not wire it: the route then answers 503 and the page
+   * says the dashboard is unavailable in this build, rather than rendering an
+   * empty chart.
+   */
+  spendReport?: (days: number | undefined, refresh: boolean) => Promise<unknown>
+  /**
    * The relay's current state, or undefined when this build has no relay.
    *
    * Reading the key back out of here is deliberate — the card has to show it so
@@ -334,6 +363,112 @@ function safeMessage(error: unknown): string {
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, '[redacted token]')
     .replace(/(\b(?:code|token|refresh_token|access_token)=)[^&\s]+/giu, '$1[redacted]')
     .slice(0, 500)
+}
+/**
+ * Read one account's growth task board and reduce it to card-shaped rows.
+ *
+ * Read-only, and deliberately per-account: the board is the only surface that
+ * says WHICH rewards are outstanding, and it is keyed by the account's own
+ * token. Nothing here mutates, so a card refresh is free of side effects.
+ *
+ * The state mapping is the whole point of the function:
+ *
+ * - `claimed`   upstream says `accept_status: 'claimed'` — collected, done.
+ * - `claimable` progress met, reward outstanding. THIS is what the task pass
+ *               exists to collect, so the card surfaces it loudest.
+ * - `locked`    upstream `locked: true` — not reachable right now.
+ * - `todo`      accepted, short of target. Carries `automatable` so the card can
+ *               separate "the automation will finish this" from "this needs a
+ *               human" (following an official WeChat account, for instance).
+ */
+/**
+ * Tasks the automation finishes WITHOUT owning a chain builder.
+ *
+ * Kept next to {@link taskBoardOf} because it exists only to keep the card's
+ * auto/manual verdict truthful — see the note at the use site for why each entry
+ * is here. Anything absent from both this set and `EVENT_CHAIN_BUILDERS` needs a
+ * human, and the card says so.
+ */
+const AUTOMATABLE_BY_OTHER_JOB: ReadonlySet<string> = new Set<string>([
+  // Unlocked by the report job (one activity report per day), then collected by
+  // the task pass. Observed live as `claimed` on a pool where only the
+  // automation had touched it.
+  'first_buddy',
+  // Scored by the same desktop chat chain that lights `RichMeow_Chat`.
+  'chat_5',
+])
+
+async function taskBoardOf(
+  deps: PoolStatusRouteOptions,
+  account: WorkBuddyAccount,
+): Promise<PoolWebTaskBoard> {
+  const tasks = await deps.client.listTasks(account.credential)
+  const rows: PoolWebTask[] = []
+  let claimed = 0
+  let claimable = 0
+  let todo = 0
+  let locked = 0
+  let claimableCredit = 0
+  let claimedCredit = 0
+  for (const task of tasks) {
+    const isClaimed = task.claimed || task.acceptStatus === 'claimed'
+    const isLocked = task.locked
+    const isClaimable = !isClaimed && !isLocked && task.claimable
+    const state: PoolWebTaskState = isClaimed
+      ? 'claimed'
+      : isLocked
+        ? 'locked'
+        : isClaimable
+          ? 'claimable'
+          : 'todo'
+    if (state === 'claimed') {
+      claimed += 1
+      claimedCredit += task.credit
+    } else if (state === 'claimable') {
+      claimable += 1
+      claimableCredit += task.credit
+    } else if (state === 'locked') {
+      locked += 1
+    } else {
+      todo += 1
+    }
+    rows.push({
+      code: task.taskCode,
+      title: task.title,
+      credit: task.credit,
+      current: task.current,
+      target: task.target,
+      state,
+      // Whether the automation can move this task ALONG, which is not the same
+      // as "it has its own chain builder".
+      //
+      // Two tasks are scored without ever appearing in `EVENT_CHAIN_BUILDERS`,
+      // and calling them manual would be wrong in a way a user would notice:
+      //
+      // - `first_buddy` is unlocked by the REPORT job (one activity report per
+      //   day), then collected by the task pass. Measured live: it sits in the
+      //   board as `claimed` precisely because report did its job.
+      // - `chat_5` is counted by the same desktop chat chain that lights
+      //   `RichMeow_Chat`, so a pass that scores one scores both.
+      //
+      // So the verdict comes from a small allow-list of "reachable by some other
+      // job" first, and the builder map second. Everything outside both really
+      // does need a human — `wb_wechat_oa_subscribe_task` asks the account owner
+      // to follow an official WeChat account, which no token can do.
+      automatable: AUTOMATABLE_BY_OTHER_JOB.has(task.taskCode)
+        || task.taskCode in EVENT_CHAIN_BUILDERS,
+    })
+  }
+  return {
+    claimed,
+    claimable,
+    todo,
+    locked,
+    total: rows.length,
+    claimableCredit,
+    claimedCredit,
+    rows,
+  }
 }
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
@@ -758,6 +893,11 @@ export function aggregateStatusOf(
       ...provider.notes === undefined ? {} : { notes: PROVIDER_NOTES_ZH[provider.id] ?? provider.notes },
       ...trimmed(setting.baseUrl) === '' ? {} : { baseUrl: trimmed(setting.baseUrl) },
       hasListing: hasModelsListing(provider),
+      // A record that declares no models (`custom`, Azure, the local servers)
+      // cannot offer a chooser: the card draws one over `availableModels`, and
+      // that list is empty until the user names an id. This is the flag that
+      // says the ids are the user's.
+      manualModels: provider.models.length === 0,
       models: exposed,
       // The whole roster, so the card can offer a checkbox for every id the
       // provider offers rather than only the exposed ones. Without this the
@@ -893,9 +1033,13 @@ export async function poolWebStatus(
   // The selection the card diffs its draft against. Sourced from the
   // catalog, which is where the settings section pushes it.
   const selection: PoolWebModelSelection = deps.catalogs[region].currentSelection()
-  const rows: PoolWebAccount[] = []
   const now = Date.now()
-  for (const account of accounts) {
+  // Accounts are probed in PARALLEL, not serially: 19 accounts × 2 probes is
+  // 38 sequential HTTP round trips, and at 350–800 ms each that is the 12.6 s
+  // the card used to sit on before it showed anything (#220). The probes are
+  // read-only and the upstream rate-limits per account, so concurrency across
+  // accounts is safe; the per-account order (credits before check-in) is kept.
+  const rows = await Promise.all(accounts.map(async account => {
     const row = toWebAccount(
       account,
       deps.pool.isDisabled(account.id),
@@ -963,10 +1107,18 @@ export async function poolWebStatus(
         } catch (error: unknown) {
           Object.assign(row, { checkinError: safeMessage(error) })
         }
+        // The task board, for the same reason as the check-in probe: it answers
+        // "which rewards are still unclaimed" for THIS account, which neither
+        // the credit total nor the automation ledger can. Read-only.
+        try {
+          Object.assign(row, { tasks: await taskBoardOf(deps, account) })
+        } catch (error: unknown) {
+          Object.assign(row, { tasksError: safeMessage(error) })
+        }
       }
     }
-    rows.push(row)
-  }
+    return row
+  }))
   const cooling = rows.filter(row => row.cooling).length
     // "In use now" is what actually served last, not what would serve next:
     // under `balanced` the next pick is a weighted draw, so there is no fixed
@@ -1665,6 +1817,58 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
     /**
+     * Credits measured as spent TODAY.
+     *
+     * GET, no parameters. Read-only: one small JSON file that another plugin keeps
+     * updated, so the strip can refresh it on its normal cadence. The answer is
+     * `available: false` when nothing recorded the day — an observer that has not run
+     * must not be reported as a measured zero.
+     */
+    const disposeCreditsToday = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_CREDITS_TODAY_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.creditsToday === undefined) {
+          return json(res, 503, { error: 'measured credit accounting is not available in this build' })
+        }
+        try {
+          json(res, 200, await deps.creditsToday())
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * The dashboard's credit history.
+     *
+     * GET only, `?days=N` and `?refresh=1` optional. This is the one route in the
+     * plugin that talks to the billing meter on every cache miss, and the meter
+     * rate-limits a burst with a bare 429 — so the host caches, and this handler
+     * only forwards the two knobs that decide whether to use that cache.
+     */
+    const disposeSpendReport = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_SPEND_REPORT_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.spendReport === undefined) {
+          return json(res, 503, { error: 'the credit dashboard is not available in this build' })
+        }
+        try {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          const rawDays = url.searchParams.get('days')
+          const parsedDays = rawDays === null ? undefined : Number(rawDays)
+          const days = parsedDays === undefined || !Number.isFinite(parsedDays) ? undefined : Math.trunc(parsedDays)
+          json(res, 200, await deps.spendReport(days, url.searchParams.get('refresh') === '1'))
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
      * Replace the whole chain table.
      *
      * POST only, one table per request (see `POOL_COMBOS_SAVE_PATH`). The write
@@ -1799,6 +2003,8 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeCombosSave()
       disposeCombos()
       disposeCreditsSpend()
+      disposeCreditsToday()
+      disposeSpendReport()
       disposeChannels()
       disposeAggregate()
       disposeAggregateDiscover()

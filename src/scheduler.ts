@@ -147,7 +147,7 @@ const LIGHTHOUSE_EXPERT: MarketExpert = {
  * `chainsFor`'s switch: a code listed here with no case would be read and then
  * silently skipped.
  */
-const EVENT_CHAIN_BUILDERS: Readonly<Record<string, true>> = {
+export const EVENT_CHAIN_BUILDERS: Readonly<Record<string, true>> = {
   Buddy_App: true,
   Buddy_App_QQ: true,
   create_canvas: true,
@@ -583,9 +583,9 @@ const JOB_REGION_SCOPE: Readonly<Record<string, readonly WorkBuddyRegion[]>> = {
   // Growth jobs are CN-only: the international gateway has no task centre, no
   // activity report and no streak ladder, so calling those endpoints there would
   // only produce 404s and noise.
-  report: ['cn', 'global'],
+  report: ['cn'],
   tasks: ['cn'],
-  streak: ['cn', 'global'],
+  streak: ['cn'],
   travel: ['cn'],
   compensation: ['cn'],
   // Check-in is the one job that pays credits on both gateways, and it is the
@@ -875,21 +875,29 @@ export class WorkBuddyScheduler {
    * report would have moved. This is what the card's single button calls.
    */
   /**
-   * Start a full pass in the background and return immediately.
+   * Start a pass in the background and return immediately.
    *
    * A pass takes tens of seconds - one upstream round trip per account per job,
    * plus the scoring wait - which is far too long to hold the card request open:
    * the browser or the host web server would time out, and the user would see
    * a hung button for a run that is actually working.
    *
+   * `job` names ONE job (the card's per-job button) or `'all'` for the ordered
+   * full pass; anything else is treated as `'all'` by the caller's validation,
+   * not here. `force` bypasses the already-ran-today guard for a single job,
+   * which is what "run it now anyway" means.
+   *
    * Returns whether a run started. A second call while one is in flight is
    * ignored rather than queued: pressing the button twice means hurry up, and
    * the run already under way covers it.
    */
-  startRunAll(): boolean {
+  startRunAll(job: AutomationJobKind | 'all' = 'all', force = false): boolean {
     if (this.runInFlight) return false
     this.runInFlight = true
-    void this.runAll()
+    const pass = job === 'all'
+      ? this.runAll()
+      : this.runNow(job, force).then(() => undefined)
+    void pass
       .catch((error: unknown) => {
         this.logger.warn?.('dsh-xdpool automation run failed:', error)
       })
@@ -1267,9 +1275,11 @@ export class WorkBuddyScheduler {
               // the old behaviour (claim, translate the error) is the fallback.
               let alreadyDone = false
               let activityClosed = false
+              let todayCredit = 0
               try {
                 const status = await this.client.fetchCheckinStatus(account.credential)
                 alreadyDone = status.todayCheckedIn === true
+                todayCredit = status.todayCredit
                 // `active: false` means the gateway runs no check-in activity at
                 // all. Skip the write: claiming would only earn a 400 and a
                 // failure row. Strictly `=== false`: an upstream that omits the
@@ -1279,6 +1289,14 @@ export class WorkBuddyScheduler {
                 this.logger.warn?.(`automation checkin ${account.label}: status read failed, claiming anyway:`, error)
               }
               if (alreadyDone) {
+                // The claim was never spent, but the credits were: the status
+                // read carries today's amount, and not recording it left the
+                // ledger at 0 for every account that checked in elsewhere
+                // (#221 — "今日已领 0/1" while 11 accounts each held 100).
+                this.recordEarnings(account.id, today, { checkinCredit: todayCredit })
+                if (todayCredit > 0) {
+                  detail.push(`今日已领 +${todayCredit}`)
+                }
                 this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed)`)
                 break
               }

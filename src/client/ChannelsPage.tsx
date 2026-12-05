@@ -52,6 +52,7 @@ import {
 } from '../status-paths.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { accountsFrom, callPack, createdFrom, fetchChannels, pollFrom, providerStatusesFrom } from './channel-rpc.ts'
+import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberChannelAddedAt } from './channel-order.ts'
 import { laneRegionOf } from './lane-helpers.ts'
 /* 登录路由表抽到共享模块了 —— 账号池那边也要用它直接发起登录 */
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
@@ -202,6 +203,16 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   /** 渠道搜索：只过滤显示，不改数据。 */
   const [query, setQuery] = useState('')
   const [connected, setConnected] = useState<readonly ChannelAccount[]>([])
+  /**
+   * Channels this browser has added an account to, and when.
+   *
+   * The pack's own `createdAt` answers this for every channel it owns, and it is the
+   * source the ordering prefers — but it only arrives with the next `account.list`,
+   * which this page runs once a login lands. This map closes that gap, and it is also
+   * the ONLY source for Doubao: that channel has no pack account row at all, so
+   * nothing on disk could ever order it.
+   */
+  const [addedAt, setAddedAt] = useState<Readonly<Record<string, number>>>(() => readChannelAddedAt())
   /** 插件自己渠道的账号数，按渠道 id。 */
   const [ownCounts, setOwnCounts] = useState<Readonly<Record<string, number>>>({})
   /** 正在看登录引导的渠道；undefined 时显示渠道列表。 */
@@ -355,6 +366,12 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   }, [])
   /** 登录成功：回到列表，卡片上写一句「已添加」。 */
   const finishDone = useCallback((channelId: string, message?: string): void => {
+    /**
+     * Stamp the channel NOW rather than waiting for `account.list` to report the new
+     * account: the sort is what the user is looking at, and it should move on the same
+     * paint as the "已添加" badge, not a second later.
+     */
+    setAddedAt(prev => rememberChannelAddedAt(prev, channelId, Date.now()))
     setUi(prev => ({ ...prev, [channelId]: { phase: 'done', message } }))
     setActive(prev => (prev === channelId ? undefined : prev))
   }, [])
@@ -615,9 +632,22 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   const channels = useMemo(
     (): readonly PoolWebChannel[] => {
       const list: readonly PoolWebChannel[] = Array.isArray(status?.channels) ? status.channels : []
-      return list.filter(c => c !== null && typeof c === 'object')
+      const filtered = list.filter(c => c !== null && typeof c === 'object')
+      /**
+       * The roster, re-ordered so the row the user just added an account to is at the top.
+       *
+       * The roster file is a catalogue in alphabetical order, and the page drew it
+       * verbatim — so adding an account to the ninth channel left the user scrolling
+       * past eight rows they had not touched to check that the click worked. Recency
+       * comes from two places: the pack's `createdAt` on each account (survives
+       * restarts, covers every channel the pack owns) and the stamps this browser
+       * remembers (covers the seconds before `account.list` catches up, and covers
+       * Doubao, which has no pack row). Channels with neither keep their roster order
+       * underneath — on a fresh install there is nothing to sort by.
+       */
+      return orderChannelsByRecency(filtered, channelRecency(connected, addedAt))
     },
-    [status],
+    [status, connected, addedAt],
   )
   /* 已经登上了的厂家数 —— 副标题里和总数并列，一眼看出还剩几家没接 */
   const connectedCount = useMemo(

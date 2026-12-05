@@ -53,9 +53,8 @@ import { AggregatePage } from './AggregatePage.tsx'
 import { ChannelsPage } from './ChannelsPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
-import { RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
+import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle, visibleRegionCards } from './region-card.tsx'
 import type { RegionCardState } from './region-card.tsx'
-import { REGION_CHANNEL_BY_REGION } from './region-card.tsx'
 import { POOL_CHANNELS_PATH } from '../status-paths.ts'
 import { isFreeNow, promoStatusFor } from '../promo.ts'
 import { badgeLabels, freeBadgeKind } from '../badges.ts'
@@ -207,7 +206,7 @@ function formatCapacity(value: number | undefined): string {
  * in. Keeping the list here (rather than a literal pair in the JSX) is what lets
  * the poll loop fetch every card without a second source of truth.
  */
-const REGION_CARDS = ['cn', 'global'] as const
+const REGION_CARDS = REGION_CARD_ORDER
 /** The settings key holding each region's model selection. */
 const MODEL_SELECTION_KEY = { cn: 'modelSelectionCn', global: 'modelSelectionGlobal' } as const
 /**
@@ -1502,6 +1501,18 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
    */
   const showPoolAccounts = selectedChannel === REGION_CHANNEL_BY_REGION.cn
     || selectedChannel === REGION_CHANNEL_BY_REGION.global
+  /**
+   * Which lanes the page actually draws — see {@link visibleRegionCards}.
+   *
+   * Computed from the counts this card already holds rather than from a second
+   * copy of the rule: the pool page and the login-channels page answer "is this
+   * lane bound" from the same document, and two implementations of that answer
+   * is how "shows here, hidden there" gets reported.
+   */
+  const visibleRegions = visibleRegionCards({
+    ...(statusOf('cn') === undefined ? {} : { cn: statusOf('cn')?.accounts.length ?? 0 }),
+    ...(statusOf('global') === undefined ? {} : { global: statusOf('global')?.accounts.length ?? 0 }),
+  })
 
   /*
    * The pool page's own header. The pages that read a different document
@@ -1600,7 +1611,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                   插件池账号就是 WorkBuddy 的；选中 CodeArts / TRAE 时把 WorkBuddy 的
                   账号卡堆在它的详情上面，用户看到的是两块互不相干的内容挤在一列。
                 */
-                                regionCards={showPoolAccounts ? (['cn', 'global'] as const).map(region => {
+                                regionCards={showPoolAccounts ? visibleRegions.map(region => {
                   const here = statusOf(region)
                   const rows = here?.accounts ?? []
                   if (rows.length === 0) return null

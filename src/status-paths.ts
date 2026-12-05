@@ -140,6 +140,40 @@ export const POOL_CREDIT_RESERVE_PATH = '/plugins/dsh-xdpool/accounts/credit-res
  */
 export const POOL_CREDITS_SPEND_PATH = '/plugins/dsh-xdpool/credits/spend'
 /**
+ * Credits actually spent TODAY, measured rather than priced.
+ *
+ * A different question from {@link POOL_CREDITS_SPEND_PATH}, and the difference is
+ * the reason this route exists: the spend document is built from the pack's token
+ * ledger, and a pack that has stopped writing it returns an empty window — which
+ * reads, on screen, as "you used nothing". This route instead asks cost-meter what it
+ * OBSERVED: that plugin samples every pooled account's balance and books each drop
+ * under the local day, so its total survives a DSH restart and covers work done by
+ * anything else using the same accounts.
+ *
+ * GET only, no parameters. `available: false` means nothing has been recorded for the
+ * day, which is not the same answer as `total: 0`.
+ */
+export const POOL_CREDITS_TODAY_PATH = '/plugins/dsh-xdpool/credits/today'
+/**
+ * The dashboard's own document: real credit spend and grants per account and day.
+ *
+ * A ROUTE OF ITS OWN, not a field on the status document, and not a reuse of
+ * {@link POOL_CREDITS_SPEND_PATH}. Three reasons, all of them measured:
+ *
+ *   - it costs the upstream meter ~30 requests per account (the window has to be
+ *     walked a day at a time; the meter rate-limits a burst with a bare 429), so
+ *     it must never ride the 30-second status poll;
+ *   - it is the only figure in the plugin taken from what the vendor actually
+ *     CHARGED rather than from tokens × a coefficient, and folding it into the
+ *     token ledger's route would let the two be confused;
+ *   - the payload is a month of per-day, per-account rows, which is orders of
+ *     magnitude larger than any other document the card reads.
+ *
+ * The host caches the assembled document for a few minutes; `?refresh=1` forces a
+ * re-read, which is what the panel's own "refresh" button sends.
+ */
+export const POOL_SPEND_REPORT_PATH = '/plugins/dsh-xdpool/spend/report'
+/**
  * Name the account to try first, or hand the choice back to the strategy.
  *
  * A route rather than a settings write for the reason the ignore list is a file:
@@ -539,6 +573,19 @@ export interface PoolWebAggregateProvider {
    * rows and never put one back.
    */
   availableModels: readonly string[]
+  /**
+   * True when the registry declares no models, so the ids are the user's to
+   * type.
+   *
+   * Four records are in that state today: `custom` (a gateway the registry
+   * cannot know about), Azure (ids are per-deployment) and the three local
+   * servers (the ids are whatever the user loaded). None of them can be served
+   * until someone names a model, and none can offer a chooser over a roster
+   * that does not exist — so this flag is what tells the card to draw a text
+   * field instead. The flag travels rather than the id, because the card must
+   * not keep a list of vendor names that mean "empty on purpose".
+   */
+  manualModels: boolean
   /** True when the exposed set came from a live listing rather than the registry. */
   discovered: boolean
   /** When the provider was first configured. */
@@ -847,6 +894,49 @@ export interface PoolWebAggregateProbe {
  */
 export const POOL_USAGE_PATH = '/plugins/dsh-xdpool/usage'
 /**
+ * Response of {@link POOL_CREDITS_TODAY_PATH}.
+ *
+ * `available` is the only field a caller must branch on: when it is false the day has
+ * no record at all and `total` is absent, because a zero would claim the day was spent
+ * and observed to be nothing. `source` names the observer so a future second observer
+ * can be added without the client having to guess which one answered.
+ */
+export interface PoolWebCreditsToday {
+  /** Local calendar day, `YYYY-MM-DD`. */
+  day: string
+  /**
+   * The day's bounds, `[00:00:00.000, 24:00:00.000)` local, in epoch milliseconds.
+   *
+   * Spelled out rather than implied: "today" is a local calendar day, not a rolling 24h
+   * window, and a caller must be able to CHECK the reset at 0:00 instead of trusting it.
+   */
+  window?: { from: number; to: number; zone: 'local' }
+  /** Credits booked that day, summed over every observed account. */
+  total?: number
+  /** How many accounts carried a figure for that day. */
+  accounts: number
+  /**
+   * Which observer produced the figure.
+   *
+   * `cost-meter` is the sampler's booked drops, `balance-baseline` adds back the drops no
+   * sample witnessed, and the two ledger sources are PRICED from recorded token counts.
+   */
+  source: 'cost-meter' | 'balance-baseline' | 'cost-meter-ledger' | 'pack-ledger'
+  /**
+   * `total` was priced from recorded token counts, not observed as a balance drop.
+   *
+   * The strip draws a priced figure with a `≈` for the same reason this flag exists: an
+   * estimate and a measurement are not interchangeable.
+   */
+  priced?: boolean
+  /** Credits the day-start baseline recovered that no sample booked. */
+  recovered?: number
+  /** How many accounts that recovery came from. */
+  recoveredAccounts?: number
+  /** False when nothing recorded the day; `total` is then absent. */
+  available: boolean
+}
+/**
  * 某个会话「现在走哪家、用哪个号」。
  *
  * GET only，`?sessionId=<id>`。它是 `POOL_USAGE_PATH` 回答不了的那一问：
@@ -1001,6 +1091,85 @@ export interface PoolWebAccount {
    */
   checkin?: PoolWebCheckin
   checkinError?: string
+  /**
+   * Per-task claim state for this account, read-only.
+   *
+   * Exists because `automationToday` answers "how much did it earn" but not the
+   * question a person actually asks: WHICH rewards are still sitting there. The
+   * two are different in a way that matters — a pass can report
+   * `claimed: 0 / credit: 0` (nothing left to take) while the board still shows
+   * unclaimed rows, and it can report a healthy `claimed: 5` while six tasks
+   * have never progressed. Neither number says which.
+   *
+   * Absent when the board could not be read, so the card stays quiet rather than
+   * drawing an empty list that reads like "you have nothing".
+   */
+  tasks?: PoolWebTaskBoard
+  tasksError?: string
+}
+
+/**
+ * One task on the growth board, as the card shows it.
+ *
+ * The states are the upstream's own vocabulary, collapsed to the three a person
+ * can act on:
+ *
+ * - `claimed`   — reward collected; nothing to do.
+ * - `claimable` — progress met, reward NOT yet collected. This is the only
+ *                 state where the automation has work left, so it is the one
+ *                 worth surfacing loudest.
+ * - `locked`    — upstream marked it unreachable right now.
+ * - `todo`      — accepted and still short of its target. Some of these the
+ *                 automation can finish (it drives the expert/chat tasks);
+ *                 some it cannot (`wb_wechat_oa_subscribe_task` needs a human
+ *                 to follow an official account), which is why `automatable`
+ *                 is carried separately rather than folded into the state.
+ */
+export interface PoolWebTask {
+  /** Upstream task code; the card's stable key. */
+  code: string
+  /** Human title from the board, already localised upstream. */
+  title: string
+  /** Credits this task pays when collected. */
+  credit: number
+  /** `current`/`target` progress, for the "0/1" the board itself prints. */
+  current: number
+  target: number
+  /** One of `claimed` / `claimable` / `todo` / `locked`. */
+  state: PoolWebTaskState
+  /**
+   * Whether the automation has a chain that can score this task.
+   *
+   * A `todo` task with `automatable: false` will never move on its own — that is
+   * the honest distinction between "it hasn't run yet" and "it will never".
+   */
+  automatable: boolean
+}
+export type PoolWebTaskState = 'claimed' | 'claimable' | 'todo' | 'locked'
+
+/**
+ * Per-account totals derived from the task board.
+ *
+ * Counts rather than just a credit sum, because "3 of 19 still unclaimed" is
+ * the actionable fact and "1600 credits" is not.
+ */
+export interface PoolWebTaskBoard {
+  /** Tasks whose reward is already collected. */
+  claimed: number
+  /** Tasks with progress met but reward outstanding — the automation's queue. */
+  claimable: number
+  /** Tasks accepted and still short of target. */
+  todo: number
+  /** Tasks the upstream reports as unreachable. */
+  locked: number
+  /** Total rows on the board. */
+  total: number
+  /** Credits still collectable (`claimable` rows only). */
+  claimableCredit: number
+  /** Credits already collected on the board. */
+  claimedCredit: number
+  /** The rows themselves, in board order. */
+  rows: readonly PoolWebTask[]
 }
 /** One credit package (as surfaced by the pool's upstream client), node-free. */
 export interface PoolWebCreditPackage {

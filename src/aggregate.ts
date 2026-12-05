@@ -147,9 +147,19 @@ function effectiveBaseUrl(provider: ProviderRecord, setting: ProviderSetting): s
  * one, and a guessed listing is worse than none.
  */
 function effectiveModelsUrl(provider: ProviderRecord, setting: ProviderSetting): string | null {
-  const declared = modelsEndpoint(provider)
-  if (declared === null) return null
   const override = text(setting.baseUrl).replace(/\/+$/, '')
+  const declared = modelsEndpoint(provider)
+  if (declared === null) {
+    // A record with no base of its own (`custom`) declares its listing as a
+    // path, so only the user's base can make it absolute. This is NOT the
+    // "relative path with no base" case `modelsEndpoint` reports as null: there
+    // the URL is unusable because nothing will ever supply a host, whereas here
+    // the host is precisely what the settings pane is asking for.
+    const raw = text(provider.modelsUrl)
+    if (raw === '' || override === '') return null
+    if (/^[a-z][a-z0-9+.-]*:/iu.test(raw)) return raw
+    return `${override}${raw.startsWith('/') ? '' : '/'}${raw}`
+  }
   const registryBase = text(provider.baseUrl).replace(/\/+$/, '')
   if (override === '' || registryBase === '' || !declared.startsWith(registryBase)) return declared
   return `${override}${declared.slice(registryBase.length)}`
@@ -415,6 +425,25 @@ export function buildAggregateCatalog(store: AggregateStore): AggregateModelRow[
   }
   return rows
 }
+/**
+ * Whether two row sets describe the same roster.
+ *
+ * Compared field by field rather than by id. An edit can keep every id and still
+ * change what the row CLAIMS — a chain member swapped for another while the count
+ * stays the same, a renamed chain, a window or image flag that moved — and an
+ * id-only comparison publishes none of those: the picker and the adapter keep
+ * serving the previous numbers until the process restarts.
+ */
+function sameRows<T extends { id: string }>(previous: readonly T[], next: readonly T[]): boolean {
+  if (previous.length !== next.length) return false
+  return next.every((row, index) => {
+    const before = previous[index]
+    if (before === undefined) return false
+    const keys = Object.keys(row) as (keyof T)[]
+    if (keys.length !== Object.keys(before).length) return false
+    return keys.every(key => JSON.stringify(row[key]) === JSON.stringify(before[key]))
+  })
+}
 /** One stored aggregate row set, refreshed on change, for the shim and adapter. */
 export class AggregateCatalog {
   private rows: readonly AggregateModelRow[] = []
@@ -471,11 +500,7 @@ export class AggregateCatalog {
       host: await this.hostRows(),
     })
     pruneRotation(combosOf(store))
-    const same = next.length === this.rows.length
-      && chains.length === this.chainRows.length
-      && next.every((row, index) => row.id === this.rows[index]?.id)
-      && chains.every((row, index) => row.id === this.chainRows[index]?.id)
-    if (same) return this.current()
+    if (sameRows(this.rows, next) && sameRows(this.chainRows, chains)) return this.current()
     this.rows = next
     this.chainRows = chains
     for (const listener of this.listeners) listener()

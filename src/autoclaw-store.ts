@@ -5,9 +5,10 @@
  */
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { autoclawRefresh } from './autoclaw-upstream.ts'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
-import type { AutoclawCredential } from './autoclaw-protocol.ts'
+import type { AutoclawCredential, AutoclawSite } from './autoclaw-protocol.ts'
 
 /** The file the credentials live in. */
 const FILE = 'autoclaw-accounts.json'
@@ -97,7 +98,23 @@ export async function removeAllAutoclawCredentials(): Promise<void> {
 }
 
 /** The credential for one site. */
-export async function autoclawCredentialFor(site: string): Promise<AutoclawCredential | undefined> {
-  const all = await readAutoclawCredentials()
-  return all.find(entry => entry.site === site)
+export async function autoclawCredentialFor(site: AutoclawSite): Promise<AutoclawCredential | undefined> {
+  const all = (await readAutoclawCredentials()).filter(entry => entry.site === site.id)
+  if (all.length === 0) return undefined
+  const now = Date.now()
+  /* 到期前自动续（issue #223）：只留 10 分钟余量 —— 续期失败还有时间让人重新登录，
+     而不是等 401 打进来。 */
+  const EXPIRY_LEAD_MS = 10 * 60_000
+  const usable = all.find(entry => entry.expiresAt === undefined || entry.expiresAt - now > EXPIRY_LEAD_MS)
+  if (usable !== undefined) return usable
+  /* 全过期：拿第一条带 refreshToken 的去续一次，续回来就继续用，续不回来就让界面
+     如实说「凭据已过期」（而不是报一个看不懂的渠道错误）。 */
+  const refreshable = all.find(entry => entry.refreshToken !== undefined && entry.refreshToken !== '')
+  if (refreshable === undefined) return undefined
+  const answer = await autoclawRefresh(site, refreshable)
+  if (answer.ok) {
+    await saveAutoclawCredential(answer.credential)
+    return answer.credential
+  }
+  return refreshable
 }
