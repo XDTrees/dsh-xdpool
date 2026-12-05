@@ -16,7 +16,7 @@ import { readFile, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
-import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath } from './account-store.ts'
+import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath, withAccountStoreTransaction } from './account-store.ts'
 import {
   encryptedFieldKeyId,
   isEncryptedFieldWrapper,
@@ -406,9 +406,11 @@ function isChannelPackSource(path: string): boolean {
  * cleared. The live file stays on top: that is the session the running desktop
  * app is genuinely using right now, and it is newer than anything we mint.
  */
-function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential): number {
+function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): number {
   const rankOf = (credential: WorkBuddyCredential): number => {
-    if (isLiveAuthFile(credential.sourcePath)) return 2
+    // Only the exact credential parsed in THIS scan is live. A remembered
+    // filename (even one that still exists but contains a different login) is not.
+    if (liveCredentials.has(credential)) return 2
     if (isChannelPackSource(credential.sourcePath)) return 1
     return 0
   }
@@ -424,8 +426,8 @@ function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential): numbe
 }
 
 /** True when `candidate` should replace `incumbent` for the same account. */
-function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential): boolean {
-  return compareFreshness(candidate, incumbent) < 0
+function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): boolean {
+  return compareFreshness(candidate, incumbent, liveCredentials) < 0
 }
 
 export function workbuddyAccountId(
@@ -1064,6 +1066,8 @@ export class WorkBuddyAccountPool {
    */
   private lastUsedAt = new Map<string, number>()
   private refreshInflight = new Map<string, Promise<boolean>>()
+  /** Three-way reconciliation anchor: only advanced after a successful store write. */
+  private persistedCredentials = new Map<string, string>()
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1242,6 +1246,11 @@ export class WorkBuddyAccountPool {
 
   /** Rescan the auth directories and merge newly discovered accounts. */
   async scan(): Promise<WorkBuddyAccount[]> {
+    if (this.persistent) return withAccountStoreTransaction(this.storePath, () => this.scanTransaction())
+    return this.scanTransaction()
+  }
+
+  private async scanTransaction(): Promise<WorkBuddyAccount[]> {
     const found: WorkBuddyCredential[] = []
     const skipped: WorkBuddySkippedFile[] = []
     // The plugin's own data directory is a scan source too: `import` writes
@@ -1361,6 +1370,7 @@ export class WorkBuddyAccountPool {
       }
     }
 
+    const liveCredentials = new Set(found.filter(credential => isLiveAuthFile(credential.sourcePath)))
     const byId = new Map<string, WorkBuddyAccount>()
     // Seed with existing accounts so cooldown state survives a rescan.
     for (const account of this.accounts) byId.set(account.id, account)
@@ -1385,10 +1395,26 @@ export class WorkBuddyAccountPool {
     // accounts first, and the `has` check below means a stored entry can only
     // ADD an account, never overwrite a fresher in-memory credential.
     if (this.persistent) {
-      const stored = await loadStoredAccounts(this.storePath)
+      const stored = await loadStoredAccounts(this.storePath, message => {
+        if (this.logger?.warn !== undefined) this.logger.warn(message)
+        else process.emitWarning(message)
+      })
       for (const entry of stored) {
         if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) continue
-        if (byId.has(entry.id)) continue
+        const existing = byId.get(entry.id)
+        if (existing !== undefined) {
+          const anchor = this.persistedCredentials.get(entry.id)
+          const memory = JSON.stringify(existing.credential)
+          const disk = JSON.stringify(entry.credential)
+          if (anchor !== undefined && disk !== anchor && memory !== disk) {
+            if (memory !== anchor) throw new Error(`Account store conflict for ${entry.id}; both versions preserved, no write performed`)
+            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label,
+              credentialDeadUntilMs: 0 })
+          } else if (anchor === undefined && isFresher(entry.credential, existing.credential, liveCredentials)) {
+            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label })
+          }
+          continue
+        }
         byId.set(entry.id, {
           id: entry.id,
           label: entry.label,
@@ -1449,7 +1475,7 @@ export class WorkBuddyAccountPool {
       // Keep whichever credential the app/upstream considers current. The stored
       // expiry alone is not a freshness signal, so this goes through `isFresher`
       // rather than comparing expiry values directly.
-      if (isFresher(credential, existing.credential)) {
+      if (isFresher(credential, existing.credential, liveCredentials)) {
         // A different refresh token means the user signed in again, which is the
         // one thing that revives an account the upstream had rejected. Without
         // this the dead mark would outlive the very fix it is waiting for.
@@ -1469,7 +1495,7 @@ export class WorkBuddyAccountPool {
     // credential, then the newest expiry. `byId` already preserves the order
     // accounts were first discovered, so re-scans do not shuffle the queue.
     const ordered = [...byId.values()]
-    ordered.sort((a, b) => compareFreshness(a.credential, b.credential))
+    ordered.sort((a, b) => compareFreshness(a.credential, b.credential, liveCredentials))
     this.accounts = ordered
     this.lastScanAtMs = Date.now()
     // Fill the deadline readings the pick depends on. Deliberately NOT awaited:
@@ -1504,6 +1530,7 @@ export class WorkBuddyAccountPool {
           )
         }
         await saveStoredAccounts(this.storePath, this.accounts)
+        this.persistedCredentials = new Map(this.accounts.map(account => [account.id, JSON.stringify(account.credential)]))
         this.lastPersistedIds = new Set(this.accounts.map(account => account.id))
       } catch (error: unknown) {
         this.logger?.warn?.('dsh-xdpool: could not persist the account store', error)
@@ -1823,6 +1850,8 @@ export class WorkBuddyAccountPool {
       }
       usable += 1
     }
+    // A blocked sibling cannot make a healthy pool unavailable.
+    if (usable > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'none' }
     // A rejected sign-in outranks a cooldown: waiting does not fix it.
     if (dead > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'session_dead' }
     if (cooling > 0) return { total: inRegion.length, cooling, disabled, dead, reason: 'cooling' }

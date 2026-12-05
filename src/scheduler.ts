@@ -875,13 +875,38 @@ export class WorkBuddyScheduler {
    * ignored rather than queued: pressing the button twice means hurry up, and
    * the run already under way covers it.
    */
-  startRunAll(job: AutomationJobKind | 'all' = 'all', force = false): boolean {
+  startRunAll(): boolean {
+    return this.startRun('all')
+  }
+
+  /**
+   * Start one job — or the whole pass — in the background.
+   *
+   * The card's automation row names a job, and `force` is what a second press
+   * within the same hour means. Both used to be dropped on the floor by the
+   * route wiring, so "run check-in" ran every job and a repeat press inside the
+   * hour silently did nothing. A single-job start goes through the same
+   * in-flight guard as a full pass: overlapping passes would double-spend the
+   * per-account delays and interleave two runs into one status document.
+   */
+  startRun(kind: 'all' | AutomationJobKind, force = false): boolean {
     if (this.runInFlight) return false
+    /*
+     * A second press inside the same hour used to answer `true` while `runNow`
+     * immediately short-circuited: the card flashed "started", the row spun for
+     * a no-op, and a user watching the ledger could not tell a skipped press
+     * from a real one. The skip decision belongs here, where the answer is
+     * returned, so `false` can mean "nothing was started" truthfully.
+     *
+     * `all` keeps its explicit do-everything-now meaning (runAll intentionally
+     * ignores the hour ledger), so only a single named job is guarded.
+     */
+    if (!force && kind !== 'all' && this.states[kind].lastFiredHour === slotKey(this.now())) return false
     this.runInFlight = true
-    const pass = job === 'all'
+    const work = kind === 'all'
       ? this.runAll()
-      : this.runNow(job, force).then(() => undefined)
-    void pass
+      : this.runNow(kind, force).then(() => undefined)
+    void work
       .catch((error: unknown) => {
         this.logger.warn?.('dsh-xdpool automation run failed:', error)
       })

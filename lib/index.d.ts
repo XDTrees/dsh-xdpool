@@ -1393,6 +1393,8 @@ export declare class WorkBuddyAccountPool {
    */
   private lastUsedAt;
   private refreshInflight;
+  /** Three-way reconciliation anchor: only advanced after a successful store write. */
+  private persistedCredentials;
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1476,6 +1478,7 @@ export declare class WorkBuddyAccountPool {
   private pruneExpiredSnapshots;
   /** Rescan the auth directories and merge newly discovered accounts. */
   scan(): Promise<WorkBuddyAccount[]>;
+  private scanTransaction;
   /**
    * Warm the deadline readings that `expiry` mode sorts on.
    *
@@ -1946,29 +1949,43 @@ export declare class WorkBuddyAccountPool {
  * browser card renders. Route paths are plugin-owned and mounted on the Host's
  * same-origin web server (see `src/web-status.ts`).
  *
+ * ## Why `/dsh-xdpool`, and not `/plugins/dsh-xdpool`
+ *
+ * DSH 0.2.x gives the `/plugins/` namespace to the client-module asset server
+ * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
+ * the prefix before named routes are considered: an unknown asset path is a
+ * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
+ * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * line — status answered 404, the settings card's rescan answered 405 — while
+ * the plugin logged "routes ... ok" because registration itself succeeded.
+ *
+ * A plugin-owned top-level prefix is what the host's own plugins use
+ * (`/dsh-prompt-optimizer/optimize`), so these paths live under `/dsh-xdpool/`.
+ * Keep them there.
+ *
  * @module dsh-xdpool/status-paths
  */
 /** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
-export declare const POOL_STATUS_PATH = "/plugins/dsh-xdpool/status";
+export declare const POOL_STATUS_PATH = "/dsh-xdpool/status";
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
-export declare const POOL_RESCAN_PATH = "/plugins/dsh-xdpool/accounts/rescan";
+export declare const POOL_RESCAN_PATH = "/dsh-xdpool/accounts/rescan";
 /** Plugin-owned cooldown reset endpoint (clear all 429 cooldowns). */
-export declare const POOL_RESET_COOLDOWN_PATH = "/plugins/dsh-xdpool/cooldowns/reset";
+export declare const POOL_RESET_COOLDOWN_PATH = "/dsh-xdpool/cooldowns/reset";
 /** Plugin-owned daily check-in action endpoint (claim today's reward). */
-export declare const POOL_CHECKIN_PATH = "/plugins/dsh-xdpool/checkin";
+export declare const POOL_CHECKIN_PATH = "/dsh-xdpool/checkin";
 /** Plugin-owned model-selection save endpoint (writes the settings section). */
-export declare const POOL_MODELS_SAVE_PATH = "/plugins/dsh-xdpool/models/save";
+export declare const POOL_MODELS_SAVE_PATH = "/dsh-xdpool/models/save";
 /**
  * Throw one account out of the pool for good, or take it back.
  *
  * Separate from the disable route because the semantics differ: disabling is a
  * rotation preference the account survives, ignoring survives the account.
  */
-export declare const POOL_ACCOUNT_IGNORE_PATH = "/plugins/dsh-xdpool/accounts/ignored";
+export declare const POOL_ACCOUNT_IGNORE_PATH = "/dsh-xdpool/accounts/ignored";
 /** Run one automation job immediately, so the card can verify it on demand. */
-export declare const POOL_AUTOMATION_RUN_PATH = "/plugins/dsh-xdpool/automation/run";
+export declare const POOL_AUTOMATION_RUN_PATH = "/dsh-xdpool/automation/run";
 /** Set or clear one account's reserved-credit floor. */
-export declare const POOL_CREDIT_RESERVE_PATH = "/plugins/dsh-xdpool/accounts/credit-reserve";
+export declare const POOL_CREDIT_RESERVE_PATH = "/dsh-xdpool/accounts/credit-reserve";
 /**
  * One model's facts, exactly as the host's catalogue spells them.
  *
@@ -4551,16 +4568,18 @@ export declare class WorkBuddyScheduler {
    * ignored rather than queued: pressing the button twice means hurry up, and
    * the run already under way covers it.
    */
-  startRunAll(job?: AutomationJobKind | 'all', force?: boolean): boolean;
+  startRunAll(): boolean;
   /**
-   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   * Start one job — or the whole pass — in the background.
    *
-   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
-   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
-   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
-   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   * The card's automation row names a job, and `force` is what a second press
+   * within the same hour means. Both used to be dropped on the floor by the
+   * route wiring, so "run check-in" ran every job and a repeat press inside the
+   * hour silently did nothing. A single-job start goes through the same
+   * in-flight guard as a full pass: overlapping passes would double-spend the
+   * per-account delays and interleave two runs into one status document.
    */
-  startRunNow(kind: AutomationJobKind, force?: boolean): boolean;
+  startRun(kind: 'all' | AutomationJobKind, force?: boolean): boolean;
   runAll(): Promise<AutomationRunSummary>;
   status(): AutomationStatus;
   /**

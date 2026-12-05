@@ -360,6 +360,37 @@ export interface ModelSelection {
   contextBudgets?: Readonly<Record<string, number | undefined>>
 }
 
+/** Legacy host defaults wrote []; regional selections retain [] as an explicit off switch.
+ * Source-PR: https://github.com/XDTrees/dsh-xdpool/pull/235
+ * Source-Commit: d3b764815f5ea80480c3413a887d78135c6de9ee (adapted to preserve explicit regional off).
+ */
+export function legacyModelSelection(selection: ModelSelection): ModelSelection {
+  const { imageModelIds, ...rest } = selection
+  return { ...rest, ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds } }
+}
+
+/**
+ * A saved selection whose image list is empty means "no opinion".
+ *
+ * The card builds `imageModelIds` from its per-model ticks and writes the array
+ * unconditionally, so "the user never touched the image switches" and "the user
+ * turned every model's images off" both arrive as `[]`. Reading that as an
+ * explicit all-off made one routine save (toggling a text model, renaming
+ * something) disable image input for the whole region — which is exactly how a
+ * pool model that the upstream marks `supportsImages: true` started being
+ * refused with `MODEL_DOES_NOT_SUPPORT_IMAGES`.
+ *
+ * Empty therefore degrades to "follow the upstream flag". An explicit disable is
+ * expressed by a NON-EMPTY list that omits the model, which the per-model tick
+ * boxes can always produce. This is the same reading the legacy migration
+ * already applied to the flat key (#122, #235); it now applies to a region's own
+ * key too, because the card cannot tell the two intents apart.
+ */
+export function normalizeModelSelection(selection: ModelSelection): ModelSelection {
+  const { imageModelIds, ...rest } = selection
+  return imageModelIds === undefined || imageModelIds.length === 0 ? rest : { ...rest, imageModelIds }
+}
+
 /** Convert one upstream catalog entry into the plugin's model-info shape. */
 export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
   return {

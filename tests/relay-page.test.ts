@@ -52,7 +52,7 @@ describe('gateway panel', () => {
     for (const method of ['PUT', 'PATCH', 'DELETE']) {
       expect(cardCode).not.toContain(`method: '${method}'`)
     }
-    expect(paths).toContain("POOL_RELAY_PATH = '/plugins/dsh-xdpool/relay'")
+    expect(paths).toContain("POOL_RELAY_PATH = '/dsh-xdpool/relay'")
   })
   it('starts on loopback and offers exactly the addresses the listener accepts', () => {
     // The card and the listener keep separate copies of the address list. The

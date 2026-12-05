@@ -31514,7 +31514,7 @@ function parseModelInfo(m, seen) {
   if (Number.isFinite(cw) && cw > 0) out.contextWindow = cw;
   const mt = Number(m["max_tokens"]);
   if (Number.isFinite(mt) && mt > 0) out.maxTokens = mt;
-  if (m["supports_images"] === true) out.supportsImages = true;
+  if (typeof m["supports_images"] === "boolean") out.supportsImages = m["supports_images"];
   return out;
 }
 function extractJsonArray(text, path2) {
@@ -32969,6 +32969,7 @@ function contextWindowFor(model, remote) {
 }
 /** Input modalities for one id; text is the floor every model here meets. */
 function modalitiesFor(model, remoteSupportsImages) {
+  if (remoteSupportsImages === false) return ["text"];
   if (remoteSupportsImages === true) return ["text", "image"];
   var key = String(model).toLowerCase();
   if (IMAGE_MODELS.has(key)) return ["text", "image"];
@@ -32981,41 +32982,7 @@ function contentToText(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-// [xdpool-local] issue #215: CodeArts 通道声明支持 image，但旧实现只序列化文本，
-// 图片块被静默丢弃。给本地序列化函数补可选的 imageUrls 参数（与同文件其它
-// openai-compat 适配器一致）：不传时行为与原来完全相同。
-function codeArtsContentParts(content, imageUrls) {
-  const parts = [];
-  let hasImage = false;
-  for (const raw of content) {
-    if (typeof raw !== "object" || raw === null) continue;
-    const block = raw;
-    if (block.type === "text") {
-      const text = String(block.text ?? "");
-      if (text.length > 0) parts.push({ type: "text", text });
-      continue;
-    }
-    if (block.type === "image") {
-      hasImage = true;
-      const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));
-      // 绝不静默丢图：读不到字节时也显式告知模型这里有张图。
-      parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });
-      continue;
-    }
-    if (block.type === "tool-result" && Array.isArray(block.content)) {
-      const inner = codeArtsContentParts(block.content, imageUrls);
-      if (inner !== void 0) {
-        hasImage = true;
-        parts.push(...inner);
-      } else {
-        const text = contentToText(block.content);
-        if (text.length > 0) parts.push({ type: "text", text });
-      }
-    }
-  }
-  return hasImage && parts.length > 0 ? parts : void 0;
-}
-function serializeMessages(messages, imageUrls) {
+async function serializeMessages(messages, readImage) {
   const normalized = normalizeHarnessMessages(messages);
   const wire = [];
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
@@ -33050,14 +33017,24 @@ function serializeMessages(messages, imageUrls) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    // [xdpool-local] issue #215: imageUrls 存在时优先发多模态 parts；老的文本路径不变。
-    const regular = content.filter((block) => !(typeof block === "object" && block !== null && block.type === "tool-result"));
-    const parts = imageUrls === void 0 ? void 0 : codeArtsContentParts(regular, imageUrls);
-    if (parts !== void 0) {
+    const images = content.filter((block) => block?.type === "image");
+    if (images.length > 0) {
+      if (typeof readImage !== "function") throw new Error("codearts: image attachment bridge is unavailable");
+      const parts = [];
+      let imageBytes = 0;
+      for (const block of content) {
+        if (block.type === "text") parts.push({ type: "text", text: String(block.text) });
+        if (block.type !== "image") continue;
+        const image = await readImage(block.attachment);
+        if (!image?.data?.length || !/^image\/(png|jpeg|webp|gif)$/.test(image.mediaType)) {
+          throw new Error("codearts: invalid image attachment");
+        }
+        imageBytes += image.data.length;
+        if (imageBytes > 20971520) throw new Error("codearts: image attachment budget exceeded");
+        parts.push({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}` } });
+      }
       wire.push({ role: "user", content: parts });
-    } else if (text.length > 0 || toolResults.length === 0) {
-      wire.push({ role: "user", content: text });
-    }
+    } else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
       let resultText = contentToText(result.content) || "(no output)";
@@ -33527,7 +33504,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
    */
   listAllModels() {
     const source = this.remoteModels ?? DEFAULT_MODELS.map((id) => ({ id, name: id }));
-    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ id: m.id, name: m.name }));
+    return source.filter((m) => !/-VL-/i.test(m.id) && !/-VL$/i.test(m.id)).map((m) => ({ ...m }));
   }
   async listModels(_provider) {
     if (!await providerCatalogVisible(this.options.accountPool, PROVIDER)) return [];
@@ -33542,7 +33519,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
         id: m.id,
         name: m.name,
         inputModalities: modalitiesFor(m.id, m.supportsImages),
-        maxTokens: CODEARTS_MAX_OUTPUT_TOKENS,
+        maxTokens: Math.min(m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
         ...contextWindow === void 0 ? {} : { contextWindow }
       };
     });
@@ -33559,7 +33536,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       inputModalities: modalitiesFor(model, remoteModel?.supportsImages),
       // catalogFactsFor() forwards this as fact.maxTokens; without it the host
       // has no way to learn the ceiling and passes its own catalog value through.
-      defaultMaxTokens: remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS
+      defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
     resolved.reasoning = {
@@ -33598,51 +33575,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    // [xdpool-local] issue #215: 照搬 loomy/gemini 的图片收集逻辑。
-    // 模型不支持图片 / readImage 缺失 / 字节读不到时都抛 LlmError，绝不静默丢图。
-    const imageRefs = /* @__PURE__ */ new Map();
-    for (const message2 of options.messages) {
-      if (Array.isArray(message2.content)) collectImages3(message2.content, imageRefs);
-    }
-    let imageUrls;
-    if (imageRefs.size > 0) {
-      if (!modalitiesFor(options.model).includes("image")) {
-        throw new LlmError2(
-          `codearts: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,          "UNSUPPORTED_CONTENT"
-        );
-      }
-      if (this.options.readImage === void 0) {
-        throw new LlmError2(
-          "codearts: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1\uFF08readImage \u672A\u63D0\u4F9B\uFF09",
-          "UNSUPPORTED_CONTENT"
-        );      }
-      imageUrls = /* @__PURE__ */ new Map();
-      const readImage = this.options.readImage;
-      for (const [id, ref] of imageRefs) {
-        let image;
-        try {
-          const projected = await projectRequestImage(ref, {
-            readImageRequest: this.options.readImageRequest,
-            pixelBudget: this.options.imagePixelBudget,
-            maxBytes: this.options.imageMaxBytes
-          });
-          image = projected ?? await readImage(ref);
-        } catch (error) {
-          throw new LlmError2(
-            "codearts: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u5931\u8D25\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\uFF0C\u6216\u8BE5\u5BF9\u8C61\u5DF2\u4E0D\u5B58\u5728\u3002",
-            "UNSUPPORTED_CONTENT",
-            { cause: error }
-          );
-        }
-        if (image === void 0) {
-          throw new LlmError2(
-            "codearts: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u4E0D\u5230\u5185\u5BB9\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\u3002",
-            "UNSUPPORTED_CONTENT"
-          );
-        }        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
-      }
-    }
-    const messages = serializeMessages(options.messages, imageUrls);
+    const messages = await serializeMessages(options.messages, this.options.readImage);
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
@@ -33690,7 +33623,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
       // 因此这是上限而不只是默认值：调用方传来的更大值（宿主模型目录里别的
       // provider 带 384000）会被原样发出并触发 INVALID_REQUEST，必须收回；
       // 调用方主动设的较小值保留。
-      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),
+      max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),
       ...wireTools !== void 0 && wireTools.length > 0 ? { tools: wireTools } : {}
     });
     const url = `${CHAT_API_BASE}/chat/completions`;
@@ -69181,6 +69114,7 @@ function apply(ctx, config = {}) {
     ctx.logger.warn(`[channel-pack] \u6E05\u7406 WorkBuddy \u65E7\u7248\u8D26\u53F7\u5931\u8D25\uFF1A${String(error)}`);
   });
   const codearts = registerCodeArtsLlm(ctx, {
+    readImage: makeReadImage(ctx),
     credentialRef: credentialRef16(CODEARTS_CREDENTIAL_REF),
     resolveCredential: async () => {
       const available2 = await pool.getAvailableAccount("codearts", "");

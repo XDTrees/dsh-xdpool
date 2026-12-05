@@ -207,3 +207,35 @@ describe('the host really is all-or-nothing (the reason for the split)', () => {
     expect(directory.size).toBe(1)
   })
 })
+
+/**
+ * The adapter snapshot has to follow the startup account scan.
+ *
+ * Registration runs first, and `buildModels()` answers `[]` for a region with no
+ * account (#204). The picker still draws models because it reads the live
+ * directory, but the host's `resolveModelInfo` — which the image gate and the
+ * token limits consult — reads the adapter snapshot. Without a rebuild after the
+ * scan, every pool model resolves as text-only, and a model the upstream marks
+ * `supportsImages` refuses images with `MODEL_DOES_NOT_SUPPORT_IMAGES`.
+ */
+describe('the adapter snapshot follows the startup account scan', () => {
+  /** The startup scan block, up to the catalog seed that follows it. */
+  function scanBlock(): string {
+    const start = hostSource.indexOf('void core.pool.scan().then(')
+    expect(start).toBeGreaterThan(-1)
+    const end = hostSource.indexOf('// Seed the live model catalog', start)
+    expect(end).toBeGreaterThan(start)
+    return hostSource.slice(start, end)
+  }
+
+  it('rebuilds and re-commits the adapters once accounts are discovered', () => {
+    expect(scanBlock()).toContain('invalidateCatalog()')
+  })
+
+  it('really does register before it scans, which is why the rebuild is needed', () => {
+    const registration = hostSource.indexOf('ctx.llm.registerAdapter(')
+    const scan = hostSource.indexOf('void core.pool.scan().then(')
+    expect(registration).toBeGreaterThan(-1)
+    expect(scan).toBeGreaterThan(registration)
+  })
+})

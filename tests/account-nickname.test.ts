@@ -18,6 +18,19 @@ const WRITERS = {
   autoclaw: 'src/autoclaw-routes.ts',
 } as const
 
+/**
+ * 每家登录结果里那个「名字」字段的**真实名字**。
+ *
+ * 通用模式要求 `result.nickname`，但 AutoClaw 的登录结果只有 `userId`（站点 localStorage 里
+ * 的 `autoglm/userId`），所以它必须单独钉：否则通用模式会去匹配 `strip()` 里
+ * `credential.nickname` 那一句——那是从已存记录读出来给前端，不是登录时写入，删掉登录赋值
+ * 它照样通过。这正是本文件注释里提醒过的“测试白写”，旧模式把 `credential` 也列进了来源，
+ * 于是防护失效。
+ */
+const LOGIN_NICKNAME_PATTERN: Readonly<Record<string, RegExp>> = {
+  autoclaw: /nickname:\s*result\.userId/u,
+}
+
 describe('账号昵称：登录时写入', () => {
   for (const [channel, path] of Object.entries(WRITERS)) {
     it(`${channel} 构造凭据时带上 nickname`, () => {
@@ -36,7 +49,8 @@ describe('账号昵称：登录时写入', () => {
         这条测试就白写了。所以要求来源是登录才有的变量。
       */
       expect(source, `${channel} 登录时没有写 nickname`).toMatch(
-        /\.\.\.\s*\(?\s*(?:result|parsed|exchanged|probe|credential)\.nickname\s*===\s*undefined\s*\?\s*\{\}\s*:\s*\{\s*nickname/u,
+        LOGIN_NICKNAME_PATTERN[channel]
+          ?? /\.\.\.\s*\(?\s*(?:result|parsed|exchanged|probe)\.nickname\s*===\s*undefined\s*\?\s*\{\}\s*:\s*\{\s*nickname/u,
       )
     })
   }

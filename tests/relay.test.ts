@@ -425,7 +425,7 @@ describe('relay listener', () => {
 })
 describe('relay route', () => {
   it('is a single loopback-guarded route in the plugin namespace', () => {
-    expect(POOL_RELAY_PATH).toBe('/plugins/dsh-xdpool/relay')
+    expect(POOL_RELAY_PATH).toBe('/dsh-xdpool/relay')
     const source = readFileSync(new URL('../src/web-status.ts', import.meta.url), 'utf8')
     const at = source.indexOf('disposeRelay = ctx.webServer.register')
     expect(at).toBeGreaterThan(-1)

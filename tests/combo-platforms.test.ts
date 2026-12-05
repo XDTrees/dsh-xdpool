@@ -17,6 +17,10 @@ import { describe, expect, it } from 'vitest'
 import { flattenPlatforms, normalizeCombos, splitPlatforms, POOL_OWNER } from '../src/combos.ts'
 
 describe('flattening platform groups', () => {
+  it('round trips a complete host channel model ID including model slashes', () => {
+    const ids = ['trae:vendor/model']
+    expect(flattenPlatforms(splitPlatforms(ids))).toEqual(ids)
+  })
   it('walks platform order, then model order inside each platform', () => {
     const flat = flattenPlatforms([
       { owner: 'workbuddy', models: ['hy3', 'glm-5.3'] },
