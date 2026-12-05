@@ -24,7 +24,7 @@
 
 import type { WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
 import { randomUUID } from 'node:crypto'
-import { isAlreadyCheckin, isNoCompensation, regionOf } from './upstream'
+import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
 import {
   APPEARANCE_THEME_KEY, LIGHTHOUSE_EXPERT_ID, automationChain, appearanceChain, buddyAppChain,
@@ -36,6 +36,60 @@ import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-p
 
 /** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
 export const AUTOMATION_ACCOUNT_DELAY_MS = 800
+
+/**
+ * 自动化节流旋钮（issue #231/#232，PR 232）。
+ *
+ * 固定 800ms 的账号间隔 + 整点触发是一组机器指纹：实测 38 个 domestic 账号在
+ * 三次 800ms 恒定节奏的自动化之后，59 分钟内有 27 个 refresh token 被撤销。
+ * 抖动打散节奏；旋钮都设 0 可精确恢复旧行为，所以这不是悄悄改默认值。
+ *
+ * 旋钮走环境变量而非设置文档：这是缓解措施不是功能，改一个数不该做设置迁移。
+ */
+function pacingEnv(name: string, fallback: number): number {
+  const raw = typeof process === 'object' && process !== null ? process.env[name] : undefined
+  if (typeof raw !== 'string' || raw.trim() === '') return fallback
+  const parsed = Number(raw)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
+}
+
+/** 两次上游调用之间的基础间隔（默认 6s）。 */
+export const PACING_ACCOUNT_DELAY_MS = pacingEnv('XDPOOL_ACCOUNT_DELAY_MS', 6_000)
+/** 叠加在基础间隔上的均匀抖动（默认 0..6s）。 */
+export const PACING_ACCOUNT_DELAY_JITTER_MS = pacingEnv('XDPOOL_ACCOUNT_DELAY_JITTER', 6_000)
+/** 配置小时内的分散分钟数（默认 0..45）。 */
+export const PACING_SCHEDULE_JITTER_MIN = pacingEnv('XDPOOL_SCHEDULE_JITTER_MIN', 45)
+
+/** 带抖动的调用间隔；jitter=0 时精确等于 base。 */
+export function pacedDelay(baseMs: number): number {
+  if (!(baseMs > 0)) return 0
+  if (!(PACING_ACCOUNT_DELAY_JITTER_MS > 0)) return baseMs
+  return baseMs + Math.floor(Math.random() * PACING_ACCOUNT_DELAY_JITTER_MS)
+}
+
+/**
+ * 一个 slot 在其配置小时内真正触发的分钟偏移。
+ * 由 slot 字符串确定性哈希得到，不是每次随机 —— 重启/重复 tick 不会提前重跑
+ * 同一个 slot（那会重复消费），也不会把它弄丢。
+ */
+export function slotMinuteOffset(slot: string): number {
+  /**
+   * 运行时再读一次旋钮，而不是只用模块加载时的快照。
+   *
+   * `PACING_SCHEDULE_JITTER_MIN` 是加载时固化的默认值；但测试要在 import 之后
+   * 用 process.env 关闭抖动来驱动「整点触发」的历史回归，运营也可能在进程内
+   * 改旋钮。实时读取让这两种场景都成立，而正常运行时值不变。
+   */
+  const live = pacingEnv('XDPOOL_SCHEDULE_JITTER_MIN', PACING_SCHEDULE_JITTER_MIN)
+  const span = Math.min(59, Math.floor(live))
+  if (!(span > 0)) return 0
+  let hash = 2166136261
+  for (let i = 0; i < slot.length; i += 1) {
+    hash ^= slot.charCodeAt(i)
+    hash = Math.imul(hash, 16777619) >>> 0
+  }
+  return hash % (span + 1)
+}
 /**
  * Gap between two expert summon chains.
  *
@@ -83,7 +137,7 @@ const LIGHTHOUSE_EXPERT: MarketExpert = {
  * `chainsFor`'s switch: a code listed here with no case would be read and then
  * silently skipped.
  */
-const EVENT_CHAIN_BUILDERS: Readonly<Record<string, true>> = {
+export const EVENT_CHAIN_BUILDERS: Readonly<Record<string, true>> = {
   Buddy_App: true,
   Buddy_App_QQ: true,
   create_canvas: true,
@@ -450,6 +504,7 @@ function zonedParts(date: Date, timeZone: string = AUTOMATION_TIME_ZONE): {
   month: string
   day: string
   hour: string
+  minute: string
 } {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -457,10 +512,11 @@ function zonedParts(date: Date, timeZone: string = AUTOMATION_TIME_ZONE): {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
+    minute: '2-digit',
     hourCycle: 'h23',
   }).formatToParts(date)
   const pick = (type: string): string => parts.find(part => part.type === type)?.value ?? '00'
-  return { year: pick('year'), month: pick('month'), day: pick('day'), hour: pick('hour') }
+  return { year: pick('year'), month: pick('month'), day: pick('day'), hour: pick('hour'), minute: pick('minute') }
 }
 
 export function dayKey(date: Date, timeZone: string = AUTOMATION_TIME_ZONE): string {
@@ -638,7 +694,7 @@ export class WorkBuddyScheduler {
     this.client = client
     this.logger = options.logger ?? {}
     this.now = options.now ?? (() => new Date())
-    this.delayMs = options.accountDelayMs ?? AUTOMATION_ACCOUNT_DELAY_MS
+    this.delayMs = options.accountDelayMs ?? PACING_ACCOUNT_DELAY_MS
     this.eventScoreWaitMs = options.eventScoreWaitMs ?? EVENT_SCORE_WAIT_MS
     this.expertGapMs = options.expertGapMs ?? EXPERT_SUMMON_GAP_MS
     this.loadEarnings = options.loadEarnings
@@ -803,23 +859,50 @@ export class WorkBuddyScheduler {
    * report would have moved. This is what the card's single button calls.
    */
   /**
-   * Start a full pass in the background and return immediately.
+   * Start a pass in the background and return immediately.
    *
    * A pass takes tens of seconds - one upstream round trip per account per job,
    * plus the scoring wait - which is far too long to hold the card request open:
    * the browser or the host web server would time out, and the user would see
    * a hung button for a run that is actually working.
    *
+   * `job` names ONE job (the card's per-job button) or `'all'` for the ordered
+   * full pass; anything else is treated as `'all'` by the caller's validation,
+   * not here. `force` bypasses the already-ran-today guard for a single job,
+   * which is what "run it now anyway" means.
+   *
    * Returns whether a run started. A second call while one is in flight is
    * ignored rather than queued: pressing the button twice means hurry up, and
    * the run already under way covers it.
    */
-  startRunAll(): boolean {
+  startRunAll(job: AutomationJobKind | 'all' = 'all', force = false): boolean {
     if (this.runInFlight) return false
     this.runInFlight = true
-    void this.runAll()
+    const pass = job === 'all'
+      ? this.runAll()
+      : this.runNow(job, force).then(() => undefined)
+    void pass
       .catch((error: unknown) => {
         this.logger.warn?.('dsh-xdpool automation run failed:', error)
+      })
+      .finally(() => { this.runInFlight = false })
+    return true
+  }
+
+  /**
+   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   *
+   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
+   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
+   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
+   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   */
+  startRunNow(kind: AutomationJobKind, force = false): boolean {
+    if (this.runInFlight || this.busy) return false
+    this.runInFlight = true
+    void this.runNow(kind, force)
+      .catch((error: unknown) => {
+        this.logger.warn?.(`dsh-xdpool automation run ${kind} failed:`, error)
       })
       .finally(() => { this.runInFlight = false })
     return true
@@ -922,14 +1005,19 @@ export class WorkBuddyScheduler {
   private dueSlot(kind: JobKind, now: Date): string | undefined {
     const hours = this.hoursOf(kind)
     if (hours.length === 0) return undefined
-    const current = Number(zonedParts(now).hour)
+    const parts = zonedParts(now)
+    const current = Number(parts.hour)
+    const currentMinute = Number(parts.minute)
     const today = dayKey(now)
     const fired = this.firedSlotsOf(kind)
     // Ordered by configured hour, so the first match is the earliest due one.
     for (const candidate of [...hours].sort((a, b) => a - b)) {
       if (candidate > current) break
       const slot = `${today}T${String(candidate).padStart(2, '0')}`
-      if (!fired.has(slot)) return slot
+      if (fired.has(slot)) continue
+      // 当前小时要等到该 slot 的确定性偏移分钟；已过去的小时是补跑，立即执行。
+      if (candidate === current && currentMinute < slotMinuteOffset(slot)) break
+      return slot
     }
     return undefined
   }
@@ -1186,19 +1274,51 @@ export class WorkBuddyScheduler {
               // classify. The read is allowed to fail — a status endpoint having a
               // bad minute must not cost the user their check-in — in which case
               // the old behaviour (claim, translate the error) is the fallback.
+              /**
+               * 定时签到也必须像手动领取一样先用新鲜凭据（issue: 自动签到全挂）。
+               * 手动路由 web-status.ts 已用 freshCredential，但这条定时路径以前
+               * 直接拿池里的旧 token —— 过期后上游 401，整轮静默失败。
+               */
+              const fresh = await this.pool.freshCredential(account.id)
+              if (fresh === undefined) {
+                detail.push('签到跳过：登录已失效且刷新失败，请重新登录')
+                this.logger.warn?.(`automation checkin ${account.label}: credential could not be refreshed; skipped`)
+                break
+              }
               let alreadyDone = false
+              let activityClosed = false
+              let alreadyPaid = 0
               try {
-                const status = await this.client.fetchCheckinStatus(account.credential)
+                const status = await this.client.fetchCheckinStatus(fresh)
                 alreadyDone = status.todayCheckedIn === true
+                // activityClosed: claiming would only earn a 400 and a failure
+                // row; strictly `=== false`, so an upstream that omits the field
+                // falls through to the claim path.
+                activityClosed = status.active === false
+                /**
+                 * issue #221：桌面端通常先签到了，插件 9 点跑到时状态已是已领。
+                 * 以前这里直接 break、不记账，ledger 的 checkinCredit 恒 0，
+                 * 卡片就显示「今日已领 0/1」——明明已领却像没领到。
+                 * `todayCredit` 是上游当天的真实发放额，用它补账；0 不会写入
+                 * （recordEarnings 的 empty 短路），与「重复签到不重复加钱」一致。
+                 */
+                alreadyPaid = Math.max(0, status.todayCredit ?? 0)
               } catch (error: unknown) {
                 this.logger.warn?.(`automation checkin ${account.label}: status read failed, claiming anyway:`, error)
               }
               if (alreadyDone) {
-                this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed)`)
+                this.recordEarnings(account.id, today, { checkinCredit: alreadyPaid })
+                detail.push(alreadyPaid > 0 ? `签到已领 +${alreadyPaid}` : '签到已在他处完成')
+                this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed, paid ${alreadyPaid})`)
+                break
+              }
+              if (activityClosed) {
+                this.logger.info?.(`automation checkin ${account.label}: no check-in activity on this gateway, skipped`)
+                items.push({ title: '每日签到', status: 'skipped', note: 'this gateway runs no check-in activity' })
                 break
               }
               try {
-                const claim = await this.client.claimDailyCheckin(account.credential)
+                const claim = await this.client.claimDailyCheckin(fresh)
                 // Check-in pays credits, so it belongs in the earnings ledger. A
                 // repeat check-in pays 0, which records as a no-op.
                 this.recordEarnings(account.id, today, { checkinCredit: claim.credit })
@@ -1212,7 +1332,15 @@ export class WorkBuddyScheduler {
                 // is an idempotent success, and counting it as a failure would
                 // make a healthy account look broken.
                 if (!isAlreadyCheckin(error)) throw error
-                this.logger.info?.(`automation checkin ${account.label}: already done today`)
+                /**
+                 * 同样补账（#221）：状态读取失败但 claim 回「已签到」时，
+                 * 回读一次当天实发额；读不到就记 0（等于不写），不再让账本空着。
+                 */
+                const after = await this.client.fetchCheckinStatus(fresh).catch(() => undefined)
+                const paid = Math.max(0, after?.todayCredit ?? 0)
+                this.recordEarnings(account.id, today, { checkinCredit: paid })
+                if (paid > 0) detail.push(`签到已领 +${paid}`)
+                this.logger.info?.(`automation checkin ${account.label}: already done today (paid ${paid})`)
               }
               break
             }
@@ -1275,7 +1403,7 @@ export class WorkBuddyScheduler {
         this.logger.warn?.(`automation ${accountWord} ${account.label} failed:`, error)
       }
       // Serial spacing, but never sleep after the final account.
-      if (index < accounts.length - 1 && this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+      if (index < accounts.length - 1 && this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     }
 
     const state = this.states[kind]
@@ -1417,7 +1545,7 @@ export class WorkBuddyScheduler {
             this.logger.warn?.(`automation events ${account.label}: ${task.taskCode} failed:`, error)
             break
           }
-          if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+          if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
         }
       }
     }
@@ -1603,7 +1731,7 @@ export class WorkBuddyScheduler {
     }
     const expert = expertFromTask(expertId, task.title)
     await this.client.reportDesktopEvents(credential, expertSummonEvents(expert))
-    if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+    if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     const chat = await this.client.openConversation(credential, expert.expertId)
     if (chat === undefined) throw new Error(`${task.taskCode}: no server conversation`)
     return [{
@@ -1640,7 +1768,7 @@ export class WorkBuddyScheduler {
       if (this.stopped) break
       try {
         await this.client.reportDesktopEvents(credential, expertSummonEvents(expert))
-        if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+        if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
         const chat = await this.client.openConversation(credential, expert.expertId)
         if (chat === undefined) continue
         out.push({
@@ -1680,7 +1808,7 @@ export class WorkBuddyScheduler {
       this.logger.warn?.('automation events lighthouse list:', error)
     }
     await this.client.reportDesktopEvents(credential, expertSummonEvents(expert))
-    if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+    if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     const chat = await this.client.openConversation(credential, expert.expertId)
     if (chat === undefined) throw new Error('Expert_lighthouse: no server conversation')
     const use = expertActualUseEvent(expert, chat.conversationId, chat.requestId, 'LOCAL')
@@ -1770,7 +1898,7 @@ export class WorkBuddyScheduler {
         items.push({ title: label, status: 'already' })
         this.logger.info?.(`automation claim ${account.label}: ${task.taskCode} already claimed`)
       }
-      if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+      if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     }
 
     return { claimed, credit, energy, claimableCount: claimable.length, titles, items }
@@ -1802,7 +1930,7 @@ export class WorkBuddyScheduler {
       } catch (error: unknown) {
         this.logger.warn?.(`automation streak ${account.label}: redeem ${tier.tier} failed:`, error)
       }
-      if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+      if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     }
 
     // Draw whatever the redemptions just granted, plus anything left over.
@@ -1818,7 +1946,7 @@ export class WorkBuddyScheduler {
         // read before it started, and a failing draw would otherwise spin.
         break
       }
-      if (this.delayMs > 0 && !this.stopped) await sleep(this.delayMs)
+      if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
     }
 
     // Nothing to redeem yet is the normal state, not a fault: hand back the

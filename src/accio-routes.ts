@@ -16,7 +16,7 @@ import {
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import type { AccioRegion } from './accio-protocol.ts'
 import { accioCatalog, accioQuota } from './accio-upstream.ts'
-import { finishAccioOAuth, startAccioOAuth } from './accio-oauth.ts'
+import { finishAccioOAuth, startAccioOAuth, submitAccioCallback } from './accio-oauth.ts'
 import { ACCIO_GATEWAY, ACCIO_LOGIN_CN, ACCIO_LOGIN_GLOBAL } from './accio-protocol.ts'
 import {
   parseAccioCredential,
@@ -157,7 +157,73 @@ export function registerAccioRoutes(ctx: Context, deps: AccioRouteOptions): void
       },
     })
 
+    /**
+     * Accio OAuth 登录（阶段 A4：Callback 兑换 + claim 闸门）。
+     *
+     * GET  ?action=start&region=cn|global  → 起本地 receiver，返回 {authUrl, state}
+     * POST {state, callbackUrl}            → 手动存回调地址（手机登录跳不回本机时用）
+     * GET  ?action=finish&state=…          → 轮询：pending / 成功（写凭据）/ 失败
+     *
+     * startAccioOAuth 的本地 receiver 与手动粘贴共用同一个 result 槽，
+     * finishAccioOAuth 消费后删除 pending —— 先到先得，迟到的一份自动作废。
+     */
+    const disposeOAuth = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_ACCIO_OAUTH_LOGIN_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        try {
+          if (req.method === 'GET' && url.searchParams.get('action') === 'start') {
+            const region = url.searchParams.get('region') === 'global' ? 'global' : 'cn'
+            const loginBaseUrl = region === 'global' ? ACCIO_LOGIN_GLOBAL : ACCIO_LOGIN_CN
+            const started = await startAccioOAuth({ loginBaseUrl, region })
+            return json(res, 200, { ok: true, ...started })
+          }
+          if (req.method === 'POST') {
+            const body = await readBody(req)
+            const state = typeof body['state'] === 'string' ? body['state'].trim() : ''
+            const callbackUrl = typeof body['callbackUrl'] === 'string' ? body['callbackUrl'].trim() : ''
+            if (state === '' || callbackUrl === '') {
+              return json(res, 400, { error: 'state 和 callbackUrl 都是必填的' })
+            }
+            const reason = submitAccioCallback(state, callbackUrl)
+            return json(res, 200, reason === undefined
+              ? { ok: true, message: '回调已收到，正在完成登录…' }
+              : { ok: false, reason })
+          }
+          if (req.method === 'GET' && url.searchParams.get('action') === 'finish') {
+            const state = url.searchParams.get('state') ?? ''
+            const result = await finishAccioOAuth({ state, gatewayBaseUrl: ACCIO_GATEWAY })
+            if (result === undefined) {
+              return json(res, 200, { ok: false, reason: '这次登录已结束或已失效，请重新发起。' })
+            }
+            if ('pending' in result) return json(res, 200, { ok: true, pending: true })
+            if ('error' in result && result.error !== undefined) {
+              return json(res, 200, { ok: false, reason: result.error })
+            }
+            // 成功：写凭据 + 通知 adapter
+            const region: AccioRegion = result.region === 'global' ? 'global' : 'cn'
+            await saveAccioCredential({
+              region,
+              accessToken: result.accessToken,
+              ...result.refreshToken === undefined ? {} : { refreshToken: result.refreshToken },
+              ...result.expiresAt === undefined ? {} : { expiresAt: result.expiresAt },
+            })
+            deps.adopted()
+            return json(res, 200, { ok: true, signedIn: true, region })
+          }
+          return json(res, 405, { error: 'method not allowed' })
+        } catch (error: unknown) {
+          return json(res, 200, { ok: false, reason: error instanceof Error ? error.message : String(error) })
+        }
+      },
+    })
+
     return () => {
+      disposeOAuth()
       disposeQuota()
       disposeSession()
     }

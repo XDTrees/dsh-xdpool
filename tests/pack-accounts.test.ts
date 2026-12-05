@@ -222,12 +222,13 @@ describe('adopting channel accounts into the pool', () => {
       ctxWith(undefined),
       { applyExternalSource: (next?: () => Promise<readonly WorkBuddyCredential[]>) => { source = next }, scan: async () => [] },
       { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m) },
+      0,
     )
     // cordis resolves services lazily, so a mount that has not provided
     // `accountPool` yet still gets a source that will find it later.
     expect(source).toBeDefined()
     await expect(source?.()).resolves.toEqual([])
-    expect(logs.some(line => line.includes('not visible yet'))).toBe(true)
+    expect(logs.some(line => line.includes('not visible after'))).toBe(true)
   })
 
   it('never lets a failing scan throw out of the wiring', async () => {

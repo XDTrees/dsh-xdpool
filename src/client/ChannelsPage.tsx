@@ -46,14 +46,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   POOL_CHANNELS_PATH,
   POOL_DOUBAO_SESSION_PATH,
+  POOL_LOGIN_PREFERENCES_PATH,
   ROUTE_OWNED_ELSEWHERE,
   type PoolWebChannel,
   type PoolWebChannelsStatus,
 } from '../status-paths.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { accountsFrom, callPack, createdFrom, fetchChannels, pollFrom, providerStatusesFrom } from './channel-rpc.ts'
+import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberChannelAddedAt } from './channel-order.ts'
+import { laneRegionOf } from './lane-helpers.ts'
 /* 登录路由表抽到共享模块了 —— 账号池那边也要用它直接发起登录 */
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
+/* magpie 式回调粘贴引导：纯前端校验 + 可操作文案（阶段 A3） */
+import { callbackReasonText, checkManualCallback } from '../manual-callback.ts'
 /** 登录成功后要作废账号数缓存，否则账号池还显示旧的计数。 */
 import { invalidateProviderStatusCache } from './ChannelPoolSection.tsx'
 import type { XdPoolSettingsKey } from './locales.ts'
@@ -82,6 +87,8 @@ interface ChannelUiState {
   accountId?: string | undefined
   /** Where to send the user, once the pack has minted a login page. */
   loginUrl?: string | undefined
+  /** 自动打开登录页的开关关着 —— 引导页改说「手动打开」，不再说「已打开」。 */
+  manualOpen?: boolean | undefined
   /** 引导页 / 卡片上要显示的一行中文。 */
   message?: string | undefined
   /** 粘贴框里正在输入的内容（只在内存里，不落盘）。 */
@@ -148,7 +155,9 @@ function distinctAccounts(accounts: readonly ChannelAccount[]): readonly Channel
   const order: string[] = []
   for (const account of accounts) {
     const nickname = (account.nickname ?? '').trim()
-    const key = nickname === '' ? `id:${account.id}` : `n:${nickname}`
+    // [xdpool-patch] 已登录数量按账号 id 去重：同一账号的
+    // pack 行与池行（昵称相同）是同一条登录，不能合并成一条再计数。
+    const key = `id:${account.id}`
     if (!byKey.has(key)) order.push(key)
     byKey.set(key, account)
   }
@@ -199,6 +208,16 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   /** 渠道搜索：只过滤显示，不改数据。 */
   const [query, setQuery] = useState('')
   const [connected, setConnected] = useState<readonly ChannelAccount[]>([])
+  /**
+   * Channels this browser has added an account to, and when.
+   *
+   * The pack's own `createdAt` answers this for every channel it owns, and it is the
+   * source the ordering prefers — but it only arrives with the next `account.list`,
+   * which this page runs once a login lands. This map closes that gap, and it is also
+   * the ONLY source for Doubao: that channel has no pack account row at all, so
+   * nothing on disk could ever order it.
+   */
+  const [addedAt, setAddedAt] = useState<Readonly<Record<string, number>>>(() => readChannelAddedAt())
   /** 插件自己渠道的账号数，按渠道 id。 */
   const [ownCounts, setOwnCounts] = useState<Readonly<Record<string, number>>>({})
   /** 正在看登录引导的渠道；undefined 时显示渠道列表。 */
@@ -301,9 +320,12 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     const statuses = providerStatusesFrom(await callPack('provider.status', {
       providers: roster.map(channel => channel.id),
     }))
+    // [xdpool-patch] WorkBuddy 国内/国际版是池自有车道：账户以插件池 status 为准。
+    // pack 的 account.list 会把同一登录再报一次（还含未登录完成的幽灵凭据），
+    // 导致「已登录」数量与账号列表对不上；这里跳过它们，只保留池行。
     const connectedIds = roster
       .map(channel => channel.id)
-      .filter(id => (statuses.get(id)?.accountsTotal ?? 0) > 0)
+      .filter(id => laneRegionOf(id) === undefined && (statuses.get(id)?.accountsTotal ?? 0) > 0)
     const perChannel = await Promise.all(connectedIds.map(id => callPack('account.list', { provider: id })))
     const accounts = [...perChannel.flatMap(accountsFrom), ...await loadPoolAccounts()]
     if (mounted.current) setConnected(accounts)
@@ -349,6 +371,12 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   }, [])
   /** 登录成功：回到列表，卡片上写一句「已添加」。 */
   const finishDone = useCallback((channelId: string, message?: string): void => {
+    /**
+     * Stamp the channel NOW rather than waiting for `account.list` to report the new
+     * account: the sort is what the user is looking at, and it should move on the same
+     * paint as the "已添加" badge, not a second later.
+     */
+    setAddedAt(prev => rememberChannelAddedAt(prev, channelId, Date.now()))
     setUi(prev => ({ ...prev, [channelId]: { phase: 'done', message } }))
     setActive(prev => (prev === channelId ? undefined : prev))
   }, [])
@@ -469,10 +497,23 @@ export function ChannelsPage(_props: ChannelsPageProps) {
         fail(channel.id, '没有拿到登录页，可以再试一次。', 'pack')
         return
       }
-      // Open the login page in a new tab rather than this one: the pack's flow
-      // ends back on the host origin, and navigating the settings panel away
-      // mid-login would leave the user with no way back to the poll.
-      window.open(created.loginUrl, '_blank', 'noopener')
+      /**
+       * magpie 式「自动打开」开关（阶段 A4）：关掉时不替用户开窗，引导页会显示
+       * loginUrl 让用户手动打开（下面 setUi 已有这一项，UI 结构不变）。
+       * 读偏好失败一律按「开」处理，和后端 login-preferences 的默认一致。
+       */
+      let autoOpen = true
+      try {
+        const res = await fetch(POOL_LOGIN_PREFERENCES_PATH, { credentials: 'same-origin' })
+        const pref = await res.json().catch(() => undefined) as { autoOpen?: unknown } | undefined
+        if (typeof pref?.autoOpen === 'boolean') autoOpen = pref.autoOpen
+      } catch { autoOpen = true }
+      if (autoOpen) {
+        // Open the login page in a new tab rather than this one: the pack's flow
+        // ends back on the host origin, and navigating the settings panel away
+        // mid-login would leave the user with no way back to the poll.
+        window.open(created.loginUrl, '_blank', 'noopener')
+      }
       setUi(prev => ({
         ...prev,
         [channel.id]: {
@@ -480,6 +521,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           via: 'pack',
           accountId: created.accountId,
           loginUrl: created.loginUrl,
+          manualOpen: !autoOpen,
           startCount,
         },
       }))
@@ -578,6 +620,23 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     if (route === undefined) return
     const value = (ui[channelId]?.paste ?? '').trim()
     if (value === '') return
+    /**
+     * magpie 式引导（阶段 A3）：用户可能粘的是「回调地址」而不是凭据。
+     * 这类地址交给凭据接口只会被当成无效 token，报一句看不懂的错。先在前端
+     * 认出来，用设计稿 login-callback.html 里那套可操作文案提示；真正的
+     * 一次性兑换闸门在后端 manual-callback.ts（A4 逐渠道接）。
+     * 只改提示文本，不动任何 DOM 结构或 phase。
+     */
+    if (/^https?:\/\//iu.test(value)) {
+      const check = checkManualCallback(value)
+      if (!check.ok) {
+        fail(channelId, callbackReasonText(check.reason ?? 'not-a-url'), 'paste')
+        return
+      }
+      // 是合法的回调地址但本渠道还没接兑换端点：明确告诉他，而不是拿去当凭据。
+      fail(channelId, '这是一条登录回调地址。本渠道请粘贴凭据（token / cookie），回调地址会在后续版本支持。', 'paste')
+      return
+    }
     const token = bump(channelId)
     setUi(prev => ({ ...prev, [channelId]: { phase: 'signing-in', via: 'paste' } }))
     try {
@@ -609,9 +668,22 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   const channels = useMemo(
     (): readonly PoolWebChannel[] => {
       const list: readonly PoolWebChannel[] = Array.isArray(status?.channels) ? status.channels : []
-      return list.filter(c => c !== null && typeof c === 'object')
+      const filtered = list.filter(c => c !== null && typeof c === 'object')
+      /**
+       * The roster, re-ordered so the row the user just added an account to is at the top.
+       *
+       * The roster file is a catalogue in alphabetical order, and the page drew it
+       * verbatim — so adding an account to the ninth channel left the user scrolling
+       * past eight rows they had not touched to check that the click worked. Recency
+       * comes from two places: the pack's `createdAt` on each account (survives
+       * restarts, covers every channel the pack owns) and the stamps this browser
+       * remembers (covers the seconds before `account.list` catches up, and covers
+       * Doubao, which has no pack row). Channels with neither keep their roster order
+       * underneath — on a fresh install there is nothing to sort by.
+       */
+      return orderChannelsByRecency(filtered, channelRecency(connected, addedAt))
     },
-    [status],
+    [status, connected, addedAt],
   )
   /* 已经登上了的厂家数 —— 副标题里和总数并列，一眼看出还剩几家没接 */
   const connectedCount = useMemo(
@@ -710,11 +782,15 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 <span className="banner-icon"><span className="spinner" /></span>
                 <span className="banner-body">
                   <span className="banner-t">
-                    {activeUi.via === 'pack' ? '已打开登录页，请在里面完成登录' : '已打开登录窗口，请在里面完成登录'}
+                    {activeUi.via === 'pack'
+                      ? (activeUi.manualOpen ? '请手动打开登录页并完成登录' : '已打开登录页，请在里面完成登录')
+                      : '已打开登录窗口，请在里面完成登录'}
                   </span>
                   <span className="banner-d">
                     {activeUi.via === 'pack'
-                      ? '登录页在新标签页里，10 分钟没完成就会取消。凭据只留在这台机器上。'
+                      ? (activeUi.manualOpen
+                          ? '按设置没有自动打开登录页，点下面的「打开登录页」。10 分钟没完成就会取消。'
+                          : '登录页在新标签页里，10 分钟没完成就会取消。凭据只留在这台机器上。')
                       : '窗口关掉或长时间没完成就会取消。凭据只留在这台机器上。'}
                   </span>
                 </span>
@@ -749,7 +825,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
               <div className="row">
                 <button type="button" className="btn" onClick={() => { void checkNow(channel) }}>我已完成登录</button>
                 {activeUi.loginUrl !== undefined && (
-                  <a className="btn" href={activeUi.loginUrl} target="_blank" rel="noopener noreferrer">重新打开登录页</a>
+                  <a className="btn" href={activeUi.loginUrl} target="_blank" rel="noopener noreferrer">{activeUi.manualOpen ? '打开登录页' : '重新打开登录页'}</a>
                 )}
                 <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>

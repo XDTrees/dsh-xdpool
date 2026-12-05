@@ -20,7 +20,18 @@
  * rest of this suite exercises the schedule.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+/**
+ * 抖动旋钮关闭：这些「整点触发」的历史回归测试要守的是「不每小时重跑」，
+ * 不是调度抖动。vi.hoisted 在 scheduler 模块求值之前设置 env（ESM import 提升
+ * 会让普通的顶层赋值晚一步），生产默认仍有抖动（#231/#232）。
+ */
+vi.hoisted(() => {
+  process.env['XDPOOL_SCHEDULE_JITTER_MIN'] = '0'
+  process.env['XDPOOL_ACCOUNT_DELAY_MS'] = '0'
+  process.env['XDPOOL_ACCOUNT_DELAY_JITTER'] = '0'
+})
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

@@ -9,6 +9,7 @@ import { creditReservesWith } from './credit-reserve.ts'
 import { createDoubaoLlm, DOUBAO_CHANNEL as DOUBAO_LANE_CHANNEL } from './doubao-llm.ts'
 import { registerDoubaoRoutes } from './doubao-routes.ts'
 import { registerChannelUsageRoute } from './channel-usage-route.ts'
+import { registerSessionRoute } from './session-route-handler.ts'
 import { createDoubaoAutomation } from './doubao-automation.ts'
 import { isUsageStrategy, readChannelUsage, writeChannelUsage } from './channel-usage.ts'
 import { DoubaoHostAdapter, DOUBAO_PROVIDER_ID } from './doubao-host-adapter.ts'
@@ -66,7 +67,7 @@ import { adoptChannelPackAccounts } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
 import { createFreeLaneSource } from './free-lane.ts'
 import { getProvider } from './providers.ts'
-import type { WorkBuddyModelInfo } from './catalog.ts'
+import type { ModelSelection, WorkBuddyModelInfo } from './catalog.ts'
 import {
   buildComboCatalog,
   comboId,
@@ -85,6 +86,8 @@ import {
   readAggregateSettings,
   readAggregateSettingsSync,
   saveCombos as writeCombos,
+  saveGroups as writeGroups,
+  groupsOf,
   setAggregateEnabled,
   updateProviderSetting,
   updateRelaySetting as writeRelaySetting,
@@ -216,16 +219,18 @@ function combosStatusOf(
      *
      * `usable: true` because a row only appears in this list once the host has
      * already listed it for that channel, i.e. the account exists. The window and
-     * image flag are unknown (the host's listing publishes neither), so they are
-     * left at the documented defaults rather than invented.
+     * image flag come from the row when the host could describe the model, and
+     * stay at the documented defaults when it could not — the same contract
+     * `resolveComboMember` honours, so the candidate card and the chain it builds
+     * cannot disagree about a member's capacity.
      */
     ...hostRows.map(row => ({
       id: row.id,
       name: row.name,
       owner: row.channel,
       usable: true,
-      contextWindow: COMBO_DEFAULT_CONTEXT_WINDOW,
-      supportsImages: false,
+      contextWindow: row.contextWindow ?? COMBO_DEFAULT_CONTEXT_WINDOW,
+      supportsImages: row.inputModalities?.includes('image') ?? false,
       siblings: [] as readonly string[],
     })),
   ]
@@ -257,16 +262,28 @@ import { WorkBuddyScheduler, type AutomationJobKind, type AutomationLedger, type
 import { channelListableAsRows, createWorkBuddyShim, type WorkBuddyShim } from './shim.ts'
 import { createChannelLane, type ChannelLaneLlm } from './channel-lane.ts'
 import { backfillUsageFromLedger, readCreditSpend } from './credit-report.ts'
+import { readCreditsToday } from './credit-today.ts'
 import { ratesFor, type CreditRates } from './credits.ts'
 import { createPoolRelay, newRelayKey, relayDocumentOf, RELAY_DEFAULT_PORT, RELAY_HOSTS, type RelaySettings } from './relay.ts'
 import { UsageRecorder } from './stats.ts'
+import { SessionRouteBook } from './session-route.ts'
 import { buildStatus } from './status.ts'
 export {
   AUTOMATION_JOB_KINDS, AUTOMATION_TICK_MS, EVENT_SCORE_WAIT_MS, WorkBuddyScheduler, dayKey,
   isAutomationJobKind, isFireHour,
   type AutomationLedger, type AutomationRunSummary, type AutomationStatus, type SchedulerLogger,
 } from './scheduler.ts'
-import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion } from './upstream.ts'
+import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion, type WorkBuddyResourceRow } from './upstream.ts'
+import { createMeterGate, readSpendReport, SPEND_MAX_DAYS, spendDayKey, type SpendReport } from './spend-report.ts'
+import {
+  keepFromFor,
+  loadSpendCache,
+  mergeAccount,
+  pruneCache,
+  saveSpendCache,
+  type CachedAccount,
+  type CachedDay,
+} from './spend-cache.ts'
 import {
   dshHome,
   ignoreAccount,
@@ -710,7 +727,16 @@ export const Config: z<Config> = z.object({
   disabledAccountIds: asVolatile(z.array(z.string()).default([]).description('Account ids excluded from the pool (empty = every discovered account participates)')),
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
-  imageModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
+  /**
+   * No `.default([])` on purpose.
+   *
+   * A default makes "never chose" and "chose none" the same JSON, and the two are read very
+   * differently downstream: absent means "follow the upstream image flag", while an empty list
+   * overrides it to "no model accepts images". With the default, every fresh install and every
+   * document written before this key existed started out text-only — the host then refused
+   * every attachment for models the gateway serves with `supportsImages: true`.
+   */
+  imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet (absent = follow the upstream image flag)')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -800,6 +826,12 @@ export function createCore(logger?: { warn(...args: unknown[]): void; info?(...a
     client,
     persistent: true,
     affinityPath: join(pluginDataDir(), 'sticky-affinity.json'),
+    // Mirror the last known balances so the credit-reserve floor survives a
+    // restart. Without it every start begins with an empty `creditBalances`,
+    // and `available()` deliberately lets an account with no reading through —
+    // so the first request after a restart can spend past a floor the user set
+    // (observed 2026-10-30: a 20,000 floor account with 2,869 left was drained).
+    creditBalancePath: join(pluginDataDir(), 'credit-balances.json'),
   })
   const catalogs = {
     cn: new WorkBuddyCatalog('cn'),
@@ -1039,10 +1071,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Every region reads its OWN key. A region that has never been saved falls
     // back to the legacy flat keys, so an upgrade keeps the list the user was
     // already using instead of resetting one side to "everything".
-    const legacySelection = {
-      ...enabledModelIds === undefined ? {} : { enabledModelIds },
-      ...imageModelIds === undefined ? {} : { imageModelIds },
-      ...contextBudgets === undefined ? {} : { contextBudgets },
+    /**
+     * An empty legacy value is the same statement as an absent one: "never configured".
+     *
+     * The schema used to default all three legacy keys (`[]`, `[]`, `{}`), so a document
+     * that never touched them still handed this function real empty values. Passing them
+     * through then told `fallbackSelection` "the user did choose — they chose nothing", which
+     * is the exact inversion the `enabledModelIds` guard in `visible()` was written for, and
+     * it cost image input: an empty `imageModelIds` means "no model accepts images", so every
+     * model the upstream gateway reports as `supportsImages: true` was published as text-only
+     * and the host refused the attachment (the "can't upload images with xdpool" report).
+     *
+     * Dropping the empties here keeps ONE reading of "empty = absent" for the whole fallback
+     * chain instead of a special case per key.
+     */
+    const legacySelection: ModelSelection = {
+      ...enabledModelIds === undefined || enabledModelIds.length === 0 ? {} : { enabledModelIds },
+      ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds },
+      ...contextBudgets === undefined || Object.keys(contextBudgets).length === 0 ? {} : { contextBudgets },
     }
     // When NEITHER the region key NOR the legacy keys name anything, keep the
     // selection already in force instead of applying an empty one.
@@ -1055,16 +1101,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     // degrade to "unchanged", never to "everything".
     const fallbackSelection = (region: 'cn' | 'global') => {
       /**
-       * An empty ARRAY counts as absent here too.
+       * An empty legacy value counts as absent, and `legacySelection` above already dropped
+       * them, so a key that is present here is one the user really set.
        *
-       * The legacy keys may be present but empty: a host that initialises
-       * `enabledModelIds: []` before the picker is first used (DSH 0.2.2-rc.1 does) makes
-       * "the key exists" a very different statement from "the user chose models". Reading
-       * `[]` as a real selection narrowed the catalog to zero models — the `has no
-       * configured model "<id>"` report in issue #122.
+       * The keys may also be present but empty in the stored document: a host that
+       * initialises `enabledModelIds: []` before the picker is first used (DSH 0.2.2-rc.1
+       * does) makes "the key exists" a very different statement from "the user chose models".
+       * Reading `[]` as a real selection narrowed the catalog to zero models — the `has no
+       * configured model "<id>"` report in issue #122 — and the same reading of an empty
+       * `imageModelIds` silently published every model as text-only.
        */
-      const list = legacySelection.enabledModelIds
-      const legacyEmpty = (list === undefined || list.length === 0)
+      const legacyEmpty = legacySelection.enabledModelIds === undefined
         && legacySelection.imageModelIds === undefined
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
@@ -1284,6 +1331,7 @@ function canonicalJson(value: unknown): string {
           return XDPOOL_SETTINGS_NS
         }
       })()
+  // [xdpool-patch] workbuddy lane model switches (host side) — see setSetting read-back and lanes
   const setSetting = async (key: string, value: unknown, expected?: unknown): Promise<void> => {
     if (value === undefined) return
     const update = settingsService?.update
@@ -1298,8 +1346,27 @@ function canonicalJson(value: unknown): string {
     // accept and drop. Re-read and compare; mismatching is a real failure and
     // must surface, because a silently-reverting value is worse than an error.
     if (expected !== undefined) {
-      const stored = (current() as Record<string, unknown>)[key]
-      if (!stableJsonEqual(stored, expected)) {
+      /**
+       * Read-back verification, bounded in TIME rather than in one shot.
+       *
+       * update() resolves when the write is ACCEPTED, not when the live view this
+       * module reads through (sectionHooks.setSource -> rawCurrent) has been
+       * republished. On 0.1.7 that republication is asynchronous, so a single
+       * immediate read compared the OLD document against the NEW value and threw
+       * "was not persisted" for writes that had in fact landed: the settings file
+       * already held the new selection while the card reverted its switch and
+       * showed an error, and the region model list looked unreachable.
+       *
+       * Polling keeps the check honest — a value that genuinely never lands still
+       * throws once the window closes — while giving the settings service the few
+       * ticks it needs. The window is short because the card awaits this call.
+       */
+      let landed = stableJsonEqual((current() as Record<string, unknown>)[key], expected)
+      for (let attempt = 0; landed !== true && attempt < 20; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+        landed = stableJsonEqual((current() as Record<string, unknown>)[key], expected)
+      }
+      if (!landed) {
         throw new Error(`settings field "${key}" was not persisted`)
       }
     }
@@ -1324,6 +1391,16 @@ function canonicalJson(value: unknown): string {
   // I call today", and two recorders would make that total a sum of two
   // unrelated half-tables - a number that looks authoritative and is wrong.
   const usageRecorder = new UsageRecorder()
+  /**
+   * 会话归属那一本账。
+   *
+   * 和 `usageRecorder` 一样只建一份、两个 region 的 shim 与渠道车道共用：一个会话
+   * 在轮换中换过网关，读者要看到的是「现在是谁」，而不是按地区分成两半的两条记录。
+   *
+   * 与账本分开的理由见 `session-route.ts`：账本按请求记账且有窗口上限，回答不了
+   * 「这个会话现在是谁」，而这个问题正是聊天框旁角标要的。
+   */
+  const sessionRoutes = new SessionRouteBook()
   // A chain may name a pool model as well as a third-party one, so the catalog
   // is handed the CN roster: without it a chain pointing at `hy3` would drop
   // that member and advertise only the aggregate half. The CN rows are the
@@ -1495,15 +1572,98 @@ function canonicalJson(value: unknown): string {
    * model cannot appear once as a pool row and again as a channel row.
    */
   let hostRosterCache: readonly HostModelRow[] = []
+  /**
+   * What the host's own model picker would enforce for one channel's models.
+   *
+   * The host's `listModels` answer carries id, name, description and input
+   * modalities, and its mapper drops the context window on the way out. The
+   * window lives one call deeper, on `resolveModelInfo(provider, model)` —
+   * where the picker and the compaction planner read it from — so a row that
+   * wants to report a capacity needs a second pass over it.
+   *
+   * Bounded and per-row isolated, the same shape the login card already uses:
+   * an adapter answers from its own cache in the common case, a row that cannot
+   * be described simply carries no facts, and one undescribable model never
+   * holds up the rest.
+   */
+  const channelFactsOf = async (
+    provider: string,
+    ids: readonly string[],
+  ): Promise<Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>> => {
+    const facts = new Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>()
+    // Six at a time rather than all at once: some adapters resolve a model by
+    // asking their upstream, and a channel publishing thirty models would
+    // otherwise open thirty sockets.
+    const resolveConcurrency = 6
+    let next = 0
+    const workers = Array.from({ length: Math.min(resolveConcurrency, ids.length) }, async () => {
+      while (next < ids.length) {
+        const id = ids[next++]
+        // Read the id out first: a shared cursor under
+        // `noUncheckedIndexedAccess` is typed as possibly absent even though the bound check proves it.
+        if (id === undefined) continue
+        try {
+          const info = await ctx.llm.resolveModelInfo(provider, id)
+          facts.set(id, {
+            ...info.context?.contextWindow === undefined ? {} : { contextWindow: info.context.contextWindow },
+            ...info.defaultMaxTokens === undefined ? {} : { maxTokens: info.defaultMaxTokens },
+            ...info.inputModalities === undefined ? {} : { inputModalities: info.inputModalities },
+          })
+        } catch (cause: unknown) {
+          // An adapter that cannot describe one exact model is the norm for the
+          // channels whose catalogue is a bare id list; the row stays usable
+          // without the figures.
+          void cause
+        }
+      }
+    })
+    await Promise.all(workers)
+    return facts
+  }
   const hostRoster = async (): Promise<readonly HostModelRow[]> => {
     try {
       const rows = await channelLane.rows()
-      hostRosterCache = rows.map(row => ({
-        id: row.id,
-        channel: row.channel,
-        modelId: row.modelId,
-        name: row.name,
-      }))
+      const previous = hostRosterCache
+      // Facts, not just ids. A chain reports its window as the intersection over
+      // its members (`buildComboCatalog`), so a channel member carrying no window
+      // pins every chain it joins to the default — and that number is not
+      // cosmetic: the host sizes a turn's budget against it. The rows are
+      // resolved per channel so each adapter is asked about its own models once.
+      const byChannel = new Map<string, string[]>()
+      for (const row of rows) {
+        const ids = byChannel.get(row.channel)
+        if (ids === undefined) byChannel.set(row.channel, [row.modelId])
+        else ids.push(row.modelId)
+      }
+      const facts = new Map<string, { contextWindow?: number, maxTokens?: number, inputModalities?: readonly string[] }>()
+      for (const [channel, ids] of byChannel) {
+        for (const [modelId, fact] of await channelFactsOf(channel, ids)) {
+          facts.set(`${channel}:${modelId}`, fact)
+        }
+      }
+      hostRosterCache = rows.map(row => {
+        const fact = facts.get(row.id)
+        return {
+          id: row.id,
+          channel: row.channel,
+          modelId: row.modelId,
+          name: row.name,
+          ...fact?.contextWindow === undefined ? {} : { contextWindow: fact.contextWindow },
+          ...fact?.maxTokens === undefined ? {} : { maxOutputTokens: fact.maxTokens },
+          ...fact?.inputModalities === undefined ? {} : { inputModalities: fact.inputModalities },
+        }
+      })
+      // The catalog's chain rows were built from this roster BEFORE it existed —
+      // the catalog is constructed at plugin start and the roster only lands
+      // once the host has listed the channels. Rebuilding here is what makes the
+      // picker's chain rows agree with the routing page's. Guarded on an actual
+      // change: this runs per routing-document request, and a rebuild that
+      // republishes identical rows would wake every adapter listener for nothing.
+      if (JSON.stringify(previous) !== JSON.stringify(hostRosterCache)) {
+        void aggregateCatalog.refresh().catch((error: unknown) => {
+          ctx.logger?.warn?.('dsh-xdpool: could not rebuild the routing catalog:', error)
+        })
+      }
     } catch (error: unknown) {
       // Keep whatever the last successful listing produced. An empty list here
       // would silently drop every channel member from every chain on screen.
@@ -1511,6 +1671,17 @@ function canonicalJson(value: unknown): string {
     }
     return hostRosterCache
   }
+  /**
+   * issue #219：把目录构建侧的渠道源接上真正的 hostRoster。
+   *
+   * 以前 `channelLaneForChains` 只有声明没有赋值，AggregateCatalog 拿到的是一个
+   * 永远返回空表的回调 —— 于是链的渠道成员在目录里被剪掉，点开链就 503
+   * combo_missing（#177 只修了执行侧 serveComboCompletion，没修这一侧）。
+   *
+   * 这里复用执行侧同一个 `hostRoster()`（带缓存 + 失败时保留上次成功列表），
+   * 保证「选择器看到的」和「真正能调用的」是同一份渠道模型。
+   */
+  channelLaneForChains = { rows: () => hostRoster() as Promise<readonly { id: string; channel: string; modelId: string; name: string }[]> }
   const shims = {
     cn: createWorkBuddyShim({
       pool: core.pool,
@@ -1519,6 +1690,11 @@ function canonicalJson(value: unknown): string {
       logger: ctx.logger,
       region: 'cn',
       usageRecorder,
+      // The composer chip's readout. Both regions share the one book, so a
+      // conversation that rotated from the CN gateway to the international one
+      // still reports a single current answer instead of leaving a stale row
+      // under the region it used to run on.
+      sessionRoutes,
       // The aggregate lane rides on the CN shim and nowhere else: it has no
       // gateway to be scoped to, so mounting it twice would list the same
       // third-party models under two providers the user cannot tell apart.
@@ -1540,13 +1716,13 @@ function canonicalJson(value: unknown): string {
        * one. Without the second, a chain of only channel members resolved to zero members and
        * the executor answered `combo_missing` for a chain the routing page showed as valid.
        */
-      hostRows: () => channelLane.rows(),
+      hostRows: hostRoster,
       // The card's Gateway checkboxes. Enforced only on relay-originated
       // requests, so DSH's own picker is never narrowed by a list meant for
       // other machines.
       lanModels: lanModelsOf,
     }),
-    global: createWorkBuddyShim({ pool: core.pool, client: core.client, catalog: core.catalogs.global, logger: ctx.logger, region: 'global', usageRecorder }),
+    global: createWorkBuddyShim({ pool: core.pool, client: core.client, catalog: core.catalogs.global, logger: ctx.logger, region: 'global', usageRecorder, sessionRoutes }),
   } as const
   const shim = shims.cn
   /** Resolve a region's loopback origin once it has bound a port. */
@@ -1572,7 +1748,36 @@ function canonicalJson(value: unknown): string {
     read: () => relaySettingsOf(readAggregateSettingsSync()),
     logger: ctx.logger,
   })
+  /**
+   * 模型开关兜底（issue: 开关后选择器没变化）：有些宿主线上 settings volatile
+   * 事件不触发，卡片用 settingsScope.set 写完文件后 `applyConfigFromSource`
+   * 永远不被调用 —— catalog/host provider 快照停在旧的选择上。
+   *
+   * 每 10 秒比对一次 settings 里的选择与 catalog 当前选择，不一致就重新应用。
+   * 这是兜底而非主路径：HTTP /models/save 与 volatile 事件仍会即时生效。
+   * 只在 apply 内建一个 interval，teardown 时清掉。
+   */
+  const selectionWatch = setInterval(() => {
+    if (stopped) return
+    try {
+      const cfg = current()
+      for (const region of ['cn', 'global'] as const) {
+        const stored = region === 'cn' ? cfg.modelSelectionCn : cfg.modelSelectionGlobal
+        const wanted = stored?.enabledModelIds
+        const have = core.catalogs[region].currentSelection().enabledModelIds
+        if (wanted === undefined && have === undefined) continue
+        if (JSON.stringify(wanted ?? null) !== JSON.stringify(have ?? null)) {
+          ctx.logger?.info?.('dsh-xdpool: settings/model selection changed outside the event path; applying')
+          applyConfigFromSource()
+          break
+        }
+      }
+    } catch { /* 比对失败不能影响网关 */ }
+  }, 10_000)
+  selectionWatch.unref?.()
+
   ctx.effect(() => () => {
+    clearInterval(selectionWatch)
     stopped = true
     // Before the shim it points at: a relay must not outlive the listener it
     // forwards to, or it keeps accepting requests it can only answer with 502.
@@ -1606,6 +1811,150 @@ function canonicalJson(value: unknown): string {
     },
     warn: error => ctx.logger.warn('dsh-xdpool: gateway roster failed', error),
   })
+  /**
+   * The dashboard document, held between reads.
+   *
+   * Declared out here rather than inside the route closure because the CLI and
+   * any second mounting of the routes should share one cache: the expensive half
+   * is the upstream meter walk, and it does not care which entry point asked.
+   */
+  let spendCache: { days: number; at: number; report: SpendReport } | undefined
+  /**
+   * How long a cached dashboard is served without asking the meter again.
+   *
+   * Not a TTL in the usual sense: the numbers only change when a request is
+   * served, and the pool card's own poll already shows live credits. Five minutes
+   * is short enough that a user who spends and comes back sees the charge, and
+   * long enough that flicking between tabs costs nothing.
+   */
+  const SPEND_CACHE_MS = 5 * 60_000
+  /**
+   * A read already in progress, so two panels opening together share one walk.
+   *
+   * Without this, two mounts of the settings card would each start a full meter
+   * walk, and the meter answers a burst with a bare 429 for both — the second
+   * reader would turn the first one's success into a failure.
+   */
+  let spendInFlight: { days: number; promise: Promise<SpendReport> } | undefined
+  /**
+   * The dashboard's real credit history.
+   *
+   * CACHED, and the cache is the point rather than an optimisation. One read of
+   * this document walks the billing meter page by page for every account: nine
+   * accounts over 31 days is a couple of dozen upstream requests, each of which
+   * the meter rate-limits if it is asked too often. A page that re-read it on
+   * every mount — or on a tab switch, or a window reload — would spend the
+   * user's own rate limit to draw a chart that had not changed.
+   *
+   * The cache is keyed by window and holds the last GOOD answer with the time
+   * it was taken. It does not expire on a timer: what makes a stale dashboard
+   * wrong is a new charge, and a charge only happens when a request is served,
+   * so a few minutes of staleness is a few minutes in which the numbers are
+   * still true. `refresh=1` bypasses it entirely — that is the panel's button.
+   *
+   * A FAILED read does not overwrite a good answer. An empty dashboard is worse
+   * than an old one, and the failure is visible on its own via `failedAccounts`.
+   */
+  const spendReport = async (days: number | undefined, refresh: boolean): Promise<SpendReport> => {
+    const requested = days === undefined ? SPEND_MAX_DAYS : Math.max(1, Math.min(days, SPEND_MAX_DAYS))
+    const cached = spendCache
+    if (!refresh && cached !== undefined && cached.days === requested
+      && Date.now() - cached.at < SPEND_CACHE_MS) {
+      return cached.report
+    }
+    // One reader at a time. Two panels opening together would otherwise double
+    // the upstream walk and earn a 429 for both.
+    if (spendInFlight !== undefined && spendInFlight.days === requested) {
+      return await spendInFlight.promise
+    }
+    const accounts = core.pool.list().map(account => ({
+      id: account.id,
+      label: account.label,
+      credential: account.credential,
+    }))
+    /**
+     * Finished days already on disk.
+     *
+     * Read BEFORE the meter is touched, and the reason the window buttons are
+     * cheap: switching 31 -> 7 -> 14 re-derives only the days not already there.
+     * A read failure is not fatal — an empty cache just means the meter answers
+     * everything, which is the behaviour this page had before the cache existed.
+     */
+    const file = await loadSpendCache(dshHome()).catch(() => undefined)
+    const cachedDays: Record<string, Record<string, CachedDay>> = {}
+    if (file !== undefined) {
+      for (const account of accounts) {
+        const slice = file.accounts[account.id]
+        if (slice !== undefined) cachedDays[account.id] = { ...slice.days }
+      }
+    }
+    /**
+     * Days this read had to fetch, collected per account and written once.
+     *
+     * One write per read keeps the file's mtime meaningful and avoids nine rename
+     * dances on a cold 31-day window.
+     */
+    const fresh: Record<string, { days: Record<string, CachedDay>; packages: readonly WorkBuddyResourceRow[]; packagesAt: number }> = {}
+    const promise = readSpendReport({
+      client: core.client,
+      accounts,
+      days: requested,
+      logger: ctx.logger,
+      cachedDays,
+      // One gate per read: the meter limits the SUM of in-flight requests across
+      // all accounts, so the gate has to span every account rather than be
+      // created per account.
+      gate: createMeterGate(),
+      onFresh: (accountId, update) => { fresh[accountId] = { ...update, days: { ...update.days } } },
+    }).then(async report => {
+      // Only a report that actually read something is worth caching: caching an
+      // all-failed document would keep showing it for minutes after the meter
+      // recovered.
+      if (report.failedAccounts < report.accounts.length || report.accounts.length === 0) {
+        spendCache = { days: requested, at: Date.now(), report }
+        /**
+         * Persist what was fetched, best effort.
+         *
+         * Awaited rather than fired and forgotten: a second window request
+         * arriving a moment later would otherwise race the write and re-fetch the
+         * same days. The write is ~200 KB, noise next to the walk it saves.
+         */
+        const home = dshHome()
+        const next = file ?? { version: 1, accounts: {} as Record<string, CachedAccount> }
+        const todayKey = spendDayKey(Date.now())
+        /**
+         * The retention floor, from the window THIS read covered.
+         *
+         * `requested` rather than `SPEND_MAX_DAYS`: a 7-day read must still keep
+         * a 40-day range, so the floor follows what was actually asked for.
+         */
+        const windowStartKey = spendDayKey(Date.now() - (requested - 1) * 86_400_000)
+        const keepFrom = keepFromFor(windowStartKey, requested)
+        for (const [accountId, update] of Object.entries(fresh)) {
+          mergeAccount(next, accountId, {
+            days: update.days,
+            packages: update.packages,
+            packagesAt: update.packagesAt,
+            keepFrom,
+          })
+          // Today must never be stored; `daysToCache` already filters it, and
+          // this is the belt to that pair of braces.
+          const stored = next.accounts[accountId]
+          if (stored !== undefined) {
+            const mutable = stored.days as Record<string, CachedDay>
+            delete mutable[todayKey]
+          }
+        }
+        pruneCache(next, { accountIds: accounts.map(account => account.id), keepFrom })
+        await saveSpendCache(home, next).catch(() => false)
+      }
+      return report
+    }).finally(() => {
+      if (spendInFlight?.promise === promise) spendInFlight = undefined
+    })
+    spendInFlight = { days: requested, promise }
+    return await promise
+  }
   /**
    * Estimated credit spend, read from the pack's own token ledger.
    *
@@ -1757,9 +2106,9 @@ function canonicalJson(value: unknown): string {
       registerDoubaoRoutes(webCtx, {
       session: () => doubaoSession,
       trustedHosts,
-      save: (session) => {
+      save: (session, slot) => {
         adoptDoubaoSession(session)
-        void writeStoredSession(session)
+        void writeStoredSession(session, slot)
       },
       clear: () => {
         adoptDoubaoSession(undefined)
@@ -1799,6 +2148,24 @@ function canonicalJson(value: unknown): string {
       recordStartupNote('routes: channel-usage ok')
     } catch (error: unknown) {
       recordStartupNote(`routes: channel-usage FAILED: ${describeError(error)}`)
+    }
+    /**
+     * 会话归属那条路由 —— 聊天框旁角标读的就是它。
+     *
+     * 它必须在 `sessionRoutes` 之后注册（下面 shims 已经建好），而 shims 在更上面，
+     * 所以这里读到的是同一个 `SessionRouteBook` 实例：两个 region 的 shim 和渠道
+     * 车道都往这一本账里写，读侧只有一条路径把它交出去。
+     */
+    try {
+      registerSessionRoute(webCtx, {
+        book: () => sessionRoutes,
+        trustedHosts,
+      })
+      // `/session/pin` 由 registerSessionRoute 在同一处一并挂上，两个 region
+      // 的 shim 读的是同一本账：针对于指定账号的选择会同时影响两边。
+      recordStartupNote('routes: session ok')
+    } catch (error: unknown) {
+      recordStartupNote(`routes: session FAILED: ${describeError(error)}`)
     }
     // 路由注册是「静默失败」的典型：任何一条抛错，后面的都不再执行，而界面上只会
     // 说「HTTP 404」。这一条 note 让 startup.log 能回答「到底注册到哪一步」。
@@ -1844,7 +2211,16 @@ function canonicalJson(value: unknown): string {
     scheduler: () => core.scheduler.status(),
     // Starts the pass in the background and returns immediately: a full run takes
     // tens of seconds, and the card polls the status document for the result.
-    runAutomation: (_job: string, _force: boolean) => core.scheduler.startRunAll(),
+    /**
+     * issue #222：把 job 和 force 真正转发给 scheduler。
+     *
+     * 以前两个参数都被丢弃，点任何任务都全量跑；现在 `all` 走原来的全量入口，
+     * 单个 job 走 startRunNow（带 force 跳过同小时节流）。返回值仍是 boolean，
+     * 由路由层把 false 翻成「已在运行」的理由。
+     */
+    runAutomation: (job: string, force: boolean) => job === 'all'
+      ? core.scheduler.startRunAll()
+      : core.scheduler.startRunNow(job as AutomationJobKind, force),
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.
@@ -1853,12 +2229,41 @@ function canonicalJson(value: unknown): string {
     // rewrite the international picker, because the two gateways advertise
     // different rosters and the user curates them separately.
     saveSelection: async (region, selection) => {
+      /**
+       * Write the WHOLE region selection, never just the fields the request named.
+       *
+       * Two independent reasons, both of which made every WorkBuddy lane toggle
+       * fail with "was not persisted" while the file on disk was correct:
+       *
+       * 1. The schema fills each absent field with its default, so a document
+       *    written from a partial payload reads back as {enabledModelIds,
+       *    imageModelIds: [], contextBudgets: {}} while the value handed to
+       *    setSetting read-back check was the partial object. canonicalJson
+       *    cannot erase that difference, so the check failed by construction.
+       * 2. A partial write would also silently DROP the user image opt-ins and
+       *    per-model context caps, because the section is replaced wholesale.
+       *
+       * Merging against the selection in force fixes both: the payload IS the
+       * complete region selection, so it round-trips exactly and nothing is lost.
+       */
+      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
       const payload = {
-        ...selection.enabledModelIds === undefined ? {} : { enabledModelIds: [...selection.enabledModelIds] },
-        ...selection.imageModelIds === undefined ? {} : { imageModelIds: [...selection.imageModelIds] },
-        ...selection.contextBudgets === undefined ? {} : { contextBudgets: { ...selection.contextBudgets } },
+        enabledModelIds: [...selection.enabledModelIds ?? held.enabledModelIds ?? []],
+        imageModelIds: [...selection.imageModelIds ?? held.imageModelIds ?? []],
+        contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
       }
       await setSetting(modelSelectionKeyFor(region), payload, payload)
+      /**
+       * 写盘成功就立刻应用 + 失效宿主缓存，不依赖 settings volatile 事件。
+       *
+       * 有些宿主线上（0.1.7 configure(auto) 路径）不发 0.1.5 的 sectionHooks.onChange，
+       * `loader/volatile-update` 也不是所有写路径都触发 —— 结果文件写对了、卡片下次
+       * 轮询也读到新值，但宿主 pi-ai 的 provider 快照还是旧的：取消勾选后选择器
+       * 仍显示旧模型。宿主只认 `handle.replace()`（invalidateCatalog 做的事），
+       * 所以这里必须显式调一次。
+       */
+      core.catalogs[region].applySelection(selection)
+      invalidateCatalog()
     },
     // Flip one account in or out of the pool. Read-modify-write rather than a
     // full overwrite: the card sends one account per request, so two tabs
@@ -2179,8 +2584,33 @@ function canonicalJson(value: unknown): string {
         await hostRoster(),
       )
     },
+    /**
+     * 路由组文档与保存（阶段 B4-4）：写后刷新 catalog，让新建的组立刻出现在模型选择器。
+     */
+    groupsDocument: async () => ({ groups: groupsOf(readAggregateSettingsSync()) }),
+    saveGroups: async (raw: unknown) => {
+      await writeGroups(raw)
+      await aggregateCatalog.refresh()
+      return { groups: groupsOf(readAggregateSettingsSync()) }
+    },
     /** Estimated credit spend per channel, for the composer strip. */
     creditsSpend: async (days: number | undefined) => await creditSpend(days),
+    /**
+     * Credits MEASURED as spent today, for the composer strip.
+     *
+     * cost-meter, not this plugin, owns the observation: it samples each pooled
+     * account's balance and books the drop under the local day, so this figure
+     * survives a restart and includes quota burned by anything else on the same
+     * accounts. The strip prefers it over its own token-price estimate.
+     */
+    creditsToday: async () => await readCreditsToday(dshHome()),
+    /**
+     * The dashboard's credit history.
+     *
+     * `?days=N` and `?refresh=1` travel with the request; the caching lives here
+     * rather than in the route, so the CLI and the card share one walk.
+     */
+    spendReport,
       /**
      * Relay state plus the gateway's model picker.
      *
@@ -2532,11 +2962,11 @@ function canonicalJson(value: unknown): string {
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
           releaseAdapterAutoclaw = ctx.llm.registerAdapter(
             [AUTOCLAW_INTL.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL) }),
           )
           releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
             [AUTOCLAW_CN.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN) }),
           )
           /**
            * A sign-in must reach the picker without a restart.

@@ -13,9 +13,17 @@
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import {
+  cooldownKey,
+  detectFreeRecoveries,
+  freeCooldownSnapshotOf,
+  isFreeModelId,
+} from '../src/client/free-recovery.ts'
 
 const dot = readFileSync(new URL('../src/client/CreditDot.tsx', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/client/styles.ts', import.meta.url), 'utf8')
+const dotCss = readFileSync(new URL('../src/client/credit-dot-css.ts', import.meta.url), 'utf8')
+const enLocales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
 
 describe('the credit dot', () => {
   it('injects its OWN stylesheet, because the composer has no settings page CSS', () => {
@@ -207,5 +215,156 @@ describe('the credit dot', () => {
     expect(dot).toContain("'dot.model'")
     // The multiplier travels with the model name, as the composer row shows it.
     expect(dot).toContain('` · x${rate(snapshot.multiplier)}`')
+  })
+})
+
+describe('the session account picker (pin)', () => {
+  it('draws a real <select> from the status accounts, not a fresh request', () => {
+    // 选项直接复用 status 那一次请求拿到的 accounts：再发一个独立请求既慢又容易
+    // 和面板里的数字对不上。常驻归属有真会话 id 才画下拉框，避免假控件。
+    expect(dot).toContain('accountChoicesOf(status)')
+    expect(dot).toContain('className="dsm-xdpool-dotpin-select"')
+    expect(dot).toContain('accountChoices.map(choice =>')
+    expect(dot).toContain('{routeKnown ? (')
+    expect(dot).toContain("const routeKnown = route !== undefined && route.known && sessionId !== undefined && sessionId !== ''")
+  })
+
+  it('posts an accountId to the pin route — null puts the pool back on auto rotation', () => {
+    // 用户诉求的两个核心动作：固定到某个号（防止自动换号）和放弃指定（回到自动切换）。
+    // 两者都走同一条 POST，区别只在 body 的 accountId 是 id 还是 null。
+    expect(dot).toContain('POOL_SESSION_PIN_PATH')
+    expect(dot).toContain("method: 'POST'")
+    expect(dot).toContain("'content-type': 'application/json'")
+    expect(dot).toContain("credentials: 'same-origin'")
+    expect(dot).toContain('const accountId = value === \'\' ? null : value')
+    expect(dot).toContain('JSON.stringify({ accountId })')
+    // 「自动（不固定）」选项的 value 是空串，对应上面的 null。
+    expect(dot).toContain('<option value="">')
+    expect(dot).toContain("'dot.accountAuto'")
+  })
+
+  it('shows a fixed badge and reads the pin back after a refresh', () => {
+    // 服务端 GET 带上 pinnedAccountId，角标据此显示「已固定」，下拉框刷新后仍选中
+    // 固定项；POST 成功后本地立刻记 pinnedId，不必等下一次轮询。
+    expect(dot).toContain('pinnedAccountId')
+    expect(dot).toContain('setPinnedId(answered.pinnedAccountId)')
+    expect(dot).toContain('setPinnedId(accountId ?? undefined)')
+    expect(dot).toContain('const isPinned = pinnedId !== undefined && pinnedId !== \'\'')
+    expect(dot).toContain('className="dsm-xdpool-dotpin"')
+    expect(dot).toContain("'dot.accountPinned'")
+    expect(dot).toContain("'dot.pinnedShort'")
+  })
+
+  it('keeps a pin failure as a small hint, never as a broken panel', () => {
+    expect(dot).toContain('setPinFailed(true)')
+    expect(dot).toContain('pinFailed ? (')
+    expect(dot).toContain("'dot.accountPinFailed'")
+  })
+})
+
+/**
+ * 免费额度恢复提醒。
+ *
+ * 行为测试直接喂 `status.accounts`（和 poll 拿到的形状一样）给纯检测函数，
+ * 不新增 HTTP 请求、不引入 jsdom。UI 那半的代码契约另外查源码：
+ * 按钮必须复用 `changePin`（也就是那条已有的 pin POST），不能自己发请求。
+ */
+describe('the free-quota recovery notice', () => {
+  const NOW = Date.parse('2026-12-01T13:00:00.000Z')
+  const future = new Date(NOW + 60_000).toISOString()
+
+  /** 和 web-status.ts 写出来的形状一致：一行 status.accounts。 */
+  function statusWith(accounts: readonly Record<string, unknown>[]): Record<string, unknown> {
+    return { accounts }
+  }
+
+  it('recognises a free model id by the free: prefix or a -free segment', () => {
+    expect(isFreeModelId('hy4flash-free')).toBe(true)
+    expect(isFreeModelId('free:mimo-v2.6-flash-free')).toBe(true)
+    expect(isFreeModelId('mimo-v2.6-flash-free')).toBe(true)
+    expect(isFreeModelId('hy4flash')).toBe(false) // 付费行不能误报
+    expect(isFreeModelId('union-alpha')).toBe(false)
+  })
+
+  it('reports a free model whose cooldown disappeared and the account is usable', () => {
+    // 上一轮：免费账号的 hy4flash-free 限流到未来；这一轮：条目消失（服务端在到期后删除）。
+    const before = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false, modelCooldowns: [{ modelId: 'hy4flash-free', until: future }] },
+    ]), NOW)
+    expect(before.cooldowns.has(cooldownKey('acct-free', 'hy4flash-free'))).toBe(true)
+
+    const after = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false },
+    ]), NOW)
+    const recovered = detectFreeRecoveries(before, after)
+
+    expect(recovered).toHaveLength(1)
+    expect(recovered[0]).toMatchObject({ accountId: 'acct-free', accountName: '免费号 A', modelId: 'hy4flash-free' })
+  })
+
+  it('also reports a cooldown whose until has already passed', () => {
+    // 有些轮次服务端还没清掉过期条目：until 已过也算恢复。
+    const before = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false, modelCooldowns: [{ modelId: 'free:mimo-v2.6-flash-free', until: future }] },
+    ]), NOW)
+    const after = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false, modelCooldowns: [{ modelId: 'free:mimo-v2.6-flash-free', until: new Date(NOW - 1).toISOString() }] },
+    ]), NOW)
+    expect(detectFreeRecoveries(before, after)).toHaveLength(1)
+  })
+
+  it('never reports a recovery when there was no cooldown in the first place', () => {
+    const before = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false },
+    ]), NOW)
+    const after = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-free', label: '免费号 A', cooling: false },
+    ]), NOW)
+    expect(detectFreeRecoveries(before, after)).toEqual([])
+  })
+
+  it('does not report a recovery for a paid model', () => {
+    const before = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-paid', label: '付费号', cooling: false, modelCooldowns: [{ modelId: 'hy4flash', until: future }] },
+    ]), NOW)
+    const after = freeCooldownSnapshotOf(statusWith([
+      { id: 'acct-paid', label: '付费号', cooling: false },
+    ]), NOW)
+    expect(before.cooldowns.size).toBe(0)
+    expect(detectFreeRecoveries(before, after)).toEqual([])
+  })
+
+  it('stays quiet when the account is still cooling or its credential is dead', () => {
+    // 「恢复」却切不过去只会把会话送进另一个坑：账号整体限流 / 凭据失效时不提示。
+    for (const flag of [{ cooling: true }, { credentialDead: true }, { disabled: true }]) {
+      const before = freeCooldownSnapshotOf(statusWith([
+        { id: 'acct-a', label: 'A', cooling: false, modelCooldowns: [{ modelId: 'hy4flash-free', until: future }] },
+      ]), NOW)
+      const after = freeCooldownSnapshotOf(statusWith([
+        { id: 'acct-a', label: 'A', cooling: false, ...flag },
+      ]), NOW)
+      expect(detectFreeRecoveries(before, after), JSON.stringify(flag)).toEqual([])
+    }
+  })
+
+  it('wires the notice into the poll, throttles it, and switches with the existing pin POST', () => {
+    // 检测复用 status poll，不新增请求；提示只显示一条，30 秒静默期防止抖动刷屏。
+    expect(dot).toContain('freeCooldownSnapshotOf(status, now)')
+    expect(dot).toContain('detectFreeRecoveries(previousCooldowns, currentCooldowns)')
+    expect(dot).toContain('prevFreeCooldownRef')
+    expect(dot).toContain('RECOVERY_NOTICE_COOLDOWN_MS = 30_000')
+    expect(dot).toContain('now - last >= RECOVERY_NOTICE_COOLDOWN_MS')
+    // 「切换」走 changePin（它内部 POST 到 POOL_SESSION_PIN_PATH），不是新请求。
+    expect(dot).toContain('switchToFreeAccount')
+    expect(dot).toContain('onClick={() => { switchToFreeAccount(recoveryNotice) }}')
+    expect(dot).toContain('void changePin(notice.accountId)')
+    expect(dot).toContain('dotrecovery-btn')
+    // i18n en/zh 都有键，样式只在 credit-dot-css.ts 里加。
+    for (const key of ['dot.freeRecovered', 'dot.freeRecoveredSwitch', 'dot.freeRecoveredPinned']) {
+      expect(enLocales, key).toContain(`'${key}':`)
+      expect(enLocales.match(new RegExp(`'${key.replace('.', '\\.')}':`, 'g'))?.length, `${key} en+zh`).toBe(2)
+    }
+    expect(dotCss).toContain('.dsm-xdpool-dotrecovery{')
+    expect(dotCss).toContain('.dsm-xdpool-dotrecovery-btn{')
   })
 })

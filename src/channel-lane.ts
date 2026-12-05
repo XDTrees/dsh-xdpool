@@ -56,6 +56,30 @@
 /** The slice of the host's `llm` service this lane needs. */
 import { sanitizeToolSchemas } from './tool-schema.ts'
 
+/**
+ * OpenAI function-calling 形状 → 宿主 LlmAdapter 期望的扁平形状（issue #234）。
+ *
+ * 只做形状翻译，不改语义：name / description / parameters 原样保留。
+ * 扁平输入（已经带 name）直接透传，避免二次包装。
+ */
+export function toHostTools(raw: readonly unknown[]): readonly Record<string, unknown>[] {
+  return raw.map((entry) => {
+    if (entry === null || typeof entry !== 'object') {
+      return entry as unknown as Record<string, unknown>
+    }
+    const record = entry as Record<string, unknown>
+    if (typeof record['name'] === 'string') return record
+    const fn = record['function']
+    if (fn === null || typeof fn !== 'object') return record
+    const spec = fn as Record<string, unknown>
+    return {
+      name: typeof spec['name'] === 'string' ? spec['name'] : record['name'],
+      ...typeof spec['description'] === 'string' ? { description: spec['description'] } : {},
+      ...spec['parameters'] === undefined ? {} : { parameters: spec['parameters'] },
+    }
+  })
+}
+
 export interface ChannelLaneLlm {
   listModels: (provider: string) => Promise<readonly { id: string; name?: string }[]>
   stream: (options: Record<string, unknown>) => AsyncIterable<Record<string, unknown>>
@@ -158,6 +182,17 @@ export interface ChannelLane {
     modelId: string
     body: Record<string, unknown>
     signal: AbortSignal
+    /**
+     * The DSH Session this turn belongs to, when the caller knows it.
+     *
+     * Forwarded onto the host call as `sessionId`. The host's own `LlmAdapter`
+     * seam already carries that field (`GenerateOptions.sessionId`), and dropping
+     * it here was the reason a channel model's turn could not be attributed to
+     * the conversation that caused it: the pool lanes get the id from pi-ai's
+     * affinity header, and this lane — which rebuilds the request by hand — has
+     * to pass it explicitly.
+     */
+    sessionId?: string | undefined
   }) => AsyncGenerator<ChannelLaneEvent>
 }
 
@@ -219,7 +254,7 @@ export function createChannelLane(options: {
       if (!providers().includes(channel)) return undefined
       return { channel, modelId: id.slice(separator + 1) }
     },
-    turn: (input) => runTurn({ llm, attachments: attachments?.(), ...input }),
+    turn: (input) => runTurn({ llm, attachments: attachments?.(), sessionId: input.sessionId, ...input }),
   }
 }
 
@@ -393,8 +428,9 @@ async function* runTurn(input: {
   body: Record<string, unknown>
   signal: AbortSignal
   attachments: ChannelLaneAttachments | undefined
+  sessionId: string | undefined
 }): AsyncGenerator<ChannelLaneEvent> {
-  const { llm, channel, modelId, body, signal, attachments } = input
+  const { llm, channel, modelId, body, signal, attachments, sessionId } = input
   const incoming = Array.isArray(body.messages) ? body.messages as IncomingMessage[] : []
   // Awaited one message at a time rather than mapped: an image part has to be
   // written to the store before the block can name it, and a lost write must
@@ -429,6 +465,21 @@ async function* runTurn(input: {
     messages: converted.filter(message => message.role !== 'system'),
     signal,
   }
+  /**
+   * Carry the Session id through to the host adapter.
+   *
+   * This lane rebuilds the request from an OpenAI body, so every host field has
+   * to be re-attached by hand — and `sessionId` was the one nobody had a reason
+   * to add until the composer started reporting which account a conversation
+   * runs on. Without it, a channel model's turn reaches the host with no session
+   * identity at all, and half the picker's models would be invisible to that
+   * readout.
+   *
+   * Assigned only when known: `sessionId: undefined` is not the same as omitting
+   * the key on this seam, because the host spreads the options into a request it
+   * freezes and a present-but-undefined field reads as a session named nothing.
+   */
+  if (sessionId !== undefined) options.sessionId = sessionId
   if (system.length > 0) options.system = system[0]!.content
   if (typeof body.max_tokens === 'number') options.maxTokens = body.max_tokens
   if (typeof body.temperature === 'number') options.temperature = body.temperature
@@ -440,7 +491,21 @@ async function* runTurn(input: {
    * request is refused with a path (`properties.show`) the caller cannot act on. Cutting the
    * cycle here keeps the tool callable and the request sendable.
    */
-  if (Array.isArray(body.tools) && body.tools.length > 0) options.tools = sanitizeToolSchemas(body.tools)
+  /**
+   * OpenAI 形状的 tools 必须先翻成宿主适配器读的扁平形状（issue #234）。
+   *
+   * 客户端发来的是 `{type:'function', function:{name,description,parameters}}`，
+   * 而宿主的渠道适配器（vendored pack 里 13 家）读的是 `tool.name` /
+   * `tool.description.length`。直接透传时 `description` 是 undefined，
+   * pack 的 `tool.description.length` 抛 TypeError，错误又没有 message，
+   * 经 failureOf 兜底成「the channel reported a failure without a message」，
+   * 网关回 502 —— 带 tools 的 loomy 请求因此必然失败。
+   *
+   * 已经是扁平形状的保持原样；非对象项交给下游校验，不在这里吞掉。
+   */
+  if (Array.isArray(body.tools) && body.tools.length > 0) {
+    options.tools = sanitizeToolSchemas(toHostTools(body.tools))
+  }
 
   for await (const chunk of llm.stream(options)) {
     const event = toChannelEvent(chunk)

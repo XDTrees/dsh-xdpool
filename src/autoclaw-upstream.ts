@@ -387,6 +387,7 @@ export async function autoclawLoginWithCode(
   }
 }
 
+
 /**
  * Read `exp` out of a JWT, in milliseconds.
  *
@@ -402,4 +403,83 @@ function jwtExpiry(token: string): number | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * 用 refresh_token 换一组新的 access/refresh token（issue #223）。
+ *
+ * 协议与厂商一致（从 iJetLi 的 providers hub `autoclaw-oauth.ts` 核实）：
+ *   POST {apiBase}/userapi/v1/refresh，失败再试 /agent-refresh；
+ *   X-Auth-Appid/Timestamp/Sign（本地 `autoclawAuthHeaders()` 已实现）；
+ *   body {refresh_token, source_id, device_id}；
+ *   ok 时 data.{access_token, refresh_token?, expires_in?}。
+ *
+ * 依次试两个端点，一个成功就返回。鉴权失败（token 无效/过期）抛带信息的 Error，
+ * 由调用方包装成 auth 类 LlmError —— 不再拿死 token 继续请求。
+ */
+export async function refreshAutoclawToken(
+  site: AutoclawSite,
+  refreshToken: string,
+  options: { fetchImpl?: typeof fetch; deviceId?: string } = {},
+): Promise<AutoclawCredential> {
+  const clean = refreshToken.trim().replace(/^Bearer\s+/iu, '')
+  if (clean === '') throw new Error('AutoClaw 续期失败：没有可用的 refresh token')
+  const fetcher = options.fetchImpl ?? fetch
+  const deviceId = options.deviceId ?? autoclawDeviceId()
+  const paths = ['/userapi/v1/refresh', '/agent-refresh']
+  let lastError: Error | undefined
+
+  for (const path of paths) {
+    try {
+      const response = await fetcher(`${site.apiBase}${path}`, {
+        method: 'POST',
+        headers: autoclawAuthHeaders(),
+        body: JSON.stringify({
+          refresh_token: clean,
+          source_id: AUTOCLAW_SOURCE_ID,
+          device_id: deviceId,
+        }),
+      })
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        lastError = new Error(`AutoClaw 续期失败（HTTP ${String(response.status)}）：${text.slice(0, 200)}`)
+        continue
+      }
+      const body = await response.json() as {
+        code?: number
+        msg?: string
+        data?: {
+          access_token?: string
+          refresh_token?: string
+          expires_in?: number
+        }
+      }
+      const data = body.data
+      if (body.code !== 0 && body.code !== 200) {
+        lastError = new Error(`AutoClaw 续期失败（${String(body.code)}）：${body.msg ?? '上游拒绝'}`)
+        continue
+      }
+      const access = data?.access_token
+      if (typeof access !== 'string' || access === '') {
+        lastError = new Error('AutoClaw 续期失败：响应里没有新的 access token')
+        continue
+      }
+      const nextRefresh = typeof data?.refresh_token === 'string' && data.refresh_token !== ''
+        ? data.refresh_token
+        : clean // 上游没换新 refresh token 就沿用旧的
+      const jwtMs = jwtExpiry(access)
+      const expiresAt = typeof data?.expires_in === 'number' && data.expires_in > 0
+        ? Date.now() + data.expires_in * 1000
+        : jwtMs
+      return {
+        site: site.id,
+        accessToken: access,
+        refreshToken: nextRefresh,
+        ...expiresAt === undefined ? {} : { expiresAt },
+      }
+    } catch (error: unknown) {
+      lastError = error instanceof Error ? error : new Error(String(error))
+    }
+  }
+  throw lastError ?? new Error('AutoClaw 续期失败')
 }

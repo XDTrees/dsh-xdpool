@@ -208,22 +208,57 @@ export async function adoptChannelPackAccounts(
   ctx: unknown,
   pool: { applyExternalSource(source?: () => Promise<readonly WorkBuddyCredential[]>): void; scan(): Promise<unknown> },
   logger?: { info?(...args: unknown[]): void; warn?(...args: unknown[]): void },
+  waitMs = 20000,
 ): Promise<void> {
-  const pack = readPackAccountPool(ctx)
-  // Registered even when `pack` is undefined: cordis resolves `accountPool`
+  // Registered even before `pack` is visible: cordis resolves `accountPool`
   // lazily, so a later scan may well find it, and re-registering on every call
   // is cheap.
   pool.applyExternalSource(() => readPackCredentials(readPackAccountPool(ctx)))
+  /**
+   * WAIT for the pack's account pool, do not sample it once.
+   *
+   * The mount returns as soon as the vendor module is IMPORTED, but `pack.apply`
+   * registers `accountPool` a moment later. This used to read the pool once, on the
+   * same tick, and take whatever existed then: the desktop sign-ins were already there
+   * (they are scanned from disk), so the merge "succeeded" and the scan looked complete.
+   * The pack's OWN accounts — every QR/web sign-in, which is where a second
+   * WorkBuddy 国内版 account actually lives — arrived after that single reading and were
+   * never merged until the user pressed 重新扫描 by hand. That is the report: two
+   * domestic accounts signed in, one row on the card.
+   *
+   * Polling is the honest fix here: `accountPool` is a cordis service this module cannot
+   * await (reading it is duck-typed on purpose, see readPackAccountPool), so there is no
+   * promise to subscribe to. The window is bounded, and a late merge is still correct —
+   * the second scan simply finds nothing new to add.
+   */
+  const deadline = Date.now() + waitMs
+  let pack = readPackAccountPool(ctx)
+  while (pack === undefined && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    pack = readPackAccountPool(ctx)
+  }
   if (pack === undefined) {
-    logger?.warn?.('[xdpool] channel-pack account pool not visible yet; pool stays on desktop sign-ins')
+    logger?.warn?.(`[xdpool] channel-pack account pool not visible after ${String(waitMs)}ms; pool stays on desktop sign-ins`)
     return
   }
+  let count = 0
   try {
     const merged = await pool.scan()
-    const count = Array.isArray(merged) ? merged.length : 0
+    count = Array.isArray(merged) ? merged.length : 0
     logger?.info?.(`[xdpool] pool now serves ${count} account(s) including channel sign-ins`)
   } catch (error: unknown) {
     logger?.warn?.('[xdpool] could not merge channel-pack accounts', error)
   }
+  /**
+   * And once more when the pack reports ready, for the accounts it registers while
+   * finishing its own start-up (a sign-in restored from its store lands there).
+   * Cheap: `scan()` is idempotent and the merge is by identity.
+   */
+  setTimeout(() => {
+    void pool.scan().then((again) => {
+      const late = Array.isArray(again) ? again.length : 0
+      if (late !== count) logger?.info?.(`[xdpool] pool now serves ${late} account(s) after the channel pack settled`)
+    }).catch(() => {})
+  }, 4000)
 }
 

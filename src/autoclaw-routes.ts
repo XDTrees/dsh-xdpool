@@ -119,10 +119,17 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
           })
         }
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        const credential = await autoclawCredentialFor(site.id)
+        const credential = await autoclawCredentialFor(site)
+        /* 到期且续期失败要说出来（issue #223）：autoclawCredentialFor 已尝试续期，
+           走到这里还带着过期 expiresAt 的就是真的断了。signedIn:false 让卡片显示
+           「未登录」而不是一个看不懂的渠道错误。 */
+        const expired = credential !== undefined
+          && credential.expiresAt !== undefined
+          && Date.now() > credential.expiresAt
         return json(res, 200, {
           ok: true,
-          signedIn: credential !== undefined,
+          signedIn: !expired,
+          ...(expired ? { expired: true } : {}),
           accounts: credential === undefined ? [] : [strip(credential)],
         })
       } catch (error: unknown) {
@@ -171,7 +178,7 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
       if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
       if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
       try {
-        const previous = await autoclawCredentialFor(site.id)
+        const previous = await autoclawCredentialFor(site)
         const result = await autoclawBrowserSignIn({
           site,
           ...(previous === undefined ? {} : { previousToken: previous.accessToken }),
@@ -210,7 +217,7 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
       if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
       if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
       try {
-        const credential = await autoclawCredentialFor(site.id)
+        const credential = await autoclawCredentialFor(site)
         if (credential === undefined) return json(res, 200, { ok: false, signedIn: false })
         const wallet = await autoclawWallet(site, credential)
         return json(res, 200, {

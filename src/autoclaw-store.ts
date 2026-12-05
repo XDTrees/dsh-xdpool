@@ -96,8 +96,46 @@ export async function removeAllAutoclawCredentials(): Promise<void> {
   }
 }
 
-/** The credential for one site. */
-export async function autoclawCredentialFor(site: string): Promise<AutoclawCredential | undefined> {
+/** All credentials for one site (issue #223: same-site multi-account). */
+export async function autoclawCredentialsFor(site: string): Promise<readonly AutoclawCredential[]> {
   const all = await readAutoclawCredentials()
-  return all.find(entry => entry.site === site)
+  return all.filter(entry => entry.site === site)
+}
+
+/**
+ * The credential for one site (issue #223).
+ *
+ * 以前 `all.find(site)` 只返回第一条 —— 同站存了多个账号时第二条永不参与，
+ * 而且第一条一旦过期整站就废。现在从同站列表里挑「未过期且到期最远」的一条；
+ * 全过期则挑到期最晚的（交给 adapter 尝试刷新）；没有 expiresAt 视为无限远，
+ * 最优先 —— 未知死线不该被当成已过期。
+ */
+export async function autoclawCredentialFor(site: string): Promise<AutoclawCredential | undefined> {
+  const rows = await autoclawCredentialsFor(site)
+  if (rows.length === 0) return undefined
+  const now = Date.now()
+  const rank = (entry: AutoclawCredential): number => {
+    const exp = entry.expiresAt
+    if (exp === undefined) return Number.MAX_SAFE_INTEGER
+    return exp > now ? exp : -exp // 未过期按到期远排序；过期排到负数，越大（越接近现在）越优先
+  }
+  return rows.reduce((best, entry) => rank(entry) > rank(best) ? entry : best, rows[0]!)
+}
+
+/**
+ * 按 site + 旧 accessToken 定位并替换一条凭据（issue #223 续期写回）。
+ * 经 withStoreLock，避免同站多账号续期时 read-modify-write 互相覆盖。
+ */
+export async function updateAutoclawCredential(
+  site: string,
+  oldAccessToken: string,
+  next: AutoclawCredential,
+): Promise<void> {
+  await withStoreLock(autoclawAccountsPath(), async () => {
+    const existing = [...await readAutoclawCredentials()]
+    const idx = existing.findIndex(entry => entry.site === site && entry.accessToken === oldAccessToken)
+    if (idx < 0) return // 账号已被删/换过，不误插一条
+    existing[idx] = { ...next, site }
+    await writeCredentials(existing)
+  })
 }

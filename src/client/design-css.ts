@@ -138,7 +138,7 @@ export const DESIGN_TOKENS_CSS = `/* XD Pool 设计变量
 .app ::-webkit-scrollbar-thumb:hover { background: var(--line-3); background-clip: content-box; }
 
 @media (prefers-reduced-motion: reduce) {
-  * { transition-duration: 1ms !important; animation-duration: 1ms !important; }
+  .app * { transition-duration: 1ms !important; animation-duration: 1ms !important; }
 }
 
 /*
@@ -2040,7 +2040,7 @@ export const DESIGN_DETAIL_CSS = `/* XD Pool 公共骨架
 
 /* 减少动效 */
 @media (prefers-reduced-motion:reduce){
-  *{transition-duration:1ms !important;animation-duration:1ms !important}
+  .app *{transition-duration:1ms !important;animation-duration:1ms !important}
 }
 
 

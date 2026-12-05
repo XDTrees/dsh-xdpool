@@ -266,6 +266,82 @@ interface WorkBuddyCredits {
   expiringSoon: number;
   nearestExpiryMs?: number;
 }
+/**
+ * One request as the billing meter recorded it.
+ *
+ * Only the fields the dashboard reads are named. The upstream also returns the
+ * PROMPT (`inputTrunc`, `input`), which is deliberately dropped at the parse
+ * boundary rather than carried around and forgotten about: a dashboard is a
+ * read-only view of a quota, and a copy of every prompt is not something to hold
+ * in memory for it.
+ */
+interface WorkBuddyUsageEntry {
+  /** Stable upstream id; the only safe de-duplication key across pages. */
+  requestId: string;
+  /** Credits this one request was charged. `0` for free models. */
+  credit: number;
+  /** Model id as billed. */
+  model: string;
+  /** Epoch ms of the request, in local time (the meter reports local stamps). */
+  at: number;
+}
+/**
+ * One billing package, raw and unjudged.
+ *
+ * {@link WorkBuddyCreditPackage} is the CARD's shape: it drops expired and
+ * empty packages because a balance line has no room for them. The dashboard
+ * cannot work like that — "earned this month" is the sum of packages CREATED in
+ * the window, most of which are already spent or expired by the time it renders
+ * — so it needs the raw rows, including the ones a balance query would filter
+ * out.
+ */
+interface WorkBuddyResourceRow {
+  packageName: string;
+  /** `CapacityType`: 1 one-off, 2 subscription, 4 monthly. Decides which pair counts. */
+  capacityType: number;
+  /** Epoch ms the package was granted. */
+  createMs: number;
+  /** Credits the CURRENT cycle allows, and what is left of it. */
+  cycleSize: number;
+  cycleRemain: number;
+  /** Credits the package allows in total (all cycles). */
+  totalSize: number;
+  totalRemain: number;
+  /** Current cycle bounds, epoch ms; absent for a one-off package. */
+  cycleStartMs?: number;
+  cycleEndMs?: number;
+  /** Upstream `Status`: 3 is expired / exhausted. */
+  status: number;
+  /** Where deduction stops, epoch ms. The authoritative expiry for type 2. */
+  deductionEndMs?: number;
+  expiredMs?: number;
+}
+/** One page request against the per-request billing meter. */
+interface WorkBuddyUsageQuery {
+  /** Inclusive lower bound, epoch ms. */
+  startMs: number;
+  /** Inclusive upper bound, epoch ms. */
+  endMs: number;
+  /** Rows asked for. The upstream clamps this at 3000. */
+  pageSize: number;
+}
+/**
+ * One page of the meter.
+ *
+ * `count` is the RAW row count, not `entries.length`: a page whose rows all
+ * failed to parse would otherwise look like the end of the data and silently
+ * truncate a window. The caller decides "done" from `count`, which is the only
+ * number the upstream actually controls.
+ */
+type WorkBuddyUsagePage = {
+  ok: true;
+  entries: readonly WorkBuddyUsageEntry[];
+  count: number;
+} | {
+  ok: false;
+  retryable: boolean;
+  reason: string;
+};
 /** Daily check-in activity state. */
 interface WorkBuddyCheckinStatus {
   active: boolean;
@@ -596,6 +672,52 @@ export declare class WorkBuddyUpstreamClient {
    * in force so a signal-less caller keeps the old behaviour exactly.
    */
   fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyCredits>;
+  /**
+   * One page of the per-request billing meter.
+   *
+   * WHY THIS IS A RAW READ
+   *
+   * {@link fetchCredits} answers "how much is left", which is a single number and
+   * can be normalised on the spot. This answers "what was each request charged",
+   * and the dashboard above it needs the rows themselves: it sums them per day,
+   * per account and per model, and reconciles the result against the packages.
+   * Normalising here would push that arithmetic into the caller's document
+   * builder, where a missing field has no way to say so.
+   *
+   * THREE MEASURED UPSTREAM BEHAVIOURS, all of which the caller must survive:
+   *
+   *   - the rows come back NEWEST FIRST, so a second page with the same window
+   *     answers empty (the meter has no offset — see {@link WorkBuddyUsageQuery.endMs});
+   *   - `data.total` is CLAMPED AT 3000, so it cannot be used to decide "done";
+   *   - a single day CAN exceed 3000 requests, in which case a page boundary
+   *     silently drops the rest unless the caller slides the window.
+   *
+   * Excess concurrency is refused upstream with `429 Too Many Requests` as plain
+   * text (not a JSON envelope), so it is reported as a retryable failure rather
+   * than thrown as a malformed document.
+   */
+  fetchUsageEntries(credential: WorkBuddyCredential, query: WorkBuddyUsageQuery, signal?: AbortSignal): Promise<WorkBuddyUsagePage>;
+  /**
+   * Every billing package this credential holds, raw.
+   *
+   * The window is deliberately wide on both sides. `fetchCredits` asks for
+   * packages ending in the FUTURE, because a balance only counts what can still
+   * be spent; a dashboard asking "what did I gain this month" needs the ones that
+   * already ended too, or the first day of the window reads as zero income. The
+   * upstream caps this list at `PageSize`, so it is asked for once at 300 and the
+   * caller treats a full page as "there may be more" rather than as the truth.
+   */
+  fetchResourceRows(credential: WorkBuddyCredential, range: {
+    beginMs: number;
+    endMs: number;
+  }, signal?: AbortSignal): Promise<{
+    ok: true;
+    rows: readonly WorkBuddyResourceRow[];
+    truncated: boolean;
+  } | {
+    ok: false;
+    reason: string;
+  }>;
   /** Query today's check-in status without changing account state. */
   fetchCheckinStatus(credential: WorkBuddyCredential): Promise<WorkBuddyCheckinStatus>;
   /** Claim today's check-in reward. The browser route guards this mutation. */
@@ -1013,6 +1135,14 @@ interface AccountPoolOptions {
    * time. The caller passes the plugin's own state path; tests pass a temp file.
    */
   affinityPath?: string;
+  /**
+   * Where to mirror the last known credit balance per account.
+   *
+   * Without it the balances live only in memory, so a restart resets them to
+   * "unknown" and `available()` lets reserved accounts through until the first
+   * reading arrives (see the field comment on `creditBalancePath`).
+   */
+  creditBalancePath?: string;
   /** Logger for discovery and rotation events. */
   logger?: {
     info?(...args: unknown[]): void;
@@ -1187,6 +1317,27 @@ export declare class WorkBuddyAccountPool {
    * strand a healthy pool, and the first 402 still cools it as before.
    */
   private creditBalances;
+  /**
+   * Where the last known balances are mirrored, when the host supplies a path.
+   *
+   * The reserve floor is the last line of defence against an account being
+   * drained, and it silently does nothing during the cold-start window when
+   * `creditBalances` is still empty: `available()` keeps an account with no
+   * reading in play, deliberately, so an unprobed pool is not stranded. That
+   * default is right for a pool that has never been measured and wrong for one
+   * measured ten seconds before the process restarted — the pool is then
+   * scheduled straight past the floor the user set.
+   *
+   * Observed 2026-10-30: an account with a 20,000 floor and a real 2,869
+   * balance was picked and drained, because the first request after a restart
+   * arrived before any balance reading existed.
+   *
+   * Mirroring the readings closes that window without changing `available()`'s
+   * semantics: it still sees "known" balances, just ones from the previous run.
+   * The alternative — treating unknown as unusable — would turn a transient
+   * credits-endpoint failure into a full outage.
+   */
+  private creditBalancePath;
   /**
    * Nearest expiry among each account's one-off credit packs, epoch ms.
    *
@@ -1378,6 +1529,21 @@ export declare class WorkBuddyAccountPool {
    * model, e.g. CLI diagnostics).
    */
   private available;
+  /**
+   * Whether ANY account can serve this model right now.
+   *
+   * Exposed because the retry loop needs this answer *between* attempts, not
+   * only when it starts one: after penalising the account that just returned
+   * 429, the loop must know whether the next attempt has any chance. Without
+   * it, a per-account rate limit walks the whole pool — each attempt is a
+   * guaranteed 429 that also burns that account's quota for the model, so a
+   * single request can leave every account cooling until the next day.
+   *
+   * `available()` already computes exactly this; it stays private because the
+   * account objects it returns are mutable state the pool owns. This reports
+   * the count only, which is all a caller should act on.
+   */
+  anyAvailable(modelId?: string, region?: WorkBuddyRegion, reserveExempt?: ReadonlySet<string>): boolean;
   /**
    * The pool ordered into three bands, so a resting account is deferred instead of
    * discarded.
@@ -1592,6 +1758,16 @@ export declare class WorkBuddyAccountPool {
    * {@link creditExpiryNone} so the account is not read again on every pass.
    */
   noteCredits(accountId: string, balance: number, nearestExpiryMs?: number): void;
+  /**
+   * Restore the balances mirrored by the previous run.
+   *
+   * Best effort by construction: an unreadable or missing file means "first
+   * run", which is exactly the cold start the mirror exists to narrow rather
+   * than to replace — the pool keeps working either way.
+   */
+  private loadCreditBalances;
+  /** Mirror every known balance, atomically. Never throws. */
+  private saveCreditBalances;
   /**
    * Record ONLY the deadline, never the balance.
    *
@@ -1913,6 +2089,19 @@ interface PoolWebAggregateProvider {
    * rows and never put one back.
    */
   availableModels: readonly string[];
+  /**
+   * True when the registry declares no models, so the ids are the user's to
+   * type.
+   *
+   * Four records are in that state today: `custom` (a gateway the registry
+   * cannot know about), Azure (ids are per-deployment) and the three local
+   * servers (the ids are whatever the user loaded). None of them can be served
+   * until someone names a model, and none can offer a chooser over a roster
+   * that does not exist — so this flag is what tells the card to draw a text
+   * field instead. The flag travels rather than the id, because the card must
+   * not keep a list of vendor names that mean "empty on purpose".
+   */
+  manualModels: boolean;
   /** True when the exposed set came from a live listing rather than the registry. */
   discovered: boolean;
   /** When the provider was first configured. */
@@ -2290,6 +2479,83 @@ interface PoolWebAccount {
    */
   checkin?: PoolWebCheckin;
   checkinError?: string;
+  /**
+   * Per-task claim state for this account, read-only.
+   *
+   * Exists because `automationToday` answers "how much did it earn" but not the
+   * question a person actually asks: WHICH rewards are still sitting there. The
+   * two are different in a way that matters — a pass can report
+   * `claimed: 0 / credit: 0` (nothing left to take) while the board still shows
+   * unclaimed rows, and it can report a healthy `claimed: 5` while six tasks
+   * have never progressed. Neither number says which.
+   *
+   * Absent when the board could not be read, so the card stays quiet rather than
+   * drawing an empty list that reads like "you have nothing".
+   */
+  tasks?: PoolWebTaskBoard;
+  tasksError?: string;
+}
+/**
+ * One task on the growth board, as the card shows it.
+ *
+ * The states are the upstream's own vocabulary, collapsed to the three a person
+ * can act on:
+ *
+ * - `claimed`   — reward collected; nothing to do.
+ * - `claimable` — progress met, reward NOT yet collected. This is the only
+ *                 state where the automation has work left, so it is the one
+ *                 worth surfacing loudest.
+ * - `locked`    — upstream marked it unreachable right now.
+ * - `todo`      — accepted and still short of its target. Some of these the
+ *                 automation can finish (it drives the expert/chat tasks);
+ *                 some it cannot (`wb_wechat_oa_subscribe_task` needs a human
+ *                 to follow an official account), which is why `automatable`
+ *                 is carried separately rather than folded into the state.
+ */
+interface PoolWebTask {
+  /** Upstream task code; the card's stable key. */
+  code: string;
+  /** Human title from the board, already localised upstream. */
+  title: string;
+  /** Credits this task pays when collected. */
+  credit: number;
+  /** `current`/`target` progress, for the "0/1" the board itself prints. */
+  current: number;
+  target: number;
+  /** One of `claimed` / `claimable` / `todo` / `locked`. */
+  state: PoolWebTaskState;
+  /**
+   * Whether the automation has a chain that can score this task.
+   *
+   * A `todo` task with `automatable: false` will never move on its own — that is
+   * the honest distinction between "it hasn't run yet" and "it will never".
+   */
+  automatable: boolean;
+}
+type PoolWebTaskState = 'claimed' | 'claimable' | 'todo' | 'locked';
+/**
+ * Per-account totals derived from the task board.
+ *
+ * Counts rather than just a credit sum, because "3 of 19 still unclaimed" is
+ * the actionable fact and "1600 credits" is not.
+ */
+interface PoolWebTaskBoard {
+  /** Tasks whose reward is already collected. */
+  claimed: number;
+  /** Tasks with progress met but reward outstanding — the automation's queue. */
+  claimable: number;
+  /** Tasks accepted and still short of target. */
+  todo: number;
+  /** Tasks the upstream reports as unreachable. */
+  locked: number;
+  /** Total rows on the board. */
+  total: number;
+  /** Credits still collectable (`claimable` rows only). */
+  claimableCredit: number;
+  /** Credits already collected on the board. */
+  claimedCredit: number;
+  /** The rows themselves, in board order. */
+  rows: readonly PoolWebTask[];
 }
 /** One credit package (as surfaced by the pool's upstream client), node-free. */
 interface PoolWebCreditPackage {
@@ -2995,6 +3261,48 @@ interface HostModelRow {
   channel: string;
   modelId: string;
   name: string;
+  /**
+   * What the host's own model picker would enforce for this row.
+   *
+   * The host's LISTING publishes neither the window nor the modalities (its
+   * mapper keeps four fields), but `resolveModelInfo(channel, model)` answers
+   * both, and that is where the picker and the compaction planner read them
+   * from. Optional on purpose: a channel whose catalogue is a bare id list
+   * cannot describe a row, and the chain then has to fall back to the
+   * documented defaults rather than invent a capacity.
+   */
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  /** Modalities in the host's own vocabulary, e.g. `['text', 'image']`. */
+  inputModalities?: readonly string[];
+}
+//#endregion
+//#region src/group-routing.d.ts
+/** 可插拔策略名。smart=额度优先（最早过期先用），ordered=按成员顺序。 */
+declare const GROUP_STRATEGIES: readonly ['smart', 'ordered', 'round-robin', 'cheapest', 'free-first'];
+type GroupStrategy = (typeof GROUP_STRATEGIES)[number];
+/** 一个路由组的落盘结构。 */
+interface GroupSetting {
+  /** 稳定 id；对外虚拟模型是 `group:<id>`。 */
+  id: string;
+  name: string;
+  note?: string;
+  /** 有序成员串：`provider/model[:effort][#account]` 或 `group:<id>`。 */
+  members: readonly string[];
+  /** 策略；缺省 smart。 */
+  strategy?: GroupStrategy;
+  /** 关掉的成员（保留位置），便于 A/B。 */
+  off?: readonly string[];
+  /** 手动模式当前指定的成员。 */
+  pick?: string;
+  /** 整组开关；显式 false 才关。 */
+  enabled?: boolean;
+  /** 自动发现组：保存改动即接管（Seen/Hidden 语义留给 B4 存储层）。 */
+  auto?: boolean;
+  /** 用户删掉的自动组。 */
+  hidden?: boolean;
+  /** 接管时见过的成员，用于增量合并新来的 provider。 */
+  seen?: readonly string[];
 }
 //#endregion
 //#region src/store.d.ts
@@ -3011,6 +3319,8 @@ interface HostModelRow {
  */
 type AggregateStore = AggregateSettings & {
   combos?: readonly ComboSetting[];
+  /** 路由组（阶段 B4）：与 combos 同一份文档，删一个文件即可全部撤销。 */
+  groups?: readonly GroupSetting[];
   relay?: RelaySetting;
 };
 /**
@@ -3437,7 +3747,131 @@ interface ChannelLane {
     modelId: string;
     body: Record<string, unknown>;
     signal: AbortSignal;
+    /**
+     * The DSH Session this turn belongs to, when the caller knows it.
+     *
+     * Forwarded onto the host call as `sessionId`. The host's own `LlmAdapter`
+     * seam already carries that field (`GenerateOptions.sessionId`), and dropping
+     * it here was the reason a channel model's turn could not be attributed to
+     * the conversation that caused it: the pool lanes get the id from pi-ai's
+     * affinity header, and this lane — which rebuilds the request by hand — has
+     * to pass it explicitly.
+     */
+    sessionId?: string | undefined;
   }) => AsyncGenerator<ChannelLaneEvent>;
+}
+//#endregion
+//#region src/session-route.d.ts
+/**
+ * 「这个会话现在是走哪家、用哪个号」——一张会话 id 到归属的小表。
+ *
+ * WHY THIS IS A SEPARATE MODULE
+ *
+ * The usage ledger (`stats.ts`) already records which channel and which account
+ * served every physical call. It cannot answer this question, for a reason that
+ * is structural rather than a bug: it files calls under a `turnId` minted per
+ * request, and it keeps a bounded ring of samples that a busy session flushes
+ * out. "Which account is this conversation on" is a question about the CURRENT
+ * state of one conversation, not about the last 2000 calls.
+ *
+ * The identity that makes it answerable exists: `GenerateOptions.sessionId` is
+ * the DSH Session id, and pi-ai turns it into session-affinity headers on the
+ * wire. So a lane that receives a request can say, at the moment it serves it,
+ * "session X is on channel C, account A". This module holds exactly that fact
+ * and nothing else.
+ *
+ * WHAT IT DELIBERATELY DOES NOT HOLD
+ *
+ * No prompts, no message text, no token counts. A conversation id mapped to a
+ * vendor and an account label is what the reader asked for; copying the rest
+ * would turn a status readout into a second copy of the transcript.
+ *
+ * BOUNDED ON PURPOSE
+ *
+ * One entry per live conversation is small, but sessions accumulate. The map is
+ * an LRU with a fixed ceiling, so a long-running host cannot grow it without
+ * limit. An evicted session simply reads as "unknown" until its next call
+ * repopulates it, which is the honest state rather than a stale guess.
+ *
+ * @module dsh-xdpool/session-route
+ */
+/** One conversation's current归属, as the serving lane last saw it. */
+interface SessionRoute {
+  /** The DSH Session id this describes. */
+  sessionId: string;
+  /**
+   * The channel that served it.
+   *
+   * `workbuddy` for the pooled WorkBuddy lanes, `free` for the keyless lane, or
+   * a provider / channel id (a third-party vendor or a sign-in channel).
+   */
+  channel: string;
+  /** Gateway region for the pooled lanes: `cn`, `global`, or empty elsewhere. */
+  region: string;
+  /** The model id the last call asked for. */
+  model: string;
+  /**
+   * Display label of the account that served it, or `''` when the lane cannot
+   * name one.
+   *
+   * Empty is a real answer, not a missing one: a sign-in channel's account is
+   * chosen inside the host's adapter, which does not report it back, so the
+   * honest value is "the channel picked one of its own". Inventing a label
+   * would put a name on screen that nobody verified.
+   */
+  account: string;
+  /** When this route was last confirmed by an answered call, in epoch ms. */
+  at: number;
+}
+/**
+ * A bounded, most-recent-wins map of conversation → serving route.
+ *
+ * Reads are cheap and synchronous because the HTTP route that serves the panel
+ * is answering a poll that runs while a turn streams; an async read here would
+ * make the panel lag the call it is describing.
+ */
+declare class SessionRouteBook {
+  private readonly routes;
+  /**
+   * 会话 → 强制指定的账号 id。
+   *
+   * 只存 id 字符串，不碰凭据：这是用户「这个会话就用这个号」的选择，不是号的
+   * 登录态。账号被删掉、被换掉、冷却、被关掉时 pin 都照旧留着 —— 选号时若这个
+   * id 不可用就 fail-open 回退普通选号，而不是让会话卡死（见 shim 的
+   * `acquireForRequest`）。和 `routes` 一样是 LRU，共用 SESSION_ROUTE_LIMIT，
+   * 因为一个长期运行的宿主不能让「指定过一次」的记录无限长地留下去。
+   */
+  private readonly pins;
+  private readonly limit;
+  constructor(limit?: number);
+  /**
+   * Remember which route served one session.
+   *
+   * Re-inserting also refreshes LRU position: a conversation that just spoke is
+   * the one most likely to be read next.
+   */
+  record(route: SessionRoute): void;
+  /** The current route for one conversation, or undefined when unknown. */
+  of(sessionId: string | undefined): SessionRoute | undefined;
+  /** Every retained route, most recently confirmed last. */
+  list(): readonly SessionRoute[];
+  /** Conversations currently retained. */
+  size(): number;
+  /**
+   * 强制这个会话使用某个账号。
+   *
+   * 会话 id 与账号 id 都按 id 的规则校验：前者来自请求参数，后者来自 body，
+   * 放任意文本进来只会让面板显示一段没人验证过的字。账号 id 只按形状验，
+   * 不查它是否真的存在 —— 池子会在之后 rescan，pin 一个「还不在」的号应当
+   * 在它出现后自动生效。重复 pin 同一个号会刷新 LRU 位置。
+   */
+  pin(sessionId: string | undefined, accountId: string | undefined): void;
+  /** 取消指定。未知会话也是空操作，不报错。 */
+  unpin(sessionId: string | undefined): void;
+  /** 这个会话被指定用哪个号；没有就是 undefined（不是空字符串）。 */
+  pinned(sessionId: string | undefined): string | undefined;
+  /** Forget everything. Used by reset paths and by tests. */
+  clear(): void;
 }
 //#endregion
 //#region src/shim.d.ts
@@ -3597,6 +4031,15 @@ interface WorkBuddyShimOptions {
    * for other machines.
    */
   lanModels?: () => readonly string[] | undefined;
+  /**
+   * Where one conversation's serving route is remembered.
+   *
+   * Optional like `usageRecorder`, and for the same reason: the CLI and the
+   * tests run a shim with no panel, and threading an argument nobody reads would
+   * only be noise. When absent, nothing about a request's behaviour changes —
+   * only the readout the composer chip draws is missing.
+   */
+  sessionRoutes?: SessionRouteBook;
 }
 export declare function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShim;
 //#endregion
@@ -4092,18 +4535,32 @@ export declare class WorkBuddyScheduler {
    * report would have moved. This is what the card's single button calls.
    */
   /**
-   * Start a full pass in the background and return immediately.
+   * Start a pass in the background and return immediately.
    *
    * A pass takes tens of seconds - one upstream round trip per account per job,
    * plus the scoring wait - which is far too long to hold the card request open:
    * the browser or the host web server would time out, and the user would see
    * a hung button for a run that is actually working.
    *
+   * `job` names ONE job (the card's per-job button) or `'all'` for the ordered
+   * full pass; anything else is treated as `'all'` by the caller's validation,
+   * not here. `force` bypasses the already-ran-today guard for a single job,
+   * which is what "run it now anyway" means.
+   *
    * Returns whether a run started. A second call while one is in flight is
    * ignored rather than queued: pressing the button twice means hurry up, and
    * the run already under way covers it.
    */
-  startRunAll(): boolean;
+  startRunAll(job?: AutomationJobKind | 'all', force?: boolean): boolean;
+  /**
+   * issue #222：启动一个指定 job 的后台运行，供「立即执行」按任务调用。
+   *
+   * 和 `startRunAll` 一样立刻返回（跑一轮要几十秒，不能挂在卡片请求上），
+   * 也复用同一把 `runInFlight` 锁：同时检查 `busy`，避免手动单任务和定时 tick
+   * 并发跑同一批账号（共享 ledger 的 read-modify-write 不是原子的）。
+   * `force` 交给 `runNow`，让它跳过同小时的节流。
+   */
+  startRunNow(kind: AutomationJobKind, force?: boolean): boolean;
   runAll(): Promise<AutomationRunSummary>;
   status(): AutomationStatus;
   /**
@@ -4703,6 +5160,15 @@ interface PoolStatusRouteOptions {
    * document. The catalog refresh is what makes a new chain pickable at once.
    */
   saveCombos?: (raw: unknown) => Promise<PoolWebCombosStatus>;
+  /** 路由组文档与保存（阶段 B4-4）：与 combos 同构，写后由 catalog.refresh 立刻生效。 */
+  groupsDocument?: () => {
+    groups: readonly unknown[];
+  } | Promise<{
+    groups: readonly unknown[];
+  }>;
+  saveGroups?: (raw: unknown) => Promise<{
+    groups: readonly unknown[];
+  }>;
   /**
    * Estimated credit spend per channel and model, for the composer strip.
    *
@@ -4724,11 +5190,6 @@ interface PoolStatusRouteOptions {
   /** Apply a relay patch, re-evaluate the listener, and answer with the new state. */
   saveRelay?: (patch: PoolWebRelayPatch) => Promise<PoolWebRelayStatus>;
 }
-/**
- * Assemble the card's status document. Per-account credits and check-in state
- * are queried live; a failing query degrades to `creditsError` / `checkinError`
- * rather than failing the whole document. Never throws.
- */
 export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The

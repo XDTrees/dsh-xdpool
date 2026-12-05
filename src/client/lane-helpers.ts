@@ -1,0 +1,141 @@
+/**
+ * The two WorkBuddy lanes this plugin serves itself, mapped to the settings region.
+ *
+ * The channel ids ARE the lane ids the pack would have used. At mount the pack
+ * stands aside for `buddy` / `workbuddy` (`DSH_XDPOOL_OWNS_POOL_LANES`), so its
+ * `model.list`, `model.setDisabled` and `account.list` answer NOTHING for these
+ * two ids. Every read and write for them goes through this plugin own HTTP
+ * routes instead; driving them through the pack wrote into a blacklist nobody
+ * reads and re-rendered from an empty catalogue — the switches looked dead.
+ *
+ * @module dsh-xdpool/client/lane-helpers
+ */
+import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
+import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
+import { freeBadgeKind } from '../badges.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+
+/** Which settings region a pool-owned lane belongs to, or undefined when not a lane. */
+export function laneRegionOf(provider: string): 'cn' | 'global' | undefined {
+  if (provider === 'buddy') return 'cn'
+  if (provider === 'workbuddy') return 'global'
+  return undefined
+}
+
+/**
+ * A sentinel written as the ONLY enabled id to mean "nothing enabled".
+ *
+ * `enabledModelIds` cannot express "all off" on its own: the catalogue reads an
+ * absent OR EMPTY list as "everything" (issue #122), so saving `[]` is
+ * indistinguishable from a fresh install and re-publishes every model. An id
+ * that matches no model makes the allow-set empty in effect while staying a
+ * legal string for the schema.
+ */
+export const POOL_LANE_NONE_ID = '__none__'
+
+/** The last selection each lane reported, kept so a switch flip can send the whole field back. */
+const laneSelectionCache = new Map<string, PoolWebModelSelection>()
+
+/** Read one lane status document (also refreshes the cached selection). */
+async function readLaneStatus(region: string): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
+  try {
+    const response = await fetch(`${POOL_STATUS_PATH}?region=${region}`, {
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+    })
+    if (!response.ok) return { ok: false, error: { message: `HTTP ${String(response.status)}` } }
+    const status = await response.json().catch(() => undefined) as PoolWebStatus | undefined
+    if (status !== undefined && status.selection !== undefined) laneSelectionCache.set(region, status.selection)
+    return { ok: true, value: status }
+  } catch (cause) {
+    return { ok: false, error: { message: cause instanceof Error ? cause.message : String(cause) } }
+  }
+}
+
+/** Models of one lane, in the shape the channel card already renders. */
+export async function readLaneModels(region: string): Promise<{ ok: true; value: { models: readonly ChannelModel[] } } | { ok: false; error: { message: string } }> {
+  const status = await readLaneStatus(region)
+  if (!status.ok) return { ok: false, error: status.error }
+  const rows = (status.value as PoolWebStatus | undefined)?.models ?? []
+  const models: ChannelModel[] = []
+  for (const row of rows) {
+    if (typeof row.id !== 'string' || row.id === '') continue
+    // 免费信号在 status 文档里是 multiplier / tags / id 后缀，而渠道卡只认
+    // ChannelModel.isFree —— 在这里折算一次，卡片的排序和「免费」徽标才看得到。
+    const free = freeBadgeKind(row as { id?: string; multiplier?: number; tags?: readonly string[] })
+    models.push({
+      id: row.id,
+      name: typeof row.name === 'string' && row.name !== '' ? row.name : row.id,
+      ...(typeof (row as { description?: unknown }).description === 'string' && (row as { description?: unknown }).description !== '' ? { description: (row as unknown as { description: string }).description } : {}),
+      ...free === undefined ? {} : { isFree: true },
+      ...row.enabled === false ? { disabled: true } : {},
+      ...typeof row.multiplier === 'number' ? { multiplier: row.multiplier } : {},
+      ...typeof row.contextWindow === 'number' && row.contextWindow > 0 ? { contextWindow: row.contextWindow } : {},
+      ...row.nativeContextWindow > 0 ? { nativeContextWindow: row.nativeContextWindow } : {},
+      ...row.maxOutputTokens > 0 ? { maxTokens: row.maxOutputTokens } : {},
+      ...row.supportsImages ? { inputModalities: ['text', 'image'] } : {},
+    })
+  }
+  return { ok: true, value: { models } }
+}
+
+/** Accounts of one lane, in the shape `accountsFrom` would produce. */
+export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] } } | { ok: false; error: { message: string } }> {
+  const status = await readLaneStatus(region)
+  if (!status.ok) return { ok: false, error: status.error }
+  const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
+  const provider = region === 'cn' ? 'buddy' : 'workbuddy'
+  const accounts: ChannelAccount[] = rows.map(row => ({
+    id: row.id,
+    provider,
+    ...typeof row.nickname === 'string' && row.nickname !== '' ? { nickname: row.nickname } : {},
+    ...typeof row.label === 'string' && row.label !== '' ? { label: row.label } : {},
+    ...typeof row.expiresAt === 'string' ? { expiresAt: Date.parse(row.expiresAt) } : {},
+    enabled: !row.disabled,
+    ...row.credits !== undefined ? { credits: row.credits } : {},
+  }))
+  // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
+  // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。
+  const checkin: ChannelCreditStatus[] = []
+  for (const row of rows) {
+    const today = row.checkin
+    if (today === undefined) continue
+    checkin.push({
+      accountId: row.id,
+      ...(typeof row.nickname === 'string' && row.nickname !== '' ? { nickname: row.nickname } : {}),
+      ...today.todayCheckedIn ? { todayCheckedIn: true } : {},
+      ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
+    })
+  }
+  return { ok: true, value: { accounts, checkin } }
+}
+
+async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | undefined> {
+  if (!laneSelectionCache.has(region)) await readLaneModels(region)
+  return laneSelectionCache.get(region)
+}
+
+/**
+ * Write one lane enabled-model ids through the plugin save route.
+ *
+ * Only `enabledModelIds` is sent: the route fills the other two fields from the
+ * document it already holds, so a switch flip cannot silently drop the user
+ * image opt-ins or per-model context caps.
+ */
+export async function saveLaneModels(region: string, ids: readonly string[]): Promise<ChannelRpcEnvelope> {
+  const held = await laneSelectionOf(region)
+  const response = await fetch(POOL_MODELS_SAVE_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({
+      region,
+      enabledModelIds: ids,
+      ...Array.isArray(held?.imageModelIds) ? { imageModelIds: held.imageModelIds } : {},
+      ...held?.contextBudgets !== undefined ? { contextBudgets: held.contextBudgets } : {},
+    }),
+  })
+  const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+  if (!response.ok) return { ok: false, error: { message: typeof body?.error === 'string' ? body.error : `HTTP ${String(response.status)}` } }
+  return { ok: true, value: body }
+}

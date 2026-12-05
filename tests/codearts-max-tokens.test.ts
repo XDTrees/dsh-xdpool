@@ -75,7 +75,10 @@ describe('the CodeArts adapter keeps its output ceiling at 65536', () => {
     // catalogFactsFor() only forwards `fact.maxTokens` when
     // `resolved.defaultMaxTokens` is a positive safe integer.
     const adapter = codeArtsAdapterWindow()
-    expect(adapter).toContain('defaultMaxTokens: CODEARTS_MAX_OUTPUT_TOKENS')
+    // The published build prefers a gateway-declared maxTokens when the remote
+    // model carries one, and falls back to the constant otherwise — either
+    // shape publishes a ceiling, which is what this assertion pins.
+    expect(adapter).toMatch(/defaultMaxTokens: (remoteModel\?\.maxTokens \?\? )?CODEARTS_MAX_OUTPUT_TOKENS/)
   })
 
   it('clamps the final wire request instead of trusting the caller', () => {

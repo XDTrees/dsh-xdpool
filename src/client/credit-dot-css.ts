@@ -16,7 +16,10 @@ export const CREDIT_DOT_CSS = `
    is the whole at-a-glance message — green while the serving channel has credits, grey
    once it does not — and the detail lives behind a click, because that row already
    holds a back button, a model name, a multiplier and a reasoning level. */
-.dsm-xdpool-dotwrap{position:relative;display:inline-flex;align-items:center;flex:none;margin:0 2px}
+.dsm-xdpool-dotwrap{position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;margin:0 2px}
+.dsm-xdpool-dotlabel{font-size:12px;font-weight:500;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-secondary,#b9becd);font-variant-numeric:tabular-nums;max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.dsm-xdpool-dotlabel[data-state='alive']{color:#22c55e}
+.dsm-xdpool-dotlabel[data-state='empty']{color:var(--dsw-alias-label-tertiary,#8a90a0)}
 .dsm-xdpool-dot{appearance:none;-webkit-appearance:none;display:grid;place-items:center;width:16px;height:16px;padding:0;margin:0;border:0;background:none;cursor:pointer;flex:none;border-radius:4px;transition:background-color .16s ease}
 .dsm-xdpool-dot:hover{background:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 12%, transparent)}
 .dsm-xdpool-dot-glyph{display:block;width:13px;height:13px;background-color:currentColor;-webkit-mask-image:var(--xdpool-dot-mask, none);mask-image:var(--xdpool-dot-mask, none);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:13px 13px;mask-size:13px 13px;transition:color .18s ease}
@@ -56,4 +59,44 @@ export const CREDIT_DOT_CSS = `
 /* 认出渠道的依据、「同一模型的其他渠道」这种小字 */
 .dsm-xdpool-dotpanel-k-sub{display:block;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0);margin-top:-3px}
 .dsm-xdpool-dotpanel-more .dsm-xdpool-dotpanel-k-sub{margin:0 0 2px}
+
+/* 工具行里的落位：20px 高，与模型选择器那一排对齐。克劳德风格把工具行收进卡片，
+   圆点落在模型名左边；它自家的 seat 自带 4px 内边距，这里再让出 6px 呼吸。 */
+.dsm-xdpool-dotwrap{height:20px}
+body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
+
+
+/* 角标旁常驻的两行归属（和弹出面板里那两行同源，不用点开就能看见）。
+   横向排布、字号压到 10px，避免把输入框那一行撑高；值过长时省略号截断。 */
+.dsm-xdpool-dotroute{display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;max-width:160px;margin-left:4px}
+.dsm-xdpool-dotroute-line{display:flex;align-items:baseline;gap:4px;min-width:0;font-size:10px;line-height:13px}
+.dsm-xdpool-dotroute-line .dsm-xdpool-dotpanel-k{font-size:10px;line-height:13px}
+.dsm-xdpool-dotroute-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#b9bfcc)}
+/* 会话账号被固定时的小标记：角标旁两行里的小字，别把那一行撑高。 */
+.dsm-xdpool-dotpin{font-size:9px;line-height:13px;margin-left:4px;color:#22c55e;white-space:nowrap}
+/* 弹出面板里的账号下拉框：10.5px、宽度自适应、不撑破 max-content 的面板。
+   max-width:100% + min-width:0 让长账号名由 option 自己截断，而不是把面板拉宽。 */
+.dsm-xdpool-dotpin-select{max-width:100%;min-width:0;font-size:10.5px;line-height:16px;padding:1px 4px;border-radius:6px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent);background:var(--dsw-alias-bg-layer-1,#23262d);color:var(--dsw-alias-label-primary,#e8eaf0);cursor:pointer}
+.dsm-xdpool-dotpin-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+/* 免费额度恢复提醒：角标旁一条紧凑提示 +「切换」按钮，点击复用 pin POST。
+   和常驻归属两行共用 10px 字号，避免把输入框那一行撑高。 */
+.dsm-xdpool-dotrecovery{display:inline-flex;align-items:center;gap:5px;max-width:210px;margin-left:6px;padding:1px 4px;border-radius:6px;font-size:10px;line-height:14px;color:#22c55e;background:rgb(34 197 94 / 12%);white-space:nowrap}
+.dsm-xdpool-dotrecovery-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dsm-xdpool-dotrecovery-btn{flex:none;appearance:none;-webkit-appearance:none;padding:0 5px;border:1px solid rgb(34 197 94 / 45%);border-radius:5px;background:none;color:#22c55e;font-size:10px;line-height:14px;cursor:pointer}
+.dsm-xdpool-dotrecovery-btn:hover{background:rgb(34 197 94 / 18%)}
+.dsm-xdpool-dotrecovery-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dsm-xdpool-dotrecovery-ok{margin-left:6px;font-size:10px;line-height:14px;color:#22c55e;white-space:nowrap}
+
+/* 实时路由链路（issue: magpie 式「最近一个请求怎么路由的」精简版）。
+   小弹窗空间有限，用左侧竖线串起账号/成员，命中的那个亮色 + 浅绿底。 */
+.dsm-xdpool-dotroute{display:flex;flex-direction:column;gap:0;padding:2px 0}
+.dsm-xdpool-dotroute-node{position:relative;padding:4px 6px 4px 14px;margin-left:5px;border-left:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent)}
+.dsm-xdpool-dotroute-node::before{content:'';position:absolute;left:-3.5px;top:10px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotroute-node[data-served='true']{border-left-color:#22c55e;background:rgb(34 197 94 / 7%);border-radius:0 6px 6px 0}
+.dsm-xdpool-dotroute-node[data-served='true']::before{background:#22c55e}
+.dsm-xdpool-dotroute-name{display:block;font-size:12px;line-height:16px;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotroute-why{display:block;font-size:12px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotroute-bar{height:3px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 22%, transparent);margin-top:3px;overflow:hidden}
+.dsm-xdpool-dotroute-bar span{display:block;height:100%;border-radius:999px;background:#22c55e}
+.dsm-xdpool-dotroute-bar span[data-full='true']{background:#f59e0b}
 `

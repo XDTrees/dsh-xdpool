@@ -1,0 +1,91 @@
+# HTTP 接口文档
+
+> 这份文档列出插件注册的所有同源 HTTP 路由。路径常量集中在 `src/status-paths.ts`，
+> 大多数路由实现在 `src/web-status.ts` 的 `registerPoolStatusRoute`（约 27 条），
+> 其余在 `src/channel-usage-route.ts`、`src/doubao-routes.ts` 和各 `src/*-routes.ts`。
+
+## 0. 通用约定（先读）
+
+- 所有路由用 `ctx.webServer.register({ kind:'exact', path, handler })` 挂在 DSH 同源 Web 服务上；headless profile 没有 `webServer` 服务时整组路由不注册（web-status.ts:1-14）。
+- **来源校验**：所有路由都调 `originTrusted(req, trustedHosts)`（`src/origin-trust.ts:82-114`）。规则：无 `Origin` 头放行；loopback（localhost / 127.* / ::1）放行；命中宿主 `trustedHosts` 放行；`Origin.hostname === Host.hostname` 放行。失败 → `403 {error:'origin-not-trusted'}`。**这不是用户认证**，只是来源校验；不要把 DSH Web 服务暴露到公网。
+- **方法错误**：`405 {error:'method not allowed'}`（MagiCrew 系列写的是 `method-not-allowed`，连字符）。
+- **业务失败常用 `200 + ok:false`**：登录 / 额度 / 签到 / 领任务等路由的失败是正常业务答复，不是 HTTP 错误；调用方必须读 `ok` 和 `reason`。
+- **请求体**：`readJsonBody`（web-status.ts:345-376）最多 64KB，空体 = `{}`，非法 JSON → 500。其它渠道路由的 `readBody` 非法 JSON 静默当 `{}`。
+- **错误脱敏**：`safeMessage()`（web-status.ts:332-337）会把 JWT / `token=` / `access_token=` 等替换为 `[redacted ...]` 并截断 500 字符。
+
+## 1. 状态查询（只读）
+
+| 方法 | 路径 | 查询/请求 | 成功响应要点 | 位置 |
+|---|---|---|---|---|
+| GET | `/status` | `?region=global` 切国际，否则 cn | `PoolWebStatus`：`ok, accounts[], activeAccountId?, cooling, models[], selection, distribution, automation, creditReserves, ignored[], shim{...}, unreadable?`；token-free | web-status.ts:1096-1113 |
+| GET | `/channels` | — | `PoolWebChannelsStatus`：`state:'pending'|'ready'|'unavailable'`, `channels[]`；pack 未挂载时返回 unavailable + reason | web-status.ts:1080-1095 |
+| GET | `/aggregate` | — | `PoolWebAggregateStatus`：`enabled, configured, modelCount, models[], providers[]`；不回显 key，只给 `keyCount` | web-status.ts:1432-1447 |
+| GET | `/combos` | — | `PoolWebCombosStatus`：`combos[], candidates[]` | web-status.ts:1622-1638 |
+| GET | `/usage` | — | `UsageSummary`（计数、耗时、token-free） | web-status.ts:1121-1136 |
+| GET | `/credits/spend?days=N` | `days` 可选，非有限数忽略 | 每渠道估算消耗（纯账本算术，无上游请求） | web-status.ts:1646-1666 |
+| GET | `/relay` | — | `PoolWebRelayStatus`：`enabled, listening, host, port, endpoint, key, modelsMode?, stats?, candidates[]`；key 是 relay 自己的 key（卡片要用来复制），不是 shim 进程密钥 | web-status.ts:1718-1740 |
+| POST | `/channels/models` | `{providers:string[] ≤32, ids?:Record<provider,string[]>}` | `{models:Record<provider,PoolWebChannelModel[]>}`；从宿主 adapter registry 读模型事实，不发上游网络 | web-status.ts:1573-1591 |
+
+## 2. 账号与模型选择（写）
+
+| 方法 | 路径 | 请求体 | 响应 / 副作用 | 位置 |
+|---|---|---|---|---|
+| POST | `/accounts/rescan` | — | `{accounts:number}`；重新扫账号 | web-status.ts:1166-1179 |
+| POST | `/models/refresh` | — | `{ok:true, regions:{cn,global:{source,models,error?}}}`；抓上游目录写缓存 | web-status.ts:1149-1165 |
+| POST | `/cooldowns/reset` | — | `{ok:true}`；清所有 429 冷却 | web-status.ts:1180-1189 |
+| POST | `/models/save` | `{enabledModelIds?, imageModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
+| POST | `/accounts/disabled` | `{accountId, disabled:boolean}` | `{ok:true,accountId,disabled}`；影响轮换 | web-status.ts:1276-1296 |
+| POST | `/accounts/ignored` | `{accountId, ignored:boolean}` | `{ok:true,accountId,ignored}`；永久忽略（保留凭据文件） | web-status.ts:1310-1335 |
+| POST | `/accounts/preferred` | `{accountId:string|null}`；`null` 清 pin（不校验），空串 400 | `{ok:true,accountId}`；立即对 pool 生效 | web-status.ts:1336-1360 |
+| POST | `/accounts/credit-reserve` | `{accountId, reserve:number≥0}`（floor） | `{ok:true,accountId,reserve}`；0 = 清除 | web-status.ts:1398-1418 |
+| GET/POST | `/channels/usage` | POST `{channel, strategy?}`；`strategy` 缺省/空 = 清除覆盖；可选 `priority/round-robin/balanced/sticky/expiry` | `{pool,channels}`；写 `channel-usage.json` 并 publish 给 pack，点击即时生效 | channel-usage-route.ts:64-104 |
+
+## 3. 签到与自动化
+
+| 方法 | 路径 | 请求体 | 响应 / 副作用 | 位置 |
+|---|---|---|---|---|
+| POST | `/checkin` | `{accountId}` | 已领：`{ok:true,alreadyCheckedIn:true,claim:{credit:0,...}}`；领取：`{ok:true,claim:{credit,streakDays,isStreakDay}}`。**先 `freshCredential` 刷新凭据**；凭据过期/上游 401 返回 409 + 中文提示；活动未开放 409 | web-status.ts:1194-1246 |
+| POST | `/automation/run` | `{job:'all'|'checkin'|'report'|'tasks'|'streak', force?:boolean}` | `{ok:true,job,started:boolean}`；**启动后台任务不等待结果**，卡片轮询 status | web-status.ts:1368-1390 |
+| GET/POST | `/update` | POST 强制跳过缓存 | `UpdateStatus`：`current,latest?,newer,publishedAt?,notes?,notesTitle?,error?,checkedAt`；异常也返回 200 + error | web-status.ts:1747-1768 |
+| POST | `/update/install` | **body 完全忽略** | `InstallResult`：`ok,version?,restartRequired,steps?:[download,verify,backup,write,sync],backupPath?`。下载 tgz → 校验 → 备份 → 写 package.json → **pnpm 同步 lockfile/node_modules**；失败回滚 | web-status.ts:1777-1793、update-install.ts:202-362 |
+
+## 4. 聚合 / 探测 / 链路
+
+| 方法 | 路径 | 请求体 | 响应 / 副作用 | 位置 |
+|---|---|---|---|---|
+| POST | `/aggregate/save` | 三种 kind：`{kind:'lane',enabled}` / `{kind:'clear',providerId}` / `{kind:'provider',providerId,enabled?,apiKey?,apiKeys?,appendApiKey?,distribution?,baseUrl?,models?}` | 返回完整 aggregate status；key 永不回显；保存后刷新 catalog | web-status.ts:1460-1477 |
+| POST | `/aggregate/test` | `{providerId}` | `PoolWebAggregateProbe`；发轻量上游请求，消耗速率限额；key 脱敏 | web-status.ts:1492-1510 |
+| POST | `/aggregate/discover` | `{providerId}` | 含 `modelIds?,committed?`；拉上游模型列表并写回 discovered set，失败保留旧 roster | web-status.ts:1592-1610 |
+| POST | `/model/test` | `{provider,model}` | `PoolWebModelProbeResult`。**唯一会真实计费的路由**：发一次流式调用并监听 `req.on('aborted')` | web-status.ts:1524-1546 |
+| POST | `/combos/save` | `{combos:[...]}` 或裸数组；**拒绝空表整体覆盖** | 原子替换链路表并刷新 catalog | web-status.ts:1674-1708 |
+| POST | `/relay` | `PoolWebRelayPatch`：`enabled?,host?,port?,key?,models?,modelsMode?`；`key:''` = 轮换 key | 返回新 `PoolWebRelayStatus`；启停 LAN 监听器 | web-status.ts:1718-1740 |
+
+## 5. 渠道登录 / 额度（通用模式）
+
+除 Doubao 外，各渠道路由结构相似，注册在 `src/{doubao,marvis,astudio,accio,monkeycode,baizhi,autoclaw,magicrew}-routes.ts`，路径前缀 `/plugins/dsh-xdpool/<channel>/`：
+
+| 子路径 | 方法 | 典型请求/响应 | 副作用 |
+|---|---|---|---|
+| `/session` | GET | `{ok:true,signedIn,accounts[],models?}`；`strip()` 不返回 token/cookie | 只读（Doubao 的 GET 例外：发现浏览器有效会话时会采纳） |
+| `/session` | POST | `{credential}` / `{apiKey}` / `{jwt}` 等 → `{ok:true,signedIn:true,modelCount,models}` 或 `200 {ok:false,reason}` | 上游验证凭据 → 写渠道 store → `adopted()` 刷新 adapter |
+| `/session` | DELETE | 可带 `{accountId}` / `{openid}` / `{region}`；缺省删全部 | 删 store 中账号 |
+| `/browser-login` `/login` | POST | 无 body → `200 {ok:true,signedIn:true,...}` 或 `200 {ok:false,reason}` | **打开真实浏览器窗口**登录，读 cookie/token |
+| `/send-code` | POST | `{phone}` → `{ok:true}` | **发短信** |
+| `/code-login` | POST | 无 → 登录结果 | 浏览器窗口读 token 对 |
+| `/paste` | POST | `{callback}` → 从 URL 提取 `code` 换 token | 上游 `exchangeCode` |
+| `/wallet` `/quota` | GET | `{ok,signedIn,...balance}`；异常也 `200 {ok:false,error}` | 发上游余额请求（Magicrew/AutoClaw 并发多账号） |
+| `/checkin` `/claim` `/campaign` | POST/GET | `{ok,...result}` | 领积分/任务（发上游请求） |
+
+**逐渠道细节**（请求字段名、站点变体）见源码：Doubao `doubao-routes.ts:94-344`；Marvis `marvis-routes.ts:69-213`；AStudio `astudio-routes.ts:139-329`；Accio `accio-routes.ts:69-158`；MonkeyCode `monkeycode-routes.ts:69-197`（`monkeycode` / `monkeycode-intl` 双站点同一实现）；百智云 `baizhi-routes.ts:71-204`；AutoClaw `autoclaw-routes.ts:65-227`（`autoclaw` / `autoclaw-cn`）；MagiCrew `magicrew-routes.ts:101-406`（`magicrew` / `magicrew-intl`）。
+
+Doubao 额外有两条例外：
+- `GET/POST /doubao/models`：POST `{disabledModelIds:string[],hideAll?:boolean}` 写模型勾选（本插件自有实现，#196），GET 返回 live catalog（`doubao-routes.ts:220-291`）。
+- `GET/POST /doubao/automation`：POST `{enabled}` 切开关，**空 body = 立即跑一轮**（`:316-344`）。
+
+## 6. 注意事项
+
+1. `POOL_ACCIO_OAUTH_LOGIN_PATH`（`status-paths.ts:94`）**常量存在但未注册**，实际访问 404；`accio-oauth.ts` 的 start/finish 已实现，HTTP 入口是预留。
+2. `/model/test` 计费；`/aggregate/test` 只耗速率限额。
+3. `/update/install` 忽略 body，版本由服务端 `checkForUpdate` 决定；`restartRequired:true` 表示要重启 DSH 才生效。
+4. `ctx.effect` 管理路由生命周期，reload 时自动 dispose（channel-usage-route.ts:69-71 注释：重复注册会让两个 handler 回答第一个请求、第二个死掉）。
+5. 客户端还有一条 pack RPC 通道：`POST /api/channel-pack`（`status-paths.ts:367`），由 vendored pack 注册；客户端用 `channel-rpc.ts:callPack` 通过宿主 `ctx.connection.rpc.call` 调用（方法白名单 `status-paths.ts:394-441`），裸 fetch 会被宿主 401。

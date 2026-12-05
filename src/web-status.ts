@@ -26,7 +26,10 @@ import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
-import { isAutomationJobKind, type AutomationRunSummary, type AutomationStatus } from './scheduler.ts'
+import {
+  EVENT_CHAIN_BUILDERS, isAutomationJobKind,
+  type AutomationRunSummary, type AutomationStatus,
+} from './scheduler.ts'
 import { hasModelsListing, isProviderId } from './providers.ts'
 import { PROVIDER_NOTES_ZH } from './provider-notes-zh.ts'
 import { listProviderStates, providerApiKeys, providerEnabled, type AggregateStore } from './store.ts'
@@ -50,6 +53,8 @@ import {
   POOL_COMBOS_PATH,
   POOL_COMBOS_SAVE_PATH,
   POOL_CREDITS_SPEND_PATH,
+  POOL_CREDITS_TODAY_PATH,
+  POOL_SPEND_REPORT_PATH,
   POOL_RELAY_PATH,
   POOL_MODELS_SAVE_PATH,
   POOL_MODEL_PROBE_PATH,
@@ -85,8 +90,11 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
-import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH } from './status-paths.ts'
+import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
 import { updateToLatest } from './update-install.ts'
+import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
+import { sortFreeFirst } from './badges.ts'
+import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -298,6 +306,9 @@ export interface PoolStatusRouteOptions {
    * document. The catalog refresh is what makes a new chain pickable at once.
    */
   saveCombos?: (raw: unknown) => Promise<PoolWebCombosStatus>
+  /** 路由组文档与保存（阶段 B4-4）：与 combos 同构，写后由 catalog.refresh 立刻生效。 */
+  groupsDocument?: () => { groups: readonly unknown[] } | Promise<{ groups: readonly unknown[] }>
+  saveGroups?: (raw: unknown) => Promise<{ groups: readonly unknown[] }>
   /**
    * Estimated credit spend per channel and model, for the composer strip.
    *
@@ -758,6 +769,11 @@ export function aggregateStatusOf(
       ...provider.notes === undefined ? {} : { notes: PROVIDER_NOTES_ZH[provider.id] ?? provider.notes },
       ...trimmed(setting.baseUrl) === '' ? {} : { baseUrl: trimmed(setting.baseUrl) },
       hasListing: hasModelsListing(provider),
+      // A record that declares no models (`custom`, Azure, the local servers)
+      // cannot offer a chooser: the card draws one over `availableModels`, and
+      // that list is empty until the user names an id. This is the flag that
+      // says the ids are the user's.
+      manualModels: provider.models.length === 0,
       models: exposed,
       // The whole roster, so the card can offer a checkbox for every id the
       // provider offers rather than only the exposed ones. Without this the
@@ -868,6 +884,96 @@ function toWebModel(
  * are queried live; a failing query degrades to `creditsError` / `checkinError`
  * rather than failing the whole document. Never throws.
  */
+/**
+ * Tasks the automation finishes WITHOUT owning a chain builder.
+ *
+ * Kept next to {@link taskBoardOf} because it exists only to keep the card's
+ * auto/manual verdict truthful — see the note at the use site for why each entry
+ * is here. Anything absent from both this set and `EVENT_CHAIN_BUILDERS` needs a
+ * human, and the card says so.
+ */
+const AUTOMATABLE_BY_OTHER_JOB: ReadonlySet<string> = new Set<string>([
+  // Unlocked by the report job (one activity report per day), then collected by
+  // the task pass. Observed live as `claimed` on a pool where only the
+  // automation had touched it.
+  'first_buddy',
+  // Scored by the same desktop chat chain that lights `RichMeow_Chat`.
+  'chat_5',
+])
+
+async function taskBoardOf(
+  deps: PoolStatusRouteOptions,
+  account: WorkBuddyAccount,
+): Promise<PoolWebTaskBoard> {
+  const tasks = await deps.client.listTasks(account.credential)
+  const rows: PoolWebTask[] = []
+  let claimed = 0
+  let claimable = 0
+  let todo = 0
+  let locked = 0
+  let claimableCredit = 0
+  let claimedCredit = 0
+  for (const task of tasks) {
+    const isClaimed = task.claimed || task.acceptStatus === 'claimed'
+    const isLocked = task.locked
+    const isClaimable = !isClaimed && !isLocked && task.claimable
+    const state: PoolWebTaskState = isClaimed
+      ? 'claimed'
+      : isLocked
+        ? 'locked'
+        : isClaimable
+          ? 'claimable'
+          : 'todo'
+    if (state === 'claimed') {
+      claimed += 1
+      claimedCredit += task.credit
+    } else if (state === 'claimable') {
+      claimable += 1
+      claimableCredit += task.credit
+    } else if (state === 'locked') {
+      locked += 1
+    } else {
+      todo += 1
+    }
+    rows.push({
+      code: task.taskCode,
+      title: task.title,
+      credit: task.credit,
+      current: task.current,
+      target: task.target,
+      state,
+      // Whether the automation can move this task ALONG, which is not the same
+      // as "it has its own chain builder".
+      //
+      // Two tasks are scored without ever appearing in `EVENT_CHAIN_BUILDERS`,
+      // and calling them manual would be wrong in a way a user would notice:
+      //
+      // - `first_buddy` is unlocked by the REPORT job (one activity report per
+      //   day), then collected by the task pass. Measured live: it sits in the
+      //   board as `claimed` precisely because report did its job.
+      // - `chat_5` is counted by the same desktop chat chain that lights
+      //   `RichMeow_Chat`, so a pass that scores one scores both.
+      //
+      // So the verdict comes from a small allow-list of "reachable by some other
+      // job" first, and the builder map second. Everything outside both really
+      // does need a human — `wb_wechat_oa_subscribe_task` asks the account owner
+      // to follow an official WeChat account, which no token can do.
+      automatable: AUTOMATABLE_BY_OTHER_JOB.has(task.taskCode)
+        || task.taskCode in EVENT_CHAIN_BUILDERS,
+    })
+  }
+  return {
+    claimed,
+    claimable,
+    todo,
+    locked,
+    total: rows.length,
+    claimableCredit,
+    claimedCredit,
+    rows,
+  }
+}
+
 export async function poolWebStatus(
   deps: PoolStatusRouteOptions,
   region: PoolRegion = 'cn',
@@ -893,9 +999,16 @@ export async function poolWebStatus(
   // The selection the card diffs its draft against. Sourced from the
   // catalog, which is where the settings section pushes it.
   const selection: PoolWebModelSelection = deps.catalogs[region].currentSelection()
-  const rows: PoolWebAccount[] = []
   const now = Date.now()
-  for (const account of accounts) {
+  /**
+   * issue #220：每个账号要做两次上游探测（积分 + 签到），原来在一个 for 循环里
+   * 逐个 await —— 19 个账号就是 38 次串行往返，首屏实测 12.6 秒。
+   *
+   * 改成每路账号并发：账号之间互不相干（各自的 noteCredits / dead 标记只碰自己），
+   * 账号内部仍保持 credits → checkin 的顺序（checkin 要读 credits 这次算出的 deadNow）。
+   * 用 Promise.all 收集，rows 顺序与 accounts 一致（map 保序），卡片看到的行序不变。
+   */
+  const rows: PoolWebAccount[] = await Promise.all(accounts.map(async (account) => {
     const row = toWebAccount(
       account,
       deps.pool.isDisabled(account.id),
@@ -963,10 +1076,18 @@ export async function poolWebStatus(
         } catch (error: unknown) {
           Object.assign(row, { checkinError: safeMessage(error) })
         }
+        // The task board, for the same reason as the check-in probe: it answers
+        // "which rewards are still unclaimed" for THIS account, which neither
+        // the credit total nor the automation ledger can. Read-only.
+        try {
+          Object.assign(row, { tasks: await taskBoardOf(deps, account) })
+        } catch (error: unknown) {
+          Object.assign(row, { tasksError: safeMessage(error) })
+        }
       }
     }
-    rows.push(row)
-  }
+    return row
+  }))
   const cooling = rows.filter(row => row.cooling).length
     // "In use now" is what actually served last, not what would serve next:
     // under `balanced` the next pick is a weighted draw, so there is no fixed
@@ -1019,7 +1140,7 @@ export async function poolWebStatus(
     // The card edits the *user-visible* list, so it gets the selection-applied
     // view: disabled models arrive flagged rather than dropped, which is what
     // lets the row render a checkbox in its real state.
-    models: deps.catalogs[region].current().map(model => toWebModel({
+    models: sortFreeFirst(deps.catalogs[region].current()).map(model => toWebModel({
       id: model.id,
       name: model.name,
       contextWindow: model.contextWindow,
@@ -1129,6 +1250,58 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
         try {
           json(res, 200, deps.usage())
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * Credits measured as spent TODAY.
+     *
+     * GET, no parameters. Read-only: one small JSON file that another plugin keeps
+     * updated, so the strip can refresh it on its normal cadence. The answer is
+     * `available: false` when nothing recorded the day — an observer that has not run
+     * must not be reported as a measured zero.
+     */
+    const disposeCreditsToday = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_CREDITS_TODAY_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.creditsToday === undefined) {
+          return json(res, 503, { error: 'measured credit accounting is not available in this build' })
+        }
+        try {
+          json(res, 200, await deps.creditsToday())
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * The dashboard's credit history.
+     *
+     * GET only, `?days=N` and `?refresh=1` optional. This is the one route in the
+     * plugin that talks to the billing meter on every cache miss, and the meter
+     * rate-limits a burst with a bare 429 — so the host caches, and this handler
+     * only forwards the two knobs that decide whether to use that cache.
+     */
+    const disposeSpendReport = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_SPEND_REPORT_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.spendReport === undefined) {
+          return json(res, 503, { error: 'the credit dashboard is not available in this build' })
+        }
+        try {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          const rawDays = url.searchParams.get('days')
+          const parsedDays = rawDays === null ? undefined : Number(rawDays)
+          const days = parsedDays === undefined || !Number.isFinite(parsedDays) ? undefined : Math.trunc(parsedDays)
+          json(res, 200, await deps.spendReport(days, url.searchParams.get('refresh') === '1'))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -1382,7 +1555,17 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // polls the status document for progress and earnings. Holding this
           // request open would time out and read as a hung button.
           const started = deps.runAutomation(run.job, run.force === true)
-          json(res, 200, { ok: true, job: run.job, started })
+          /**
+           * issue #222：started=false 以前仍回 ok:true，前端把它静默吞掉，
+           * 用户点「立即执行」像没反应。现在明确回 ok:false + reason，
+           * 卡片可以据此显示「已在运行中」，且不改任何布局。
+           */
+          json(res, 200, {
+            ok: started,
+            job: run.job,
+            started,
+            ...(started ? {} : { reason: 'automation is already running' }),
+          })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -1637,6 +1820,68 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
     /**
+     * 路由组：GET 读文档，POST {groups:[…]} 整体替换并刷新 catalog（阶段 B4-4）。
+     * 与 combos 同构；空数组是合法「清空全部组」，但 body 里必须真的带了 groups 键，
+     * 防止一次格式错误的请求把整张表抹掉。
+     */
+    const disposeGroups = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_GROUPS_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.groupsDocument === undefined) {
+          return json(res, 503, { error: 'the routing groups are not available in this build' })
+        }
+        try {
+          json(res, 200, await deps.groupsDocument())
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    const disposeGroupsSave = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_GROUPS_SAVE_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.saveGroups === undefined) {
+          return json(res, 503, { error: 'the routing groups are not available in this build' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const raw = Array.isArray(body) ? body : body['groups']
+          if (!Array.isArray(raw)) {
+            return json(res, 400, { error: 'expected {groups: [...]} (or a bare array)' })
+          }
+          json(res, 200, await deps.saveGroups(raw))
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * 实时路由决策轨迹（CreditDot 弹窗）：GET 读最近若干次请求怎么路由的。
+     * 只含模型 id / 失败类型 / 状态码，不含任何凭据；进程内环形缓冲。
+     */
+    const disposeRouteTrace = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_ROUTE_TRACE_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        const raw = url.searchParams.get('limit')
+        const parsed = raw === null ? 8 : Number(raw)
+        const limit = Number.isFinite(parsed) ? Math.trunc(parsed) : 8
+        return json(res, 200, {
+          seq: latestDecisionSeq(),
+          routes: recentDecisions(limit),
+        })
+      },
+    })
+    /**
      * Estimated credit spend, per channel.
      *
      * GET, `?days=N` optional. Read-only and cheap: the ledger roll-up is arithmetic
@@ -1792,7 +2037,42 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
 
+    /**
+     * 登录引导偏好（阶段 A4）：GET 读「是否自动打开登录页」，POST 写开关。
+     *
+     * 关掉时 client 不再自动开窗，而是把登录链接显示在引导页让用户自己打开 ——
+     * 对应 magpie 的 login-preferences 行为。来源校验沿用同源规则。
+     */
+    const disposeLoginPreferences = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_LOGIN_PREFERENCES_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req) as { autoOpen?: unknown }
+            if (typeof body['autoOpen'] !== 'boolean') {
+              return json(res, 400, { error: 'autoOpen must be a boolean' })
+            }
+            setAutoOpenBrowser(body['autoOpen'])
+          }
+          return json(res, 200, { autoOpen: autoOpenBrowser() })
+        } catch (error: unknown) {
+          return json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+
     return () => {
+      disposeRouteTrace()
+      disposeGroupsSave()
+      disposeGroups()
+      disposeLoginPreferences()
       disposeInstall()
       disposeUpdate()
       disposeRelay()

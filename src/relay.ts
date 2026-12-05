@@ -195,6 +195,10 @@ function upstreamHeaders(req: IncomingMessage, shimToken: string): IncomingHttpH
   headers[RELAY_HOP_HEADER] = '1'
   return headers
 }
+/** Chat requests missing `stream` are answered as JSON, not SSE (#233). */
+const CHAT_PATH = '/v1/chat/completions'
+/** Upper bound for a body we buffer to rewrite; anything larger is refused. */
+const MAX_BUFFERED_BODY = 8 * 1024 * 1024
 function writeJson(res: ServerResponse, status: number, code: string, message: string): void {
   const body = `${JSON.stringify({ error: { message, type: code, code } })}\n`
   res.writeHead(status, {
@@ -202,6 +206,52 @@ function writeJson(res: ServerResponse, status: number, code: string, message: s
     'content-length': Buffer.byteLength(body),
   })
   res.end(body)
+}
+/**
+ * Read the whole request body with a hard cap.
+ *
+ * Returns undefined on success (the buffer is in `chunks`) or after the caller
+ * has been answered with 413; the caller must stop in that case.
+ */
+function readCappedBody(req: IncomingMessage, res: ServerResponse, chunks: Buffer[]): Promise<boolean> {
+  let size = 0
+  let tooLarge = false
+  req.on('data', (chunk: Buffer) => {
+    if (tooLarge) return
+    size += chunk.length
+    if (size > MAX_BUFFERED_BODY) {
+      tooLarge = true
+      chunks.length = 0
+      writeJson(res, 413, 'relay_body_too_large', 'request body exceeds the 8 MB relay limit')
+      return
+    }
+    chunks.push(chunk)
+  })
+  return new Promise<boolean>(resolve => {
+    req.once('end', () => resolve(!tooLarge))
+    req.once('aborted', () => resolve(false))
+    req.once('error', () => resolve(false))
+  })
+}
+/**
+ * Inject `stream: false` into a chat body that has NO `stream` key at all.
+ *
+ * Explicit `stream:true`/`stream:false` is returned verbatim, as is any body
+ * that is not a JSON object or cannot be parsed — the relay must not invent
+ * semantics for a body it does not understand.
+ */
+function injectStreamFalse(raw: string): string {
+  let body: unknown
+  try {
+    body = JSON.parse(raw)
+  } catch {
+    return raw
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return raw
+  const obj = body as Record<string, unknown>
+  if (Object.prototype.hasOwnProperty.call(obj, 'stream')) return raw
+  obj['stream'] = false
+  return JSON.stringify(obj)
 }
 /**
  * Turn a bind failure into something the reader can act on.
@@ -357,55 +407,85 @@ export function createPoolRelay(options: PoolRelayOptions): PoolRelay {
     const startedAt = Date.now()
     const target = new URL(`${shim.baseUrl()}${path}`)
     const send = target.protocol === 'https:' ? httpsRequest : httpRequest
-    const upstream = send(
-      {
-        protocol: target.protocol,
-        hostname: target.hostname,
-        port: target.port === '' ? 80 : Number(target.port),
-        method: req.method,
-        path: `${target.pathname}${target.search}`,
-        headers: upstreamHeaders(req, shim.token()),
-      },
-      answer => {
-        /*
-          记账：这一条转发成功了。
+    // Held in a variable so the `close` handler below can reach whichever upstream
+    // request the path below chooses to open (buffered chat vs. pass-through).
+    let upstream: ReturnType<typeof send> | undefined
+    /** Open the upstream request and wire the response/error handlers. */
+    const openUpstream = (headers: IncomingHttpHeaders): ReturnType<typeof send> => {
+      const request = send(
+        {
+          protocol: target.protocol,
+          hostname: target.hostname,
+          port: target.port === '' ? 80 : Number(target.port),
+          method: req.method,
+          path: `${target.pathname}${target.search}`,
+          headers,
+        },
+        answer => {
+          /*
+            记账：这一条转发成功了。
 
-          延迟算「上游第一个字节到达」而不是「整个响应结束」—— 读者关心的是
-          「网关慢不慢」，而流式响应会跑几十秒，把那些算进去会让数字失去意义。
-        */
-        latencyTotal += Date.now() - startedAt
-        latencySamples += 1
-        if ((answer.statusCode ?? 200) >= 400) failed += 1
-        requests += 1
-        // 上游会在响应头里带 usage（非流式），有就读一下。
-        const usageHeader = answer.headers['x-xdpool-usage']
-        if (typeof usageHeader === 'string') {
-          try {
-            const usage = JSON.parse(usageHeader) as { input?: unknown; output?: unknown }
-            if (typeof usage.input === 'number') inputTokens += usage.input
-            if (typeof usage.output === 'number') outputTokens += usage.output
-          } catch {
-            // 头部格式不认就不记，数字少一点好过记错。
+            延迟算「上游第一个字节到达」而不是「整个响应结束」—— 读者关心的是
+            「网关慢不慢」，而流式响应会跑几十秒，把那些算进去会让数字失去意义。
+          */
+          latencyTotal += Date.now() - startedAt
+          latencySamples += 1
+          if ((answer.statusCode ?? 200) >= 400) failed += 1
+          requests += 1
+          // 上游会在响应头里带 usage（非流式），有就读一下。
+          const usageHeader = answer.headers['x-xdpool-usage']
+          if (typeof usageHeader === 'string') {
+            try {
+              const usage = JSON.parse(usageHeader) as { input?: unknown; output?: unknown }
+              if (typeof usage.input === 'number') inputTokens += usage.input
+              if (typeof usage.output === 'number') outputTokens += usage.output
+            } catch {
+              // 头部格式不认就不记，数字少一点好过记错。
+            }
           }
+          res.writeHead(answer.statusCode ?? 502, answer.headers)
+          answer.pipe(res)
+        },
+      )
+      request.on('error', error => {
+        if (res.headersSent) {
+          res.end()
+          return
         }
-        res.writeHead(answer.statusCode ?? 502, answer.headers)
-        answer.pipe(res)
-      },
-    )
+        writeJson(res, 502, 'relay_unreachable', `the pool shim did not answer: ${String(error)}`)
+      })
+      return request
+    }
     // A caller that walks away mid-request must not leave the pool burning an
     // account's quota on a reply nobody will read.
     res.once('close', () => {
-      if (!res.writableEnded) upstream.destroy()
+      if (!res.writableEnded) upstream?.destroy()
     })
-    upstream.on('error', error => {
-      if (res.headersSent) {
-        res.end()
-        return
-      }
-      writeJson(res, 502, 'relay_unreachable', `the pool shim did not answer: ${String(error)}`)
-    })
+    /**
+     * #233: an OpenAI-compatible client that omits `stream` expects JSON, but
+     * the shim (correctly, for the Harness) answers SSE. Only for POST chat
+     * bodies that have NO `stream` key at all, buffer the body, inject
+     * `stream: false`, and fix content-length before forwarding. Explicit
+     * `stream:true`/`false` and every other path keep the verbatim pipe below.
+     */
+    if (path === CHAT_PATH && (req.method ?? '').toUpperCase() === 'POST') {
+      const chunks: Buffer[] = []
+      void readCappedBody(req, res, chunks).then(ok => {
+        if (!ok || res.writableEnded) return
+        const raw = Buffer.concat(chunks).toString('utf8')
+        const patched = injectStreamFalse(raw)
+        const headers = upstreamHeaders(req, shim.token())
+        if (patched !== raw) {
+          headers['content-length'] = String(Buffer.byteLength(patched))
+        }
+        upstream = openUpstream(headers)
+        upstream.end(patched)
+      })
+      return
+    }
     // Streamed, not buffered: a 64 MB body must not be held in memory here, and
     // streaming keeps time-to-first-token on the LAN as short as on loopback.
+    upstream = openUpstream(upstreamHeaders(req, shim.token()))
     req.pipe(upstream)
   }
   const sync = async (): Promise<void> => {

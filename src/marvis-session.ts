@@ -62,6 +62,17 @@ export function safeDecode(value: string): string {
 }
 
 /**
+ * The fallback expiry when the service sends no cookie timestamp.
+ *
+ * Measured against the live service: QQ sessions last 30 days, WeChat ones only
+ * 2 hours (the access token genuinely is short). A flat 30-day guess overstates
+ * a WeChat account by 28 days — it then looks alive until it is already dead.
+ */
+function fallbackExpiryMs(loginType: 'QC' | 'WX'): number {
+  return Date.now() + (loginType === 'WX' ? 2 * 3600_000 : 30 * 24 * 3600_000)
+}
+
+/**
  * Turn an OAuth code into an account.
  *
  * `state` is passed through verbatim: QQ's is a decimal (`31.1177412`) and the service compares
@@ -105,19 +116,28 @@ export async function exchangeCode(input: {
   const openid = jar.get('openid')
   const accessToken = jar.get('accesstoken') ?? jar.get('access_token')
   if (openid !== undefined && openid !== '' && accessToken !== undefined && accessToken !== '') {
+    /*
+      没有 refresh_token 就等于这个账号永远无法自动续期：到期即死，且到期前没有任何
+      信号。参考实现在这里直接拒绝登录，让用户当场重走一遍，而不是收下一个静默
+      死掉的账号。
+    */
+    const refreshToken = jar.get('refreshtoken')
+    if (refreshToken === undefined || refreshToken === '') {
+      throw new Error('Marvis 登录响应缺少 refresh_token（该账号将无法自动续期）。请重新走一遍登录')
+    }
     const expiresRaw = jar.get('access_token_expire_time')
     const expiresAt = expiresRaw !== undefined && expiresRaw !== ''
       ? Number(expiresRaw) * (Number(expiresRaw) < 1e12 ? 1000 : 1)
-      : Date.now() + 30 * 24 * 3600_000
+      : fallbackExpiryMs(loginType)
     return {
       openid,
       accessToken,
-      ...(jar.get('refreshtoken') === undefined ? {} : { refreshToken: jar.get('refreshtoken') as string }),
+      refreshToken,
       ...(jar.get('nickname') === undefined ? {} : { nickname: safeDecode(jar.get('nickname') as string) }),
       // QC → "1", WX → "2"; that is what `Ual-Access-Login-Type` carries.
       loginType: loginType === 'WX' ? '2' : '1',
       guid,
-      expiresAt: Number.isFinite(expiresAt) ? expiresAt : Date.now() + 30 * 24 * 3600_000,
+      expiresAt: Number.isFinite(expiresAt) ? expiresAt : fallbackExpiryMs(loginType),
     }
   }
 
@@ -149,7 +169,7 @@ export async function exchangeCode(input: {
       ...(typeof info['nick_name'] === 'string' ? { nickname: info['nick_name'] } : {}),
       loginType: loginType === 'WX' ? '2' : '1',
       guid,
-      expiresAt: Date.now() + 30 * 24 * 3600_000,
+      expiresAt: fallbackExpiryMs(loginType),
     }
   }
   throw loginFailure(code2 === 0 ? response.status : code2, String(parsed['msg'] ?? '未返回 access_token / openid'))

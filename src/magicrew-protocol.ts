@@ -45,8 +45,9 @@ export interface MagicrewProduct {
   /**
    * 这一站是否强制要求 `organization-code`。
    *
-   * 国内站不强制（缺了仍 200）；国际站缺了会被上游拒：
-   * 业务 API 答 `{"code":2182,"message":"用户所在组织不存在"}`。
+   * 国内站网页自己也发这个头（CDP 实测 letsmagic.cn 的
+   * /api/v1/quota/points/total），缺了同样被判 2182；国际站缺了必被拒。
+   * 凭据里有组织码就发，与站点无关（见 #230）。
    */
   readonly needsOrg: boolean
   /** 凭据文件的默认名字。 */
@@ -64,7 +65,7 @@ export const MAGICREW_CN: MagicrewProduct = Object.freeze({
   */
   host: 'https://i-magic-service.letsmagic.cn',
   webOrigin: 'https://www.letsmagic.cn',
-  needsOrg: false,
+  needsOrg: true,
   defaultRef: 'magicrew',
 })
 

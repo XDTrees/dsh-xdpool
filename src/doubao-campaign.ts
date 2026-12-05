@@ -292,22 +292,27 @@ export async function claimTasks(session: DoubaoSession | undefined): Promise<Do
   return { claimed, failed, ...(reason === undefined ? {} : { reason }) }
 }
 
+/**
+ * 豆包每日签到：**不再发送写请求**。
+ *
+ * 参照 magpie-doubao-work-auth 的实测：在网页/Web 会话里调用
+ * `POST /alice/ug/campaign/landing/checkin` 会返回 `710010702`，服务端状态看似没变，
+ * 但用户当天的额度会被吃掉且无法回滚（`item/reward/claim/` 也有 `biz_error.code:3`）。
+ * 这是用户资产风险，不是普通失败 —— 所以这里只读地看活动状态，绝不领。
+ *
+ * 需要签到时提示用户去豆包自己的客户端/网页手动完成，我们只读结果。
+ */
 export async function attemptCheckin(session: DoubaoSession | undefined): Promise<{ ok: boolean; message: string }> {
   if (session === undefined || !sessionUsable(session)) return { ok: false, message: '还没有登录态' }
   try {
-    const response = await fetch(buildUrl(CHECKIN_ENDPOINT), {
-      method: 'POST',
-      signal: AbortSignal.timeout(15_000),
-      headers: headers(session),
-      body: JSON.stringify({ scene: CAMPAIGN_GROUP }),
-    })
-    const payload = await response.json() as Record<string, unknown>
-    const code = numberOf(payload['code'] ?? payload['status_code'])
-    if (code === undefined || code === 0) return { ok: true, message: '签到成功' }
-    const message = textOf(payload, ['msg', 'message']) ?? ''
-    // The server's own words. A refusal is reported as it comes: on some accounts this
-    // endpoint answers 710010702, and the reason is the account rather than the call.
-    return { ok: false, message: message === '' ? `上游返回 ${String(code)}` : message }
+    const campaign = await fetchCampaign(session)
+    if (campaign.error !== undefined) return { ok: false, message: campaign.error }
+    // fetchCampaign 只读活动详情；能读到就算签到态已确认，不代用户领取。
+    const checked = (campaign as { checkedInToday?: boolean }).checkedInToday === true
+    return {
+      ok: checked,
+      message: checked ? '今天已签到（只读确认）' : '豆包签到需要你在豆包客户端/网页手动完成；为保护你的额度，插件不会代领',
+    }
   } catch (error: unknown) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }

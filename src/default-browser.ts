@@ -118,6 +118,16 @@ export function chromiumCandidates(): readonly DefaultBrowser[] {
   const add = (name: string, path: string): void => {
     if (path !== '' && existsSync(path)) found.push({ name, path })
   }
+  if (process.platform === 'darwin') {
+    // macOS: every Chromium browser ships as an .app bundle; the executable is the
+    // binary inside Contents/MacOS (issue #242 — the list used to be Windows-only).
+    add('Chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    add('Edge', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge')
+    add('Brave', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser')
+    add('Vivaldi', '/Applications/Vivaldi.app/Contents/MacOS/Vivaldi')
+    add('Chromium', '/Applications/Chromium.app/Contents/MacOS/Chromium')
+    return found
+  }
   for (const exe of [
     'chrome.exe', '360ChromeX.exe', '360chrome.exe', '360se.exe', 'QQBrowser.exe',
     'Brave.exe', 'vivaldi.exe', 'opera.exe', 'SogouExplorer.exe', 'Quark.exe', 'msedge.exe',

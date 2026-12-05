@@ -111,10 +111,24 @@ export async function marvisChat(input: {
      *           should move to another account rather than ask the user to sign in again.
      *   `401` — the session really is gone (`710012001`), and a re-login is the fix.
      */
-    throw new MarvisError(
-      failureMessage(response.status, text),
-      response.status,
-    )
+    /**
+     * 按业务码分类（对照 hub marvis-product.ts）：4100403=登录态过期，
+     * 必须明确提示重登，不能让宿主把它归一成「503 · N 秒后恢复」——
+     * 那会误导用户等待，而实际只能重新登录。
+     */
+    let code: number | undefined
+    try {
+      const parsed = JSON.parse(text) as { code?: unknown }
+      code = typeof parsed.code === 'number' ? parsed.code : Number(parsed.code ?? NaN)
+    } catch { /* 非 JSON 就按 HTTP 状态处理 */ }
+    const msg = failureMessage(response.status, text)
+    if (code === 4100403) {
+      throw new MarvisError('腾讯 Marvis 登录态已过期，请到「登录通道」用 QQ / 微信重新登录', 401)
+    }
+    if (code === 4100404) {
+      throw new MarvisError('腾讯 Marvis 触发风控校验，请在官方客户端完成验证后重试', 403)
+    }
+    throw new MarvisError(msg, response.status)
   }
   if (response.body === null) {
     throw new MarvisError('上游没有返回内容', response.status)

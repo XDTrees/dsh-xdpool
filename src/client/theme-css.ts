@@ -69,7 +69,7 @@ export const LIGHT_THEME_CSS = `
 
   /* ---- 状态色：暗色那套是给深底提亮的，白底上要压暗才读得清 ---- */
   --ok: #2E7D46;       /* 5.1:1 */
-  --warn: #8A6410;     /* 5.4:1 */
+  --warn: #755309;     /* 压暗到 #ECEADC 底上 ≥4.5:1（pill[data-tone=warn] 混色后） */
   --danger: #B23A26;   /* 6.0:1 */
   --info: #2F6A9E;     /* 5.7:1 */
 

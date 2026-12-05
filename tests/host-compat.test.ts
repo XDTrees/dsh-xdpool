@@ -328,7 +328,12 @@ describe('the settings page renders on both kernel lines', () => {
     */
     expect(card).toContain('<ChannelPoolSection')
     expect(card).not.toContain('REGION_CARDS.map(region =>')
-    expect(card).toContain("const REGION_CARDS = ['cn', 'global'] as const")
+    /*
+      两张 region-card 不再无条件渲染：绑定了哪个渠道就显示什么渠道
+      （visibleRegionCards），车道列表只有一个来源 REGION_CARD_ORDER。
+    */
+    expect(card).toContain('const REGION_CARDS = REGION_CARD_ORDER')
+    expect(card).not.toContain("const REGION_CARDS = ['cn', 'global'] as const")
   })
 
   it('draws every channel with one page, not a renderer apiece', () => {

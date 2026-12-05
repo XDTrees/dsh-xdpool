@@ -32,11 +32,18 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { POOL_CREDITS_SPEND_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+import { POOL_CREDITS_SPEND_PATH, POOL_ROUTE_TRACE_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { brandKey, brandName } from './ledger-charts.tsx'
 import { balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
 import { baseName, multiplierOf } from './model-facts.ts'
+import {
+  detectFreeRecoveries,
+  freeCooldownSnapshotOf,
+  type FreeCooldownSnapshot,
+  type FreeRecoveryNotice,
+} from './free-recovery.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -93,6 +100,8 @@ interface Snapshot {
 
 /** 轮询间隔。余额只在花钱时变，不用太勤。 */
 const POLL_MS = 45_000
+/** 同一条免费额度恢复提示的静默期。冷却条目可能连续几轮抖动，别反复弹。 */
+const RECOVERY_NOTICE_COOLDOWN_MS = 30_000
 /** 账号池页面写的本机快照（见 ChannelPoolSection.tsx 的 writeStoredPool）。 */
 const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
 /** Marvis 每个账号每天的 token 额度。 */
@@ -504,10 +513,138 @@ function compose(raw: Raw, live: ReadonlyMap<string, number>, caption: { model: 
   }
 }
 
-export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactElement | null {
+/**
+ * 本会话的归属：哪家、哪个号。
+ *
+ * 与卡片上「当前模型走哪家」是两件事，所以是两次读：卡片那半是猜出来的（按模型名
+ * 对渠道、对倍率、对余额，`compose` 里四条依据），而这半是**记下来的**——池子真的
+ * 把这一轮交给了哪个号，只有服务端知道。用户问「我这个会话用的是谁的号」时，
+ * 猜出来的答案不算答案。
+ */
+export interface SessionRouteAnswer {
+  known: boolean
+  channel: string
+  region: string
+  model: string
+  account: string
+  at: number
+  /**
+   * 这个会话被用户固定的账号 id（服务端记下的 pin），没有固定时 undefined。
+   *
+   * 和 `account` 分开：`account` 是实际服务者的 label，pin 是用户「只让/优先让这个号
+   * 服务」的选择。角标要靠它区分「用户固定到这个号」和「池子正好轮换到这个号」。
+   */
+  pinnedAccountId?: string | undefined
+}
+
+/** 读一次会话归属。失败一律读成「未知」：这是角标上的小字，不是错误页。 */
+async function fetchSessionRoute(sessionId: string): Promise<SessionRouteAnswer | undefined> {
+  const url = `${POOL_SESSION_ROUTE_PATH}?sessionId=${encodeURIComponent(sessionId)}`
+  const response = await fetch(url, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+    .catch(() => undefined)
+  if (response === undefined || !response.ok) return undefined
+  const body = await response.json().catch(() => undefined) as Record<string, unknown> | undefined
+  if (body === undefined) return undefined
+  const pinnedAccountId = typeof body['pinnedAccountId'] === 'string' && body['pinnedAccountId'] !== ''
+    ? body['pinnedAccountId'] as string
+    : undefined
+  if (body['known'] !== true) {
+    return { known: false, channel: '', region: '', model: '', account: '', at: 0, pinnedAccountId }
+  }
+  const text = (key: string): string => (typeof body[key] === 'string' ? body[key] as string : '')
+  return {
+    known: true,
+    channel: text('channel'),
+    region: text('region'),
+    model: text('model'),
+    account: text('account'),
+    at: typeof body['at'] === 'number' ? body['at'] as number : 0,
+    pinnedAccountId,
+  }
+}
+
+/**
+ * 一个会话的账号列表里，用来显示的那一行文字。
+ *
+ * 优先用户看得懂的 label，其次昵称，最后才是 id —— 和账号池卡片上的顺序一致。
+ */
+function accountLabel(account: { id: string; label?: string; nickname?: string }): string {
+  return (account.label || account.nickname || account.id).trim() || account.id
+}
+
+/** 账号池状态里的一行，够下拉框用就行（不复制整份凭据状态）。 */
+interface AccountChoice {
+  id: string
+  label: string
+}
+
+/** 从 `POOL_STATUS_PATH` 的原始响应里取账号列表；别的形状一律读成空，不让坏数据撑破面板。 */
+function accountChoicesOf(status: Record<string, unknown> | undefined): AccountChoice[] {
+  if (status === undefined) return []
+  const accounts = status['accounts']
+  if (!Array.isArray(accounts)) return []
+  const choices: AccountChoice[] = []
+  const seen = new Set<string>()
+  for (const raw of accounts) {
+    if (raw === null || typeof raw !== 'object') continue
+    const row = raw as Record<string, unknown>
+    const id = typeof row['id'] === 'string' ? row['id'] as string : ''
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    const label = typeof row['label'] === 'string' ? row['label'] as string : ''
+    const nickname = typeof row['nickname'] === 'string' ? row['nickname'] as string : ''
+    choices.push({ id, label: accountLabel({ id, label, nickname }) })
+  }
+  return choices
+}
+
+/**
+ * 当前下拉框里该选哪一项。
+ *
+ * 固定优先（用户明确选过）；没固定但服务端记下了实际服务者时，按 label 反查它的 id，
+ * 让下拉框显示「现在这个号」而不是空白 —— 但底层仍是自动切换（value 不是 pin）。
+ * 两者都没有就回到「自动（不固定）」。
+ */
+function selectValueOf(pinnedId: string | undefined, accountName: string, choices: readonly AccountChoice[]): string {
+  if (pinnedId !== undefined && pinnedId !== '') return pinnedId
+  if (accountName === '') return ''
+  const matched = choices.find(choice => choice.label === accountName || choice.id === accountName)
+  return matched?.id ?? ''
+}
+
+export function CreditDot(input: {
+  readonly t?: Translate | undefined
+  /**
+   * The DSH Session this composer belongs to.
+   *
+   * Delivered by the slot framework, not by this plugin: `conversation.composer.dock`
+   * is declared `scope: 'session'`, so `sessionId` is one of its standard props.
+   */
+  readonly sessionId?: string | undefined
+}): ReactElement | null {
+  const { t, sessionId } = input
   const [snapshot, setSnapshot] = useState<Snapshot | undefined>(undefined)
+  /**
+   * 实时路由轨迹（阶段 A4 实时视图）：最近几次请求怎么路由的。
+   * 只在弹窗打开时轮询，关闭时停；读失败就当没有，不影响积分信息。
+   */
+  const [routeTrace, setRouteTrace] = useState<{
+    seq: number
+    routes: readonly {
+      seq: number; model: string; servedBy?: string; steps: readonly {
+        member: string; outcome: string; kind?: string; status?: number
+      }[]
+    }[]
+  } | undefined>(undefined)
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [route, setRoute] = useState<SessionRouteAnswer | undefined>(undefined)
+  /** 账号池状态里的账号列表，下拉框的选项；和 status 同一次请求拿到，不另发请求。 */
+  const [accountChoices, setAccountChoices] = useState<readonly AccountChoice[]>([])
+  /** 本地记下的固定账号 id：POST 成功后立刻更新；刷新后由 GET 的 pinnedAccountId 补上。 */
+  const [pinnedId, setPinnedId] = useState<string | undefined>(undefined)
+  /** 固定 / 取消失败时的一行小字，和读取失败一样不弹错误页。 */
+  const [pinFailed, setPinFailed] = useState(false)
   const anchorRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | undefined>(undefined)
@@ -517,6 +654,14 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
   /** 向 pack 现读到的余额（只读当前那一家），渠道 id → 余额 */
   const liveRef = useRef<Map<string, number>>(new Map())
   const liveAtRef = useRef<Map<string, number>>(new Map())
+  /** 上一轮 poll 里还在冷却的免费模型；和这一轮比就能看出「刚恢复」。 */
+  const prevFreeCooldownRef = useRef<FreeCooldownSnapshot | undefined>(undefined)
+  /** 最近提示过一次的 (账号, 模型) → 时间，30 秒内不重复提示同一条。 */
+  const recoveryNotifiedAtRef = useRef<Map<string, number>>(new Map())
+  /** 当前要显示的恢复提醒；点过「切换」后清掉。 */
+  const [recoveryNotice, setRecoveryNotice] = useState<FreeRecoveryNotice | undefined>(undefined)
+  /** 刚点过「切换」的账号名，用来在原提醒的位置显示一句确认。 */
+  const [recoverySwitchedTo, setRecoverySwitchedTo] = useState<string | undefined>(undefined)
 
   /** 用手上的数据重新合成卡片（换模型、现读余额回来时调用）。 */
   const recompose = useCallback((): void => {
@@ -530,6 +675,19 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
     const poolMultiplier = typeof row?.['multiplier'] === 'number' ? row['multiplier'] as number : undefined
     const next = compose(raw, liveRef.current, caption, poolMultiplier)
     setSnapshot(next)
+    /*
+     * The lane total is authoritative from the status document itself. When it
+     * differs from the balance we last read from the pack, refresh the live value
+     * and recompose — otherwise the dot keeps showing the old number after a
+     * WorkBuddy account change until the next poll (#205).
+     */
+    const creditLane = next.channel
+    const creditKey = creditLane === undefined ? undefined : creditLane.id
+    if (creditLane !== undefined && creditLane.metered && creditLane.total !== undefined
+      && creditKey !== undefined && liveRef.current.get(creditKey) !== creditLane.total) {
+      liveRef.current.set(creditKey, creditLane.total)
+      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier))
+    }
     /* 当前渠道是走 pack 的登录渠道：现读一次它的余额（45 秒内不重复） */
     const lane = next.channel
     if (lane !== undefined && lane.metered && !OWN_WALLET.has(lane.id)
@@ -547,17 +705,61 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
     }
   }, [])
 
+  /** 弹窗打开时每 5 秒读一次路由轨迹；关闭即停。 */
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    const read = (): void => {
+      fetch(`${POOL_ROUTE_TRACE_PATH}?limit=4`, { headers: { accept: 'application/json' } })
+        .then(response => response.ok ? response.json() : undefined)
+        .then((body: unknown) => {
+          if (alive && body !== undefined && typeof body === 'object' && Array.isArray((body as { routes?: unknown }).routes)) {
+            setRouteTrace(body as typeof routeTrace)
+          }
+        })
+        .catch(() => undefined)
+    }
+    read()
+    const timer = setInterval(read, 5000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [open])
+
   const load = useCallback(async (): Promise<void> => {
     try {
-      const [statusRes, spendRes, usageRes] = await Promise.all([
-        fetch(POOL_STATUS_PATH, { headers: { accept: 'application/json' } }).catch(() => undefined),
+      const [statusCnRes, statusGlobalRes, spendRes, usageRes] = await Promise.all([
+        fetch(`${POOL_STATUS_PATH}?region=cn`, { headers: { accept: 'application/json' } }).catch(() => undefined),
+        fetch(`${POOL_STATUS_PATH}?region=global`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(`${POOL_CREDITS_SPEND_PATH}?days=1`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(POOL_USAGE_PATH, { headers: { accept: 'application/json' }, credentials: 'same-origin' }).catch(() => undefined),
       ])
       if (!mounted.current) return
-      const status = statusRes?.ok === true
-        ? await statusRes.json().catch(() => undefined) as Record<string, unknown> | undefined
-        : undefined
+      const [statusCn, statusGlobal] = await Promise.all([
+        statusCnRes?.ok === true ? await statusCnRes.json().catch(() => undefined) as Record<string, unknown> | undefined : undefined,
+        statusGlobalRes?.ok === true ? await statusGlobalRes.json().catch(() => undefined) as Record<string, unknown> | undefined : undefined,
+      ])
+      const status = statusCn ?? statusGlobal
+      /*
+       * The two regions each publish their own accounts. Merge them by id so the
+       * dot sees every WorkBuddy account: fetching only one region used to hide
+       * the other entirely (#205).
+       */
+      if (status !== undefined) {
+        const seen = new Set<string>()
+        const merged: unknown[] = []
+        const addAccounts = (list: unknown): void => {
+          for (const row of Array.isArray(list) ? list : []) {
+            const id = row !== null && typeof row === 'object' ? (row as Record<string, unknown>)['id'] : undefined
+            if (typeof id === 'string') {
+              if (seen.has(id)) continue
+              seen.add(id)
+            }
+            merged.push(row)
+          }
+        }
+        addAccounts(status['accounts'])
+        addAccounts(statusGlobal?.['accounts'])
+        status['accounts'] = merged
+      }
 
       /* 今天每家渠道花了多少（activeChannels：今天真正服务过请求的渠道） */
       const activeChannels = new Set<string>()
@@ -628,13 +830,100 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
         throw new Error('nothing readable')
       }
       rawRef.current = { status, spendChannels, spendRows, usage }
+      setAccountChoices(accountChoicesOf(status))
       void activeChannels
+      /*
+        免费额度恢复提醒：只用这一次 poll 已经拿到的 status.accounts，不另发请求。
+        上一轮有冷却、这一轮没了（到期从列表消失或 until 已过），且账号现在可用，
+        就是「刚恢复」；30 秒内同一条不重复提示。
+      */
+      const now = Date.now()
+      // 这一轮没读到 status 就保持上一轮的快照：一次网络抖动读成「全部恢复」
+      // 会弹出假提醒，比晚 45 秒才提示糟糕得多。
+      if (status !== undefined) {
+        const currentCooldowns = freeCooldownSnapshotOf(status, now)
+        const previousCooldowns = prevFreeCooldownRef.current
+        prevFreeCooldownRef.current = currentCooldowns
+        if (previousCooldowns !== undefined) {
+          const recovered = detectFreeRecoveries(previousCooldowns, currentCooldowns)
+          const fresh = recovered.find(entry => {
+            const key = `${entry.accountId}\u0000${entry.modelId}`
+            const last = recoveryNotifiedAtRef.current.get(key) ?? 0
+            return now - last >= RECOVERY_NOTICE_COOLDOWN_MS
+          })
+          if (fresh !== undefined) {
+            recoveryNotifiedAtRef.current.set(`${fresh.accountId}\u0000${fresh.modelId}`, now)
+            setRecoveryNotice(fresh)
+          }
+        }
+      }
+      /*
+        会话归属单独一读，和上面三个并发请求分开。
+
+        这不是能合并进 `Promise.all` 的一条：会话 id 可能没有（在没有会话的
+        hero 页、在做兼容的宿主上），而上面三个请求无论如何都要发。为了一个
+        可有可无的小字，让整张卡片依赖它的成败，是最容易被一次 404 打掉的做法。
+      */
+      if (sessionId !== undefined && sessionId !== '') {
+        const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
+        if (mounted.current) {
+          setRoute(answered)
+          // 服务端是 pin 的权威来源：刷新后从这里补回真实的固定状态，
+          // 也在外部取消（别的标签页）后跟着回退，不让本地状态说谎。
+          if (answered !== undefined) setPinnedId(answered.pinnedAccountId)
+        }
+      }
       recompose()
       setFailed(false)
     } catch {
       if (mounted.current) setFailed(true)
     }
-  }, [recompose])
+    // `sessionId` is a dependency because the id is what the route is asked
+    // about: a session switch must re-ask, not reuse the previous chat's answer.
+  }, [recompose, sessionId])
+
+  /**
+   * 固定 / 取消这个会话的账号。
+   *
+   * POST 是写操作，和只读的归属分开：成功就本地记下新 pin、重新读一次归属，让
+   * 「已固定」和下拉框的选中项立刻跟上；失败只写一行小字，不把角标或面板打掉。
+   */
+  const changePin = useCallback(async (value: string): Promise<void> => {
+    if (sessionId === undefined || sessionId === '') return
+    const accountId = value === '' ? null : value
+    try {
+      const response = await fetch(
+        `${POOL_SESSION_PIN_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ accountId }),
+        },
+      )
+      if (!response.ok) throw new Error('pin rejected')
+      if (!mounted.current) return
+      setPinnedId(accountId ?? undefined)
+      setPinFailed(false)
+      // 重新读一次归属：固定后服务端可能立刻换了服务者，角标要显示真值。
+      const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
+      if (mounted.current) setRoute(answered)
+    } catch {
+      if (mounted.current) setPinFailed(true)
+    }
+  }, [sessionId])
+
+  /**
+   * 提醒上的「切换」：固定到刚恢复免费额度的那个号，复用已有的 pin POST。
+   *
+   * 只有真有会话 id 才有意义（pin 是按会话记的）；提醒本身先收起来，
+   * 固定结果由下拉框上的「已固定」和账号名表达，不再反复问用户点不点。
+   */
+  const switchToFreeAccount = useCallback((notice: FreeRecoveryNotice): void => {
+    setRecoveryNotice(undefined)
+    void changePin(notice.accountId)
+    setRecoverySwitchedTo(notice.accountName)
+  }, [changePin])
 
   useEffect(() => {
     mounted.current = true
@@ -645,6 +934,13 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
       window.clearInterval(timer)
     }
   }, [load])
+
+  /** 「已固定到免费账号」只是一句带过确认，几秒后自己收起，不长期占输入框那一行。 */
+  useEffect(() => {
+    if (recoverySwitchedTo === undefined) return undefined
+    const timer = window.setTimeout(() => { setRecoverySwitchedTo(undefined) }, 6_000)
+    return () => { window.clearTimeout(timer) }
+  }, [recoverySwitchedTo])
 
   /* 打开卡片时立刻刷新一次：读者点开就是要看现在的数 */
   useEffect(() => {
@@ -774,6 +1070,16 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
       none   当前渠道本来就不按积分计费（免密通道、填 key 的聚合厂商）
   */
   const ready = snapshot !== undefined && !failed
+  /** 会话归属存在，且这个会话有 id —— 只有这时下拉框才是真控件，不是摆设。 */
+  const routeKnown = route !== undefined && route.known && sessionId !== undefined && sessionId !== ''
+  /** 已经固定了账号（本地刚设，或服务端读回来的）。 */
+  const isPinned = pinnedId !== undefined && pinnedId !== ''
+  /** 当前账号行上显示的固定标记，短到能塞进角标旁的两行里。 */
+  const pinnedBadge = isPinned
+    ? <span className="dsm-xdpool-dotpin" title={t?.('dot.accountPinned') ?? '已固定，不会自动切换'}>📌 {t?.('dot.pinnedShort') ?? '固定'}</span>
+    : null
+  /** 下拉框当前值：固定优先，其次按实际服务者的 label 反查 id，都没有就是自动。 */
+  const selectedAccount = selectValueOf(pinnedId, route?.account ?? '', accountChoices)
   const total = snapshot?.channel?.total ?? 0
   const alive = ready && snapshot.channel !== undefined && snapshot.channel.metered && total > 0
   const unmetered = ready && snapshot.channel !== undefined && !snapshot.channel.metered
@@ -816,6 +1122,72 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
         {/* 插件自己的图标做遮罩，颜色跟着 data-state 走 */}
         <span className="dsm-xdpool-dot-glyph" aria-hidden="true" />
       </button>
+      <span
+        className="dsm-xdpool-dotlabel"
+        data-state={state}
+        title={lane === undefined
+          ? '—'
+          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+      >
+        {lane === undefined ? '—' : `${lane.name} ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+      </span>
+      {/*
+        归属两行常驻在角标旁，不用点开就能看见「本会话走哪家、用哪个号」。
+
+        这是弹出面板里那两行的同一份数据（服务端记下来的事实，不是按模型猜的）：
+        面板里保留原样，这里只是一份紧凑副本，避免用户为了一个账号名去点开卡片。
+        `known === false` / 读不到时不显示 —— 一个刚打开、还没说过话的会话没有
+        归属可画，画占位只会让人以为它真的在用某个号。
+      */}
+      {route === undefined || !route.known ? null : (
+        <span className="dsm-xdpool-dotroute" aria-label={t?.('dot.sessionRouteInline') ?? '本会话归属'}>
+          <span className="dsm-xdpool-dotroute-line">
+            <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionChannel') ?? '本会话走'}</span>
+            <span className="dsm-xdpool-dotroute-v">
+              {route.channel === '' ? '—' : brandName(route.channel)}
+              {route.region === '' ? '' : ` · ${route.region === 'global' ? '国际版' : '国内版'}`}
+            </span>
+          </span>
+          <span className="dsm-xdpool-dotroute-line">
+            <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionAccount') ?? '本会话账号'}</span>
+            <span
+              className="dsm-xdpool-dotroute-v"
+              title={route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '这个渠道的账号由它自己挑选') : route.account}
+            >
+              {route.account === '' ? (t?.('dot.sessionAccountUnknownShort') ?? '由渠道自行挑选') : route.account}
+              {pinnedBadge}
+            </span>
+          </span>
+        </span>
+      )}
+      {/*
+        免费额度恢复提醒：常驻在角标旁，不用点开卡片就能看见并一键切回免费账号。
+        `switchToFreeAccount` 复用面板里那条 pin POST，pin 的 fail-open 行为不变
+        （服务端在该号限流时仍会自动回退，不会把会话卡死）。
+      */}
+      {recoveryNotice === undefined ? null : (
+        <span className="dsm-xdpool-dotrecovery" role="status">
+          <span className="dsm-xdpool-dotrecovery-text">
+            {t?.('dot.freeRecovered', { account: recoveryNotice.accountName, model: recoveryNotice.modelName })
+              ?? `免费额度已恢复：${recoveryNotice.accountName} · ${recoveryNotice.modelName}`}
+          </span>
+          {recoveryNotice.accountId === pinnedId ? null : (
+            <button
+              type="button"
+              className="dsm-xdpool-dotrecovery-btn"
+              onClick={() => { switchToFreeAccount(recoveryNotice) }}
+            >
+              {t?.('dot.freeRecoveredSwitch') ?? '切换'}
+            </button>
+          )}
+        </span>
+      )}
+      {recoverySwitchedTo === undefined ? null : (
+        <span className="dsm-xdpool-dotrecovery-ok" role="status">
+          {t?.('dot.freeRecoveredPinned', { account: recoverySwitchedTo })
+            ?? `已固定到免费账号：${recoverySwitchedTo}`}
+        </span>
+      )}
       {/*
         卡片 portal 到 document.body：输入框外层带 will-change: transform，
         fixed 定位会以它为参照，卡片会跑到窗口下面几百像素、还把会话区撑出一块空白。
@@ -873,6 +1245,63 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
                   {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
                 </span>
               </div>
+              {/*
+                本会话真正被谁服务。
+
+                与上面几行刻意分开：那几行是「按当前模型猜渠道」，这一行是服务端记下来
+                的事实。账号那一格可能是空的 —— 扫码登录渠道的号由宿主自己挑、不回传，
+                留空比编一个名字诚实（见 `session-route.ts` 的 `account` 说明）。
+              */}
+              {route === undefined || !route.known ? null : (
+                <>
+                  <div className="dsm-xdpool-dotpanel-sec">
+                    <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionChannel') ?? '本会话走'}</span>
+                    <span className="dsm-xdpool-dotpanel-v">
+                      {route.channel === '' ? '—' : brandName(route.channel)}
+                      {route.region === '' ? '' : ` · ${route.region === 'global' ? '国际版' : '国内版'}`}
+                    </span>
+                  </div>
+                  <div className="dsm-xdpool-dotpanel-sec">
+                    <span className="dsm-xdpool-dotpanel-k">{t?.('dot.sessionAccount') ?? '本会话账号'}</span>
+                    <span className="dsm-xdpool-dotpanel-v" title={route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '这个渠道的账号由它自己挑选') : route.account}>
+                      {route.account === '' ? (t?.('dot.sessionAccountUnknown') ?? '由渠道自行挑选') : route.account}
+                      {pinnedBadge}
+                    </span>
+                  </div>
+                  {/*
+                    固定到某个账号，防止池子在会话中途自动换号。
+                    只在真有会话归属时才渲染：没有归属却画一个下拉框，会让人以为
+                    「选了就能生效」，而服务端根本没有这个会话的记录。
+                    「自动（不固定）」发 {accountId:null}，把选择权还给池子的轮换机制。
+                  */}
+                  {routeKnown ? (
+                    <div className="dsm-xdpool-dotpanel-sec">
+                      <span className="dsm-xdpool-dotpanel-k">{t?.('dot.accountPinLabel') ?? '账号选择'}</span>
+                      <span className="dsm-xdpool-dotpanel-v">
+                        <select
+                          className="dsm-xdpool-dotpin-select"
+                          aria-label={t?.('dot.accountPinLabel') ?? '账号选择'}
+                          value={selectedAccount}
+                          onChange={event => { void changePin(event.target.value) }}
+                        >
+                          <option value="">{t?.('dot.accountAuto') ?? '自动（不固定）'}</option>
+                          {accountChoices.map(choice => (
+                            <option value={choice.id} key={choice.id}>{choice.label}</option>
+                          ))}
+                        </select>
+                      </span>
+                    </div>
+                  ) : null}
+                  {routeKnown && isPinned ? (
+                    <span className="dsm-xdpool-dotpanel-k-sub">
+                      {t?.('dot.accountPinTo') ?? '固定到'} {accountChoices.find(choice => choice.id === pinnedId)?.label ?? pinnedId}
+                    </span>
+                  ) : null}
+                  {pinFailed ? (
+                    <span className="dsm-xdpool-dotpanel-k-sub">{t?.('dot.accountPinFailed') ?? '固定失败，请重试'}</span>
+                  ) : null}
+                </>
+              )}
               {/* 同一个模型还能走的其他渠道：今天用过的名字亮一点 */}
               {(snapshot.all ?? []).length === 0 ? null : (
                 <div className="dsm-xdpool-dotpanel-more">
@@ -895,6 +1324,36 @@ export function CreditDot({ t }: { readonly t?: Translate | undefined }): ReactE
               {lane === undefined && snapshot.noStore ? (
                 <p className="dsm-xdpool-dotpanel-hint">打开一次 XD Pool 的账号池页面，这里就能认出登录渠道的模型和积分。</p>
               ) : null}
+              {/* 实时路由：最近几次请求怎么路由的（magpie 式实时视图的精简版） */}
+              {!ready || (routeTrace?.routes ?? []).length === 0 ? null : (
+                <div className="dsm-xdpool-dotpanel-more">
+                  <span className="dsm-xdpool-dotpanel-k-sub">最近一个请求是怎么路由的</span>
+                  {(() => {
+                    const d = routeTrace!.routes[0]!
+                    return (
+                      <div className="dsm-xdpool-dotroute">
+                        <div className="dsm-xdpool-dotroute-node" data-served="true" style={{ borderLeftColor: 'transparent', paddingLeft: 8, marginLeft: 0 }}>
+                          <span className="dsm-xdpool-dotroute-name">{d.model}</span>
+                          <span className="dsm-xdpool-dotroute-why">
+                            {d.steps.length} 次尝试 · {d.servedBy === undefined ? '未命中' : '已命中'}
+                          </span>
+                        </div>
+                        {d.steps.map((step, i) => {
+                          const served = step.outcome === 'served'
+                          return (
+                            <div className="dsm-xdpool-dotroute-node" data-served={served ? 'true' : 'false'} key={`${step.member}-${String(i)}`}>
+                              <span className="dsm-xdpool-dotroute-name">{step.member}</span>
+                              <span className="dsm-xdpool-dotroute-why">
+                                {served ? '命中 · 已接入本次回复' : `${step.kind ?? '失败'} · ${String(step.status ?? '')} · 切下一个`}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )
+                  })()}
+                </div>
+              )}
             </>
           )}
         </div>

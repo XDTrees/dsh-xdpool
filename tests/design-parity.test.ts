@@ -107,4 +107,18 @@ describe('设计稿对齐', () => {
     // 汇总条在窄屏要降列，六格挤在 700px 里会每个字都折行
     expect(all).toMatch(/\.summary\{[^}]*repeat\(3/u)
   })
+
+  it('reduced-motion 只作用于插件内部，不污染宿主全局动画', () => {
+    /**
+     * issue #236：两条 `@media (prefers-reduced-motion)` 曾写裸 `*`，注入宿主后
+     * 把 DSH 自己所有元素的 transition/animation 强行压到 1ms，系统开了「减少
+     * 动态效果」时整个宿主的动画都坏掉。插件只该管 `.app` 里面。
+     */
+    const blocks = all.match(/@media\s*\(prefers-reduced-motion[^)]*\)[^{]*\{[\s\S]*?\}/gu) ?? []
+    expect(blocks.length).toBeGreaterThan(0)
+    for (const block of blocks) {
+      expect(block, 'reduced-motion 块里不允许裸 * 选择器').not.toMatch(/(^|\})\s*\*\s*\{/u)
+      expect(block).toMatch(/\.app\s*\*\s*\{/u)
+    }
+  })
 })
