@@ -6,10 +6,10 @@
  *
  * | 路径 | 方法 | 作用 |
  * |---|---|---|
- * | `/plugins/dsh-xdpool/magicrew/session` | GET/POST/DELETE | 读账号 / 粘凭据登录 / 清空 |
- * | `/plugins/dsh-xdpool/magicrew/wallet` | GET | 读积分（含包明细）|
- * | `/plugins/dsh-xdpool/magicrew/checkin` | POST | 签到（领每日登录积分）|
- * | `/plugins/dsh-xdpool/magicrew/accounts` | GET/PATCH/DELETE | 列表 / 开关 / 删单个账号 |
+ * | `/dsh-xdpool/magicrew/session` | GET/POST/DELETE | 读账号 / 粘凭据登录 / 清空 |
+ * | `/dsh-xdpool/magicrew/wallet` | GET | 读积分（含包明细）|
+ * | `/dsh-xdpool/magicrew/checkin` | POST | 签到（领每日登录积分）|
+ * | `/dsh-xdpool/magicrew/accounts` | GET/PATCH/DELETE | 列表 / 开关 / 删单个账号 |
  *
  * @module dsh-xdpool/magicrew-routes
  */

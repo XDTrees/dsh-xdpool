@@ -63,10 +63,10 @@ describe('the routing tab is reachable and safe', () => {
     expect(pageCode).not.toContain('credentials:\'include\'')
   })
   it('keeps both routes inside the plugin namespace and guards them by method', () => {
-    expect(POOL_COMBOS_PATH).toBe('/plugins/dsh-xdpool/combos')
-    expect(POOL_COMBOS_SAVE_PATH).toBe('/plugins/dsh-xdpool/combos/save')
+    expect(POOL_COMBOS_PATH).toBe('/dsh-xdpool/combos')
+    expect(POOL_COMBOS_SAVE_PATH).toBe('/dsh-xdpool/combos/save')
     for (const path of [POOL_COMBOS_PATH, POOL_COMBOS_SAVE_PATH]) {
-      expect(path.startsWith('/plugins/dsh-xdpool/')).toBe(true)
+      expect(path.startsWith('/dsh-xdpool/')).toBe(true)
     }
     const routes = read('../src/web-status.ts')
     expect(routes).toContain('POOL_COMBOS_PATH')

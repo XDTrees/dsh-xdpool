@@ -1773,29 +1773,43 @@ export declare class WorkBuddyAccountPool {
  * browser card renders. Route paths are plugin-owned and mounted on the Host's
  * same-origin web server (see `src/web-status.ts`).
  *
+ * ## Why `/dsh-xdpool`, and not `/plugins/dsh-xdpool`
+ *
+ * DSH 0.2.x gives the `/plugins/` namespace to the client-module asset server
+ * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
+ * the prefix before named routes are considered: an unknown asset path is a
+ * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
+ * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * line — status answered 404, the settings card's rescan answered 405 — while
+ * the plugin logged "routes ... ok" because registration itself succeeded.
+ *
+ * A plugin-owned top-level prefix is what the host's own plugins use
+ * (`/dsh-prompt-optimizer/optimize`), so these paths live under `/dsh-xdpool/`.
+ * Keep them there.
+ *
  * @module dsh-xdpool/status-paths
  */
 /** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
-export declare const POOL_STATUS_PATH = "/plugins/dsh-xdpool/status";
+export declare const POOL_STATUS_PATH = "/dsh-xdpool/status";
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
-export declare const POOL_RESCAN_PATH = "/plugins/dsh-xdpool/accounts/rescan";
+export declare const POOL_RESCAN_PATH = "/dsh-xdpool/accounts/rescan";
 /** Plugin-owned cooldown reset endpoint (clear all 429 cooldowns). */
-export declare const POOL_RESET_COOLDOWN_PATH = "/plugins/dsh-xdpool/cooldowns/reset";
+export declare const POOL_RESET_COOLDOWN_PATH = "/dsh-xdpool/cooldowns/reset";
 /** Plugin-owned daily check-in action endpoint (claim today's reward). */
-export declare const POOL_CHECKIN_PATH = "/plugins/dsh-xdpool/checkin";
+export declare const POOL_CHECKIN_PATH = "/dsh-xdpool/checkin";
 /** Plugin-owned model-selection save endpoint (writes the settings section). */
-export declare const POOL_MODELS_SAVE_PATH = "/plugins/dsh-xdpool/models/save";
+export declare const POOL_MODELS_SAVE_PATH = "/dsh-xdpool/models/save";
 /**
  * Throw one account out of the pool for good, or take it back.
  *
  * Separate from the disable route because the semantics differ: disabling is a
  * rotation preference the account survives, ignoring survives the account.
  */
-export declare const POOL_ACCOUNT_IGNORE_PATH = "/plugins/dsh-xdpool/accounts/ignored";
+export declare const POOL_ACCOUNT_IGNORE_PATH = "/dsh-xdpool/accounts/ignored";
 /** Run one automation job immediately, so the card can verify it on demand. */
-export declare const POOL_AUTOMATION_RUN_PATH = "/plugins/dsh-xdpool/automation/run";
+export declare const POOL_AUTOMATION_RUN_PATH = "/dsh-xdpool/automation/run";
 /** Set or clear one account's reserved-credit floor. */
-export declare const POOL_CREDIT_RESERVE_PATH = "/plugins/dsh-xdpool/accounts/credit-reserve";
+export declare const POOL_CREDIT_RESERVE_PATH = "/dsh-xdpool/accounts/credit-reserve";
 /**
  * One model's facts, exactly as the host's catalogue spells them.
  *

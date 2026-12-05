@@ -24,11 +24,19 @@ function storePath(): string {
   return join(mkdtempSync(join(tmpdir(), 'xd-lock-')), 'accounts.json')
 }
 
-/** A pid that is guaranteed not to be running: a child that already exited. */
+/**
+ * A pid that is guaranteed not to be running: a child that already exited.
+ *
+ * Computed once — spawning a node child per test is slow enough to push this
+ * file over the default timeout when the whole suite runs in parallel.
+ */
+let cachedDeadPid: number | undefined
 function deadPid(): number {
+  if (cachedDeadPid !== undefined) return cachedDeadPid
   const result = spawnSync(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
   if (typeof result.pid !== 'number' || result.pid <= 0) throw new Error('could not observe a child pid')
-  return result.pid
+  cachedDeadPid = result.pid
+  return cachedDeadPid
 }
 
 beforeEach(() => {
@@ -46,7 +54,7 @@ describe('a leftover account-store lock', () => {
     writeFileSync(`${path}.lock`, JSON.stringify({ pid: deadPid(), host: hostname(), startedAt: '2026-12-05T00:00:00.000Z' }))
     await expect(withAccountStoreTransaction(path, async () => 'written')).resolves.toBe('written')
     expect(existsSync(`${path}.lock`)).toBe(false)
-  })
+  }, 20_000)
 
   it('is NOT stolen from a live owner on this host', async () => {
     const path = storePath()
@@ -54,7 +62,7 @@ describe('a leftover account-store lock', () => {
     await expect(withAccountStoreTransaction(path, async () => 'written')).rejects.toThrow(/locked by pid/)
     /* The live owner's lock must still be there. */
     expect(existsSync(`${path}.lock`)).toBe(true)
-  })
+  }, 20_000)
 
   it('is NOT stolen when it carries no readable owner record', async () => {
     const path = storePath()

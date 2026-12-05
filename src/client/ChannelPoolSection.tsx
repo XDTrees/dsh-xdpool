@@ -1632,7 +1632,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       /*
         名册是编译期常量，后端没答也照样列出来。
 
-        `channels` 来自 /plugins/dsh-xdpool/channels —— 首装、或 pack 还没
+        `channels` 来自 /dsh-xdpool/channels —— 首装、或 pack 还没
         装上时它是空的。那时中栏就是一片空白：读者看不到自己能登什么，
         只看到一个 retry。而二十家的名字本来就是代码里的常量，
         没有理由等后端。
@@ -2998,8 +2998,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               <span className="sec-n num">{String(accounts.length)}</span>
               <span className="sec-actions">
                 <button type="button" className="btn" disabled={isBusy}
+                  title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
                   onClick={() => { void recheck(channel.id) }}>
-                  重新检测账号
+                  刷新余额
                 </button>
                 <button type="button" className="btn" disabled={isBusy}
                   onClick={() => { void refreshMarvis() }}>
@@ -3083,8 +3084,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             <span className="sec-n num">{String(accounts.length)}</span>
             <span className="sec-actions">
               <button type="button" className="btn" disabled={isBusy}
+                title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
                 onClick={() => { void recheck(channel.id) }}>
-                重新检测账号
+                刷新余额
               </button>
               {/* 一次性奖励（Raccoon 登录奖励 / Loomy 新手任务）有自己的端点，不并进每日签到 */}
               {ONBOARDING_CHANNELS.has(channel.id) && (

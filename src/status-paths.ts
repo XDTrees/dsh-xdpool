@@ -8,12 +8,26 @@
  * browser card renders. Route paths are plugin-owned and mounted on the Host's
  * same-origin web server (see `src/web-status.ts`).
  *
+ * ## Why `/dsh-xdpool`, and not `/plugins/dsh-xdpool`
+ *
+ * DSH 0.2.x gives the `/plugins/` namespace to the client-module asset server
+ * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
+ * the prefix before named routes are considered: an unknown asset path is a
+ * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
+ * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * line — status answered 404, the settings card's rescan answered 405 — while
+ * the plugin logged "routes ... ok" because registration itself succeeded.
+ *
+ * A plugin-owned top-level prefix is what the host's own plugins use
+ * (`/dsh-prompt-optimizer/optimize`), so these paths live under `/dsh-xdpool/`.
+ * Keep them there.
+ *
  * @module dsh-xdpool/status-paths
  */
 /** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
-export const POOL_STATUS_PATH = '/plugins/dsh-xdpool/status'
+export const POOL_STATUS_PATH = '/dsh-xdpool/status'
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
-export const POOL_RESCAN_PATH = '/plugins/dsh-xdpool/accounts/rescan'
+export const POOL_RESCAN_PATH = '/dsh-xdpool/accounts/rescan'
 /**
  * Re-fetch the upstream model catalog for both regions.
  *
@@ -23,111 +37,111 @@ export const POOL_RESCAN_PATH = '/plugins/dsh-xdpool/accounts/rescan'
  * fallen back to the static table after a failed startup fetch. The only way
  * out was restarting DSH.
  */
-export const POOL_CATALOG_REFRESH_PATH = '/plugins/dsh-xdpool/models/refresh'
+export const POOL_CATALOG_REFRESH_PATH = '/dsh-xdpool/models/refresh'
 /** Plugin-owned cooldown reset endpoint (clear all 429 cooldowns). */
-export const POOL_RESET_COOLDOWN_PATH = '/plugins/dsh-xdpool/cooldowns/reset'
+export const POOL_RESET_COOLDOWN_PATH = '/dsh-xdpool/cooldowns/reset'
 /** Plugin-owned daily check-in action endpoint (claim today's reward). */
-export const POOL_CHECKIN_PATH = '/plugins/dsh-xdpool/checkin'
+export const POOL_CHECKIN_PATH = '/dsh-xdpool/checkin'
 /** Plugin-owned model-selection save endpoint (writes the settings section). */
-export const POOL_MODELS_SAVE_PATH = '/plugins/dsh-xdpool/models/save'
+export const POOL_MODELS_SAVE_PATH = '/dsh-xdpool/models/save'
 /** Switch one account in or out of the pool (card toggle). */
-export const POOL_ACCOUNT_DISABLE_PATH = '/plugins/dsh-xdpool/accounts/disabled'
+export const POOL_ACCOUNT_DISABLE_PATH = '/dsh-xdpool/accounts/disabled'
 /**
  * Throw one account out of the pool for good, or take it back.
  *
  * Separate from the disable route because the semantics differ: disabling is a
  * rotation preference the account survives, ignoring survives the account.
  */
-export const POOL_ACCOUNT_IGNORE_PATH = '/plugins/dsh-xdpool/accounts/ignored'
+export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
 /** Run one automation job immediately, so the card can verify it on demand. */
-export const POOL_AUTOMATION_RUN_PATH = '/plugins/dsh-xdpool/automation/run'
+export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
 
 /** Is there a newer build of this plugin? */
-export const POOL_UPDATE_CHECK_PATH = '/plugins/dsh-xdpool/update'
+export const POOL_UPDATE_CHECK_PATH = '/dsh-xdpool/update'
 
 /** Marvis (腾讯应用宝 AI): the stored accounts, and how to forget them. */
-export const POOL_MARVIS_SESSION_PATH = '/plugins/dsh-xdpool/marvis/session'
+export const POOL_MARVIS_SESSION_PATH = '/dsh-xdpool/marvis/session'
 
 /** Open a browser and drive a QQ / WeChat sign-in there. */
-export const POOL_MARVIS_LOGIN_PATH = '/plugins/dsh-xdpool/marvis/login'
+export const POOL_MARVIS_LOGIN_PATH = '/dsh-xdpool/marvis/login'
 
 /** Swap a pasted callback URL for a session. */
-export const POOL_MARVIS_PASTE_PATH = '/plugins/dsh-xdpool/marvis/paste'
+export const POOL_MARVIS_PASTE_PATH = '/dsh-xdpool/marvis/paste'
 
 /** The daily token wallet. */
-export const POOL_MARVIS_WALLET_PATH = '/plugins/dsh-xdpool/marvis/wallet'
+export const POOL_MARVIS_WALLET_PATH = '/dsh-xdpool/marvis/wallet'
 
 /** AStudio (科大讯飞 Astron Studio): the stored accounts. */
-export const POOL_ASTUDIO_SESSION_PATH = '/plugins/dsh-xdpool/astudio/session'
+export const POOL_ASTUDIO_SESSION_PATH = '/dsh-xdpool/astudio/session'
 /** AStudio: browser sign-in on the web console (phone + SMS code). */
-export const POOL_ASTUDIO_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/astudio/browser-login'
+export const POOL_ASTUDIO_BROWSER_LOGIN_PATH = '/dsh-xdpool/astudio/browser-login'
 /** Take a pasted credential. */
-export const POOL_ASTUDIO_LOGIN_PATH = '/plugins/dsh-xdpool/astudio/login'
+export const POOL_ASTUDIO_LOGIN_PATH = '/dsh-xdpool/astudio/login'
 /** Points balance and membership. */
-export const POOL_ASTUDIO_WALLET_PATH = '/plugins/dsh-xdpool/astudio/wallet'
+export const POOL_ASTUDIO_WALLET_PATH = '/dsh-xdpool/astudio/wallet'
 /** The daily login reward. */
-export const POOL_ASTUDIO_CHECKIN_PATH = '/plugins/dsh-xdpool/astudio/checkin'
+export const POOL_ASTUDIO_CHECKIN_PATH = '/dsh-xdpool/astudio/checkin'
 
 /** MagiCrew 国内: session, points, check-in. */
 /** MagiCrew: phone + password sign-in (the JWT paste stays as the fallback). */
-export const POOL_MAGICREW_CN_LOGIN_PATH = '/plugins/dsh-xdpool/magicrew/login'
-export const POOL_MAGICREW_INTL_LOGIN_PATH = '/plugins/dsh-xdpool/magicrew-intl/login'
-export const POOL_MAGICREW_CN_SESSION_PATH = '/plugins/dsh-xdpool/magicrew/session'
-export const POOL_MAGICREW_CN_WALLET_PATH = '/plugins/dsh-xdpool/magicrew/wallet'
-export const POOL_MAGICREW_CN_CHECKIN_PATH = '/plugins/dsh-xdpool/magicrew/checkin'
+export const POOL_MAGICREW_CN_LOGIN_PATH = '/dsh-xdpool/magicrew/login'
+export const POOL_MAGICREW_INTL_LOGIN_PATH = '/dsh-xdpool/magicrew-intl/login'
+export const POOL_MAGICREW_CN_SESSION_PATH = '/dsh-xdpool/magicrew/session'
+export const POOL_MAGICREW_CN_WALLET_PATH = '/dsh-xdpool/magicrew/wallet'
+export const POOL_MAGICREW_CN_CHECKIN_PATH = '/dsh-xdpool/magicrew/checkin'
 /** MagiCrew 国际: its own account, its own balance. */
-export const POOL_MAGICREW_INTL_SESSION_PATH = '/plugins/dsh-xdpool/magicrew-intl/session'
-export const POOL_MAGICREW_INTL_WALLET_PATH = '/plugins/dsh-xdpool/magicrew-intl/wallet'
-export const POOL_MAGICREW_INTL_CHECKIN_PATH = '/plugins/dsh-xdpool/magicrew-intl/checkin'
+export const POOL_MAGICREW_INTL_SESSION_PATH = '/dsh-xdpool/magicrew-intl/session'
+export const POOL_MAGICREW_INTL_WALLET_PATH = '/dsh-xdpool/magicrew-intl/wallet'
+export const POOL_MAGICREW_INTL_CHECKIN_PATH = '/dsh-xdpool/magicrew-intl/checkin'
 /**
  * 账号列表 / 开关 / 删单个账号。
  *
  * 和 session 分开：session 管「登录/退出」这条线，accounts 管「池子里这几个号」。
  * 一个渠道多个账号时，退出整站和删掉某一个号是两件事。
  */
-export const POOL_MAGICREW_CN_ACCOUNTS_PATH = '/plugins/dsh-xdpool/magicrew/accounts'
-export const POOL_MAGICREW_INTL_ACCOUNTS_PATH = '/plugins/dsh-xdpool/magicrew-intl/accounts'
+export const POOL_MAGICREW_CN_ACCOUNTS_PATH = '/dsh-xdpool/magicrew/accounts'
+export const POOL_MAGICREW_INTL_ACCOUNTS_PATH = '/dsh-xdpool/magicrew-intl/accounts'
 
 /** Accio (阿里): the stored account, and the quota buckets. */
-export const POOL_ACCIO_SESSION_PATH = '/plugins/dsh-xdpool/accio/session'
+export const POOL_ACCIO_SESSION_PATH = '/dsh-xdpool/accio/session'
 /** Accio: OAuth 2.0 + PKCE, on a loopback of our own. */
-export const POOL_ACCIO_OAUTH_LOGIN_PATH = '/plugins/dsh-xdpool/accio/oauth-login'
-export const POOL_ACCIO_QUOTA_PATH = '/plugins/dsh-xdpool/accio/quota'
+export const POOL_ACCIO_OAUTH_LOGIN_PATH = '/dsh-xdpool/accio/oauth-login'
+export const POOL_ACCIO_QUOTA_PATH = '/dsh-xdpool/accio/quota'
 
 
 /** MonkeyCode 国内: session and wallet. */
-export const POOL_MONKEYCODE_CN_SESSION_PATH = '/plugins/dsh-xdpool/monkeycode/session'
+export const POOL_MONKEYCODE_CN_SESSION_PATH = '/dsh-xdpool/monkeycode/session'
 /** MonkeyCode: browser sign-in (the session cookie is HttpOnly). */
-export const POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/monkeycode/browser-login'
-export const POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/monkeycode-intl/browser-login'
-export const POOL_MONKEYCODE_CN_WALLET_PATH = '/plugins/dsh-xdpool/monkeycode/wallet'
+export const POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH = '/dsh-xdpool/monkeycode/browser-login'
+export const POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH = '/dsh-xdpool/monkeycode-intl/browser-login'
+export const POOL_MONKEYCODE_CN_WALLET_PATH = '/dsh-xdpool/monkeycode/wallet'
 /** MonkeyCode 国际: its own account. */
-export const POOL_MONKEYCODE_INTL_SESSION_PATH = '/plugins/dsh-xdpool/monkeycode-intl/session'
-export const POOL_MONKEYCODE_INTL_WALLET_PATH = '/plugins/dsh-xdpool/monkeycode-intl/wallet'
+export const POOL_MONKEYCODE_INTL_SESSION_PATH = '/dsh-xdpool/monkeycode-intl/session'
+export const POOL_MONKEYCODE_INTL_WALLET_PATH = '/dsh-xdpool/monkeycode-intl/wallet'
 
 /** 百智云: the stored key and session, the wallet, and the daily credit. */
-export const POOL_BAIZHI_SESSION_PATH = '/plugins/dsh-xdpool/baizhi/session'
+export const POOL_BAIZHI_SESSION_PATH = '/dsh-xdpool/baizhi/session'
 /** 百智云: browser sign-in, which also fetches the API key. */
-export const POOL_BAIZHI_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/baizhi/browser-login'
-export const POOL_BAIZHI_WALLET_PATH = '/plugins/dsh-xdpool/baizhi/wallet'
-export const POOL_BAIZHI_CHECKIN_PATH = '/plugins/dsh-xdpool/baizhi/checkin'
+export const POOL_BAIZHI_BROWSER_LOGIN_PATH = '/dsh-xdpool/baizhi/browser-login'
+export const POOL_BAIZHI_WALLET_PATH = '/dsh-xdpool/baizhi/wallet'
+export const POOL_BAIZHI_CHECKIN_PATH = '/dsh-xdpool/baizhi/checkin'
 
 /** AutoClaw 国际: session and the five-bucket wallet. */
-export const POOL_AUTOCLAW_INTL_SESSION_PATH = '/plugins/dsh-xdpool/autoclaw/session'
+export const POOL_AUTOCLAW_INTL_SESSION_PATH = '/dsh-xdpool/autoclaw/session'
 /** AutoClaw: SMS sign-in (send a code, then exchange it). */
-export const POOL_AUTOCLAW_INTL_SEND_CODE_PATH = '/plugins/dsh-xdpool/autoclaw/send-code'
-export const POOL_AUTOCLAW_INTL_CODE_LOGIN_PATH = '/plugins/dsh-xdpool/autoclaw/code-login'
-export const POOL_AUTOCLAW_CN_SEND_CODE_PATH = '/plugins/dsh-xdpool/autoclaw-cn/send-code'
-export const POOL_AUTOCLAW_CN_CODE_LOGIN_PATH = '/plugins/dsh-xdpool/autoclaw-cn/code-login'
-export const POOL_AUTOCLAW_INTL_WALLET_PATH = '/plugins/dsh-xdpool/autoclaw/wallet'
+export const POOL_AUTOCLAW_INTL_SEND_CODE_PATH = '/dsh-xdpool/autoclaw/send-code'
+export const POOL_AUTOCLAW_INTL_CODE_LOGIN_PATH = '/dsh-xdpool/autoclaw/code-login'
+export const POOL_AUTOCLAW_CN_SEND_CODE_PATH = '/dsh-xdpool/autoclaw-cn/send-code'
+export const POOL_AUTOCLAW_CN_CODE_LOGIN_PATH = '/dsh-xdpool/autoclaw-cn/code-login'
+export const POOL_AUTOCLAW_INTL_WALLET_PATH = '/dsh-xdpool/autoclaw/wallet'
 /** AutoClaw 国内: its own account on a different host. */
-export const POOL_AUTOCLAW_CN_SESSION_PATH = '/plugins/dsh-xdpool/autoclaw-cn/session'
-export const POOL_AUTOCLAW_CN_WALLET_PATH = '/plugins/dsh-xdpool/autoclaw-cn/wallet'
+export const POOL_AUTOCLAW_CN_SESSION_PATH = '/dsh-xdpool/autoclaw-cn/session'
+export const POOL_AUTOCLAW_CN_WALLET_PATH = '/dsh-xdpool/autoclaw-cn/wallet'
 
 /** Install the newest build. The host applies it on the next start. */
-export const POOL_UPDATE_INSTALL_PATH = '/plugins/dsh-xdpool/update/install'
+export const POOL_UPDATE_INSTALL_PATH = '/dsh-xdpool/update/install'
 /** Set or clear one account's reserved-credit floor. */
-export const POOL_CREDIT_RESERVE_PATH = '/plugins/dsh-xdpool/accounts/credit-reserve'
+export const POOL_CREDIT_RESERVE_PATH = '/dsh-xdpool/accounts/credit-reserve'
 /**
  * Estimated credit spend, per channel and per model.
  *
@@ -138,7 +152,7 @@ export const POOL_CREDIT_RESERVE_PATH = '/plugins/dsh-xdpool/accounts/credit-res
  *
  * `?days=N` limits the window; the ledger keeps 90 days.
  */
-export const POOL_CREDITS_SPEND_PATH = '/plugins/dsh-xdpool/credits/spend'
+export const POOL_CREDITS_SPEND_PATH = '/dsh-xdpool/credits/spend'
 /**
  * Name the account to try first, or hand the choice back to the strategy.
  *
@@ -148,7 +162,7 @@ export const POOL_CREDITS_SPEND_PATH = '/plugins/dsh-xdpool/credits/spend'
  * write, pushes it into the pool immediately so the very next request sees it,
  * and is the one path both halves share.
  */
-export const POOL_ACCOUNT_PREFER_PATH = '/plugins/dsh-xdpool/accounts/preferred'
+export const POOL_ACCOUNT_PREFER_PATH = '/dsh-xdpool/accounts/preferred'
 /**
  * Read the aggregate lane's state: every registry provider, its saved setting
  * (never its key), and whether it can serve anything right now.
@@ -159,7 +173,7 @@ export const POOL_ACCOUNT_PREFER_PATH = '/plugins/dsh-xdpool/accounts/preferred'
  * status document would make every 30-second poll of the pool card carry a
  * directory nobody reads most of the time.
  */
-export const POOL_AGGREGATE_PATH = '/plugins/dsh-xdpool/aggregate'
+export const POOL_AGGREGATE_PATH = '/dsh-xdpool/aggregate'
 /**
  * Save one aggregate provider's setting: its key, its on/off switch, its base-URL
  * override, or the model ids a listing round discovered.
@@ -167,7 +181,7 @@ export const POOL_AGGREGATE_PATH = '/plugins/dsh-xdpool/aggregate'
  * POST only, and one provider per request — read-modify-write on the host side,
  * so two tabs editing two providers cannot clobber each other.
  */
-export const POOL_AGGREGATE_SAVE_PATH = '/plugins/dsh-xdpool/aggregate/save'
+export const POOL_AGGREGATE_SAVE_PATH = '/dsh-xdpool/aggregate/save'
 /**
  * Verify one provider's key with a cheap non-generating call, and report what
  * its listing answered.
@@ -176,7 +190,7 @@ export const POOL_AGGREGATE_SAVE_PATH = '/plugins/dsh-xdpool/aggregate/save'
  * network: a probe must never run as a side effect of saving a setting, or
  * "save" would silently spend the user's rate limit.
  */
-export const POOL_AGGREGATE_TEST_PATH = '/plugins/dsh-xdpool/aggregate/test'
+export const POOL_AGGREGATE_TEST_PATH = '/dsh-xdpool/aggregate/test'
 /**
  * Send one real streaming call to one model and report how it answered.
  *
@@ -190,7 +204,7 @@ export const POOL_AGGREGATE_TEST_PATH = '/plugins/dsh-xdpool/aggregate/test'
  * rather than through this plugin's lanes, because that registry is the only
  * place that knows which credential and endpoint a given provider id serves.
  */
-export const POOL_MODEL_PROBE_PATH = '/plugins/dsh-xdpool/model/test'
+export const POOL_MODEL_PROBE_PATH = '/dsh-xdpool/model/test'
 /**
  * POST-only: ask what models several login channels contribute right now.
  *
@@ -205,7 +219,7 @@ export const POOL_MODEL_PROBE_PATH = '/plugins/dsh-xdpool/model/test'
  * this is for. The host's catalogue is the same one the model picker reads, so
  * the two agree by construction instead of by luck.
  */
-export const POOL_CHANNEL_MODELS_PATH = '/plugins/dsh-xdpool/channels/models'
+export const POOL_CHANNEL_MODELS_PATH = '/dsh-xdpool/channels/models'
 /** The body of {@link POOL_CHANNEL_MODELS_PATH}. */
 export interface PoolWebChannelModelsRequest {
   providers: readonly string[]
@@ -256,7 +270,7 @@ export interface PoolWebChannelModels {
  * changes what the provider contributes to the picker — so it is its own route
  * with its own confirmation, and a failed round keeps the previous roster.
  */
-export const POOL_AGGREGATE_DISCOVER_PATH = '/plugins/dsh-xdpool/aggregate/discover'
+export const POOL_AGGREGATE_DISCOVER_PATH = '/dsh-xdpool/aggregate/discover'
 /**
  * The thirteen login channels the vendored pack provides.
  *
@@ -265,7 +279,7 @@ export const POOL_AGGREGATE_DISCOVER_PATH = '/plugins/dsh-xdpool/aggregate/disco
  * channel list is "what can I scan a QR code into", and mixing them in one poll
  * would put a third-party directory on the critical path of the pool card.
  */
-export const POOL_CHANNELS_PATH = '/plugins/dsh-xdpool/channels'
+export const POOL_CHANNELS_PATH = '/dsh-xdpool/channels'
 
 /**
  * Per-channel usage order.
@@ -275,7 +289,7 @@ export const POOL_CHANNELS_PATH = '/plugins/dsh-xdpool/channels'
  * this route is how it reads and writes — the alternative is a page that cannot change a control
  * it displays.
  */
-export const POOL_CHANNEL_USAGE_PATH = '/plugins/dsh-xdpool/channels/usage'
+export const POOL_CHANNEL_USAGE_PATH = '/dsh-xdpool/channels/usage'
 
 /**
  * The Doubao lane's session.
@@ -283,19 +297,19 @@ export const POOL_CHANNEL_USAGE_PATH = '/plugins/dsh-xdpool/channels/usage'
  * POST starts an interactive browser sign-in and answers once it lands;
  * GET reports whether a session is stored; DELETE forgets it.
  */
-export const POOL_DOUBAO_SESSION_PATH = '/plugins/dsh-xdpool/doubao/session'
+export const POOL_DOUBAO_SESSION_PATH = '/dsh-xdpool/doubao/session'
 
 /** The Doubao quota: the windows the account has, with their reset countdowns. */
-export const POOL_DOUBAO_QUOTA_PATH = '/plugins/dsh-xdpool/doubao/quota'
+export const POOL_DOUBAO_QUOTA_PATH = '/dsh-xdpool/doubao/quota'
 
 /** The models the account may use, as the vendor publishes them. */
-export const POOL_DOUBAO_MODELS_PATH = '/plugins/dsh-xdpool/doubao/models'
+export const POOL_DOUBAO_MODELS_PATH = '/dsh-xdpool/doubao/models'
 
 /** The account's credit tasks: what is waiting, and what has been collected. */
-export const POOL_DOUBAO_CAMPAIGN_PATH = '/plugins/dsh-xdpool/doubao/campaign'
+export const POOL_DOUBAO_CAMPAIGN_PATH = '/dsh-xdpool/doubao/campaign'
 
 /** Collect every claimable task. */
-export const POOL_DOUBAO_CLAIM_PATH = '/plugins/dsh-xdpool/doubao/claim'
+export const POOL_DOUBAO_CLAIM_PATH = '/dsh-xdpool/doubao/claim'
 
 /**
  * Doubao's credit automation: read the switch, or turn it on and off.
@@ -304,7 +318,7 @@ export const POOL_DOUBAO_CLAIM_PATH = '/plugins/dsh-xdpool/doubao/claim'
  * "collect whatever is claimable, on a schedule" — the same promise WorkBuddy's automation
  * makes, over a different mechanism.
  */
-export const POOL_DOUBAO_AUTOMATION_PATH = '/plugins/dsh-xdpool/doubao/automation'
+export const POOL_DOUBAO_AUTOMATION_PATH = '/dsh-xdpool/doubao/automation'
 /**
  * The `reason` the channel document carries when the login-channel route is
  * already owned by another plugin.
@@ -327,7 +341,7 @@ export const ROUTE_OWNED_ELSEWHERE = 'already-mounted-elsewhere'
  * vendors is a list nobody can pick from. Reading two documents on one panel
  * open would also mean the roster could be a second older than the chains.
  */
-export const POOL_COMBOS_PATH = '/plugins/dsh-xdpool/combos'
+export const POOL_COMBOS_PATH = '/dsh-xdpool/combos'
 /**
  * Replace the whole chain list in one write.
  *
@@ -337,7 +351,7 @@ export const POOL_COMBOS_PATH = '/plugins/dsh-xdpool/combos'
  * merge rule would have to guess, and a wrong guess silently resurrects a row the
  * user deleted.
  */
-export const POOL_COMBOS_SAVE_PATH = '/plugins/dsh-xdpool/combos/save'
+export const POOL_COMBOS_SAVE_PATH = '/dsh-xdpool/combos/save'
 /**
  * The LAN relay's own state, and the only way to change it.
  *
@@ -346,7 +360,7 @@ export const POOL_COMBOS_SAVE_PATH = '/plugins/dsh-xdpool/combos/save'
  * a relay left listening on a network interface is the one failure here that
  * keeps mattering after the plugin is closed.
  */
-export const POOL_RELAY_PATH = '/plugins/dsh-xdpool/relay'
+export const POOL_RELAY_PATH = '/dsh-xdpool/relay'
 /**
  * The pack's own management route, which the card posts to directly.
  *
@@ -845,7 +859,7 @@ export interface PoolWebAggregateProbe {
  * Node-free precisely so the browser half can import the SAME declaration
  * instead of a second one that could quietly drift.
  */
-export const POOL_USAGE_PATH = '/plugins/dsh-xdpool/usage'
+export const POOL_USAGE_PATH = '/dsh-xdpool/usage'
 /** Body of the reserve route: exactly one account per request. */
 export interface PoolWebCreditReserve {
   /** Pool account id, as reported in `PoolWebAccount.id`. */
