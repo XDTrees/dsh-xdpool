@@ -14,7 +14,7 @@
  * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
  * the prefix before named routes are considered: an unknown asset path is a
  * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
- * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * registered under `/dsh-xdpool/...` were therefore unreachable on that
  * line — status answered 404, the settings card's rescan answered 405 — while
  * the plugin logged "routes ... ok" because registration itself succeeded.
  *
@@ -167,7 +167,7 @@ export const POOL_CREDITS_SPEND_PATH = '/dsh-xdpool/credits/spend'
  * GET only, no parameters. `available: false` means nothing has been recorded for the
  * day, which is not the same answer as `total: 0`.
  */
-export const POOL_CREDITS_TODAY_PATH = '/plugins/dsh-xdpool/credits/today'
+export const POOL_CREDITS_TODAY_PATH = '/dsh-xdpool/credits/today'
 /**
  * The dashboard's own document: real credit spend and grants per account and day.
  *
@@ -186,7 +186,7 @@ export const POOL_CREDITS_TODAY_PATH = '/plugins/dsh-xdpool/credits/today'
  * The host caches the assembled document for a few minutes; `?refresh=1` forces a
  * re-read, which is what the panel's own "refresh" button sends.
  */
-export const POOL_SPEND_REPORT_PATH = '/plugins/dsh-xdpool/spend/report'
+export const POOL_SPEND_REPORT_PATH = '/dsh-xdpool/spend/report'
 /**
  * Name the account to try first, or hand the choice back to the strategy.
  *
@@ -352,16 +352,16 @@ export const POOL_DOUBAO_CLAIM_PATH = '/dsh-xdpool/doubao/claim'
  * "collect whatever is claimable, on a schedule" — the same promise WorkBuddy's automation
  * makes, over a different mechanism.
  */
-export const POOL_DOUBAO_AUTOMATION_PATH = '/plugins/dsh-xdpool/doubao/automation'
+export const POOL_DOUBAO_AUTOMATION_PATH = '/dsh-xdpool/doubao/automation'
 
 /**
  * 自动打开登录页面的偏好（阶段 A4）：读当前值 / 写入开关。
  * 默认开，只有显式 `false` 才关 —— 语义见 login-preferences.ts。
  */
-export const POOL_LOGIN_PREFERENCES_PATH = '/plugins/dsh-xdpool/login-preferences'
+export const POOL_LOGIN_PREFERENCES_PATH = '/dsh-xdpool/login-preferences'
 
 /** 实时路由决策轨迹（CreditDot 弹窗轮询）。 */
-export const POOL_ROUTE_TRACE_PATH = '/plugins/dsh-xdpool/route-trace'
+export const POOL_ROUTE_TRACE_PATH = '/dsh-xdpool/route-trace'
 /**
  * The `reason` the channel document carries when the login-channel route is
  * already owned by another plugin.
@@ -394,11 +394,11 @@ export const POOL_COMBOS_PATH = '/dsh-xdpool/combos'
  * merge rule would have to guess, and a wrong guess silently resurrects a row the
  * user deleted.
  */
-export const POOL_COMBOS_SAVE_PATH = '/plugins/dsh-xdpool/combos/save'
+export const POOL_COMBOS_SAVE_PATH = '/dsh-xdpool/combos/save'
 
 /** 路由组的读写（阶段 B4-4）：与 combos 同构的文档 + 保存端点。 */
-export const POOL_GROUPS_PATH = '/plugins/dsh-xdpool/groups'
-export const POOL_GROUPS_SAVE_PATH = '/plugins/dsh-xdpool/groups/save'
+export const POOL_GROUPS_PATH = '/dsh-xdpool/groups'
+export const POOL_GROUPS_SAVE_PATH = '/dsh-xdpool/groups/save'
 /**
  * The LAN relay's own state, and the only way to change it.
  *
@@ -919,7 +919,7 @@ export interface PoolWebAggregateProbe {
  * Node-free precisely so the browser half can import the SAME declaration
  * instead of a second one that could quietly drift.
  */
-export const POOL_USAGE_PATH = '/plugins/dsh-xdpool/usage'
+export const POOL_USAGE_PATH = '/dsh-xdpool/usage'
 /**
  * Response of {@link POOL_CREDITS_TODAY_PATH}.
  *
@@ -974,15 +974,15 @@ export interface PoolWebCreditsToday {
  * （角标每次换模型/每轮结束都要读，账本是用户主动点开），以及形状不同
  * （这里只有一条记录，账本是一份多表文档）。
  */
-export const POOL_SESSION_ROUTE_PATH = '/plugins/dsh-xdpool/session'
+export const POOL_SESSION_ROUTE_PATH = '/dsh-xdpool/session'
 /**
- * 强制某个会话用指定账号：`POST /plugins/dsh-xdpool/session/pin?sessionId=<id>`，
+ * 强制某个会话用指定账号：`POST /dsh-xdpool/session/pin?sessionId=<id>`，
  * body `{accountId: string | null}`，`null` 表示取消。
  *
  * 与只读的归属路由分开：这一条会改选号行为，所以只收 POST、只信本机 origin、
  * 只接一个很小的 JSON body。它只存账号 id 字符串，不碰凭据（见 session-route.ts）。
  */
-export const POOL_SESSION_PIN_PATH = '/plugins/dsh-xdpool/session/pin'
+export const POOL_SESSION_PIN_PATH = '/dsh-xdpool/session/pin'
 /** The session-route answer, mirrored by the browser half. */
 export interface PoolWebSessionRoute {
   /** Echoes the id that was asked for, so a late answer cannot be applied to the wrong chat. */

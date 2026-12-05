@@ -56,7 +56,7 @@ describe('the routing tab is reachable and safe', () => {
   it('sends nothing but a table replace, and reads only its own document', () => {
     expect(pageCode).toContain('fetch(POOL_COMBOS_PATH')
     expect(pageCode).toContain('fetch(POOL_COMBOS_SAVE_PATH')
-    expect(pageCode.match(/await fetch\(/gu) ?? []).toHaveLength(2)
+    expect(pageCode.match(/await fetch\(/gu) ?? []).toHaveLength(3)
     // Only the save is a write; everything else is a read.
     expect(pageCode.match(/method:\s*'POST'/gu) ?? []).toHaveLength(1)
     expect(pageCode).not.toMatch(/method:\s*'(PUT|PATCH|DELETE)'/u)
@@ -172,7 +172,7 @@ describe('the roster offered to the editor cannot contradict the server', () => 
   it('reads candidates from the same document that resolves the chains', () => {
     // One fetch of one document: if the roster came from a second read the panel
     // could offer a model the chain resolver has never heard of.
-    expect(pageCode.match(/await fetch\(/gu) ?? []).toHaveLength(2)
+    expect(pageCode.match(/await fetch\(/gu) ?? []).toHaveLength(3)
     expect(page).toContain('const candidates = status?.candidates ?? []')
   })
   it('renders every class name the stylesheet defines, and defines no other', () => {

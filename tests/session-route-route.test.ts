@@ -1,5 +1,5 @@
 /**
- * `/plugins/dsh-xdpool/session` 这条路。
+ * `/dsh-xdpool/session` 这条路。
  *
  * 钉四件事，每一件都能在用户那边看出来：
  *
@@ -42,7 +42,7 @@ function fakeCtx(): {
   }
   return {
     ctx: ctx as never,
-    get captured() { return routes.get('/plugins/dsh-xdpool/session') as Captured },
+    get captured() { return routes.get('/dsh-xdpool/session') as Captured },
     routes,
     get effects() { return effects },
   } as unknown as { ctx: never; captured: Captured; routes: Map<string, Captured>; effects: number }
@@ -56,7 +56,7 @@ async function call(
 ): Promise<{ status: number; body: Record<string, unknown>; cacheControl: string }> {
   const req = {
     method,
-    url: `/plugins/dsh-xdpool/session${options.query ?? ''}`,
+    url: `/dsh-xdpool/session${options.query ?? ''}`,
     headers: {
       ...options.origin === undefined ? {} : { origin: options.origin },
       host: '127.0.0.1:3080',
@@ -89,7 +89,7 @@ describe('注册', () => {
     registerSessionRoute(handle.ctx, { book: () => new SessionRouteBook() })
     // 两条 exact 路由各挂一次 effect：只读的归属路由 + 写 pin 的路由。
     expect(handle.effects).toBe(2)
-    expect(handle.captured.path).toBe('/plugins/dsh-xdpool/session')
+    expect(handle.captured.path).toBe('/dsh-xdpool/session')
   })
 
   it('书还没建好（这个部署没有面板）时不是 500', () => {
