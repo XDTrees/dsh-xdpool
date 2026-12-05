@@ -11,6 +11,15 @@
 ##     "Unexpected input(s) 'package-manager-cache'" 并静默失效。
 ##   - action 版本要 v7/v6：v4 系列自身跑在 Node 20 上，GitHub 已弃用，
 ##     会刷一堆 deprecation 告警（v7 跑在 node24）。
+##
+## 两条发布通道（版本写法决定通道，见 `tools/release-channel.mjs`）：
+##   Stable   vX.Y.Z             → npm dist-tag `latest`，tag 必须位于 `main`
+##   Pre-dev  vX.Y.Z-predev.N    → npm dist-tag `predev`，tag 必须位于 `dev`
+##
+## 两条通道的 tag 都会触发本 workflow；`Verify the tag is on the release branch`
+## 这一步是硬门槛：`main` 上的 predev tag 会在发布前失败，`dev` 上的正式版 tag
+## 同样会失败。发布命令始终显式带 `--tag`，因为 npm 的默认 dist-tag 是
+## `latest` —— 预发布版本一旦漏掉这个参数，就会顶掉所有用户的稳定更新。
 name: Release
 on:
   push:
@@ -48,6 +57,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # The ancestry gate below asks "is this tag's commit on main/dev?".
+          # A shallow checkout answers that question with "no" for every tag
+          # that is not the branch tip, which would reject valid releases.
+          fetch-depth: 0
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -94,6 +108,50 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version $PKG_VERSION"
             exit 1
           fi
+      - name: Resolve the release channel
+        # One source of truth (`tools/release-channel.mjs`) for the version →
+        # (channel, dist-tag, branch, prerelease, make_latest) mapping. Manual
+        # runs have no tag, so they classify the version in package.json.
+        id: channel
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            node tools/release-channel.mjs "$GITHUB_REF_NAME"
+          else
+            node tools/release-channel.mjs --from-package
+          fi > channel.json
+          cat channel.json
+          node -e '
+            const info = require("./channel.json")
+            const lines = [
+              `channel=${info.channel}`,
+              `dist_tag=${info.distTag}`,
+              `branch=${info.branch}`,
+              `prerelease=${String(info.prerelease)}`,
+              `make_latest=${info.makeLatest}`,
+            ]
+            require("node:fs").appendFileSync(process.env.GITHUB_OUTPUT, lines.join("\n") + "\n")
+          '
+      - name: Verify the tag is on the release branch
+        # Stable tags must live on main; pre-dev tags must live on dev. This is
+        # what stops a version written on the wrong branch from being published
+        # under the other channel. Ancestry (`merge-base --is-ancestor`) is the
+        # check, not equality with the branch tip: a release tag is normally a
+        # few commits behind the branch head by the time it is pushed.
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          BRANCH="${{ steps.channel.outputs.branch }}"
+          echo "tag $GITHUB_REF_NAME must be an ancestor of origin/$BRANCH"
+          if ! git fetch --no-tags --depth=2147483647 origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"; then
+            echo "::error::branch ${BRANCH} does not exist on the remote; cannot validate the tag"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/${BRANCH}"; then
+            echo "::error::$GITHUB_REF_NAME is not in the history of ${BRANCH}"
+            exit 1
+          fi
+          echo "$GITHUB_REF_NAME is on ${BRANCH}"
       - name: Build
         # 直接调用本地二进制，不走 `pnpm build`：pnpm 跑 script 前会做依赖状态
         # 检查、必要时自动 install，那次 install 不带上面的参数，会重新触发
@@ -104,7 +162,12 @@ jobs:
       - name: Publish to npm
         if: github.event_name == 'push' || inputs.publish
         # OIDC 自动生效；npm CLI 会先尝试 OIDC，再回退到传统 token
-        run: npm publish --ignore-scripts --access public
+        #
+        # `--tag` is NOT optional. libnpmpublish defaults `defaultTag` to
+        # `latest`, so a pre-dev version published without this flag would
+        # overwrite the stable channel and every user's update check (which
+        # reads `dist-tags.latest`) would offer it.
+        run: npm publish --ignore-scripts --access public --tag "${{ steps.channel.outputs.dist_tag }}"
       - name: Create the GitHub release (opt-in; needs a PAT to show a human author)
         # 默认**不在**这里建 Release，原因是身份，不是排版。
         #
@@ -141,7 +204,9 @@ jobs:
             const subtitle = dash < 0 ? "" : heading.slice(dash + 3).trim()
             writeFileSync("release-title.txt", subtitle === "" ? "v" + version : "v" + version + " — " + subtitle)
           ' "$VERSION"
-          gh release create "v$VERSION" \
-            --title "$(cat release-title.txt)" \
-            --notes-file release-body.md \
-            --verify-tag
+          ARGS=(--title "$(cat release-title.txt)" --notes-file release-body.md --verify-tag)
+          if [ "${{ steps.channel.outputs.prerelease }}" = "true" ]; then
+            # Pre-dev must not steal the "Latest" badge from the stable release.
+            ARGS+=(--prerelease --latest=false)
+          fi
+          gh release create "v$VERSION" "${ARGS[@]}"
