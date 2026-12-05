@@ -92,12 +92,48 @@ export const POOL_NAME_BY_REGION = {
 } as const
 /** Provider idle ceiling while one stream read is outstanding. */
 export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
-/** Image-request budgets at the dsh-llm-pi-ai defaults. */
-const REQUEST_IMAGE_BUDGETS = {
+/**
+ * Image-request budgets for every route this factory builds.
+ *
+ * `requestImageBudgetCount` is load-bearing on the 0.2.x host, not decoration.
+ * `dsh-llm-pi-ai` derives the per-image cap with
+ *
+ *   floor(maxRequestImageBytes / requestImageBudgetCount / 4) * 3
+ *
+ * so an absent count makes that NaN, and `dsh-attachment-local` then refuses the
+ * request with `INVALID_ATTACHMENT_REF: Image request maxImageBytes must be a
+ * positive integer.` — the image pass the capability gate, then fail at
+ * serialization. The pinned 0.1.5 build this plugin was verified against never
+ * read the field (#239 recorded it as absent from that line), which is why it
+ * went missing precisely where a host upgrade made it mandatory.
+ *
+ * `maxImageBytes` is the same host's hard per-image cap; keeping it at the old
+ * encoded-byte target preserves the behaviour this plugin had before the field
+ * existed, instead of silently raising every image to the host default.
+ */
+export const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   requestImagePixelBudget: 4_194_304,
+  /** 0.1.x pin: the encoded-byte target. Still spread for older hosts. */
   requestImageMaxBytes: 1_048_576,
+  /** 0.2.x: how many images share `maxRequestImageBytes`. */
+  requestImageBudgetCount: 8,
+  /** 0.2.x: hard per-image byte cap. */
+  maxImageBytes: 1_048_576,
 } as const
+
+/**
+ * The per-image byte cap the 0.2.x host derives from these budgets.
+ *
+ * Mirrors the host's arithmetic so a missing/zero count produces NaN HERE, in a
+ * unit test, rather than a rejected image in the user's chat.
+ */
+export function requestImageMaxBytes(): number {
+  const allocated = Math.floor(
+    REQUEST_IMAGE_BUDGETS.maxRequestImageBytes / REQUEST_IMAGE_BUDGETS.requestImageBudgetCount / 4,
+  ) * 3
+  return Math.min(allocated, REQUEST_IMAGE_BUDGETS.maxImageBytes)
+}
 /**
  * Inert pi-ai auth plane. The route authenticates only through the shim shared
  * secret resolved per request, so pi-ai's own credential lifecycle must never
