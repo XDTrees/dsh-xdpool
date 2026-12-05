@@ -1818,9 +1818,9 @@ function canonicalJson(value: unknown): string {
       registerDoubaoRoutes(webCtx, {
       session: () => doubaoSession,
       trustedHosts,
-      save: (session) => {
+      save: (session, slot) => {
         adoptDoubaoSession(session)
-        void writeStoredSession(session)
+        void writeStoredSession(session, slot)
       },
       clear: () => {
         adoptDoubaoSession(undefined)

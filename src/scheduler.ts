@@ -24,7 +24,7 @@
 
 import type { WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
 import { randomUUID } from 'node:crypto'
-import { isAlreadyCheckin, isNoCompensation, regionOf } from './upstream'
+import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
 import {
   APPEARANCE_THEME_KEY, LIGHTHOUSE_EXPERT_ID, automationChain, appearanceChain, buddyAppChain,
@@ -583,9 +583,9 @@ const JOB_REGION_SCOPE: Readonly<Record<string, readonly WorkBuddyRegion[]>> = {
   // Growth jobs are CN-only: the international gateway has no task centre, no
   // activity report and no streak ladder, so calling those endpoints there would
   // only produce 404s and noise.
-  report: ['cn'],
+  report: ['cn', 'global'],
   tasks: ['cn'],
-  streak: ['cn'],
+  streak: ['cn', 'global'],
   travel: ['cn'],
   compensation: ['cn'],
   // Check-in is the one job that pays credits on both gateways, and it is the
@@ -1266,14 +1266,25 @@ export class WorkBuddyScheduler {
               // bad minute must not cost the user their check-in — in which case
               // the old behaviour (claim, translate the error) is the fallback.
               let alreadyDone = false
+              let activityClosed = false
               try {
                 const status = await this.client.fetchCheckinStatus(account.credential)
                 alreadyDone = status.todayCheckedIn === true
+                // `active: false` means the gateway runs no check-in activity at
+                // all. Skip the write: claiming would only earn a 400 and a
+                // failure row. Strictly `=== false`: an upstream that omits the
+                // field must fall through to the claim path.
+                activityClosed = status.active === false
               } catch (error: unknown) {
                 this.logger.warn?.(`automation checkin ${account.label}: status read failed, claiming anyway:`, error)
               }
               if (alreadyDone) {
                 this.logger.info?.(`automation checkin ${account.label}: already done today (read, not claimed)`)
+                break
+              }
+              if (activityClosed) {
+                this.logger.info?.(`automation checkin ${account.label}: no check-in activity on this gateway, skipped`)
+                items.push({ title: '每日签到', status: 'skipped', note: 'this gateway runs no check-in activity' })
                 break
               }
               try {
@@ -1289,9 +1300,10 @@ export class WorkBuddyScheduler {
                 // Still translated, because the status read above can fail or
                 // race another client: "already checked in" arriving as an error
                 // is an idempotent success, and counting it as a failure would
-                // make a healthy account look broken.
-                if (!isAlreadyCheckin(error)) throw error
-                this.logger.info?.(`automation checkin ${account.label}: already done today`)
+                // make a healthy account look broken. Same for "the activity is
+                // not running here" — nothing was collected, but nothing broke.
+                if (!isAlreadyCheckin(error) && !isCheckinUnavailable(error)) throw error
+                this.logger.info?.(`automation checkin ${account.label}: no check-in to collect on this gateway`)
               }
               break
             }

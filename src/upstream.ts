@@ -1023,6 +1023,18 @@ export function isAlreadyCheckin(error: unknown): boolean {
 }
 
 /**
+ * Whether an error means "this gateway runs no check-in activity at all".
+ *
+ * The international gateway answers exactly this on `daily-checkin`. Callers
+ * treat it as a successful no-op — nothing was collected, but nothing broke —
+ * so a healthy global account does not read as broken.
+ */
+export function isCheckinUnavailable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return message.includes('签到活动未开启或已过期')
+}
+
+/**
  * Whether an error means "no compensation offer is running for this account".
  *
  * Callers treat this as a successful no-op: the job did its job and correctly

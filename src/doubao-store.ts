@@ -51,6 +51,14 @@ export interface StoredDoubaoAccount {
   nickname?: string
   /** When this entry was last written. */
   savedAt: string
+  /**
+   * The sign-in slot (profile + debugging port pair) this account was signed in through.
+   *
+   * One Chromium profile holds ONE signed-in account: signing a second into the same profile
+   * overwrites the first inside the browser, so each account owns a slot and a sign-in may only
+   * replace the account that ran in ITS OWN window.
+   */
+  slot?: number
 }
 
 /**
@@ -122,6 +130,7 @@ export async function readStoredAccounts(): Promise<readonly StoredDoubaoAccount
           ? { nickname: record.nickname }
           : {}),
         savedAt: typeof record.savedAt === 'string' ? record.savedAt : session.savedAt,
+        ...(typeof record.slot === 'number' ? { slot: record.slot } : {}),
       })
     }
   }
@@ -162,6 +171,7 @@ async function writeAccounts(accounts: readonly StoredDoubaoAccount[]): Promise<
 export async function writeStoredAccount(
   session: DoubaoSession,
   nickname?: string,
+  slot?: number,
 ): Promise<StoredDoubaoAccount> {
   const id = accountIdOf(session)
   const existing = await readStoredAccounts()
@@ -170,11 +180,27 @@ export async function writeStoredAccount(
     session,
     ...(nickname === undefined || nickname === '' ? {} : { nickname }),
     savedAt: new Date().toISOString(),
+    ...(slot === undefined ? {} : { slot }),
   }
   const next = existing.filter(account => account.id !== id)
   next.push(entry)
   await writeAccounts(next)
   return entry
+}
+
+/**
+ * The lowest slot no stored account occupies.
+ *
+ * A Chromium profile holds one signed-in account, so a second sign-in must open its own
+ * window on its own profile: `POST` targets the first free slot, and the harvest is filed
+ * against that slot — an account can only ever be replaced by a sign-in that ran in ITS
+ * OWN window.
+ */
+export function lowestFreeSlot(accounts: readonly StoredDoubaoAccount[]): number {
+  const taken = new Set(accounts.map(account => account.slot))
+  let slot = 0
+  while (taken.has(slot)) slot += 1
+  return slot
 }
 
 /** Forget one account by id. */
@@ -217,8 +243,8 @@ export async function readStoredSession(): Promise<DoubaoSession | undefined> {
 }
 
 /** Write one session, keeping the others. Kept for callers that predate the list. */
-export async function writeStoredSession(session: DoubaoSession): Promise<void> {
-  await writeStoredAccount(session)
+export async function writeStoredSession(session: DoubaoSession, slot?: number): Promise<void> {
+  await writeStoredAccount(session, undefined, slot)
 }
 
 /** Forget the default session. */

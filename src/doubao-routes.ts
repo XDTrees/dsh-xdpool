@@ -30,7 +30,7 @@ import {
   POOL_DOUBAO_SESSION_PATH,
 } from './status-paths.ts'
 import { claimTasks, fetchCampaign } from './doubao-campaign.ts'
-import { accountIdOf, readStoredAccounts } from './doubao-store.ts'
+import { accountIdOf, lowestFreeSlot, readStoredAccounts } from './doubao-store.ts'
 import { fetchAccountName } from './doubao-upstream.ts'
 import { fetchLiveModels } from './doubao-catalog-live.ts'
 import { browserLogin, readExistingSession, sessionUsable, type DoubaoSession } from './doubao-auth.ts'
@@ -41,8 +41,8 @@ import { setDoubaoSession } from './doubao-upstream.ts'
 export interface DoubaoRouteOptions {
   /** The stored session, read fresh on each request. */
   session: () => DoubaoSession | undefined
-  /** Adopt a session that a sign-in produced. */
-  save: (session: DoubaoSession) => void
+  /** Adopt a session that a sign-in produced, filed against the slot it ran in. */
+  save: (session: DoubaoSession, slot?: number) => void
   /** Forget the session. */
   clear: () => void
   /** The credit automation, so the card can read and flip it. */
@@ -110,11 +110,27 @@ export function registerDoubaoRoutes(ctx: Context, deps: DoubaoRouteOptions): vo
              * is a minute of a person's time, and cutting it short would make the lane look
              * broken to anyone who was simply slower than the timer.
              */
-            const result = await browserLogin()
+            /**
+             * Target the lowest slot no stored account occupies: one profile holds one
+             * signed-in account, so a second sign-in needs its own window. The harvest is
+             * filed against that slot, so an account can only ever be replaced by a sign-in
+             * that ran in ITS OWN window.
+             */
+            const slot = lowestFreeSlot(await readStoredAccounts())
+            const result = await browserLogin({
+              slot,
+              // The plugin's own session, so a jar the passport already retired is spotted
+              // before the window opens — otherwise the window flashes by in two seconds.
+              current: () => deps.session(),
+              onStaleSession: () => {
+                deps.clear()
+                setDoubaoSession(undefined)
+              },
+            })
             if (!result.ok || result.session === undefined) {
               return json(res, 200, { ok: false, signedIn: false, message: result.reason ?? '登录失败' })
             }
-            deps.save(result.session)
+            deps.save(result.session, result.slot ?? slot)
             setDoubaoSession(result.session)
             return json(res, 200, { ok: true, signedIn: true, message: '登录成功，会话已保存' })
           }
@@ -124,12 +140,24 @@ export function registerDoubaoRoutes(ctx: Context, deps: DoubaoRouteOptions): vo
            * and the card asks every couple of seconds while the user finishes. Harvesting on
            * read is what turns that window into an account without the user pressing anything
            * twice.
+           *
+           * ONE SLOT PER SIGNED-IN ACCOUNT, so the poll walks every slot a stored account
+           * could own — a sign-in opened on slot 1 must not look like "nothing is happening"
+           * because the poll only ever looked at slot 0.
            */
-          const live = await readExistingSession()
+          const stored = await readStoredAccounts()
+          let live: { session: DoubaoSession; slot: number } | undefined
+          for (let slot = 0; slot <= Math.max(0, ...stored.map(account => account.slot ?? 0)) + 1; slot += 1) {
+            const session = await readExistingSession(slot)
+            if (session !== undefined) {
+              live = { session, slot }
+              break
+            }
+          }
           if (live !== undefined) {
-            deps.save(live)
-            setDoubaoSession(live)
-            return json(res, 200, { ok: true, signedIn: true, savedAt: live.savedAt })
+            deps.save(live.session, live.slot)
+            setDoubaoSession(live.session)
+            return json(res, 200, { ok: true, signedIn: true, savedAt: live.session.savedAt })
           }
           /**
            * EVERY stored account, not just the active one.
