@@ -253,7 +253,13 @@ function combosStatusOf(
     candidates,
   }
 }
-import { WorkBuddyScheduler, type AutomationJobKind, type AutomationLedger, type AutomationOptions } from './scheduler.ts'
+import {
+  isAutomationJobKind,
+  WorkBuddyScheduler,
+  type AutomationJobKind,
+  type AutomationLedger,
+  type AutomationOptions,
+} from './scheduler.ts'
 import { channelListableAsRows, createWorkBuddyShim, type WorkBuddyShim } from './shim.ts'
 import { createChannelLane, type ChannelLaneLlm } from './channel-lane.ts'
 import { backfillUsageFromLedger, readCreditSpend } from './credit-report.ts'
@@ -1845,7 +1851,11 @@ function canonicalJson(value: unknown): string {
     scheduler: () => core.scheduler.status(),
     // Starts the pass in the background and returns immediately: a full run takes
     // tens of seconds, and the card polls the status document for the result.
-    runAutomation: (_job: string, _force: boolean) => core.scheduler.startRunAll(),
+    // The job name and the force flag are the whole point of the row: "run
+    // check-in" must not run every job, and a second press inside the same hour
+    // must be honoured. 'all' (and anything unrecognised) keeps the full pass.
+    runAutomation: (job: string, force: boolean) =>
+      core.scheduler.startRun(job === 'all' || !isAutomationJobKind(job) ? 'all' : job, force),
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.

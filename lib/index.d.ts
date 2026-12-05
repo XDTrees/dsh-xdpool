@@ -4107,6 +4107,17 @@ export declare class WorkBuddyScheduler {
    * the run already under way covers it.
    */
   startRunAll(): boolean;
+  /**
+   * Start one job — or the whole pass — in the background.
+   *
+   * The card's automation row names a job, and `force` is what a second press
+   * within the same hour means. Both used to be dropped on the floor by the
+   * route wiring, so "run check-in" ran every job and a repeat press inside the
+   * hour silently did nothing. A single-job start goes through the same
+   * in-flight guard as a full pass: overlapping passes would double-spend the
+   * per-account delays and interleave two runs into one status document.
+   */
+  startRun(kind: 'all' | AutomationJobKind, force?: boolean): boolean;
   runAll(): Promise<AutomationRunSummary>;
   status(): AutomationStatus;
   /**
