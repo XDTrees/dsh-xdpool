@@ -120,3 +120,15 @@
 | `3bdb0aa` | 重建 host 产物（`lib/bin.js`、`lib/index.js`） | 构建 0 |
 
 全量回归：主 tsc 0、客户端 tsc 0、tsdown 0、Vitest **174 文件 / 1838 项通过**（`repair-artifacts/s10-*.log`）。
+
+## 追加：池通道图片链路（2026-12-05 实测驱动）
+
+用户实测反馈“WB 池通道发图被拒”后，实测与会话记录确认是**三个独立缺陷叠加**，全部修复并有测试/日志兜底：
+
+1. **适配器快照不随账号扫描刷新**（`2da98b6`）。注册发生在扫描之前，池里 0 账号时 `buildModels()` 返回空列表，宿主 `resolveModelInfo` 便一直按纯文本回答，即使目录早已列出模型。修复：扫描回调调用 `invalidateCatalog()` 重建四条池路由。
+2. **空图片列表被当成“全部关闭”**（`e30abb1`）。卡片保存时无条件写 `imageModelIds`，真实设置里是 `[]`，于是 34 个模型全被判纯文本。修复：设置在进入目录前归一化——空数组 = 跟随上游；目录层仍保留显式全关能力。
+3. **缺宿主 0.2.x 必需的 `requestImageBudgetCount`**（`9eb9ab1`）。宿主用 `floor(maxRequestImageBytes / count / 4) * 3` 算每图预算，缺字段得到 `NaN`，附件层报 `INVALID_ATTACHMENT_REF`。修复：补齐 `requestImageBudgetCount: 8` 与 `maxImageBytes: 1 MiB`，并新增复刻宿主公式的回归测试。
+
+配套诊断（`9cc5647`）：每次启动写 `capability probe`，把“目录 / 适配器发布 / 宿主解析”三份能力放在一行，同类问题先看日志再猜。端到端结果：`xdpool / hy4flash-free` 对 1080x2400 JPEG 给出准确描述，`turn/end` 为 `completed`。
+
+全量回归：主 tsc 0、客户端 tsc 0、tsdown 0、Vitest **175 文件 / 1845 项通过**（`repair-artifacts/s12-*`、`s13-*`）。

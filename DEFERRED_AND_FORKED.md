@@ -33,11 +33,22 @@
 
 ---
 
-## 3. `#239` `requestImageBudgetCount`（未实现，宿主侧问题）
+## 3. `#239` `requestImageBudgetCount`（已补：宿主 0.2.x 契约，2026-12-05 实测确认）
 
-**现状**：安装宿主 `@deepseek-ai/dsh-llm-pi-ai@0.1.5-rc.2` 的 `config.d.ts`、zod schema、消费代码都只有 `maxRequestImageBytes` / `requestImagePixelBudget` / `requestImageMaxBytes`；协议层 `RequestImageOffloadPolicy.maxImages` 存在但宿主适配器从不赋值。
-**结论**：不是插件缺陷；在插件里补字段只会写进宿主既不校验也不读取的死配置。
-**恢复条件**：目标宿主版本明确图像计数预算的字段名与消费公式；届时补默认值 + 有限性测试 + lib 同步。
+**原先的结论**：宿主 `@deepseek-ai/dsh-llm-pi-ai@0.1.5-rc.2` 的 `config.d.ts`、zod schema、消费代码都只有 `maxRequestImageBytes` / `requestImagePixelBudget` / `requestImageMaxBytes`，因此判定“不是插件缺陷，补字段就是死配置”。
+**这条结论的适用范围仅限 0.1.5**：真实档案安装的宿主是 `0.2.3`，它的 `resolveImageRequestBudget()` 是
+
+```
+allocatedBytes = floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3
+maxImageBytes  = min(allocatedBytes, profile.maxImageBytes ?? catalogBytes ?? 1048576)
+```
+
+缺少 `requestImageBudgetCount` 时整个表达式为 `NaN`，`dsh-attachment-local` 的 `validateTarget()` 随即以
+`INVALID_ATTACHMENT_REF: Image request maxImageBytes must be a positive integer.` 拒绝请求 —— 表现为“图片能力校验已经通过，但发图仍失败”。
+
+**当前实现**（`9eb9ab1`）：`REQUEST_IMAGE_BUDGETS` 增加 `requestImageBudgetCount: 8`（20 MiB 请求预算分摊到 8 张图）与显式 `maxImageBytes: 1 MiB`（维持插件此前的每图上限，不放宽）；`requestImageMaxBytes()` 复刻宿主公式，`tests/image-request-budget.test.ts` 会在字段缺失时直接因 `NaN` 失败。
+**仍需注意**：`peerDependencies` 允许 `<0.3.0`，覆盖了 0.1.5 与 0.2.x 两条线；0.1.5 会忽略新字段，因此这组默认值对两条线都安全。
+**恢复条件（已满足）**：目标宿主版本明确字段名与消费公式后补齐；后续宿主若再加必填图像字段，同一条自检日志（`capability probe`）与预算测试是两道早期报警。
 
 ---
 

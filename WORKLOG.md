@@ -442,3 +442,24 @@
 | 图片能力三态 | ⏳ 未做 | 需切换图片开关并重启宿主 |
 
 结论：金额与图片两项在真实渠道上得到确认；账本恢复的代码路径已在安装构建上验证，宿主级“隔离并重建”分支要等主池有 Workbuddy 账号后、由卡片“重新检测账号”触发，无需重启。
+
+## 图片链路修复（2026-12-05 下午，用户第二次实测反馈）
+
+用户在 WorkBuddy 池通道（`xdpool / hy4flash-free`、`xdpool / deepseek-v4.1-flash`）发图报“当前模型不支持图片”。逐个排除后确认是三个独立缺陷叠加：
+
+| 提交 | 缺陷 | 证据 | 测试 |
+|---|---|---|---|
+| `2da98b6` | 启动先注册适配器、后扫账号，`buildModels()` 在 0 账号时返回空且扫描后未重建快照；宿主 `resolveModelInfo` 一直按纯文本回答 | 上游目录实测这两个模型 `supportsImages: true`（38 个里 25 个支持）；失败会话 `session-e40ab37c…` 记录 `provider: xdpool` | 新增 2 项注册顺序契约测试 |
+| `9cc5647` | 诊断：启动写 `capability probe` 三行对照（目录 / 适配器发布 / 宿主解析） | 首跑即显示 `catalogImages=false`，把责任从宿主移回插件 | — |
+| `e30abb1` | 真实设置里存着 `imageModelIds: []`；卡片保存无条件写该数组，空数组被当作“全部关闭” | 实时设置文档 `sync-profiles/desktop/work/latest/config/settings.json` 含两处 `"imageModelIds": []` | 新增 2 项归一化测试 |
+| `9eb9ab1` | 宿主 0.2.x 用 `maxRequestImageBytes / requestImageBudgetCount` 算每图预算，插件缺该字段 → `NaN` → `INVALID_ATTACHMENT_REF` | 失败会话 `turn/end` 明确带该错误 | 新增 3 项（复刻宿主公式） |
+
+**端到端通过**：同会话第 2 轮 `turn/end {"turn":2,"reason":{"kind":"completed"}}`，模型对 1080x2400 JPEG 给出准确描述（JK 制服、蓝天、头戴耳机、银色数码相机、矿泉水瓶、冷蓝调）。
+
+自检日志（每次启动两行）成为后续同类问题的第一诊断入口：
+
+```
+capability probe [after-seed] accounts=1 catalogRows=34 catalogImages=true adapterList=["text","image"] resolved=["text","image"]
+```
+
+全量回归：主 tsc 0、客户端 tsc 0、构建 0、Vitest **175 文件 / 1845 项通过**（`repair-artifacts/s12-*`、`s13-*`）。

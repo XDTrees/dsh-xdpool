@@ -9,7 +9,8 @@
 |---|---|---|
 | 3 图片传输（CodeArts） | ✅ 通过 | 用户实测：选支持图片的 CodeArts 模型发送图片并提问，模型正确读图。会话 `session-a6a3351a-a51b-4946-bba5-2cdeebd209b7`（会话日志为多帧 zstd，未另行解析，以用户实测为准） |
 | 6 金额显示 | ✅ 通过 | CodeArts 卡片：总积分包 `551.18 / 600`、基础 `452.09 / 500`、赠送 `99.09 / 100`；分项之和等于总包（452.09 + 99.09 = 551.18），不再出现“绝对值按百分比放大” |
-| 4 图片能力三态 | ⏳ 未单独做 | 需在同一渠道切换图片开关并重启宿主；上表只验证了“已开启时能传图” |
+| 4 图片能力：池通道读图 | ✅ 通过 | 模型 `xdpool / hy4flash-free`（免费），图片 `image/jpeg 1080x2400` 149698 字节；会话 `session-e40ab37c-2667-4f81-9d6a-fbd56bc3b826` 第 2 轮 `turn/end {"turn":2,"reason":{"kind":"completed"}}`，回复准确描述画面（JK 制服、蓝天、头戴耳机、银色数码相机、矿泉水瓶、冷蓝调）。这一项先后暴露两个真 bug，见下文“图片链路”一节 |
+| 4b 图片三态：显式全关 / 非空允许 | ◐ 语义已改并测 | “空数组 = 跟随上游”由 `image-selection-semantics.test.ts`、`image-request-budget.test.ts` 覆盖；非空列表的“只允许这些模型看图”未在真实界面逐一切换验收 |
 | 1/2 账号账本 | ✅ 安装构建隔离验证 8/8 | 用与安装包**逐字节一致**的 `lib/index.js` 在临时 `DSH_HOME` 跑完整流程：备份生成、损坏后隔离、隔离文件逐字节保留、备份未被污染、主文件重建、恢复后可继续写入 |
 | 5 Stream 三态 | ◐ 部分 | `false`/`true` 需要网关密钥（每进程随机、只有宿主持有），无法手工发请求；由 `non-streaming.test.ts` 12 项覆盖。缺省态（SSE）由“用 XD Pool 模型正常聊天”实际走过 |
 | 1 账号池为空 | 说明 | `没有账号` 属预期：主池只收 WorkBuddy 账号，而这次只登录了 CodeArts（独立渠道，卡片里能看到 `CodeArts 1 …42ee`） |
@@ -190,5 +191,28 @@
 
 ## 不需要你测试的项
 
-- `#239 requestImageBudgetCount`：宿主版本没有该契约，插件不该凭空补字段（见 `DEFERRED_AND_FORKED.md`）。
+- `#239 requestImageBudgetCount`：**已实测确认宿主 0.2.x 会读这个字段**（0.1.5 不读，之前的“无此契约”结论只对那条线成立）。插件已补齐，无需你操作。
 - `#244` 国际站、`#223` 的 HTTP 续期、`#236` reduced-motion、`#227` 的布局：目前缺端点或设计源，已在分叉文档说明，**无需**你操作。
+
+---
+
+## 图片链路（2026-12-05 实测定论）
+
+一句话：**池通道（WorkBuddy 国内版）的图片从“被判定不支持”到“真正读图”，一共是三个独立缺陷叠在一起**，三个都已修复。
+
+| 序 | 现象 | 根因 | 修复 |
+|---|---|---|---|
+| ① | 发图被拦：“当前模型不支持图片” | 启动时先注册适配器、后扫描账号，`buildModels()` 在 0 账号时返回空；账号扫描完成后没有重建快照，宿主 `resolveModelInfo` 一直按纯文本回答 | 账号扫描回调里 `invalidateCatalog()` 重建并重新提交四条池路由（`2da98b6`） |
+| ② | 仍被拦（自检显示 `catalogImages=false`） | 设置里存着 `imageModelIds: []`。卡片保存时无条件写这个数组，“没动过图片开关”和“全部关闭”无法区分，空数组被当成“全部关掉” | 设置边界把空数组归一化为“跟随上游”；卡片草稿同样理解（`e30abb1`） |
+| ③ | 通过校验后报 `INVALID_ATTACHMENT_REF: Image request maxImageBytes must be a positive integer.` | 宿主 0.2.x 用 `floor(maxRequestImageBytes / requestImageBudgetCount / 4) * 3` 算每图预算，插件没给 `requestImageBudgetCount` → `NaN` | 补 `requestImageBudgetCount: 8` 与 `maxImageBytes: 1 MiB`，并加复刻宿主公式的回归测试（`9eb9ab1`） |
+
+**自检日志**（`.xdpool/startup.log`，每次启动写两行）现在应长这样：
+
+```
+capability probe [after-scan]  accounts=1 catalogRows=21 catalogImages=true adapterList=["text","image"] resolved=["text","image"]
+capability probe [after-seed]  accounts=1 catalogRows=34 catalogImages=true adapterList=["text","image"] resolved=["text","image"]
+```
+
+三处不一致时这条日志会先于用户报错指出是哪一层：`catalogImages` 是插件目录、`adapterList` 是适配器发布给宿主的快照、`resolved` 是宿主图片校验实际读到的那一份。
+
+**残留语义**：空的 `imageModelIds` 现在一律视为“跟随上游”，“显式全关”暂时不可表达（卡片无法区分两种意图）。要做真正的“全关”开关，需要给选择项加一个显式的 touched 标记，已记入 `DEFERRED_AND_FORKED.md`。
