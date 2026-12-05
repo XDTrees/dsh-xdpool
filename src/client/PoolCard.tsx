@@ -45,6 +45,7 @@ import {
   type PoolDistribution,
 } from '../status-paths.ts'
 import { DEFAULT_AUTOMATION_HOURS } from '../status-paths.ts'
+import { POOL_AUTOMATION_JOB_KINDS } from '../status-paths.ts'
 import { POOL_CARD_AVATAR } from './avatar.ts'
 import { AccountCard } from './account-card.tsx'
 import { PoolShell, PageHero, RailIcon, initialShellTab, rememberedShellTab } from './shell.tsx'
@@ -149,7 +150,10 @@ const AUTOMATION_POLL_ATTEMPTS = 90
 // The card renders one row per kind, and the list must match the scheduler's
 // `AUTOMATION_JOB_KINDS` exactly — they are two hand-written lists that have to
 // agree, and a kind missing here is invisible (the job runs, nothing shows it).
-export const AUTOMATION_JOBS = ['checkin', 'report', 'tasks', 'streak', 'travel', 'compensation'] as const
+//
+// One list now: the shared constant lives in `status-paths.ts` (node-free, so
+// the browser can carry it) and a test asserts it equals the scheduler's.
+export const AUTOMATION_JOBS = POOL_AUTOMATION_JOB_KINDS
 export type AutomationJobKind = typeof AUTOMATION_JOBS[number]
 /**
  * The hour list to save for one job: what the card holds, or the default.
@@ -582,7 +586,13 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
   const [catalogBusyRegion, setCatalogBusyRegion] = useState<PoolRegion | undefined>(undefined)
   const [automationBusyRegion, setAutomationBusyRegion] = useState<PoolRegion | undefined>(undefined)
   /** The automation job currently running from the card, if any. */
-  const [automationRun, setAutomationRun] = useState<AutomationJobKind | 'all' | undefined>(undefined)
+  /**
+   * The job currently starting, plus whether it was a forced re-run.
+   *
+   * The pair (not just the kind) is what lets the row that was pressed show its
+   * own spinner and tell a normal press from a forced one.
+   */
+  const [automationJob, setAutomationJob] = useState<{ job: AutomationJobKind | 'all'; force: boolean } | undefined>(undefined)
   /** The region whose automation run was started, so only that card spins. */
   const [automationRunRegion, setAutomationRunRegion] = useState<PoolRegion | undefined>(undefined)
   /** Region whose model draft is being written, for the same reason. */
@@ -1322,8 +1332,12 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
    * the run settles, so the panel can show "running" honestly and report the
    * result when it lands.
    */
-  const runAutomationJob = async (region: PoolRegion): Promise<void> => {
-    setAutomationRun('all')
+  const runAutomationJob = async (
+    region: PoolRegion,
+    job: AutomationJobKind | 'all' = 'all',
+    force = false,
+  ): Promise<void> => {
+    setAutomationJob({ job, force })
     setAutomationRunRegion(region)
     setFlash(undefined)
     try {
@@ -1331,13 +1345,25 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
         method: 'POST',
         headers: { 'accept': 'application/json', 'content-type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ job: 'all' }),
+        /*
+         * Force is only named when the caller asked for it: a normal run must
+         * never carry `force: true` by accident, or one row's press would turn
+         * every later normal press into a forced re-run.
+         */
+        body: JSON.stringify(force ? { job, force: true } : { job }),
       })
       const body = await response.json() as { error?: string; started?: boolean }
       if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
-      if (body.started === false) {
-        // A run is already going; the status poll below reports its outcome.
-        if (mounted.current) setFlash(t?.('row.autoAlreadyRunning') ?? 'A run is already in progress')
+      /*
+       * `started: false` means NOTHING was launched: either a run is already in
+       * flight, or this job already ran inside the current hour (the host's
+       * scheduler answers that without a run). It must never read as a success,
+       * so the flag is remembered and the outcome flash below refuses to claim
+       * a completion for it.
+       */
+      const started = body.started !== false
+      if (!started && mounted.current) {
+        setFlash(t?.('row.autoAlreadyRunning') ?? 'A run is already in progress')
       }
       // Poll until the scheduler reports the run finished. Bounded so a wedged
       // run cannot leave the button spinning forever. One scheduler serves both
@@ -1350,17 +1376,26 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
         const fresh = await refresh(region)
         if (fresh?.automation?.runInProgress === false) { settled = true; break }
       }
-      await refresh(region)
+      const latest = await refresh(region)
       if (mounted.current) {
-        setFlash(settled
-          ? (t?.('row.autoRunDone') ?? 'Automation pass finished')
-          : (t?.('row.autoRunTimeout') ?? 'Still running; check back in a moment'))
+        if (!started) {
+          /* Keep the "nothing was launched" message: there is no result to report. */
+        } else if (!settled) {
+          setFlash(t?.('row.autoRunTimeout') ?? 'Still running; check back in a moment')
+        } else if (job === 'all') {
+          setFlash(t?.('row.autoRunDone') ?? 'Automation pass finished')
+        } else {
+          /* One job: the row's own counters are the honest result. */
+          const state = latest?.automation?.jobs[job]
+          setFlash(t?.('row.autoRan', { count: state?.ok ?? 0, failed: state?.failed ?? 0 })
+            ?? `Done: ${String(state?.ok ?? 0)} account(s) ok, ${String(state?.failed ?? 0)} failed`)
+        }
       }
     } catch (cause: unknown) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       if (mounted.current) {
-        setAutomationRun(undefined)
+        setAutomationJob(undefined)
         setAutomationRunRegion(undefined)
       }
     }
@@ -1680,8 +1715,16 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
                 autoClaim={statusOf('cn')?.automation?.enabled === true}
                 autoClaimBusy={automationBusyRegion !== undefined}
                 onAutoClaim={on => { void setAutomationEnabled('cn', on) }}
-                autoClaimRunning={automationRun !== undefined}
-                onAutoClaimRun={() => { void runAutomationJob('cn') }}
+                autoClaimRunning={automationJob !== undefined}
+                onAutoClaimRun={() => { void runAutomationJob('cn', 'all') }}
+                /*
+                  Per-job rows: the scheduler's own block, which only the CN
+                  slice carries (one scheduler serves both lanes), and the
+                  callback that names exactly one job.
+                */
+                automation={statusOf('cn')?.automation ?? statusOf('global')?.automation}
+                automationJob={automationJob}
+                onRunAutomationJob={(job, force) => { void runAutomationJob('cn', job, force) }}
                 /*
                   提示条放进详情列的 mbody 里。之前它们是 .app 网格的直接子元素，
                   一出现就占一个格子，把三列挤乱。

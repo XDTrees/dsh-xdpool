@@ -1278,6 +1278,25 @@ export interface PoolWebAutomationJob {
 }
 /** How one item of an automation run ended. */
 export type PoolWebAutomationItemStatus = 'claimed' | 'already' | 'skipped' | 'failed'
+
+/**
+ * The jobs a manual automation run may name.
+ *
+ * Mirrors `AUTOMATION_JOB_KINDS` in `scheduler.ts`; the card needs the list to
+ * draw one row per job, and the scheduler module cannot be imported by the
+ * browser bundle (it pulls the pool and the upstream clients). A test asserts
+ * the two lists stay identical.
+ */
+export const POOL_AUTOMATION_JOB_KINDS = [
+  'checkin',
+  'report',
+  'tasks',
+  'streak',
+  'travel',
+  'compensation',
+] as const
+/** One runnable automation job. */
+export type PoolWebAutomationJobKind = typeof POOL_AUTOMATION_JOB_KINDS[number]
 /** One item an automation job considered, with what happened to it. */
 export interface PoolWebAutomationItem {
   /** The task board's own title, or a short label for a non-task step. */

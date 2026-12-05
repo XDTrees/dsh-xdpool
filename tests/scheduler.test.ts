@@ -1252,11 +1252,21 @@ describe('automation job list parity', () => {
   function cardJobKinds(): string[] {
     // Read as text rather than importing the card: importing the component
     // drags in the host's CSS modules, which this Node test environment
-    // cannot load. Parsing the one line it declares the list on is enough,
-    // and the failure mode it guards against is exactly a stale list.
-    const src = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
-    const match = /AUTOMATION_JOBS = \[([^\]]+)\]/.exec(src)
-    if (match === null) throw new Error("AUTOMATION_JOBS not found in PoolCard.tsx")
+    // cannot load. Parsing the declaration is enough, and the failure mode it
+    // guards against is exactly a stale list.
+    //
+    // The literal moved to `status-paths.ts` when the per-job rows came back
+    // (#222 UI): the card and the channel section both need the list, and
+    // status-paths is the node-free module both can import. PoolCard now
+    // aliases it, so this also asserts the alias really points at it — a card
+    // that quietly kept its own copy would go stale all the same.
+    const card = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
+    if (!/AUTOMATION_JOBS = POOL_AUTOMATION_JOB_KINDS/u.test(card)) {
+      throw new Error('PoolCard.tsx no longer aliases POOL_AUTOMATION_JOB_KINDS')
+    }
+    const src = readFileSync(new URL('../src/status-paths.ts', import.meta.url), 'utf8')
+    const match = /POOL_AUTOMATION_JOB_KINDS = \[([^\]]+)\]/.exec(src)
+    if (match === null) throw new Error('POOL_AUTOMATION_JOB_KINDS not found in status-paths.ts')
     return [...(match[1] ?? '').matchAll(/'([a-z]+)'/g)].map(m => m[1] ?? '')
   }
 
