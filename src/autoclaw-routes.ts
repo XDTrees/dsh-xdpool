@@ -26,7 +26,8 @@ import { autoclawCatalog, autoclawSendCode, autoclawWallet } from './autoclaw-up
 import { autoclawBrowserSignIn } from './autoclaw-browser.ts'
 import {
   autoclawCredentialFor,
-  readAutoclawCredentials,
+  autoclawCredentialsFor,
+  autoclawUsableCredentialFor,
   removeAllAutoclawCredentials,
   removeAutoclawCredential,
   saveAutoclawCredential,
@@ -62,6 +63,16 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** The account a DELETE names, when the caller knows about account ids. */
+function accountIdOf(req: IncomingMessage): string | undefined {
+  try {
+    const id = new URL(req.url ?? '/', 'http://localhost').searchParams.get('id')
+    return id === null || id === '' ? undefined : id
+  } catch {
+    return undefined
+  }
+}
+
 /** Mount one site's two routes. */
 function mountSite(ctx: Context, site: AutoclawSite, paths: {
   session: string
@@ -78,13 +89,13 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
       if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
       try {
         if (req.method === 'DELETE') {
-          await removeAutoclawCredential(site.id)
+          await removeAutoclawCredential(site.id, accountIdOf(req))
           deps.adopted()
-          const all = await readAutoclawCredentials()
+          const remaining = await autoclawCredentialsFor(site.id)
           return json(res, 200, {
             ok: true,
-            signedIn: all.some(entry => entry.site === site.id),
-            accounts: all.filter(entry => entry.site === site.id).map(strip),
+            signedIn: remaining.length > 0,
+            accounts: remaining.map(strip),
           })
         }
         if (req.method === 'POST') {
@@ -105,12 +116,13 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
           if (catalog.error !== undefined) {
             return json(res, 200, { ok: false, reason: `凭据验证失败：${catalog.error}` })
           }
-          await saveAutoclawCredential(credential)
+          const stored = await saveAutoclawCredential(credential)
           deps.adopted()
           return json(res, 200, {
             ok: true,
             signedIn: true,
             modelCount: catalog.models.length,
+            account: strip(stored),
             models: catalog.models.map(model => ({
               id: model.id,
               name: model.name,
@@ -119,11 +131,11 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
           })
         }
         if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
-        const credential = await autoclawCredentialFor(site.id)
+        const accounts = await autoclawCredentialsFor(site.id)
         return json(res, 200, {
           ok: true,
-          signedIn: credential !== undefined,
-          accounts: credential === undefined ? [] : [strip(credential)],
+          signedIn: accounts.length > 0,
+          accounts: accounts.map(strip),
         })
       } catch (error: unknown) {
         return json(res, 500, { error: messageOf(error) })
@@ -183,19 +195,21 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
           site: site.id,
           accessToken: result.accessToken,
           ...(result.refreshToken === undefined ? {} : { refreshToken: result.refreshToken }),
-          ...(result.userId === undefined ? {} : { nickname: result.userId }),
+          /* The site's own user id, so a second sign-in of the same person replaces its row. */
+          ...(result.userId === undefined ? {} : { accountId: result.userId }),
         }
         // Same rule as every channel: prove it reads before storing it.
         const catalog = await autoclawCatalog(site, credential)
         if (catalog.error !== undefined) {
           return json(res, 200, { ok: false, reason: `凭据验证失败：${catalog.error}` })
         }
-        await saveAutoclawCredential(credential)
+        const stored = await saveAutoclawCredential(credential)
         deps.adopted()
         return json(res, 200, {
           ok: true,
           signedIn: true,
           modelCount: catalog.models.length,
+          account: strip(stored),
         })
       } catch (error: unknown) {
         return json(res, 200, { ok: false, reason: messageOf(error) })
@@ -210,7 +224,7 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
       if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
       if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
       try {
-        const credential = await autoclawCredentialFor(site.id)
+        const credential = await autoclawUsableCredentialFor(site.id)
         if (credential === undefined) return json(res, 200, { ok: false, signedIn: false })
         const wallet = await autoclawWallet(site, credential)
         return json(res, 200, {
@@ -257,9 +271,16 @@ export function registerAutoclawRoutes(ctx: Context, deps: AutoclawRouteOptions)
 }
 
 /** A credential as the card may see it: no token. */
-function strip(credential: { site: string; nickname?: string }): Record<string, unknown> {
+function strip(credential: {
+  id?: string
+  site: string
+  nickname?: string
+  accountId?: string
+}): Record<string, unknown> {
+  /* The card prints one name; the vendor id is the honest fallback when there is no nickname. */
+  const label = credential.nickname ?? credential.accountId
   return {
-    id: credential.site,
-    ...(credential.nickname === undefined ? {} : { nickname: credential.nickname }),
+    id: credential.id ?? credential.site,
+    ...(label === undefined ? {} : { nickname: label }),
   }
 }

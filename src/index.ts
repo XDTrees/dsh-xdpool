@@ -30,7 +30,7 @@ import { defaultBaizhiCredential } from './baizhi-store.ts'
 import { AutoclawHostAdapter } from './autoclaw-host-adapter.ts'
 import { registerAutoclawRoutes } from './autoclaw-routes.ts'
 import { registerMagicrewRoutes } from './magicrew-routes.ts'
-import { autoclawCredentialFor } from './autoclaw-store.ts'
+import { autoclawUsableCredentialFor } from './autoclaw-store.ts'
 import { AUTOCLAW_CN, AUTOCLAW_INTL } from './autoclaw-protocol.ts'
 import { defaultMarvisAccount, readMarvisAccounts } from './marvis-store.ts'
 import { DOUBAO_MODELS } from './doubao-catalog.ts'
@@ -2533,11 +2533,11 @@ function canonicalJson(value: unknown): string {
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
           releaseAdapterAutoclaw = ctx.llm.registerAdapter(
             [AUTOCLAW_INTL.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawUsableCredentialFor(AUTOCLAW_INTL.id) }),
           )
           releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
             [AUTOCLAW_CN.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawUsableCredentialFor(AUTOCLAW_CN.id) }),
           )
           /**
            * A sign-in must reach the picker without a restart.
