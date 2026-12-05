@@ -161,7 +161,9 @@ maxImageBytes  = min(allocatedBytes, profile.maxImageBytes ?? catalogBytes ?? 10
 - 没有整包吸收 #238 / #224。
 - 没有为了让测试变绿而删除或放宽既有断言（唯一改动的既有断言见 `CORE_BIG_REPAIR_REPORT.md` 的契约迁移声明）。
 
-## 13. `#222` 的按任务 UI 与 force 开关（未恢复，缺设计稿）
+## 13. `#222` 的按任务 UI 与 force 开关（已恢复：2026-12-05，d8ce4d0）
+
+**已实现**（`d8ce4d0`）：用户明确批准「在没有 xdpool-design 的前提下复用现有 `.sec`/`.facts`/`.row`/`.tiny`/`.chip` 结构补一段」，于是按任务行与每行的「立即运行 / 强制重跑」按钮已恢复；整轮「立即执行全部任务」保留在底部。真机核对请求体与状态显示，700px 窄窗无溢出。本节保留作为“当时的阻塞条件与授权过程”的记录。
 
 **现状**：API 完整支持 `{"job":"checkin"|"report"|"tasks"|"streak"|"travel"|"compensation"}` 与 `force`（本轮已实测：只跑指定任务、重复点击不重跑、force 重跑）。卡片上只保留「立即执行」（整轮 `all`）。
 
