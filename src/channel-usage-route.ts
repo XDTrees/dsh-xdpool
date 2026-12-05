@@ -3,7 +3,7 @@
  *
  * 3.0.0 的账号池把使用方式从 3 种扩到 5 种（优先 / 轮换 / 均衡 / 粘住 / 按到期），
  * 客户端 `ChannelPoolSection.setChannelMode` 与 `ChannelUsagePane` 都往
- * `/plugins/dsh-xdpool/channels/usage` 发 POST，而**服务端从来没有注册过这条路径**：
+ * `/dsh-xdpool/channels/usage` 发 POST，而**服务端从来没有注册过这条路径**：
  * 读侧只有 `api.channelUsage()` 这个进程内方法，没人把它挂到 HTTP 上。
  *
  * 结果就是用户点下去看到的那句：
@@ -60,7 +60,7 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
-/** Register `GET`/`POST /plugins/dsh-xdpool/channels/usage`. */
+/** Register `GET`/`POST /dsh-xdpool/channels/usage`. */
 export function registerChannelUsageRoute(ctx: Context, deps: ChannelUsageRouteOptions): void {
   const state = (): { pool: string; channels: Readonly<Record<string, string>> } => ({
     pool: deps.pool(),

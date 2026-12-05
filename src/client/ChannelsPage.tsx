@@ -287,8 +287,8 @@ export function ChannelsPage(_props: ChannelsPageProps) {
    */
   const loadPoolAccounts = useCallback(async (): Promise<readonly ChannelAccount[]> => {
     const routes: readonly (readonly [string, string])[] = [
-      ['buddy', '/plugins/dsh-xdpool/status?region=cn'],
-      ['workbuddy', '/plugins/dsh-xdpool/status?region=global'],
+      ['buddy', '/dsh-xdpool/status?region=cn'],
+      ['workbuddy', '/dsh-xdpool/status?region=global'],
     ]
     const pairs = await Promise.all(routes.map(async ([provider, route]): Promise<ChannelAccount[]> => {
       try {

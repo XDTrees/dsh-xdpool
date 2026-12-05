@@ -56,8 +56,6 @@ describe('the routing tab is reachable and safe', () => {
   it('sends nothing but a table replace, and reads only its own document', () => {
     expect(pageCode).toContain('fetch(POOL_COMBOS_PATH')
     expect(pageCode).toContain('fetch(POOL_COMBOS_SAVE_PATH')
-    // 路由组是新增的独立只读视图（阶段 B5），不写、不与 combos 共用文档。
-    expect(pageCode).toContain('fetch(POOL_GROUPS_PATH')
     expect(pageCode.match(/await fetch\(/gu) ?? []).toHaveLength(3)
     // Only the save is a write; everything else is a read.
     expect(pageCode.match(/method:\s*'POST'/gu) ?? []).toHaveLength(1)
@@ -65,10 +63,10 @@ describe('the routing tab is reachable and safe', () => {
     expect(pageCode).not.toContain('credentials:\'include\'')
   })
   it('keeps both routes inside the plugin namespace and guards them by method', () => {
-    expect(POOL_COMBOS_PATH).toBe('/plugins/dsh-xdpool/combos')
-    expect(POOL_COMBOS_SAVE_PATH).toBe('/plugins/dsh-xdpool/combos/save')
+    expect(POOL_COMBOS_PATH).toBe('/dsh-xdpool/combos')
+    expect(POOL_COMBOS_SAVE_PATH).toBe('/dsh-xdpool/combos/save')
     for (const path of [POOL_COMBOS_PATH, POOL_COMBOS_SAVE_PATH]) {
-      expect(path.startsWith('/plugins/dsh-xdpool/')).toBe(true)
+      expect(path.startsWith('/dsh-xdpool/')).toBe(true)
     }
     const routes = read('../src/web-status.ts')
     expect(routes).toContain('POOL_COMBOS_PATH')

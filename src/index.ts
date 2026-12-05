@@ -31,7 +31,7 @@ import { defaultBaizhiCredential } from './baizhi-store.ts'
 import { AutoclawHostAdapter } from './autoclaw-host-adapter.ts'
 import { registerAutoclawRoutes } from './autoclaw-routes.ts'
 import { registerMagicrewRoutes } from './magicrew-routes.ts'
-import { autoclawCredentialFor } from './autoclaw-store.ts'
+import { autoclawUsableCredentialFor } from './autoclaw-store.ts'
 import { AUTOCLAW_CN, AUTOCLAW_INTL } from './autoclaw-protocol.ts'
 import { defaultMarvisAccount, readMarvisAccounts } from './marvis-store.ts'
 import { DOUBAO_MODELS } from './doubao-catalog.ts'
@@ -43,7 +43,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool } from './accounts.ts'
-import { WorkBuddyCatalog } from './catalog.ts'
+import { WorkBuddyCatalog, legacyModelSelection, normalizeModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -258,7 +258,13 @@ function combosStatusOf(
     candidates,
   }
 }
-import { WorkBuddyScheduler, type AutomationJobKind, type AutomationLedger, type AutomationOptions } from './scheduler.ts'
+import {
+  isAutomationJobKind,
+  WorkBuddyScheduler,
+  type AutomationJobKind,
+  type AutomationLedger,
+  type AutomationOptions,
+} from './scheduler.ts'
 import { channelListableAsRows, createWorkBuddyShim, type WorkBuddyShim } from './shim.ts'
 import { createChannelLane, type ChannelLaneLlm } from './channel-lane.ts'
 import { backfillUsageFromLedger, readCreditSpend } from './credit-report.ts'
@@ -727,16 +733,7 @@ export const Config: z<Config> = z.object({
   disabledAccountIds: asVolatile(z.array(z.string()).default([]).description('Account ids excluded from the pool (empty = every discovered account participates)')),
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
-  /**
-   * No `.default([])` on purpose.
-   *
-   * A default makes "never chose" and "chose none" the same JSON, and the two are read very
-   * differently downstream: absent means "follow the upstream image flag", while an empty list
-   * overrides it to "no model accepts images". With the default, every fresh install and every
-   * document written before this key existed started out text-only — the host then refused
-   * every attachment for models the gateway serves with `supportsImages: true`.
-   */
-  imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet (absent = follow the upstream image flag)')),
+  imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -1071,25 +1068,11 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Every region reads its OWN key. A region that has never been saved falls
     // back to the legacy flat keys, so an upgrade keeps the list the user was
     // already using instead of resetting one side to "everything".
-    /**
-     * An empty legacy value is the same statement as an absent one: "never configured".
-     *
-     * The schema used to default all three legacy keys (`[]`, `[]`, `{}`), so a document
-     * that never touched them still handed this function real empty values. Passing them
-     * through then told `fallbackSelection` "the user did choose — they chose nothing", which
-     * is the exact inversion the `enabledModelIds` guard in `visible()` was written for, and
-     * it cost image input: an empty `imageModelIds` means "no model accepts images", so every
-     * model the upstream gateway reports as `supportsImages: true` was published as text-only
-     * and the host refused the attachment (the "can't upload images with xdpool" report).
-     *
-     * Dropping the empties here keeps ONE reading of "empty = absent" for the whole fallback
-     * chain instead of a special case per key.
-     */
-    const legacySelection: ModelSelection = {
-      ...enabledModelIds === undefined || enabledModelIds.length === 0 ? {} : { enabledModelIds },
-      ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds },
-      ...contextBudgets === undefined || Object.keys(contextBudgets).length === 0 ? {} : { contextBudgets },
-    }
+    const legacySelection = legacyModelSelection({
+      ...enabledModelIds === undefined ? {} : { enabledModelIds },
+      ...imageModelIds === undefined ? {} : { imageModelIds },
+      ...contextBudgets === undefined ? {} : { contextBudgets },
+    })
     // When NEITHER the region key NOR the legacy keys name anything, keep the
     // selection already in force instead of applying an empty one.
     //
@@ -1116,8 +1099,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
     }
-    core.catalogs.cn.applySelection(modelSelectionCn ?? fallbackSelection('cn'))
-    core.catalogs.global.applySelection(modelSelectionGlobal ?? fallbackSelection('global'))
+    /*
+     * Normalised on the way in: an empty image list is "no opinion", not "turn
+     * every model's images off". The card writes that array unconditionally, so
+     * without this one ordinary save from a region whose switch was never
+     * touched made the whole region text-only — see `normalizeModelSelection`.
+     */
+    core.catalogs.cn.applySelection(normalizeModelSelection(modelSelectionCn ?? fallbackSelection('cn')))
+    core.catalogs.global.applySelection(normalizeModelSelection(modelSelectionGlobal ?? fallbackSelection('global')))
     // Publish the same allow-lists where the vendored pack can read them (#121).
     //
     // The card's selection and the pack's `disabledModels` were two switches that
@@ -1541,6 +1530,7 @@ function canonicalJson(value: unknown): string {
       | undefined,
     logger: ctx.logger,
   })
+  channelLaneForChains = channelLane
   /**
    * The gateway allowlist, re-read per request.
    *
@@ -2211,16 +2201,11 @@ function canonicalJson(value: unknown): string {
     scheduler: () => core.scheduler.status(),
     // Starts the pass in the background and returns immediately: a full run takes
     // tens of seconds, and the card polls the status document for the result.
-    /**
-     * issue #222：把 job 和 force 真正转发给 scheduler。
-     *
-     * 以前两个参数都被丢弃，点任何任务都全量跑；现在 `all` 走原来的全量入口，
-     * 单个 job 走 startRunNow（带 force 跳过同小时节流）。返回值仍是 boolean，
-     * 由路由层把 false 翻成「已在运行」的理由。
-     */
-    runAutomation: (job: string, force: boolean) => job === 'all'
-      ? core.scheduler.startRunAll()
-      : core.scheduler.startRunNow(job as AutomationJobKind, force),
+    // The job name and the force flag are the whole point of the row: "run
+    // check-in" must not run every job, and a second press inside the same hour
+    // must be honoured. 'all' (and anything unrecognised) keeps the full pass.
+    runAutomation: (job: string, force: boolean) =>
+      core.scheduler.startRun(job === 'all' || !isAutomationJobKind(job) ? 'all' : job, force),
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.
@@ -2962,11 +2947,11 @@ function canonicalJson(value: unknown): string {
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
           releaseAdapterAutoclaw = ctx.llm.registerAdapter(
             [AUTOCLAW_INTL.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawUsableCredentialFor(AUTOCLAW_INTL.id) }),
           )
           releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
             [AUTOCLAW_CN.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawUsableCredentialFor(AUTOCLAW_CN.id) }),
           )
           /**
            * A sign-in must reach the picker without a restart.
@@ -3247,9 +3232,65 @@ function canonicalJson(value: unknown): string {
       })
       // Discover accounts; the fallback catalog already serves models meanwhile.
       if (stopped) return
+      /**
+       * What the host actually believes about one pool model's capabilities.
+       *
+       * The image gate, the token limits and the picker each read a different
+       * snapshot; when they disagree the user sees "this model does not support
+       * images" for a model the upstream serves with `supportsImages: true`.
+       * Probing both the adapter's published list and the registry's resolve
+       * path puts the three answers in one place instead of guessing which one
+       * is stale.
+       */
+      const probeResolvedCapabilities = async (label: string): Promise<void> => {
+        const modelId = 'deepseek-v4.1-flash'
+        const rows = core.catalogs.cn.visible()
+        const row = rows.find(model => model.id === modelId)
+        const llm = ctx.llm as unknown as {
+          listModels?: (provider: string) => Promise<readonly { id: string; inputModalities?: readonly string[] }[]>
+          resolveModelInfo?: (provider: string, model: string) => Promise<{ inputModalities?: readonly string[] }>
+        }
+        let listed = 'n/a'
+        try {
+          const models = await llm.listModels?.(POOL_PROVIDER_BY_REGION.cn) ?? []
+          listed = JSON.stringify(models.find(model => model.id === modelId)?.inputModalities ?? null)
+        } catch (error: unknown) {
+          listed = `error:${describeError(error)}`
+        }
+        let resolved = 'n/a'
+        try {
+          const info = await llm.resolveModelInfo?.(POOL_PROVIDER_BY_REGION.cn, modelId)
+          resolved = JSON.stringify(info?.inputModalities ?? null)
+        } catch (error: unknown) {
+          resolved = `error:${describeError(error)}`
+        }
+        recordStartupNote(
+          `capability probe [${label}] accounts=${core.pool.list('cn').length}`
+          + ` catalogRows=${rows.length} catalogImages=${String(row?.supportsImages)}`
+          + ` adapterList=${listed} resolved=${resolved}`,
+        )
+      }
       void core.pool.scan().then(
         accounts => {
           ctx.logger.info?.(`dsh-xdpool: ${accounts.length} WorkBuddy account(s) in rotation`)
+          /**
+           * Rebuild the model snapshots once the pool knows its accounts.
+           *
+           * Registration runs BEFORE this scan, so every `buildModels()` answered
+           * `[]` (its `hasAccounts` gate: publishing models for a region with no
+           * account would offer rows that cannot answer, #204). The picker still
+           * listed models because it reads the live directory, but
+           * `resolveModelInfo` — which the host's image gate and the token limits
+           * use — answered from that empty snapshot as a text-only model. The
+           * visible symptom: a pool model that upstream marks `supportsImages`
+           * refused every image with `MODEL_DOES_NOT_SUPPORT_IMAGES`.
+           *
+           * Re-committing here makes the two snapshots agree as soon as accounts
+           * land, instead of waiting for the next settings change or the model
+           * catalog to be refreshed by something else.
+           */
+          invalidateCatalog()
+          void probeResolvedCapabilities('after-scan')
         },
         (error: unknown) => {
           ctx.logger.warn('dsh-xdpool: account discovery failed', error)
@@ -3274,6 +3315,7 @@ function canonicalJson(value: unknown): string {
         // signed-in account keeps its static fallback.
         await seedCatalog()
         invalidateCatalog()
+        void probeResolvedCapabilities('after-seed')
       })().catch((error: unknown) => {
         ctx.logger.warn('dsh-xdpool: account catalog seed failed', error)
       })

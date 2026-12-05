@@ -336,7 +336,7 @@ describe('POST /session/pin', () => {
     const handle = fakeCtx()
     registerSessionRoute(handle.ctx, { book: () => new SessionRouteBook() })
     expect(handle.effects).toBe(2)
-    expect(handle.routes.has('/plugins/dsh-xdpool/session')).toBe(true)
+    expect(handle.routes.has('/dsh-xdpool/session')).toBe(true)
     expect(handle.routes.has(POOL_SESSION_PIN_PATH)).toBe(true)
   })
 

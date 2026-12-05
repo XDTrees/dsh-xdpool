@@ -508,7 +508,9 @@ export class AggregateCatalog {
     const groups = buildGroupCatalog(store.groups, sources)
     const allChains = [...chains, ...groups]
     pruneRotation(combosOf(store))
-    const same = sameRows(this.rows, next) && sameRows(this.chainRows, allChains)
+    // IDs alone miss edited members, model limits and modality changes (#191/#219).
+    const same = JSON.stringify(next) === JSON.stringify(this.rows)
+      && JSON.stringify(chains) === JSON.stringify(this.chainRows)
     if (same) return this.current()
     this.rows = next
     this.chainRows = allChains

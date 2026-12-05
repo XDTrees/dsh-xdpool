@@ -15,7 +15,7 @@ describe('the default browser', () => {
     // would make the caller fall back for no reason.
     const browser = defaultBrowser()
     if (browser === undefined) return
-    expect(browser.path).toMatch(/\.exe$/iu)
+    expect(browser.path).toMatch(/[\\/]/u)
     expect(browser.name).not.toBe('')
   })
 

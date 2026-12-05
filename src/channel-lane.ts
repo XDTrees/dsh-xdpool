@@ -264,6 +264,8 @@ export function createChannelLane(options: {
 interface IncomingMessage {
   role?: unknown
   content?: unknown
+  tool_calls?: unknown
+  tool_call_id?: unknown
 }
 
 /** The roles the host understands; anything else is a user turn. */
@@ -301,6 +303,20 @@ async function toHostMessage(
 ): Promise<{ role: string; content: Record<string, unknown>[] }> {
   const role = normalizeRole(message.role)
   const content = message.content
+  if (role === 'tool') {
+    if (typeof message.tool_call_id !== 'string' || message.tool_call_id === '') throw new ChannelRequestError('tool result requires tool_call_id')
+    const inner = await toHostMessage({ role: 'user', content }, attachments)
+    return { role: 'user', content: [{ type: 'tool-result', toolCallId: message.tool_call_id, content: inner.content }] }
+  }
+  if (role === 'assistant' && Array.isArray(message.tool_calls)) {
+    const inner = await toHostMessage({ role, content }, attachments)
+    for (const call of message.tool_calls) {
+      if (call?.type !== 'function' || typeof call.id !== 'string' || typeof call.function?.name !== 'string'
+        || typeof call.function.arguments !== 'string') throw new ChannelRequestError('invalid assistant tool call')
+      inner.content.push({ type: 'tool-call', id: call.id, name: call.function.name, arguments: call.function.arguments })
+    }
+    return inner
+  }
   if (typeof content === 'string') {
     return { role, content: content === '' ? [] : [{ type: 'text', text: content }] }
   }
@@ -491,20 +507,17 @@ async function* runTurn(input: {
    * request is refused with a path (`properties.show`) the caller cannot act on. Cutting the
    * cycle here keeps the tool callable and the request sendable.
    */
-  /**
-   * OpenAI 形状的 tools 必须先翻成宿主适配器读的扁平形状（issue #234）。
-   *
-   * 客户端发来的是 `{type:'function', function:{name,description,parameters}}`，
-   * 而宿主的渠道适配器（vendored pack 里 13 家）读的是 `tool.name` /
-   * `tool.description.length`。直接透传时 `description` 是 undefined，
-   * pack 的 `tool.description.length` 抛 TypeError，错误又没有 message，
-   * 经 failureOf 兜底成「the channel reported a failure without a message」，
-   * 网关回 502 —— 带 tools 的 loomy 请求因此必然失败。
-   *
-   * 已经是扁平形状的保持原样；非对象项交给下游校验，不在这里吞掉。
-   */
-  if (Array.isArray(body.tools) && body.tools.length > 0) {
-    options.tools = sanitizeToolSchemas(toHostTools(body.tools))
+  if (body.tool_choice !== undefined && body.tool_choice !== 'auto' && body.tool_choice !== 'none') {
+    throw new ChannelRequestError('this host cannot represent forced tool_choice; use auto or none')
+  }
+  if (body.tool_choice !== 'none' && Array.isArray(body.tools) && body.tools.length > 0) {
+    const tools = body.tools.map((tool: Record<string, any>) => {
+      const fn = tool.type === 'function' ? tool.function : tool
+      if (typeof fn?.name !== 'string' || fn.name === '') throw new ChannelRequestError('invalid function tool name')
+      return { name: fn.name, description: typeof fn.description === 'string' ? fn.description : '',
+        parameters: fn.parameters ?? { type: 'object', properties: {} } }
+    })
+    options.tools = sanitizeToolSchemas(tools)
   }
 
   for await (const chunk of llm.stream(options)) {

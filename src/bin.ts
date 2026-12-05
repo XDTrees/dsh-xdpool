@@ -13,7 +13,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import { homedir, platform } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -24,6 +24,7 @@ import {
 } from './accounts.ts'
 import { WORKBUDDY_APP_EXECUTABLE_ENV, workbuddyAppExecutableCandidates } from './at-rest.ts'
 import { createCore } from './index.ts'
+import { ACCOUNTS_FILE_NAME } from './account-store.ts'
 import { ignoreAccount, readIgnoredAccounts, unignoreAccount } from './ignored.ts'
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
@@ -71,6 +72,7 @@ function usage(): string {
     '  status              Account pool, credits, and shim state (add --credits, --json, --rates)',
     '  doctor              Diagnose discovery, cooldowns, and upstream reachability',
     '  accounts            List discovered accounts (add --json)',
+    '  unlock              Remove a leftover account-store lock after reporting its owner',
     '  import <key>        Snapshot the current desktop login as <key> (add --force)',
     '  remove <key>        Delete one imported snapshot',
     '  ignore <acct>       Drop an account from the pool for good (id or label)',
@@ -360,6 +362,53 @@ async function commandDoctor(): Promise<number> {
 
   console.log(lines.join('\n'))
   return healthy ? 0 : 1
+}
+
+/**
+ * Remove a leftover account-store lock.
+ *
+ * The transaction writes its owner (pid, host) into the lock file and reclaims
+ * a provably dead owner on its own. This command covers what that rule cannot:
+ * a lock whose owner record never made it to disk (an older build, or a crash
+ * between create and record), or a lock whose owner belongs to another host.
+ *
+ * It never removes a lock owned by the running process, and it prints what it
+ * found first, so a user pasting the output gives enough to reconstruct what
+ * happened.
+ */
+async function commandUnlock(args: string[]): Promise<number> {
+  const asJson = args.includes('--json')
+  const lockPath = join(accountDir(), `${ACCOUNTS_FILE_NAME}.lock`)
+  let raw: string
+  try {
+    raw = await readFile(lockPath, 'utf8')
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      console.log(asJson
+        ? JSON.stringify({ lock: lockPath, present: false })
+        : `No account-store lock at ${lockPath}.`)
+      return 0
+    }
+    throw error
+  }
+  let owner: { pid?: number; host?: string; startedAt?: string } | undefined
+  try {
+    owner = JSON.parse(raw) as typeof owner
+  } catch {
+    owner = undefined
+  }
+  if (owner?.pid === process.pid) {
+    console.error(`Refusing to remove ${lockPath}: it is owned by this process (pid ${process.pid}).`)
+    return 1
+  }
+  await unlink(lockPath)
+  const described = owner?.pid === undefined
+    ? 'no owner record'
+    : `pid ${owner.pid} on ${owner.host} since ${owner.startedAt}`
+  console.log(asJson
+    ? JSON.stringify({ lock: lockPath, removed: true, owner, described })
+    : `Removed account-store lock ${lockPath} (${described}).`)
+  return 0
 }
 
 async function commandImport(args: string[]): Promise<number> {
@@ -665,6 +714,8 @@ export async function main(argv: string[]): Promise<number> {
       return commandDoctor()
     case 'accounts':
       return commandAccounts(rest)
+    case 'unlock':
+      return commandUnlock(rest)
     case 'import':
       return commandImport(rest)
     case 'remove':
