@@ -1647,6 +1647,22 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
           accountsPromise.catch(() => refused('account.list failed')),
           modelsPromise.catch(() => refused('model.list failed')),
         ])
+        /*
+         * Today's check-in badge, which the "今日已领 N/M" line has always
+         * rendered from a list nothing filled: `entry.statuses` was hard-coded
+         * to `[]` in every branch, and `creditStatusesFrom` was imported but
+         * never called. The number therefore read 0/M forever, even for a lane
+         * that had just checked in (found 2026-12-05).
+         *
+         * `credits.status` is the pack method that answers it: one row per
+         * account with the upstream's `todayCheckedIn` / `todayCredit`. It costs
+         * an upstream round trip per account, so it is only asked of providers
+         * whose catalogue declares `credits.status` (buddy/codearts do).
+         */
+        const wantStatus = channels.find(channel => channel.id === provider)?.credits?.status === true
+        const statuses = provider === 'doubao' || provider === 'marvis' || !wantStatus
+          ? []
+          : creditStatusesFrom(await callPack('credits.status', { provider }).catch(() => refused('credits.status failed')))
         // `model.list` answers with a FLAT array for the one provider it was
         // asked about (`{models: [...]}`), not a provider→rows map, so it is
         // read with modelsFrom — reading it as a map found no key for this
@@ -1668,7 +1684,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             // existed in the render, but the writer hard-coded `false`, so it
             // was unreachable dead code and the wait was invisible.
             balances: [] as readonly ChannelBalance[],
-            statuses: [] as readonly ChannelCreditStatus[],
+            statuses,
             balancePending: wantBalances,
             balanceError: undefined,
             modelError: modelEmptyBecauseRefused
@@ -2099,8 +2115,31 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * cannot overwrite a newer card, which is what the previous version got wrong
    * when a remount overlapped an in-flight refresh.
    */
+  /**
+   * Re-read today's check-in state for one channel.
+   *
+   * Best effort: a refused call leaves the previous numbers in place instead of
+   * blanking a badge the user may be looking at.
+   */
+  const refreshCreditStatuses = async (provider: string): Promise<void> => {
+    const supports = entries.find(entry => entry.channel.id === provider)?.channel.credits?.status === true
+    if (!supports) return
+    const answer = await callPack('credits.status', { provider }).catch(() => undefined)
+    if (answer === undefined || !answer.ok || !mountedRef.current) return
+    const rows = creditStatusesFrom(answer)
+    setEntries(previous => previous.map(entry =>
+      entry.channel.id === provider ? { ...entry, statuses: rows } : entry))
+  }
+
   const refreshBalances = async (provider: string, force: boolean, quiet = false, seq?: number): Promise<void> => {
     if (!quiet) markBusy(provider, true)
+    /*
+     * The check-in badge rides along with every balance refresh ("今日已领"
+     * has always been computed from `credits.status`, which nothing fetched).
+     * Fire-and-forget on purpose: a refused status must not stop the balance
+     * number from landing, and the badge simply keeps its previous value.
+     */
+    void refreshCreditStatuses(provider)
     setEntries(previous => previous.map(entry =>
       entry.channel.id === provider ? { ...entry, balancePending: true } : entry))
     try {
@@ -2223,6 +2262,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         setNotice(t?.('channelpool.claimFailed', { failed: result.failed }) ?? `${result.failed} failed.`)
       }
       await refreshBalances(provider, true)
+      /* The badge is the thing this button is about: refresh it with the balance. */
+      await refreshCreditStatuses(provider)
     } finally {
       if (mountedRef.current) markBusy(provider, false)
     }
@@ -3041,7 +3082,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                   disabled={autoClaimBusy === true}
                   onClick={() => { onAutoClaim?.(autoClaim !== true) }}
                 />
-                <span>
+                <span title={t?.('channelpool.claimedTodayHint')
+                  ?? '今日已签到的账号数 / 启用的账号数（来自上游签到状态）'}>
                   {`${t?.('channelpool.claimedToday') ?? '今日已领'} ${String(claimedToday)}/${String(enabledAccounts.length)}`}
                 </span>
               </div>
