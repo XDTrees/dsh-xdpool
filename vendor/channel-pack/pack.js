@@ -1299,6 +1299,21 @@ var init_oauth = __esm({
 });
 
 // vendor/channel-pack/src/login.ts
+/**
+ * CodeArts 国际站主机名切换（issue #244）。
+ *
+ * 大陆站与国际站是两套完全独立的账号体系，包里所有华为端点都写死大陆字面量，
+ * 国际站账号在登录门户就被拒。这里按环境变量把主机名换成 ap-southeast-1；
+ * 未设置时逐字节保持现状（默认行为不变）。
+ * STS token 交换端点两站共享（magpie 实测），**刻意不改写**。
+ */
+function codeartsSiteHost(base) {
+  if (process.env.DSH_XDPOOL_CODEARTS_INTL !== "1") return base;
+  return base
+    .replace("snap-access.cn-north-4.myhuaweicloud.com", "snap-access.ap-southeast-1.myhuaweicloud.com")
+    .replace("codearts.huaweicloud.com", "codearts.ap-southeast-1.huaweicloud.com")
+    .replace("opengw.developer.huaweicloud.com", "opengw.ap-southeast-1.huaweicloud.com");
+}
 var login_exports = {};
 __export(login_exports, {
   CODEARTS_LOGIN_BASE: () => CODEARTS_LOGIN_BASE,
@@ -1629,7 +1644,7 @@ var init_login = __esm({
     init_oauth();
     CODEARTS_LOGIN_BASE = "https://devcloud.cn-north-4.huaweicloud.com/doer/redirect";
     HUAWEI_AUTH_BASE = "https://auth.huaweicloud.com/authui/login.html";
-    CREDENTIAL_ENDPOINT = "https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/login/ticket";
+    CREDENTIAL_ENDPOINT = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/snap-manager/v1/login/ticket");
     PLUGIN_NAME = "snap_jetbrains";
     PLUGIN_VERSION = "26.3.3";
     CORS_HEADERS = {
@@ -1638,8 +1653,8 @@ var init_login = __esm({
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Requested-With",
       "Access-Control-Max-Age": "86400"
     };
-    PORTAL_AUTHORIZE_BASE = "https://codearts.huaweicloud.com/portal/authorize";
-    PORTAL_LOGIN_BASE = "https://codearts.huaweicloud.com/portal/login";
+    PORTAL_AUTHORIZE_BASE = codeartsSiteHost("https://codearts.huaweicloud.com/portal/authorize");
+    PORTAL_LOGIN_BASE = codeartsSiteHost("https://codearts.huaweicloud.com/portal/login");
     LOGIN_PLUGIN_NAME = "snap_AIIDE";
     LOGIN_PLUGIN_VERSION = "5.2.0";
     OAUTH_THEME = "2";
@@ -31453,8 +31468,8 @@ ${canonicalHash}`;
 }
 
 // vendor/channel-pack/src/models.ts
-var OPENGW_GATEWAY_CONFIG_URL = "https://opengw.developer.huaweicloud.com/api/v1/gateway/config";
-var SNAP_MODEL_BUILTIN_URL = "https://snap-access.cn-north-4.myhuaweicloud.com/v1/model/builtin";
+var OPENGW_GATEWAY_CONFIG_URL = codeartsSiteHost("https://opengw.developer.huaweicloud.com/api/v1/gateway/config");
+var SNAP_MODEL_BUILTIN_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/v1/model/builtin");
 var CODEARTS_MODELS_CACHE_FILENAME = "codearts_models.json";
 var CODEARTS_BENEFIT_CACHE_FILENAME = "codearts_benefit_models.json";
 var CODEARTS_BENEFIT_FALLBACK = ["glm-5.3-flash", "deepseek-v4.1-flash"];
@@ -32870,7 +32885,7 @@ function registerAdapterIdempotent(llm, providers, adapter, warn) {
 }
 
 // vendor/channel-pack/src/llm-adapter.ts
-var CHAT_API_BASE = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2";
+var CHAT_API_BASE = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/api/v2");
 var PROVIDER = "codearts";
 var BENEFIT_NOT_FOUND_CODE = "BENEFIT_NOT_FOUND";
 var CODEARTS_BENEFIT_NOT_FOUND_ERROR_CODE = "InferHub.4004.200";
@@ -32966,7 +32981,52 @@ function contentToText(content) {
   if (!Array.isArray(content)) return "";
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
-function serializeMessages(messages) {
+/**
+ * codearts 的图片部件化（issue #215）：有图时用户消息改发部件数组，无图仍发字符串。
+ * 与 buddy 的 userContentParts2 同款逻辑，独立命名避免跨适配器耦合。
+ */
+function codeartsUserContentParts(content, imageUrls) {
+  const parts = [];
+  let hasImage = false;
+  for (const raw of content) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const block = raw;
+    if (block.type === "text") {
+      const text = String(block.text ?? "");
+      if (text.length > 0) parts.push({ type: "text", text });
+      continue;
+    }
+    if (block.type === "image") {
+      hasImage = true;
+      const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));
+      parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });
+      continue;
+    }
+    if (block.type === "tool-result" && Array.isArray(block.content)) {
+      const inner = codeartsUserContentParts(block.content, imageUrls);
+      if (inner !== void 0) {
+        hasImage = true;
+        parts.push(...inner);
+      } else {
+        const text = contentToText(block.content);
+        if (text.length > 0) parts.push({ type: "text", text });
+      }
+    }
+  }
+  return hasImage && parts.length > 0 ? parts : void 0;
+}
+function codeartsCollectImages(content, refs) {
+  for (const raw of content) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const block = raw;
+    if (block.type === "image" && typeof block.attachment?.attachmentId === "string") {
+      refs.set(block.attachment.attachmentId, block.attachment);
+      continue;
+    }
+    if (block.type === "tool-result" && Array.isArray(block.content)) codeartsCollectImages(block.content, refs);
+  }
+}
+function serializeMessages(messages, imageUrls) {
   const normalized = normalizeHarnessMessages(messages);
   const wire = [];
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
@@ -33001,7 +33061,10 @@ function serializeMessages(messages) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
+    /* 有图时发部件数组（issue #215），无图仍发纯字符串 —— 上游两种都收。 */
+    const imageParts = imageUrls === void 0 ? void 0 : codeartsUserContentParts(content, imageUrls);
+    if (imageParts !== void 0) wire.push({ role: "user", content: imageParts });
+    else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
       wire.push({
@@ -33041,7 +33104,7 @@ function buildDsmlSystemPrompt(tools) {
     toolJson
   ].join("\n");
 }
-var QUEUE_STATUS_BASE = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/queue/status";
+var QUEUE_STATUS_BASE = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/queue/status");
 var QUEUE_RETRY_DELAY_MS = 1e4;
 var QUEUE_MAX_ATTEMPTS2 = 180;
 function resolveFirstTokenTimeoutMs() {
@@ -33534,7 +33597,36 @@ var CodeArtsAdapter = class extends LlmAdapter {
       }
       if (currentAccountId) reportLedgerAccount(PROVIDER, currentAccountId);
     }
-    const messages = serializeMessages(options.messages);
+    /* Image pipeline (issue #215): collect refs first, then resolve to data URLs below. */
+    const imageRefs = /* @__PURE__ */ new Map();
+    for (const message2 of options.messages) {
+      if (Array.isArray(message2.content)) codeartsCollectImages(message2.content, imageRefs);
+    }
+    let imageUrls;
+    if (imageRefs.size > 0) {
+      if (!modalitiesFor(options.model, void 0).includes("image")) {
+        throw new LlmError2(
+          `codearts: 模型 "${options.model}" 不支持图片输入`,
+          "UNSUPPORTED_CONTENT"
+        );
+      }
+      if (this.options.readImage === void 0) {
+        throw new LlmError2("codearts: 图片输入需要附件服务", "UNSUPPORTED_CONTENT");
+      }
+      imageUrls = /* @__PURE__ */ new Map();
+      const readImage = this.options.readImage;
+      for (const [id, ref] of imageRefs) {
+        const projected = await projectRequestImage(ref, {
+          readImageRequest: this.options.readImageRequest,
+          pixelBudget: DEFAULT_IMAGE_PIXEL_BUDGET,
+          maxBytes: REQUEST_IMAGE_MAX_BYTES
+        });
+        const image = projected ?? await readImage(ref);
+        if (image === void 0) continue;
+        imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
+      }
+    }
+    const messages = serializeMessages(options.messages, imageUrls);
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
@@ -43269,14 +43361,20 @@ var LoomyAdapter = class extends LlmAdapter7 {
       ...options.stop !== void 0 && options.stop.length > 0 ? { stop: options.stop } : {},
       ...effort !== void 0 ? { reasoning_effort: effort } : {},
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
+        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
+        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
+        // TypeError → 502（issue #234）。两种都认。
+        tools: options.tools.map((tool) => {
+          const fn = tool.function ?? tool
+          return {
+            type: "function",
+            function: {
+              name: fn.name,
+              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
+            }
           }
-        }))
+        })
       } : {}
     });
     const send = async (token) => {
@@ -43702,14 +43800,20 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       // ⚠️ tools 必须真的下发到请求体**顶层**：Qoder/TRAE 都因漏发而让模型
       // 在正文里臆造 XML 工具调用，harness 认不出 → 任务终止。
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        tools: options.tools.map((tool) => ({
-          type: "function",
-          function: {
-            name: tool.name,
-            ...tool.description.length > 0 ? { description: tool.description } : {},
-            ...tool.parameters === void 0 ? {} : { parameters: tool.parameters }
+        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
+        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
+        // TypeError → 502（issue #234）。两种都认。
+        tools: options.tools.map((tool) => {
+          const fn = tool.function ?? tool
+          return {
+            type: "function",
+            function: {
+              name: fn.name,
+              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
+            }
           }
-        }))
+        })
       } : {},
       // 思考档位（开 / 关）。⚠️ **必须在 `extra_body` 内** —— 实测放顶层会被忽略
       //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
@@ -58227,7 +58331,7 @@ function roundCredits2(value) {
 }
 
 // vendor/channel-pack/src/codearts-credits.ts
-var CODEARTS_SNAP_ENGINE_URL = "https://snap-access.cn-north-4.myhuaweicloud.com";
+var CODEARTS_SNAP_ENGINE_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com");
 var CODEARTS_PACKAGE_INFO_PATH = "/snap-manager/v1/statistics/plugin";
 var CODEARTS_OPS_DELIVERY_PATH = "/v1/ops/delivery";
 var CODEARTS_OPS_CLAIM_PATH = "/v1/ops/claim";
@@ -58244,7 +58348,9 @@ var CREDIT_METRIC_LABELS = {
   usageTotalPackageCredit: "\u603B\u79EF\u5206\u5305",
   usageBasicPackageCredit: "\u57FA\u7840\u79EF\u5206\u5305",
   usageOnDemandPackageCredit: "\u6309\u9700\u79EF\u5206\u5305",
-  usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206\u5305"
+  usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206\u5305",
+  // \u56FD\u9645\u7AD9\uFF08issue #244\uFF09\uFF1Atoken \u5957\u9910\u53EA\u62A5\u4E00\u4E2A usage_token_num \u7A97\u53E3\u3002
+  usageTokenNum: "Token \u5957\u9910"
 };
 var TOTAL_CREDIT_METRIC = "usageTotalPackageCredit";
 var UNPARSABLE_RESPONSE_MESSAGE3 = "\u8BF7\u6C42\u5931\u8D25\u6216\u54CD\u5E94\u65E0\u6CD5\u89E3\u6790";
@@ -58362,6 +58468,23 @@ function parseCreditBalance(metrics) {
     const used = readNumber8(record, "package_credit_used");
     const remain = readNumber8(record, "package_credit_remain");
     if (name2 === TOTAL_CREDIT_METRIC) totalRemain = remain;
+    // 国际站 token 套餐（issue #244）：字段名不同，只有套餐总量，无已用/剩余拆分。
+    if (amount <= 0 && remain <= 0 && name2 === "usageTokenNum") {
+      amount = readNumber8(record, "package_token_amount");
+      if (amount > 0) packages.push({
+        name: CREDIT_METRIC_LABELS.usageTokenNum,
+        unit: "credit",
+        remaining: amount,
+        total: amount,
+        used: 0,
+        active: true,
+        cycleStartTime: readString6(record, "start_date"),
+        cycleEndTime: readString6(record, "end_date"),
+        expiredTime: ""
+      });
+      sawAnyCreditMetric = true;
+      continue;
+    }
     if (amount <= 0 && remain <= 0) continue;
     packages.push({
       name: label,
@@ -58446,6 +58569,11 @@ function findDailyCheckinActivity(activities) {
   return activities.find((activity) => activity.type === CODEARTS_DAILY_LOGIN_TYPE);
 }
 async function claimCodeArtsDailyCheckin(credential, fetcher = fetch) {
+  /* 国际站没有积分批次/每日签到（issue #244）：ops 端点在那边是 404，
+     与其报「活动列表查询失败」，不如直接如实答 inactive。 */
+  if (process.env.DSH_XDPOOL_CODEARTS_INTL === "1") {
+    return { kind: "inactive", message: "国际站无每日签到活动" };
+  }
   const infoResult = await fetchCodeArtsAccountInfoDetailed(credential, fetcher);
   if (!infoResult.ok) {
     return { kind: "failed", code: -1, message: `\u8D26\u6237\u4FE1\u606F\u67E5\u8BE2\u5931\u8D25\uFF1A${infoResult.message}` };
@@ -66915,10 +67043,13 @@ async function* consumeMinimaxSse(options) {
         yield { type: "reasoning-delta", index, text: d.thinking };
       } else if (d.type === "input_json_delta" && typeof d.partial_json === "string") {
         if (state !== void 0) state.toolArgs += d.partial_json;
+        // name 必须带上：网关拿它写 tool_call 记录，pi 重放时缺 name 的调用会被
+        // 400 拒掉（issue #226）。其余 tool-call-delta 站点都发了，这里是唯一漏的。
         yield {
           type: "tool-call-delta",
           index,
           id: ToolCallId8(state?.toolId ?? ""),
+          ...state?.toolName.length > 0 ? { name: state.toolName } : {},
           argumentsDelta: d.partial_json
         };
       }
@@ -69047,6 +69178,8 @@ function apply(ctx, config = {}) {
       if (available2) await service.refreshAccountCredential(available2.entry.credentialRef, pool, available2.entry.id);
     },
     fetchRemoteModels: () => service.refreshModels(pool),
+    readImage: makeReadImage(ctx),
+    readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool
   });
   const resolveBuddyCredentialByRef = async (refName) => {
