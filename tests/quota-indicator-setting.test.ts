@@ -5,11 +5,13 @@ vi.mock('react-dom', () => ({ createPortal: (node: unknown) => node }))
 
 import {
   QUOTA_INDICATOR_FIELD,
+  formatExpiryShort,
   formatResetDuration,
   nearestCooldownUntil,
   normalizeProviderId,
   readQuotaIndicator,
   resolveQuotaTone,
+  splitCreditPackages,
 } from '../src/client/quota-indicator.ts'
 import { apply, type WorkBuddyClientContext } from '../src/client/index.tsx'
 
@@ -169,6 +171,39 @@ describe('runtime slot mounting and persistence behaviour', () => {
 
     return { ctx, scope, registered }
   }
+
+  it('splits expiring and permanent credits for both WorkBuddy and pack packages', () => {
+    const now = Date.parse('2026-12-06T00:00:00.000Z')
+    const in5d = now + 5 * 86_400_000
+    const in25d = now + 25 * 86_400_000
+
+    // WorkBuddy shape (remain + expiresAtMs)
+    const wb = splitCreditPackages({
+      total: 4378,
+      packages: [
+        { remain: 500, expiresAtMs: in25d },
+        { remain: 3878 },
+      ],
+      now,
+    })
+    expect(wb.expiring).toBe(500)
+    expect(wb.permanent).toBe(3878)
+    expect(wb.nearestExpiryMs).toBe(in25d)
+
+    // Login-channel pack shape (amount + expiresAt)
+    const pack = splitCreditPackages({
+      total: 1200,
+      packages: [
+        { amount: 200, expiresAt: in5d },
+        { amount: 1000 },
+      ],
+      now,
+    })
+    expect(pack.expiring).toBe(200)
+    expect(pack.permanent).toBe(1000)
+    expect(pack.nearestExpiryMs).toBe(in5d)
+    expect(formatExpiryShort(in5d, now)).toContain('5 天后')
+  })
 
   it('normalizes host provider ids to channel lane ids', () => {
     expect(normalizeProviderId('xdpool')).toBe('buddy')

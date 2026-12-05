@@ -124,6 +124,101 @@ export function normalizeProviderId(raw: string): string {
   return lower
 }
 
+/** Expiring vs permanent/long-term breakdown for one account or a whole channel. */
+export interface CreditBreakdown {
+  readonly expiring: number | undefined
+  readonly permanent: number | undefined
+  readonly nearestExpiryMs: number | undefined
+}
+
+export interface CreditPackageLike {
+  readonly remain?: number | undefined
+  readonly amount?: number | undefined
+  readonly expiresAtMs?: number | undefined
+  readonly expiresAt?: number | undefined
+  readonly monthly?: boolean | undefined
+}
+
+/**
+ * Split an account's packages into expiring (has a future expiry timestamp) and
+ * permanent/long-term (no expiry timestamp).
+ *
+ * Works identically for WorkBuddy `PoolWebCreditPackage` (`remain`/`expiresAtMs`)
+ * and login-channel `ChannelCreditPackage` (`amount`/`expiresAt`).
+ */
+export function splitCreditPackages(input: {
+  readonly total: number | undefined
+  readonly packages?: readonly CreditPackageLike[] | undefined
+  readonly expiringSoon?: number | undefined
+  readonly nearestExpiryMs?: number | undefined
+  readonly now?: number | undefined
+}): CreditBreakdown {
+  const now = input.now ?? Date.now()
+  const list = input.packages ?? []
+  let expiringSum = 0
+  let permanentSum = 0
+  let sawExpiring = false
+  let sawPermanent = false
+  let nearest = input.nearestExpiryMs
+
+  for (const pkg of list) {
+    const val = typeof pkg.remain === 'number' && Number.isFinite(pkg.remain)
+      ? pkg.remain
+      : typeof pkg.amount === 'number' && Number.isFinite(pkg.amount)
+        ? pkg.amount
+        : undefined
+    const exp = typeof pkg.expiresAtMs === 'number' && Number.isFinite(pkg.expiresAtMs) && pkg.expiresAtMs > 0
+      ? pkg.expiresAtMs
+      : typeof pkg.expiresAt === 'number' && Number.isFinite(pkg.expiresAt) && pkg.expiresAt > 0
+        ? pkg.expiresAt
+        : undefined
+
+    if (exp !== undefined) {
+      if (exp > now) {
+        if (nearest === undefined || exp < nearest) nearest = exp
+        if (val !== undefined && val > 0) {
+          expiringSum += val
+          sawExpiring = true
+        }
+      }
+    } else if (val !== undefined && val >= 0) {
+      permanentSum += val
+      sawPermanent = true
+    }
+  }
+
+  if (!sawExpiring && typeof input.expiringSoon === 'number' && Number.isFinite(input.expiringSoon)) {
+    expiringSum = Math.max(0, input.expiringSoon)
+    sawExpiring = true
+  }
+
+  const expiring = sawExpiring ? Math.round(expiringSum * 100) / 100 : undefined
+  let permanent: number | undefined
+  if (sawPermanent) {
+    permanent = Math.round(permanentSum * 100) / 100
+  } else if (input.total !== undefined && Number.isFinite(input.total) && expiring !== undefined) {
+    permanent = Math.max(0, Math.round((input.total - expiring) * 100) / 100)
+  }
+
+  return {
+    expiring,
+    permanent,
+    nearestExpiryMs: nearest !== undefined && nearest > now ? nearest : undefined,
+  }
+}
+
+/** Format an expiry timestamp as `12月31日 · 25天后` for compact card sub-rows. */
+export function formatExpiryShort(ts: number, now: number = Date.now()): string {
+  const d = new Date(ts)
+  const datePart = `${String(d.getMonth() + 1)}月${String(d.getDate())}日`
+  const diffMs = ts - now
+  if (diffMs <= 0) return `${datePart} · 已到期`
+  const diffHours = Math.floor(diffMs / 3_600_000)
+  if (diffHours < 24) return `${datePart} · ${String(Math.max(1, diffHours))} 小时后`
+  const diffDays = Math.floor(diffHours / 24)
+  return `${datePart} · ${String(diffDays)} 天后`
+}
+
 /**
  * Find the earliest future model-cooldown expiry from `status.accounts`.
  *
