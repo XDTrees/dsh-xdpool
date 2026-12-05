@@ -195,8 +195,15 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
           site: site.id,
           accessToken: result.accessToken,
           ...(result.refreshToken === undefined ? {} : { refreshToken: result.refreshToken }),
-          /* The site's own user id, so a second sign-in of the same person replaces its row. */
-          ...(result.userId === undefined ? {} : { accountId: result.userId }),
+          /*
+           * The site's own user id is both the label the card prints and the stable identity:
+           * `nickname` keeps the "a sign-in records who signed in" contract every channel
+           * follows, and `accountId` is what makes a second sign-in of the same person replace
+           * its row instead of appending another one.
+           */
+          ...(result.userId === undefined
+            ? {}
+            : { nickname: result.userId, accountId: result.userId }),
         }
         // Same rule as every channel: prove it reads before storing it.
         const catalog = await autoclawCatalog(site, credential)
