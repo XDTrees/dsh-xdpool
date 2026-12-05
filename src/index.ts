@@ -2831,6 +2831,23 @@ function canonicalJson(value: unknown): string {
       void core.pool.scan().then(
         accounts => {
           ctx.logger.info?.(`dsh-xdpool: ${accounts.length} WorkBuddy account(s) in rotation`)
+          /**
+           * Rebuild the model snapshots once the pool knows its accounts.
+           *
+           * Registration runs BEFORE this scan, so every `buildModels()` answered
+           * `[]` (its `hasAccounts` gate: publishing models for a region with no
+           * account would offer rows that cannot answer, #204). The picker still
+           * listed models because it reads the live directory, but
+           * `resolveModelInfo` — which the host's image gate and the token limits
+           * use — answered from that empty snapshot as a text-only model. The
+           * visible symptom: a pool model that upstream marks `supportsImages`
+           * refused every image with `MODEL_DOES_NOT_SUPPORT_IMAGES`.
+           *
+           * Re-committing here makes the two snapshots agree as soon as accounts
+           * land, instead of waiting for the next settings change or the model
+           * catalog to be refreshed by something else.
+           */
+          invalidateCatalog()
         },
         (error: unknown) => {
           ctx.logger.warn('dsh-xdpool: account discovery failed', error)
