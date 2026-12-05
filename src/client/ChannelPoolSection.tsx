@@ -33,6 +33,7 @@ import { channelIcon, channelInitials } from './channel-icons.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
 import { modelFactsFor, formatModelCapacity, type ModelFacts, baseName, multiplierOf, multiplierTone } from './model-facts.ts'
 import { recommendUse } from './recommend-use.ts'
+import { REGION_CHANNEL_BY_REGION } from './region-card.tsx'
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES, canStartLoginInPlace, loginKindOf } from './login-routes.ts'
 import {
   accountsFrom,
@@ -48,18 +49,17 @@ import {
   fetchChannelModels,
   fetchChannels,
   modelsFrom,
+  packageFigures,
   pollFrom,
   providerStatusesFrom,
   setChannelModelContextBudget,
   sortChannelModels,
   type ChannelBalance,
-  type ChannelCreditPackage,
   type ChannelCreditStatus,
   type ChannelModel,
   type ChannelProviderStatus,
 } from './channel-rpc.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
-import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -98,10 +98,63 @@ import {
 import { doubaoListing } from '../doubao-models.ts'
 import { REGISTERED_CHANNELS } from '../channel-roster.ts'
 import { DoubaoAutomationPane } from './DoubaoAutomationPane.tsx'
-import type { PoolDistribution, PoolWebChannel, PoolWebChannelModel } from '../status-paths.ts'
+import { POOL_AUTOMATION_JOB_KINDS } from '../status-paths.ts'
+import type {
+  PoolDistribution,
+  PoolWebAutomation,
+  PoolWebAutomationJob,
+  PoolWebAutomationJobKind,
+  PoolWebChannel,
+  PoolWebChannelModel,
+} from '../status-paths.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
-type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
+export type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
+
+/** The hours configured for one job, as the status document spells them. */
+export function automationHoursOf(automation: PoolWebAutomation, kind: PoolWebAutomationJobKind): readonly number[] {
+  switch (kind) {
+    case 'checkin': return automation.checkinHours
+    case 'report': return automation.reportHours
+    case 'tasks': return automation.taskHours
+    case 'streak': return automation.streakHours
+    case 'travel': return automation.travelHours
+    case 'compensation': return automation.compensationHours
+  }
+}
+
+/** `09:00 / 21:00`, or the "not scheduled" wording when the list is empty. */
+export function automationScheduleText(t: Translate | undefined, hours: readonly number[]): string {
+  if (hours.length === 0) return t?.('row.autoHourNone') ?? 'skipped today'
+  return hours
+    .map(hour => `${String(hour).padStart(2, '0')}:00`)
+    .join(' / ')
+}
+
+/** `HH:mm` of the last run, or the never-ran wording. */
+export function automationLastRunText(t: Translate | undefined, state: PoolWebAutomationJob): string {
+  if (state.lastRunAtMs === undefined) return t?.('row.autoNever') ?? 'not run yet'
+  return new Date(state.lastRunAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+}
+
+/**
+ * One row's today-chip: failures win, then a completed run, then "not run yet".
+ *
+ * A run that finished with failures is NOT painted green — the card must not
+ * turn an error into a success.
+ */
+export function automationJobChip(
+  t: Translate | undefined,
+  state: PoolWebAutomationJob,
+): { text: string, tone: 'ok' | 'err' | undefined } {
+  if (state.failed > 0) {
+    return { text: `${String(state.failed)} ${t?.('row.autoItem.failed') ?? 'failed'}`, tone: 'err' }
+  }
+  if (state.lastRunAtMs === undefined) {
+    return { text: t?.('row.autoNever') ?? 'not run yet', tone: undefined }
+  }
+  return { text: `${String(state.ok)} ${t?.('row.autoJobOk') ?? 'ok'}`, tone: 'ok' }
+}
 
 /**
  * The last good answer, kept OUTSIDE the component.
@@ -473,16 +526,14 @@ async function readDoubaoAccount(): Promise<ChannelAccount | undefined> {
   try {
     const response = await fetch(POOL_DOUBAO_SESSION_PATH, { credentials: 'same-origin' })
     const body = await response.json().catch(() => undefined) as
-      | { signedIn?: boolean; accounts?: { id?: string; name?: string; active?: boolean }[] }
+      | { signedIn?: boolean; savedAt?: string; name?: string }
       | undefined
     if (body?.signedIn !== true) return undefined
-    // 会话路由给的是 accounts 列表，不是扁平的 name —— 旧写法读 body.name 永远是 undefined。
-    const first = Array.isArray(body.accounts) ? body.accounts.find(a => a.active !== false) ?? body.accounts[0] : undefined
     return {
       id: 'doubao:session',
       provider: 'doubao',
       // The vendor's own name for the user, so two Doubao accounts are distinguishable.
-      nickname: typeof first?.name === 'string' && first.name !== '' ? first.name : '豆包账号',
+      nickname: typeof body.name === 'string' && body.name !== '' ? body.name : '豆包账号',
       enabled: true,
     }
   } catch {
@@ -560,11 +611,9 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
     if (body?.signedIn !== true) return []
     const windows = Array.isArray(body.windows) ? body.windows : []
     if (windows.length === 0) {
-      // 额度窗口还没建立时余额就是 0，不是「未上报」；留在卡上应显示 0。
       return [{
         accountId: 'doubao:session',
         nickname: '豆包账号',
-        balance: { total: 0 },
         ...(typeof body.error === 'string' && body.error !== '' ? { error: body.error } : {}),
       }]
     }
@@ -586,6 +635,8 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
       return {
         name: typeof window.label === 'string' && window.label !== '' ? window.label : '额度',
         unit: '点',
+        /* 绝对值也单独给一份：明细按 `amount` 打，不再反算百分比。 */
+        ...(points === undefined ? {} : { amount: points }),
         remaining: remainingPercent,
         ...(total === undefined ? {} : { total }),
         ...(points === undefined ? {} : { points }),
@@ -596,7 +647,7 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
     return [{
       accountId: 'doubao:session',
       nickname: '豆包账号',
-      balance: { total: pointsLeft > 0 ? pointsLeft : Math.round(lowestPercent) },
+      balance: pointsLeft > 0 ? pointsLeft : Math.round(lowestPercent),
       extra: { unit: pointsLeft > 0 ? '点' : '%', windows: windows.length },
       packages,
     }]
@@ -650,7 +701,12 @@ const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
 const POOL_STORE_MAX_AGE_MS = 7 * 24 * 3_600_000
 
 interface StoredPool {
-  v: 2
+  /*
+   * v3: package snapshots written by v2 stored the pack's absolute `remaining` in a field the
+   * card reads as a percentage, so a stale snapshot would keep showing the inflated figure until
+   * the next live read. Bumping the version drops those snapshots instead of reinterpreting them.
+   */
+  v: 3
   at: number
   entries: readonly ChannelEntry[]
   marvis?: readonly MarvisQuota[] | undefined
@@ -669,7 +725,7 @@ function readStoredPool(): StoredPool | undefined {
     const raw = globalThis.localStorage?.getItem(POOL_STORE_KEY)
     if (raw === null || raw === undefined) return undefined
     const parsed = JSON.parse(raw) as Partial<StoredPool> | null
-    if (parsed === null || parsed.v !== 2 || typeof parsed.at !== 'number') return undefined
+    if (parsed === null || parsed.v !== 3 || typeof parsed.at !== 'number') return undefined
     if (Date.now() - parsed.at > POOL_STORE_MAX_AGE_MS) return undefined
     if (!Array.isArray(parsed.entries)) return undefined
     const entries: ChannelEntry[] = []
@@ -693,7 +749,7 @@ function readStoredPool(): StoredPool | undefined {
     }
     if (entries.length === 0) return undefined
     return {
-      v: 2,
+      v: 3,
       at: parsed.at,
       entries,
       ...(Array.isArray(parsed.marvis) ? { marvis: parsed.marvis } : {}),
@@ -725,7 +781,7 @@ function writeStoredPool(entries: readonly ChannelEntry[], marvis: readonly Marv
       statuses: entry.statuses,
       ...(entry.status === undefined ? {} : { status: entry.status }),
     }))
-    const blob: StoredPool = { v: 2, at: Date.now(), entries: slim as unknown as ChannelEntry[], ...(marvis === undefined ? {} : { marvis }) }
+    const blob: StoredPool = { v: 3, at: Date.now(), entries: slim as unknown as ChannelEntry[], ...(marvis === undefined ? {} : { marvis }) }
     globalThis.localStorage?.setItem(POOL_STORE_KEY, JSON.stringify(blob))
   } catch {
     // 写不进去就算了，下次照常从后端读
@@ -992,10 +1048,8 @@ function creditUnitLabel(channel: PoolWebChannel, t: Translate | undefined): str
  * 对象会抛「Objects are not valid as a React child」，整张账号卡消失。
  * 宁可显示 id 或一个占位，也不让卡片不见。
  */
-function accountLabel(account: { id?: unknown; nickname?: unknown; label?: unknown }): string {
+function accountLabel(account: { id?: unknown; nickname?: unknown }): string {
   if (typeof account.nickname === 'string' && account.nickname !== '') return account.nickname
-  // 国内版第二个账号只有 label（y#e7f7b1cd），没有 nickname —— 它才是能区分账号的名字。
-  if (typeof account.label === 'string' && account.label !== '') return account.label
   if (typeof account.id === 'string' && account.id !== '') return account.id
   if (typeof account.id === 'number') return String(account.id)
   return '（未命名账号）'
@@ -1038,7 +1092,7 @@ function looksLikeMachineId(text: string): boolean {
  *   - 鼠标悬停（title）永远给完整的原始 id。
  */
 function accountDisplay(
-  account: { id?: unknown; nickname?: unknown; label?: unknown },
+  account: { id?: unknown; nickname?: unknown },
   channelName: string,
   index: number,
 ): { name: string; tail?: string; full: string } {
@@ -1102,48 +1156,6 @@ const MARVIS_DAILY_TOKENS = 10_000_000
 
 function amount(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2)
-}
-
-/**
- * 这一包的 `remaining` 是百分比还是绝对值。
- *
- * `ChannelCreditPackage.remaining` 的注释写「百分比」，但那只在**配额类渠道**成立：
- * Gemini 的窗口是 `remaining: 62, total: 100, unit: "%"`；qoder / codearts / trae 这些积分渠道
- * 给的是 `remaining: 1748, total: 1900`，`remaining` 就是剩余积分。
- */
-function packageIsPercent(entry: ChannelCreditPackage | undefined): boolean {
-  if (entry === undefined) return false
-  return entry.unit === "%" || entry.unit === "percent" || entry.unit === "quota"
-}
-
-/** 进度条用的百分比：绝对值按 remaining / total 折算，百分比原样。 */
-function packagePercent(entry: ChannelCreditPackage | undefined): number | undefined {
-  if (entry === undefined) return undefined
-  if (packageIsPercent(entry)) {
-    return typeof entry.remaining === "number" ? Math.max(0, Math.min(100, Math.round(entry.remaining))) : undefined
-  }
-  if (typeof entry.total === "number" && entry.total > 0 && typeof entry.remaining === "number") {
-    return Math.max(0, Math.min(100, Math.round((entry.remaining / entry.total) * 100)))
-  }
-  return undefined
-}
-
-/**
- * 「积分明细」里的一行：`剩余 / 总量`。
- *
- * 旧实现两种量纲都按 `total * remaining / 100` 算，于是 qoder 的 `1748 / 1900` 显示成
- * `33212 / 1900`（1900 * 1748 / 100）。这个系数只对百分比包成立。
- */
-function packageDetailText(entry: ChannelCreditPackage): string {
-  const percent = packageIsPercent(entry)
-  if (typeof entry.total === "number" && typeof entry.remaining === "number") {
-    const left = percent ? Math.round((entry.total * entry.remaining) / 100) : entry.remaining
-    return `${amount(left)} / ${amount(entry.total)}`
-  }
-  if (typeof entry.total === "number" && typeof entry.amount === "number") return `${amount(entry.amount)} / ${amount(entry.total)}`
-  if (typeof entry.remaining === "number") return percent ? `剩余 ${String(Math.round(entry.remaining))}%` : amount(entry.remaining)
-  if (typeof entry.amount === "number") return amount(entry.amount)
-  return "—"
 }
 async function cachedProviderStatus(providers: readonly string[]): Promise<ChannelRpcEnvelope> {
   // The key is the provider SET, not just a timestamp: a channel list that changed
@@ -1301,7 +1313,7 @@ async function fetchOwnSession(channel: string): Promise<
  * `active` 为空时（首次进入、或选中的渠道被移除）退回第一家，这样右栏
  * 永远不会是空的。
  */
-export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, autoClaimRunning, onAutoClaimRun, banner, regionCards }: {
+export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, autoClaimRunning, onAutoClaimRun, automation, automationJob, onRunAutomationJob, banner, regionCards }: {
   readonly t?: Translate | undefined
   /** 中栏选中的渠道 id；空则显示第一家。 */
   readonly active?: string | undefined
@@ -1315,6 +1327,22 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   /** Run one automation pass now, instead of waiting for the scheduled hour. */
   readonly onAutoClaimRun?: (() => void) | undefined
   readonly onAutoClaim?: ((on: boolean) => void) | undefined
+  /**
+   * The scheduler's own status block, for the per-job rows.
+   *
+   * Only the WorkBuddy lanes have one; the argument is optional so the other
+   * channels keep rendering the single "run everything" control they had.
+   */
+  readonly automation?: PoolWebAutomation | undefined
+  /** The job currently starting, so exactly one row shows a spinner. */
+  readonly automationJob?: { readonly job: string; readonly force: boolean } | undefined
+  /**
+   * Run ONE named job, or force a re-run of it.
+   *
+   * Separate from {@link onAutoClaimRun}: that one still means "run the whole
+   * pass now" and must keep doing so.
+   */
+  readonly onRunAutomationJob?: ((job: PoolWebAutomationJobKind, force: boolean) => void) | undefined
   /** 外层的提示条，放进详情列 mbody 顶部（不能落在 .app 网格里）。 */
   readonly banner?: ReactNode | undefined
   /**
@@ -1324,7 +1352,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * 多出来的内容挂在 .app 层都会自己占一格，把 list 和 main 顶到第二行，
    * 而 .app 是 height:100vh + overflow:hidden —— 第二行直接被裁掉。
    */
-  readonly regionCards?: ReactNode | undefined
+  readonly regionCards?: ((channelId: string) => ReactNode) | undefined
 }): ReactElement {
   /*
     选中哪一家。外部传了就用外部的（中栏在别的组件里时），
@@ -1571,20 +1599,11 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
        * work, and appear nowhere on this page.
        */
       /* doubaoAccount / marvisSession 已在上面并行读好。Marvis 同理：pack 不认识它，账号只在插件自己的 session 路由里 */
-      /**
-       * Which channels this pass reads accounts and models for.
-       *
-       * Pool-owned lanes are always included, no matter what the pack status says:
-       * `buddy` / `workbuddy` are served by this plugin and stand the pack down at
-       * mount, so the pack reports zero accounts for them. Their accounts and models
-       * come from this plugin own routes instead.
-       */
       const scanProviders = channels
         .map(channel => channel.id)
         .filter(id => (statuses.get(id)?.accountsTotal ?? 0) > 0
           || (id === 'doubao' && doubaoAccount !== undefined)
-          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0)
-          || laneRegionOf(id) !== undefined)
+          || (id === 'marvis' && (marvisSession?.accounts.length ?? 0) > 0))
       // Facts are fetched AFTER the model lists below, not before: the host's
       // own listing is gated per provider, and a gated channel answers "no
       // models" even while its card shows nine. The ids this page just rendered
@@ -1612,38 +1631,45 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
          * "0 accounts, 0 models" for a lane that has one session and six models, and the
          * empty numbers would look like a failed sign-in.
          */
-        const accountsPromise = laneRegionOf(provider) !== undefined
-          ? readLaneAccounts(laneRegionOf(provider)!)
-          : provider === 'doubao'
-            ? Promise.resolve({ ok: true, value: { accounts: doubaoAccount === undefined ? [] : [doubaoAccount] } } as ChannelRpcEnvelope)
-            : provider === 'marvis'
-              ? Promise.resolve({ ok: true, value: { accounts: marvisSession?.accounts ?? [] } } as ChannelRpcEnvelope)
-              : callPack('account.list', { provider })
+        const accountsPromise = provider === 'doubao'
+          ? Promise.resolve({ ok: true, value: { accounts: doubaoAccount === undefined ? [] : [doubaoAccount] } } as ChannelRpcEnvelope)
+          : provider === 'marvis'
+            ? Promise.resolve({ ok: true, value: { accounts: marvisSession?.accounts ?? [] } } as ChannelRpcEnvelope)
+            : callPack('account.list', { provider })
         const modelsPromise = provider === 'doubao'
           ? readDoubaoModels().then(models => ({ ok: true, value: { models } } as ChannelRpcEnvelope))
           : provider === 'marvis'
             ? Promise.resolve({ ok: true, value: { models: marvisSession?.models ?? [] } } as ChannelRpcEnvelope)
-            : laneRegionOf(provider) === undefined
-              ? callPack('model.list', { provider })
-              : readLaneModels(laneRegionOf(provider)!)
+            : callPack('model.list', { provider })
         // `callPack` answers an `ok: false` envelope as a value rather than a
         // rejection, so the catch arms only cover the transport itself.
         const [accounts, models] = await Promise.all([
           accountsPromise.catch(() => refused('account.list failed')),
           modelsPromise.catch(() => refused('model.list failed')),
         ])
+        /*
+         * Today's check-in badge, which the "今日已领 N/M" line has always
+         * rendered from a list nothing filled: `entry.statuses` was hard-coded
+         * to `[]` in every branch, and `creditStatusesFrom` was imported but
+         * never called. The number therefore read 0/M forever, even for a lane
+         * that had just checked in (found 2026-12-05).
+         *
+         * `credits.status` is the pack method that answers it: one row per
+         * account with the upstream's `todayCheckedIn` / `todayCredit`. It costs
+         * an upstream round trip per account, so it is only asked of providers
+         * whose catalogue declares `credits.status` (buddy/codearts do).
+         */
+        const wantStatus = channels.find(channel => channel.id === provider)?.credits?.status === true
+        const statuses = provider === 'doubao' || provider === 'marvis' || !wantStatus
+          ? []
+          : creditStatusesFrom(await callPack('credits.status', { provider }).catch(() => refused('credits.status failed')))
         // `model.list` answers with a FLAT array for the one provider it was
         // asked about (`{models: [...]}`), not a provider→rows map, so it is
         // read with modelsFrom — reading it as a map found no key for this
         // provider and rendered an empty list under a plausible "no models
         // published" line.
-        const modelRows = modelsFrom(models.ok === true ? models.value : undefined)
+        const modelRows = modelsFrom(models.value)
         const modelEmptyBecauseRefused = modelRows.length === 0 && models.ok !== true
-        // 两条 WorkBuddy lane 的签到状态从 lane 自己的 status 文档来；pack 对它们 stand down，
-        // credits.status 没有对应行，不接回去「今日已领」就永远是 0/N。
-        const laneCheckin: readonly ChannelCreditStatus[] = laneRegionOf(provider) !== undefined && accounts.ok === true
-          ? (accounts.value as { checkin?: readonly ChannelCreditStatus[] }).checkin ?? []
-          : []
         return [
           provider,
           {
@@ -1658,7 +1684,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             // existed in the render, but the writer hard-coded `false`, so it
             // was unreachable dead code and the wait was invisible.
             balances: [] as readonly ChannelBalance[],
-            statuses: laneCheckin,
+            statuses,
             balancePending: wantBalances,
             balanceError: undefined,
             modelError: modelEmptyBecauseRefused
@@ -1692,7 +1718,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
       /*
         名册是编译期常量，后端没答也照样列出来。
 
-        `channels` 来自 /plugins/dsh-xdpool/channels —— 首装、或 pack 还没
+        `channels` 来自 /dsh-xdpool/channels —— 首装、或 pack 还没
         装上时它是空的。那时中栏就是一片空白：读者看不到自己能登什么，
         只看到一个 retry。而二十家的名字本来就是代码里的常量，
         没有理由等后端。
@@ -1940,33 +1966,26 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     setEnabled(previous => new Map(previous).set(provider, next))
     markBusy(provider, true)
     try {
-      const laneRegion = laneRegionOf(provider)
-      if (laneRegion !== undefined) {
-        const ids = entry.models.map(model => model.id).filter(id => next.has(id))
-        const saved = await saveLaneModels(laneRegion, ids.length === 0 ? [POOL_LANE_NONE_ID] : ids)
-        if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
+      /**
+       * Doubao's selection is saved HERE, not through the pack.
+       *
+       * `model.setDisabled` is a pack RPC addressed to the pack's own model record, and Doubao
+       * has no entry there — so the call answered "unknown provider", the catch below rolled the
+       * local state back, and the checkbox snapped to its old value the moment the panel was
+       * reopened. Every other channel persists through the pack because the pack owns its
+       * catalogue; this lane owns its own, so it persists its own.
+       */
+      if (provider === 'doubao') {
+        await saveDoubaoSkipped(modelId, !on)
+        // Ticking any one model means "not all off" any more.
+        saveDoubaoHideAll(false)
+        // The localStorage write is only half the save: the host needs the list
+        // or the picker keeps publishing the whole roster (issue #196).
+        await mirrorDoubaoDisabled()
       } else {
-        /**
-         * Doubao's selection is saved HERE, not through the pack.
-         *
-         * `model.setDisabled` is a pack RPC addressed to the pack own model record, and Doubao
-         * has no entry there — so the call answered "unknown provider", the catch below rolled the
-         * local state back, and the checkbox snapped to its old value the moment the panel was
-         * reopened. Every other channel persists through the pack because the pack owns its
-         * catalogue; this lane owns its own, so it persists its own.
-         */
-        if (provider === 'doubao') {
-          await saveDoubaoSkipped(modelId, !on)
-          // Ticking any one model means "not all off" any more.
-          saveDoubaoHideAll(false)
-          // The localStorage write is only half the save: the host needs the list
-          // or the picker keeps publishing the whole roster (issue #196).
-          await mirrorDoubaoDisabled()
-        } else {
-          const envelope = await callPack('model.setDisabled', { provider, modelId, disabled: !on })
-          if (!envelope.ok) {
-            throw new Error(envelope.error?.message ?? 'model.setDisabled refused')
-          }
+        const envelope = await callPack('model.setDisabled', { provider, modelId, disabled: !on })
+        if (!envelope.ok) {
+          throw new Error(envelope.error?.message ?? 'model.setDisabled refused')
         }
       }
     } catch (cause) {
@@ -2042,38 +2061,31 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     ))
     markBusy(provider, true)
     try {
-      const laneRegion = laneRegionOf(provider)
-      if (laneRegion !== undefined) {
-        const ids = on ? entry.models.map(model => model.id) : [POOL_LANE_NONE_ID]
-        const saved = await saveLaneModels(laneRegion, ids)
-        if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
-      } else {
+      /**
+       * Doubao persists its own all-on / all-off.
+       *
+       * Same reason as the single toggle: `model.setAllDisabled` is a pack RPC and Doubao has no
+       * entry in the pack's model record. Calling it answered "unknown provider", the catch
+       * rolled the state back — which is exactly the "I turned them all off, reopened the panel,
+       * they were all on again" report.
+       */
+      if (provider === 'doubao') {
+        const skipped = on ? [] : entry.models.map(model => model.id)
+        globalThis.localStorage?.setItem(DOUBAO_SKIP_KEY, JSON.stringify(skipped))
+        // 全关 also carries an explicit flag: the id list alone cannot say it
+        // when the roster was still loading.
+        saveDoubaoHideAll(!on)
         /**
-         * Doubao persists its own all-on / all-off.
+         * Mirrored here as well, not left to the `finally { await load() }`.
          *
-         * Same reason as the single toggle: `model.setAllDisabled` is a pack RPC and Doubao has no
-         * entry in the pack model record. Calling it answered "unknown provider", the catch
-         * rolled the state back — which is exactly the "I turned them all off, reopened the panel,
-         * they were all on again" report.
+         * That re-read happens anyway, but it goes through `readDoubaoModels`,
+         * which exits early when the listing fetch fails — and 「全关」 is exactly
+         * the state a user reaches for when the upstream is misbehaving. Pushing
+         * here means the picker stops offering the models even then.
          */
-        if (provider === 'doubao') {
-          const skipped = on ? [] : entry.models.map(model => model.id)
-          globalThis.localStorage?.setItem(DOUBAO_SKIP_KEY, JSON.stringify(skipped))
-          // 全关 also carries an explicit flag: the id list alone cannot say it
-          // when the roster was still loading.
-          saveDoubaoHideAll(!on)
-          /**
-           * Mirrored here as well, not left to the `finally { await load() }`.
-           *
-           * That re-read happens anyway, but it goes through `readDoubaoModels`,
-           * which exits early when the listing fetch fails — and 「全关」 is exactly
-           * the state a user reaches for when the upstream is misbehaving. Pushing
-           * here means the picker stops offering the models even then.
-           */
-          await mirrorDoubaoDisabled()
-        } else {
-          await callPack('model.setAllDisabled', { provider, disabled: !on })
-        }
+        await mirrorDoubaoDisabled()
+      } else {
+        await callPack('model.setAllDisabled', { provider, disabled: !on })
       }
       setNotice(t?.('channelpool.modelsSaved') ?? 'Model selection saved.')
     } catch (cause) {
@@ -2103,8 +2115,31 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
    * cannot overwrite a newer card, which is what the previous version got wrong
    * when a remount overlapped an in-flight refresh.
    */
+  /**
+   * Re-read today's check-in state for one channel.
+   *
+   * Best effort: a refused call leaves the previous numbers in place instead of
+   * blanking a badge the user may be looking at.
+   */
+  const refreshCreditStatuses = async (provider: string): Promise<void> => {
+    const supports = entries.find(entry => entry.channel.id === provider)?.channel.credits?.status === true
+    if (!supports) return
+    const answer = await callPack('credits.status', { provider }).catch(() => undefined)
+    if (answer === undefined || !answer.ok || !mountedRef.current) return
+    const rows = creditStatusesFrom(answer)
+    setEntries(previous => previous.map(entry =>
+      entry.channel.id === provider ? { ...entry, statuses: rows } : entry))
+  }
+
   const refreshBalances = async (provider: string, force: boolean, quiet = false, seq?: number): Promise<void> => {
     if (!quiet) markBusy(provider, true)
+    /*
+     * The check-in badge rides along with every balance refresh ("今日已领"
+     * has always been computed from `credits.status`, which nothing fetched).
+     * Fire-and-forget on purpose: a refused status must not stop the balance
+     * number from landing, and the badge simply keeps its previous value.
+     */
+    void refreshCreditStatuses(provider)
     setEntries(previous => previous.map(entry =>
       entry.channel.id === provider ? { ...entry, balancePending: true } : entry))
     try {
@@ -2227,6 +2262,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         setNotice(t?.('channelpool.claimFailed', { failed: result.failed }) ?? `${result.failed} failed.`)
       }
       await refreshBalances(provider, true)
+      /* The badge is the thing this button is about: refresh it with the balance. */
+      await refreshCreditStatuses(provider)
     } finally {
       if (mountedRef.current) markBusy(provider, false)
     }
@@ -2712,7 +2749,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
           <div className="mbody" style={{ paddingTop: 'var(--s5)' }}>
             {banner}
-            {regionCards}
+            {regionCards?.(chosen)}
             {error === undefined ? null : (
               <p className="hint">
                 {t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`}
@@ -2736,7 +2773,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   const chosenCredit = chosenEntry.balancePending && chosenBalanceTotal === undefined
     ? (t?.('channelpool.balanceLoading') ?? '…')
     : chosenBalanceTotal === undefined
-      ? '0'
+      ? '—'
       : amount(chosenBalanceTotal)
   const modelsEnabled = models.filter(model => enabledIds.has(model.id)).length
   const statusOf = (accountId: string): ChannelCreditStatus | undefined =>
@@ -2764,6 +2801,15 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     原来这里写死 `channel.id === 'buddy'`，是基于「只跑国内版」的旧认知。
   */
   const showAutomation = canClaim && onAutoClaim !== undefined
+
+  /*
+   * 只有 WorkBuddy 两条 lane 有「按任务运行」的调度器。
+   *
+   * 其它渠道（CodeArts 等）的积分来自 pack，任务体系不同；把 WorkBuddy 的
+   * 任务行画到它们头上会变成「点 CodeArts 的签到跑了 WorkBuddy 的团建」。
+   */
+  const isRegionLane = chosen === REGION_CHANNEL_BY_REGION.cn || chosen === REGION_CHANNEL_BY_REGION.global
+  const showAutomationJobs = isRegionLane && automation !== undefined && onRunAutomationJob !== undefined
 
   /*
     腾讯 Marvis：按 token 计，不是积分（设计稿 marvis.html）。
@@ -2861,7 +2907,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
 
       <div className="mbody">
         {banner}
-        {regionCards}
+        {regionCards?.(chosen)}
         {/*
           就地登录的状态条。
           因为不再跳页，读者需要在这一页看到「窗口已经开了 / 还在等 / 失败了为什么」。
@@ -3036,29 +3082,96 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                   disabled={autoClaimBusy === true}
                   onClick={() => { onAutoClaim?.(autoClaim !== true) }}
                 />
-                <span>
+                <span title={t?.('channelpool.claimedTodayHint')
+                  ?? '今日已签到的账号数 / 启用的账号数（来自上游签到状态）'}>
                   {`${t?.('channelpool.claimedToday') ?? '今日已领'} ${String(claimedToday)}/${String(enabledAccounts.length)}`}
                 </span>
-                {/*
-                  「立即执行」—— 自动化开着只是「到点会跑」，用户想马上领的时候没有入口。
-                  3.0 重做时 `runAutomationJob` 写好了却没人调用，这里把它接回来：
-                  按钮自己转圈到这一轮跑完，结果落在「今日已领」上。
-                */}
-                <button
-                  type="button"
-                  className="tiny"
-                  disabled={autoClaimRunning === true}
-                  title={t?.('channelpool.autoClaimRunHint') ?? '立刻跑一轮领取，不用等到预定时间'}
-                  onClick={() => { onAutoClaimRun?.() }}
-                >
-                  {autoClaimRunning === true
-                    ? (t?.('channelpool.autoClaimRunning') ?? '领取中…')
-                    : (t?.('channelpool.autoClaimRun') ?? '立即执行')}
-                </button>
               </div>
               <span className="policy-hint">
                 {t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。'}
               </span>
+              {/*
+                按任务运行（#222 的界面部分）。
+
+                3.0 重做时这一整块连同 `runAutomationJob` 的调用一起丢了，卡片只剩
+                「立即执行」整轮；后端其实一直支持 `{ job }` 与 `force`。这里按任务
+                各给一行：名称、今日结果、计划时间、上次执行时间，以及两个动作按钮
+                （运行 / 强制重跑）。Force 是每行独立的动作，不存在「全局开关忘了关
+                导致别的任务被强制」的状态；普通运行从不携带 force。
+              */}
+              {!showAutomationJobs ? null : (
+                <div className="facts">
+                  {/*
+                    标题与说明各自成行：`.tiny` 是 `white-space: nowrap` 的按钮样式，
+                    用它装这段中文说明会把 194px 宽的详情列撑出横向滚动（700px 窗口
+                    实测 row scrollWidth 332 > clientWidth 194）。`.policy-hint` 是
+                    设计稿里本来就有的换行提示样式。
+                  */}
+                  <span className="policy-k">{t?.('row.autoJobsTitle') ?? '自动化任务'}</span>
+                  <span className="policy-hint">
+                    {t?.('row.autoJobsHint') ?? '每项独立运行；「强制重跑」会忽略本小时已执行的保护。'}
+                  </span>
+                  {POOL_AUTOMATION_JOB_KINDS.map(kind => {
+                    const state = automation.jobs[kind]
+                    const chip = automationJobChip(t, state)
+                    const busy = automation.runInProgress || automationJob !== undefined
+                    const thisRow = automationJob?.job === kind
+                    return (
+                      <div className="row" key={kind}>
+                        <span className="chip" data-tone={chip.tone}>{chip.text}</span>
+                        <span>{t?.(`row.autoJob_${kind}`) ?? kind}</span>
+                        {/* Plain span: a nowrap `.tiny` cannot wrap the schedule+time text. */}
+                        <span>
+                          {`${automationScheduleText(t, automationHoursOf(automation, kind))} · ${automationLastRunText(t, state)}`}
+                        </span>
+                        <span className="sec-actions">
+                          <button
+                            type="button"
+                            className="tiny"
+                            disabled={busy}
+                            title={t?.('row.autoRunHint') ?? '只运行这一项；本小时已执行过时不会重复执行'}
+                            onClick={() => { onRunAutomationJob(kind, false) }}
+                          >
+                            {thisRow && automationJob?.force !== true
+                              ? (t?.('row.autoRunning') ?? 'Running…')
+                              : (t?.('row.autoRun') ?? 'Run now')}
+                          </button>
+                          <button
+                            type="button"
+                            className="tiny"
+                            disabled={busy}
+                            title={t?.('row.autoForceHint') ?? '忽略本小时已执行的保护，强制再跑一次'}
+                            onClick={() => { onRunAutomationJob(kind, true) }}
+                          >
+                            {thisRow && automationJob?.force === true
+                              ? (t?.('row.autoRunning') ?? 'Running…')
+                              : (t?.('row.autoForce') ?? 'Force run')}
+                          </button>
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              {/*
+                整轮入口保留在底部：一个按钮跑完所有任务，语义与以前完全一致
+                （脚本仍然提交 `{ job: 'all' }`，不带 force）。
+              */}
+              <div className="row">
+                <span className="sec-actions">
+                  <button
+                    type="button"
+                    className="tiny"
+                    disabled={autoClaimRunning === true}
+                    title={t?.('channelpool.autoClaimRunHint') ?? '立刻跑一轮领取，不用等到预定时间'}
+                    onClick={() => { onAutoClaimRun?.() }}
+                  >
+                    {autoClaimRunning === true
+                      ? (t?.('channelpool.autoClaimRunning') ?? '领取中…')
+                      : (t?.('row.autoRunAll') ?? '立即执行全部任务')}
+                  </button>
+                </span>
+              </div>
             </div>
           )}
         </div>
@@ -3072,8 +3185,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               <span className="sec-n num">{String(accounts.length)}</span>
               <span className="sec-actions">
                 <button type="button" className="btn" disabled={isBusy}
+                  title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
                   onClick={() => { void recheck(channel.id) }}>
-                  重新检测账号
+                  刷新余额
                 </button>
                 <button type="button" className="btn" disabled={isBusy}
                   onClick={() => { void refreshMarvis() }}>
@@ -3157,8 +3271,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             <span className="sec-n num">{String(accounts.length)}</span>
             <span className="sec-actions">
               <button type="button" className="btn" disabled={isBusy}
+                title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
                 onClick={() => { void recheck(channel.id) }}>
-                重新检测账号
+                刷新余额
               </button>
               {/* 一次性奖励（Raccoon 登录奖励 / Loomy 新手任务）有自己的端点，不并进每日签到 */}
               {ONBOARDING_CHANNELS.has(channel.id) && (
@@ -3192,15 +3307,22 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               {accounts.map((account, index) => {
                 const shown = accountDisplay(account, channel.name, index)
                 const balance = balanceOf(account.id)
-                const value = balance === undefined ? account.credits?.total : balanceAmount(balance.balance)
+                const value = balance === undefined ? undefined : balanceAmount(balance.balance)
                 const checkin = statusOf(account.id)
                 const buckets = balance === undefined ? [] : balancePackages(balance.balance)
-                /* 已用完（remaining = 0）的批次不进明细：一次几十行，全是没有的数字 */
-                const visibleBuckets = buckets.filter(b => typeof b.remaining !== "number" || b.remaining > 0)
+                /* 每包的展示口径：有绝对值就用绝对值，百分比只在生产者真的给百分比时才算 */
+                const figures = buckets.map(packageFigures)
                 const disabled = account.enabled === false
                 const soon = expiryText(account.expiresAt, t)
-                /* 进度条：有分包就用第一包的剩余百分比；没有就不画（不编一个数） */
-                const pct = packagePercent(visibleBuckets[0])
+                /* 进度条：百分比直接用；绝对值则按 剩余/总量 折算；都没有就不画（不编一个数） */
+                const first = figures[0]
+                const pct = first === undefined
+                  ? undefined
+                  : first.percent !== undefined
+                    ? first.percent
+                    : first.amount !== undefined && first.total !== undefined && first.total > 0
+                      ? (first.amount / first.total) * 100
+                      : undefined
                 return (
                   <article key={account.id} className="acct" data-off={disabled}>
                     <div className="acct-head">
@@ -3234,22 +3356,42 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                               <span className="acct-total-v num">{amount(value)}</span>
                               <span className="acct-total-u">{unit}</span>
                             </>
-                          : <span className="acct-total-v">{chosenEntry.balancePending ? '…' : '0'}</span>}
+                          : <span className="acct-total-v">{chosenEntry.balancePending ? '…' : '—'}</span>}
                       {soon === undefined ? null : <span className="acct-soon">{soon}</span>}
                     </div>
                     {pct === undefined ? null : (
-                      <div className="acct-bar" title={buckets.map(b => `${b.name} ${packageDetailText(b)}`).join(' · ')}>
+                      <div className="acct-bar" title={buckets.map((b, i) => {
+                        const f = figures[i]
+                        if (f?.percent !== undefined) return `${b.name} ${String(Math.round(f.percent))}%`
+                        if (f?.amount !== undefined) return `${b.name} ${amount(f.amount)}${typeof f.total === 'number' ? ` / ${amount(f.total)}` : ''}`
+                        return b.name
+                      }).join(' · ')}>
                         <span style={{ width: `${String(Math.max(0, Math.min(100, Math.round(pct))))}%` }} />
                       </div>
                     )}
                     <details className="acct-detail">
                       <summary>{t?.('channelpool.accountDetail') ?? '积分明细'}</summary>
                       <dl className="facts">
-                        {visibleBuckets.map((b, i) => (
+                        {buckets.map((b, i) => (
                           <div className="fact" key={`${b.name}-${String(i)}`}>
                             <dt>{b.name}</dt>
-                            {/* 设计稿写的是「398 / 500」—— 剩余 / 总量；只有百分比包才按比例折算 */}
-                            <dd>{packageDetailText(b)}</dd>
+                            {/* 设计稿写的是「398 / 500」—— 剩余 / 总量 */}
+                            <dd>
+                              {(() => {
+                                const f = packageFigures(b)
+                                if (f.amount !== undefined) {
+                                  return f.total === undefined
+                                    ? amount(f.amount)
+                                    : <>{amount(f.amount)}{' / '}{amount(f.total)}</>
+                                }
+                                if (f.percent !== undefined) {
+                                  return f.total === undefined
+                                    ? `剩余 ${String(Math.round(f.percent))}%`
+                                    : <>{amount(Math.round(f.total * f.percent / 100))}{' / '}{amount(f.total)}</>
+                                }
+                                return f.total === undefined ? '—' : <>—{' / '}{amount(f.total)}</>
+                              })()}
+                            </dd>
                           </div>
                         ))}
                         {channel.credits?.status !== true && checkin === undefined ? null : (

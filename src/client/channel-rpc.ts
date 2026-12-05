@@ -504,11 +504,19 @@ export interface ChannelBalance {
 export interface ChannelCreditPackage {
   name: string
   unit?: string
-  /** Percent remaining, when the vendor reports it as a percentage. */
+  /**
+   * Percent remaining — ONLY from a producer that reports a percentage.
+   *
+   * The vendored channel pack does not: all twelve of its `remaining` writers are absolute
+   * amounts (`CycleCapacityRemain`, `creditsLimit - used`, `balance.total`, …). Treating those as
+   * a percentage is what printed 1748 / 1900 as 33212 / 1900, so {@link balancePackages} files
+   * pack data under {@link amount} instead and nothing writes `remaining` here except the
+   * percentage-shaped Doubao windows.
+   */
   remaining?: number
   total?: number
   /**
-   * 这一包的额度与到期时间。
+   * 这一包的绝对剩余量与到期时间。
    *
    * 厂商回来的数据里就有（临期提醒要用），但类型上一直没声明 ——
    * `expiring-credits.ts` 读它们时被类型系统挡住。
@@ -548,14 +556,46 @@ export function balancePackages(balance: unknown): readonly ChannelCreditPackage
     const remaining = (entry as { remaining?: unknown }).remaining
     const total = (entry as { total?: unknown }).total
     const unit = (entry as { unit?: unknown }).unit
+    /**
+     * The pack's `remaining` is an absolute figure, so it becomes `amount`.
+     *
+     * An explicit `amount` wins when the vendor sends one; the field is otherwise the same
+     * number under the pack's own name. Emitting it as `remaining` (which the card reads as a
+     * percentage) is the defect this avoids.
+     */
+    const explicitAmount = (entry as { amount?: unknown }).amount
+    const amount = typeof explicitAmount === 'number' && Number.isFinite(explicitAmount)
+      ? explicitAmount
+      : remaining
+    const expiresAt = (entry as { expiresAt?: unknown }).expiresAt
     rows.push({
       name,
-      ...typeof remaining === 'number' && Number.isFinite(remaining) ? { remaining } : {},
+      ...typeof amount === 'number' && Number.isFinite(amount) ? { amount } : {},
       ...typeof total === 'number' && Number.isFinite(total) ? { total } : {},
       ...typeof unit === 'string' && unit !== '' ? { unit } : {},
+      ...typeof expiresAt === 'number' && Number.isFinite(expiresAt) ? { expiresAt } : {},
     })
   }
   return rows
+}
+
+/**
+ * The one figure worth printing for a package, and whether it is absolute or a percentage.
+ *
+ * Kept as a pure function so the "absolute first, percentage only when that is what the producer
+ * said" rule is testable without a DOM: a package that carries `amount` never goes through the
+ * percent arithmetic even when it also has a `total`.
+ */
+export function packageFigures(pkg: ChannelCreditPackage): {
+  amount?: number
+  percent?: number
+  total?: number
+} {
+  const total = typeof pkg.total === 'number' && Number.isFinite(pkg.total) ? pkg.total : undefined
+  const totalPart = total === undefined ? {} : { total }
+  if (typeof pkg.amount === 'number' && Number.isFinite(pkg.amount)) return { amount: pkg.amount, ...totalPart }
+  if (typeof pkg.remaining === 'number' && Number.isFinite(pkg.remaining)) return { percent: pkg.remaining, ...totalPart }
+  return totalPart
 }
 
 export function balancesFrom(envelope: ChannelRpcEnvelope): readonly ChannelBalance[] {

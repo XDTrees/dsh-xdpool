@@ -6,7 +6,7 @@
  *   账号使用方式没保存上：HTTP 405
  *
  * 405 而不是 500，因为请求根本没进插件：客户端 `setChannelMode` 往
- * `/plugins/dsh-xdpool/channels/usage` 发 POST，而服务端只写了进程内方法
+ * `/dsh-xdpool/channels/usage` 发 POST，而服务端只写了进程内方法
  * `api.channelUsage()`，从来没把这条路径挂到 HTTP 上，请求落到宿主的兜底处理。
  *
  * 这条测试直接驱动 handler（不启端口、不发网络），断言四件事：
@@ -87,7 +87,7 @@ describe('路由注册', () => {
     const handle = fakeCtx()
     registerChannelUsageRoute(handle.ctx, { pool: () => 'priority' })
     expect(handle.effects).toBe(1)
-    expect(handle.captured.path).toBe('/plugins/dsh-xdpool/channels/usage')
+    expect(handle.captured.path).toBe('/dsh-xdpool/channels/usage')
   })
 })
 

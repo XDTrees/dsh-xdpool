@@ -975,6 +975,84 @@ describe('manual run-all', () => {
   })
 })
 
+describe('running one job on demand', () => {
+  /** Wait for a background pass to reach a state, or fail loudly. */
+  async function until(check: () => boolean, what: string): Promise<void> {
+    const deadline = Date.now() + 5_000
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+  }
+
+  /** A scheduler with no scheduled hours: every run here is a manual one. */
+  function build(pool: WorkBuddyAccountPool, upstream: FakeUpstream): WorkBuddyScheduler {
+    return new WorkBuddyScheduler(pool, upstream.client, {
+      enabled: true,
+      checkinHours: [],
+      reportHours: [],
+      taskHours: [],
+      streakHours: [],
+      accountDelayMs: 0,
+      eventScoreWaitMs: 0,
+      expertGapMs: 0,
+      now: () => beijing(2026, 8, 23, 11, 0, 0),
+      logger: {},
+    })
+  }
+
+  it('runs only the job the card names', async () => {
+    // The route used to drop the job name and call the full pass, so pressing
+    // "run check-in" ran every job — extra upstream calls the user did not ask for.
+    const { pool, upstream } = await harness(1)
+    const scheduler = build(pool, upstream)
+    expect(scheduler.startRun('report')).toBe(true)
+    await until(() => upstream.calls.includes('report'), 'the report call')
+    await until(() => scheduler.status().runInProgress === false, 'the run to finish')
+    // No other job's endpoints were touched: check-in and the task centre are
+    // the ones whose extra calls the dropped job name used to cause.
+    expect(upstream.calls.filter(call =>
+      call === 'checkin' || call.startsWith('claim:') || call.startsWith('acceptTasks'))).toEqual([])
+    expect(scheduler.status().jobs.report.ok).toBeGreaterThan(0)
+    expect(scheduler.status().jobs.checkin.ok).toBe(0)
+  })
+
+  it('re-runs the named job only when force is set', async () => {
+    const { pool, upstream } = await harness(1)
+    const scheduler = build(pool, upstream)
+    scheduler.startRun('report')
+    await until(() => upstream.calls.filter(call => call === 'report').length === 1, 'the first report call')
+    await until(() => scheduler.status().runInProgress === false, 'the first run to finish')
+
+    // Second press inside the same hour: nothing starts, and the answer says so.
+    // It used to return true while runNow short-circuited, so the card flashed
+    // "started" for a no-op the user could not see.
+    expect(scheduler.startRun('report')).toBe(false)
+    await until(() => scheduler.status().runInProgress === false, 'the no-op run to finish')
+    expect(upstream.calls.filter(call => call === 'report')).toHaveLength(1)
+
+    expect(scheduler.startRun('report', true)).toBe(true)
+    await until(() => upstream.calls.filter(call => call === 'report').length === 2, 'the forced report call')
+  })
+
+  it('keeps the whole-pass meaning of "all"', async () => {
+    const { pool, upstream } = await harness(1)
+    const scheduler = build(pool, upstream)
+    expect(scheduler.startRun('all')).toBe(true)
+    await until(() => scheduler.status().runInProgress === false, 'the full pass to finish')
+    expect(upstream.calls).toContain('report')
+    expect(upstream.calls).toContain('checkin')
+  })
+
+  it('refuses to overlap a second run with one already in flight', async () => {
+    const { pool, upstream } = await harness(1)
+    const scheduler = build(pool, upstream)
+    expect(scheduler.startRun('all')).toBe(true)
+    expect(scheduler.startRun('checkin')).toBe(false)
+    await until(() => scheduler.status().runInProgress === false, 'the full pass to finish')
+  })
+})
+
 describe('event-scored tasks', () => {
   it('sends the buddy chain only for tasks that still need it', async () => {
     const { pool, upstream } = await harness(1, {
@@ -1192,11 +1270,21 @@ describe('automation job list parity', () => {
   function cardJobKinds(): string[] {
     // Read as text rather than importing the card: importing the component
     // drags in the host's CSS modules, which this Node test environment
-    // cannot load. Parsing the one line it declares the list on is enough,
-    // and the failure mode it guards against is exactly a stale list.
-    const src = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
-    const match = /AUTOMATION_JOBS = \[([^\]]+)\]/.exec(src)
-    if (match === null) throw new Error("AUTOMATION_JOBS not found in PoolCard.tsx")
+    // cannot load. Parsing the declaration is enough, and the failure mode it
+    // guards against is exactly a stale list.
+    //
+    // The literal moved to `status-paths.ts` when the per-job rows came back
+    // (#222 UI): the card and the channel section both need the list, and
+    // status-paths is the node-free module both can import. PoolCard now
+    // aliases it, so this also asserts the alias really points at it — a card
+    // that quietly kept its own copy would go stale all the same.
+    const card = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
+    if (!/AUTOMATION_JOBS = POOL_AUTOMATION_JOB_KINDS/u.test(card)) {
+      throw new Error('PoolCard.tsx no longer aliases POOL_AUTOMATION_JOB_KINDS')
+    }
+    const src = readFileSync(new URL('../src/status-paths.ts', import.meta.url), 'utf8')
+    const match = /POOL_AUTOMATION_JOB_KINDS = \[([^\]]+)\]/.exec(src)
+    if (match === null) throw new Error('POOL_AUTOMATION_JOB_KINDS not found in status-paths.ts')
     return [...(match[1] ?? '').matchAll(/'([a-z]+)'/g)].map(m => m[1] ?? '')
   }
 

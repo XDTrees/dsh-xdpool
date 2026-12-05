@@ -13,11 +13,14 @@
  * @module dsh-xdpool/account-store
  */
 
-import { readFile, rename } from 'node:fs/promises'
+import { open, readFile, rename, unlink } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { WorkBuddyAccount, WorkBuddyCredential } from './accounts.ts'
 import { ensureSecretDir, writeSecretFile } from './file-perms.ts'
 import { PLUGIN_DATA_DIR_NAME, dshHome } from './ignored.ts'
+import { withStoreLock } from './store-lock.ts'
 
 /** File name of the durable account list, inside the plugin data directory. */
 export const ACCOUNTS_FILE_NAME = 'accounts.json'
@@ -68,44 +71,208 @@ function isStoredAccount(value: unknown): value is StoredAccount {
     && typeof credential === 'object' && credential !== null
     && typeof (credential as Record<string, unknown>)['accessToken'] === 'string'
     && typeof (credential as Record<string, unknown>)['refreshToken'] === 'string'
+    && typeof (credential as Record<string, unknown>)['sourcePath'] === 'string'
+    && typeof (credential as Record<string, unknown>)['domain'] === 'string'
+    && Number.isFinite((credential as Record<string, unknown>)['expiresAtMs'])
 }
 
-/**
- * Read the durable list. Tolerant on purpose: a malformed or half-written file
- * yields `[]` and the pool simply rediscovers from disk, rather than a corrupt
- * store taking the whole pool down.
- */
-export async function loadStoredAccounts(path: string): Promise<StoredAccount[]> {
+async function inspectStore(path: string): Promise<{ text?: string; accounts: StoredAccount[]; safe: boolean }> {
   let text: string
+  try { text = await readFile(path, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { accounts: [], safe: true }
+    throw error // Unreadable is not the same thing as absent.
+  }
   try {
-    text = await readFile(path, 'utf8')
-  } catch {
-    return []
-  }
-  let parsed: unknown
+    const document = JSON.parse(text) as { version?: unknown; accounts?: unknown }
+    if (document?.version !== 1 || !Array.isArray(document.accounts)) return { text, accounts: [], safe: false }
+    const accounts: StoredAccount[] = []
+    const seen = new Set<string>()
+    let safe = true
+    for (const entry of document.accounts) {
+      if (!isStoredAccount(entry) || seen.has(entry.id)) { safe = false; continue }
+      seen.add(entry.id)
+      accounts.push(entry)
+    }
+    return { text, accounts, safe }
+  } catch { return { text, accounts: [], safe: false } }
+}
+
+/** Keep the old primary present until replacement; every temporary has a unique name. */
+async function replaceSecret(path: string, text: string): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`
   try {
-    parsed = JSON.parse(text)
-  } catch {
-    return []
+    await writeSecretFile(temporary, text)
+    await rename(temporary, path)
+  } finally {
+    await unlink(temporary).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
   }
-  const entries = (parsed as { accounts?: unknown } | null)?.['accounts']
-  if (!Array.isArray(entries)) return []
-  const out: StoredAccount[] = []
-  const seen = new Set<string>()
-  for (const entry of entries) {
-    if (!isStoredAccount(entry)) continue
-    if (seen.has(entry.id)) continue
-    seen.add(entry.id)
-    out.push(entry)
-  }
-  return out
 }
 
 /**
- * Atomically write the durable list: `${path}.tmp` first, then rename. A crash
- * mid-write leaves the previous generation intact.
+ * The owner recorded inside a lock file.
+ *
+ * Written immediately after the exclusive create, so a lock left behind by a
+ * dead process can be told apart from one a live process still holds. It is
+ * deliberately NOT used as a "steal after N seconds" rule: a long write is a
+ * legitimate holder, and age alone cannot distinguish the two.
+ */
+interface StoreLockOwner {
+  pid: number
+  host: string
+  startedAt: string
+}
+
+/**
+ * How long one transaction waits for a live holder before giving up.
+ *
+ * Read per call rather than at import time so a test can shorten the wait; the
+ * default is the production 5 s.
+ */
+function storeLockWaitMs(): number {
+  const raw = Number(process.env['DSH_XDPOOL_STORE_LOCK_WAIT_MS'] ?? '')
+  return Number.isSafeInteger(raw) && raw >= 50 ? raw : 5000
+}
+
+/** Read the owner record, or undefined when the file cannot prove one. */
+async function readStoreLockOwner(lockPath: string): Promise<StoreLockOwner | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(lockPath, 'utf8')) as Partial<StoreLockOwner>
+    if (typeof parsed.pid !== 'number' || !Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) return undefined
+    return {
+      pid: parsed.pid,
+      host: typeof parsed.host === 'string' ? parsed.host : '',
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the recorded owner is provably gone.
+ *
+ * Only a PID from THIS host can be judged; another machine's lock stays
+ * untouchable because its PID numbers mean nothing here. A PID that still
+ * exists counts as alive even when its holder is unrelated (EPERM), and a
+ * reused PID can therefore only ever make us MORE conservative.
+ */
+function storeLockOwnerIsDead(owner: StoreLockOwner): boolean {
+  if (owner.host !== hostname()) return false
+  try {
+    process.kill(owner.pid, 0)
+    return false
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/**
+ * Serialize the entire scan/read/merge/write, including across cooperating processes.
+ *
+ * A lock whose recorded owner is provably dead is reclaimed once; anything else
+ * fails closed, because a live holder must never have its write interleaved.
+ *
+ * This used to fail closed for EVERY orphan as well, which bricked the store:
+ * a crash between create and release left an empty lock that the plugin then
+ * refused to pass forever — no write, no repair, and no way out short of
+ * deleting the file by hand (found on the real profile, 2026-12-05).
+ */
+export async function withAccountStoreTransaction<T>(path: string, work: () => Promise<T>): Promise<T> {
+  return withStoreLock(path, async () => {
+    await ensureSecretDir(join(path, '..'))
+    const lockPath = `${path}.lock`
+    const deadline = Date.now() + storeLockWaitMs()
+    let handle
+    let reclaimed = false
+    while (handle === undefined) {
+      try {
+        handle = await open(lockPath, 'wx', 0o600)
+        const owner: StoreLockOwner = { pid: process.pid, host: hostname(), startedAt: new Date().toISOString() }
+        await handle.write(JSON.stringify(owner))
+      } catch (error) {
+        if (handle !== undefined) {
+          // The create succeeded but the owner record did not; never leave a
+          // half-initialised lock behind.
+          await handle.close().catch(() => undefined)
+          await unlink(lockPath).catch(() => undefined)
+          handle = undefined
+        }
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        if (Date.now() >= deadline) {
+          if (!reclaimed) {
+            const owner = await readStoreLockOwner(lockPath)
+            if (owner !== undefined && storeLockOwnerIsDead(owner)) {
+              await unlink(lockPath).catch(() => undefined)
+              reclaimed = true
+              continue
+            }
+            throw new Error(
+              `Account store is locked by ${owner === undefined
+                ? 'an unidentifiable owner (no readable owner record)'
+                : `pid ${owner.pid} on ${owner.host} since ${owner.startedAt}`}`
+              + `; lock file: ${lockPath}. If that process is gone, remove the file or run the plugin's "unlock" command.`,
+            )
+          }
+          throw new Error(`Account store stayed locked after reclaiming a dead owner; lock file: ${lockPath}`)
+        }
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+    }
+    try { return await work() } finally { await handle.close(); await unlink(lockPath) }
+  })
+}
+
+/**
+ * Read valid records with diagnostics. A damaged primary is never rewritten;
+ * a validated previous generation can supply missing records in memory.
+ */
+export async function loadStoredAccounts(path: string, warn: (message: string) => void = message => process.emitWarning(message)): Promise<StoredAccount[]> {
+  const primary = await inspectStore(path)
+  if (primary.safe) return primary.accounts
+  warn('Account store has invalid entries or structure; preserving the original and blocking replacement')
+  const backup = await inspectStore(`${path}.bak`)
+  if (!backup.safe) throw new Error('Account store and backup are invalid; manual recovery required')
+  const merged = new Map(primary.accounts.map(account => [account.id, account]))
+  for (const account of backup.accounts) if (!merged.has(account.id)) merged.set(account.id, account)
+  return [...merged.values()]
+}
+
+/**
+ * Back up the validated primary before replacing it with a unique temporary.
+ * The caller must hold the transaction over its entire read/merge/write cycle.
  */
 export async function saveStoredAccounts(path: string, accounts: readonly WorkBuddyAccount[]): Promise<void> {
+  // Caller holds withAccountStoreTransaction over the read/merge/write cycle.
+  const previous = await inspectStore(path)
+  /**
+   * An invalid primary is quarantined rather than written over.
+   *
+   * Refusing outright left the store permanently unwritable: the pool kept
+   * serving from the backup-derived list in memory, but every new sign-in was
+   * lost on the next restart and nothing ever repaired the file. Moving the bad
+   * generation aside keeps it for diagnosis (it is never deleted) while letting
+   * a validated backup become the new baseline.
+   *
+   * The damaged text deliberately does NOT become the new `.bak`: that slot is
+   * the last known-good generation, and overwriting it with garbage would turn
+   * one corrupt file into two. When even the backup is unusable, nothing is
+   * touched and the caller keeps the manual-recovery error.
+   */
+  let quarantined: string | undefined
+  if (!previous.safe) {
+    const backup = await inspectStore(`${path}.bak`)
+    /**
+     * Rebuilding needs a backup that actually holds something.
+     *
+     * An absent or empty backup would turn "repair" into "replace the user's list with whatever
+     * is in memory", and a damaged file may still be hand-recoverable. Those cases keep refusing.
+     */
+    if (backup.text === undefined || !backup.safe || backup.accounts.length === 0) {
+      throw new Error('Refusing to overwrite an invalid account store; original preserved for recovery')
+    }
+    quarantined = `${path}.corrupt-${new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')}`
+    await rename(path, quarantined)
+  }
   const stored: StoredAccount[] = accounts.map(account => ({
     id: account.id,
     label: account.label,
@@ -119,7 +286,12 @@ export async function saveStoredAccounts(path: string, accounts: readonly WorkBu
   // created, so the rename carries it to the destination — no window where the
   // real path exists with the old permissions.
   await ensureSecretDir(join(path, '..'))
-  const tmp = `${path}.tmp`
-  await writeSecretFile(tmp, document)
-  await rename(tmp, path)
+  if (quarantined === undefined && previous.text !== undefined) await replaceSecret(`${path}.bak`, previous.text)
+  await replaceSecret(path, document)
+  if (quarantined !== undefined) {
+    process.emitWarning(
+      `dsh-xdpool: account store was invalid and has been preserved at ${quarantined}; `
+      + 'the list was rebuilt from the last good backup',
+    )
+  }
 }

@@ -234,4 +234,27 @@ describe('pool lane, wired', () => {
     expect(text).toContain('上好')
     expect(recorder.summary().rows[0]?.inputTokens).toBe(12)
   })
+
+  it('keeps SSE for an explicit stream:true, same as the absent flag', async () => {
+    // The three states are pinned together on purpose: an implementation that
+    // treated "anything but false" as streaming would pass the absent case and
+    // fail here, and one that inverted the flag would fail both.
+    const recorder = new UsageRecorder()
+    const { shim } = await shimWith(recorder, async () => new Response(poolStream(), {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }))
+
+    const { status, contentType, text } = await call(shim, {
+      model: 'hy4-preview',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    })
+    expect(status).toBe(200)
+    expect(contentType).toContain('text/event-stream')
+    expect(text).toContain('[DONE]')
+    expect(text).toContain('早')
+    expect(text).not.toContain('"object":"chat.completion"')
+    expect(recorder.summary().turns).toBe(1)
+  })
 })

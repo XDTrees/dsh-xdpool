@@ -8,12 +8,26 @@
  * browser card renders. Route paths are plugin-owned and mounted on the Host's
  * same-origin web server (see `src/web-status.ts`).
  *
+ * ## Why `/dsh-xdpool`, and not `/plugins/dsh-xdpool`
+ *
+ * DSH 0.2.x gives the `/plugins/` namespace to the client-module asset server
+ * (`/plugins/??@scope/pkg/client.js`). That server answers every request under
+ * the prefix before named routes are considered: an unknown asset path is a
+ * bodyless 404 and a non-GET is `405 Allow: GET, HEAD`. Routes this plugin
+ * registered under `/plugins/dsh-xdpool/...` were therefore unreachable on that
+ * line — status answered 404, the settings card's rescan answered 405 — while
+ * the plugin logged "routes ... ok" because registration itself succeeded.
+ *
+ * A plugin-owned top-level prefix is what the host's own plugins use
+ * (`/dsh-prompt-optimizer/optimize`), so these paths live under `/dsh-xdpool/`.
+ * Keep them there.
+ *
  * @module dsh-xdpool/status-paths
  */
 /** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
-export const POOL_STATUS_PATH = '/plugins/dsh-xdpool/status'
+export const POOL_STATUS_PATH = '/dsh-xdpool/status'
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
-export const POOL_RESCAN_PATH = '/plugins/dsh-xdpool/accounts/rescan'
+export const POOL_RESCAN_PATH = '/dsh-xdpool/accounts/rescan'
 /**
  * Re-fetch the upstream model catalog for both regions.
  *
@@ -23,111 +37,111 @@ export const POOL_RESCAN_PATH = '/plugins/dsh-xdpool/accounts/rescan'
  * fallen back to the static table after a failed startup fetch. The only way
  * out was restarting DSH.
  */
-export const POOL_CATALOG_REFRESH_PATH = '/plugins/dsh-xdpool/models/refresh'
+export const POOL_CATALOG_REFRESH_PATH = '/dsh-xdpool/models/refresh'
 /** Plugin-owned cooldown reset endpoint (clear all 429 cooldowns). */
-export const POOL_RESET_COOLDOWN_PATH = '/plugins/dsh-xdpool/cooldowns/reset'
+export const POOL_RESET_COOLDOWN_PATH = '/dsh-xdpool/cooldowns/reset'
 /** Plugin-owned daily check-in action endpoint (claim today's reward). */
-export const POOL_CHECKIN_PATH = '/plugins/dsh-xdpool/checkin'
+export const POOL_CHECKIN_PATH = '/dsh-xdpool/checkin'
 /** Plugin-owned model-selection save endpoint (writes the settings section). */
-export const POOL_MODELS_SAVE_PATH = '/plugins/dsh-xdpool/models/save'
+export const POOL_MODELS_SAVE_PATH = '/dsh-xdpool/models/save'
 /** Switch one account in or out of the pool (card toggle). */
-export const POOL_ACCOUNT_DISABLE_PATH = '/plugins/dsh-xdpool/accounts/disabled'
+export const POOL_ACCOUNT_DISABLE_PATH = '/dsh-xdpool/accounts/disabled'
 /**
  * Throw one account out of the pool for good, or take it back.
  *
  * Separate from the disable route because the semantics differ: disabling is a
  * rotation preference the account survives, ignoring survives the account.
  */
-export const POOL_ACCOUNT_IGNORE_PATH = '/plugins/dsh-xdpool/accounts/ignored'
+export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
 /** Run one automation job immediately, so the card can verify it on demand. */
-export const POOL_AUTOMATION_RUN_PATH = '/plugins/dsh-xdpool/automation/run'
+export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
 
 /** Is there a newer build of this plugin? */
-export const POOL_UPDATE_CHECK_PATH = '/plugins/dsh-xdpool/update'
+export const POOL_UPDATE_CHECK_PATH = '/dsh-xdpool/update'
 
 /** Marvis (腾讯应用宝 AI): the stored accounts, and how to forget them. */
-export const POOL_MARVIS_SESSION_PATH = '/plugins/dsh-xdpool/marvis/session'
+export const POOL_MARVIS_SESSION_PATH = '/dsh-xdpool/marvis/session'
 
 /** Open a browser and drive a QQ / WeChat sign-in there. */
-export const POOL_MARVIS_LOGIN_PATH = '/plugins/dsh-xdpool/marvis/login'
+export const POOL_MARVIS_LOGIN_PATH = '/dsh-xdpool/marvis/login'
 
 /** Swap a pasted callback URL for a session. */
-export const POOL_MARVIS_PASTE_PATH = '/plugins/dsh-xdpool/marvis/paste'
+export const POOL_MARVIS_PASTE_PATH = '/dsh-xdpool/marvis/paste'
 
 /** The daily token wallet. */
-export const POOL_MARVIS_WALLET_PATH = '/plugins/dsh-xdpool/marvis/wallet'
+export const POOL_MARVIS_WALLET_PATH = '/dsh-xdpool/marvis/wallet'
 
 /** AStudio (科大讯飞 Astron Studio): the stored accounts. */
-export const POOL_ASTUDIO_SESSION_PATH = '/plugins/dsh-xdpool/astudio/session'
+export const POOL_ASTUDIO_SESSION_PATH = '/dsh-xdpool/astudio/session'
 /** AStudio: browser sign-in on the web console (phone + SMS code). */
-export const POOL_ASTUDIO_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/astudio/browser-login'
+export const POOL_ASTUDIO_BROWSER_LOGIN_PATH = '/dsh-xdpool/astudio/browser-login'
 /** Take a pasted credential. */
-export const POOL_ASTUDIO_LOGIN_PATH = '/plugins/dsh-xdpool/astudio/login'
+export const POOL_ASTUDIO_LOGIN_PATH = '/dsh-xdpool/astudio/login'
 /** Points balance and membership. */
-export const POOL_ASTUDIO_WALLET_PATH = '/plugins/dsh-xdpool/astudio/wallet'
+export const POOL_ASTUDIO_WALLET_PATH = '/dsh-xdpool/astudio/wallet'
 /** The daily login reward. */
-export const POOL_ASTUDIO_CHECKIN_PATH = '/plugins/dsh-xdpool/astudio/checkin'
+export const POOL_ASTUDIO_CHECKIN_PATH = '/dsh-xdpool/astudio/checkin'
 
 /** MagiCrew 国内: session, points, check-in. */
 /** MagiCrew: phone + password sign-in (the JWT paste stays as the fallback). */
-export const POOL_MAGICREW_CN_LOGIN_PATH = '/plugins/dsh-xdpool/magicrew/login'
-export const POOL_MAGICREW_INTL_LOGIN_PATH = '/plugins/dsh-xdpool/magicrew-intl/login'
-export const POOL_MAGICREW_CN_SESSION_PATH = '/plugins/dsh-xdpool/magicrew/session'
-export const POOL_MAGICREW_CN_WALLET_PATH = '/plugins/dsh-xdpool/magicrew/wallet'
-export const POOL_MAGICREW_CN_CHECKIN_PATH = '/plugins/dsh-xdpool/magicrew/checkin'
+export const POOL_MAGICREW_CN_LOGIN_PATH = '/dsh-xdpool/magicrew/login'
+export const POOL_MAGICREW_INTL_LOGIN_PATH = '/dsh-xdpool/magicrew-intl/login'
+export const POOL_MAGICREW_CN_SESSION_PATH = '/dsh-xdpool/magicrew/session'
+export const POOL_MAGICREW_CN_WALLET_PATH = '/dsh-xdpool/magicrew/wallet'
+export const POOL_MAGICREW_CN_CHECKIN_PATH = '/dsh-xdpool/magicrew/checkin'
 /** MagiCrew 国际: its own account, its own balance. */
-export const POOL_MAGICREW_INTL_SESSION_PATH = '/plugins/dsh-xdpool/magicrew-intl/session'
-export const POOL_MAGICREW_INTL_WALLET_PATH = '/plugins/dsh-xdpool/magicrew-intl/wallet'
-export const POOL_MAGICREW_INTL_CHECKIN_PATH = '/plugins/dsh-xdpool/magicrew-intl/checkin'
+export const POOL_MAGICREW_INTL_SESSION_PATH = '/dsh-xdpool/magicrew-intl/session'
+export const POOL_MAGICREW_INTL_WALLET_PATH = '/dsh-xdpool/magicrew-intl/wallet'
+export const POOL_MAGICREW_INTL_CHECKIN_PATH = '/dsh-xdpool/magicrew-intl/checkin'
 /**
  * 账号列表 / 开关 / 删单个账号。
  *
  * 和 session 分开：session 管「登录/退出」这条线，accounts 管「池子里这几个号」。
  * 一个渠道多个账号时，退出整站和删掉某一个号是两件事。
  */
-export const POOL_MAGICREW_CN_ACCOUNTS_PATH = '/plugins/dsh-xdpool/magicrew/accounts'
-export const POOL_MAGICREW_INTL_ACCOUNTS_PATH = '/plugins/dsh-xdpool/magicrew-intl/accounts'
+export const POOL_MAGICREW_CN_ACCOUNTS_PATH = '/dsh-xdpool/magicrew/accounts'
+export const POOL_MAGICREW_INTL_ACCOUNTS_PATH = '/dsh-xdpool/magicrew-intl/accounts'
 
 /** Accio (阿里): the stored account, and the quota buckets. */
-export const POOL_ACCIO_SESSION_PATH = '/plugins/dsh-xdpool/accio/session'
+export const POOL_ACCIO_SESSION_PATH = '/dsh-xdpool/accio/session'
 /** Accio: OAuth 2.0 + PKCE, on a loopback of our own. */
-export const POOL_ACCIO_OAUTH_LOGIN_PATH = '/plugins/dsh-xdpool/accio/oauth-login'
-export const POOL_ACCIO_QUOTA_PATH = '/plugins/dsh-xdpool/accio/quota'
+export const POOL_ACCIO_OAUTH_LOGIN_PATH = '/dsh-xdpool/accio/oauth-login'
+export const POOL_ACCIO_QUOTA_PATH = '/dsh-xdpool/accio/quota'
 
 
 /** MonkeyCode 国内: session and wallet. */
-export const POOL_MONKEYCODE_CN_SESSION_PATH = '/plugins/dsh-xdpool/monkeycode/session'
+export const POOL_MONKEYCODE_CN_SESSION_PATH = '/dsh-xdpool/monkeycode/session'
 /** MonkeyCode: browser sign-in (the session cookie is HttpOnly). */
-export const POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/monkeycode/browser-login'
-export const POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/monkeycode-intl/browser-login'
-export const POOL_MONKEYCODE_CN_WALLET_PATH = '/plugins/dsh-xdpool/monkeycode/wallet'
+export const POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH = '/dsh-xdpool/monkeycode/browser-login'
+export const POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH = '/dsh-xdpool/monkeycode-intl/browser-login'
+export const POOL_MONKEYCODE_CN_WALLET_PATH = '/dsh-xdpool/monkeycode/wallet'
 /** MonkeyCode 国际: its own account. */
-export const POOL_MONKEYCODE_INTL_SESSION_PATH = '/plugins/dsh-xdpool/monkeycode-intl/session'
-export const POOL_MONKEYCODE_INTL_WALLET_PATH = '/plugins/dsh-xdpool/monkeycode-intl/wallet'
+export const POOL_MONKEYCODE_INTL_SESSION_PATH = '/dsh-xdpool/monkeycode-intl/session'
+export const POOL_MONKEYCODE_INTL_WALLET_PATH = '/dsh-xdpool/monkeycode-intl/wallet'
 
 /** 百智云: the stored key and session, the wallet, and the daily credit. */
-export const POOL_BAIZHI_SESSION_PATH = '/plugins/dsh-xdpool/baizhi/session'
+export const POOL_BAIZHI_SESSION_PATH = '/dsh-xdpool/baizhi/session'
 /** 百智云: browser sign-in, which also fetches the API key. */
-export const POOL_BAIZHI_BROWSER_LOGIN_PATH = '/plugins/dsh-xdpool/baizhi/browser-login'
-export const POOL_BAIZHI_WALLET_PATH = '/plugins/dsh-xdpool/baizhi/wallet'
-export const POOL_BAIZHI_CHECKIN_PATH = '/plugins/dsh-xdpool/baizhi/checkin'
+export const POOL_BAIZHI_BROWSER_LOGIN_PATH = '/dsh-xdpool/baizhi/browser-login'
+export const POOL_BAIZHI_WALLET_PATH = '/dsh-xdpool/baizhi/wallet'
+export const POOL_BAIZHI_CHECKIN_PATH = '/dsh-xdpool/baizhi/checkin'
 
 /** AutoClaw 国际: session and the five-bucket wallet. */
-export const POOL_AUTOCLAW_INTL_SESSION_PATH = '/plugins/dsh-xdpool/autoclaw/session'
+export const POOL_AUTOCLAW_INTL_SESSION_PATH = '/dsh-xdpool/autoclaw/session'
 /** AutoClaw: SMS sign-in (send a code, then exchange it). */
-export const POOL_AUTOCLAW_INTL_SEND_CODE_PATH = '/plugins/dsh-xdpool/autoclaw/send-code'
-export const POOL_AUTOCLAW_INTL_CODE_LOGIN_PATH = '/plugins/dsh-xdpool/autoclaw/code-login'
-export const POOL_AUTOCLAW_CN_SEND_CODE_PATH = '/plugins/dsh-xdpool/autoclaw-cn/send-code'
-export const POOL_AUTOCLAW_CN_CODE_LOGIN_PATH = '/plugins/dsh-xdpool/autoclaw-cn/code-login'
-export const POOL_AUTOCLAW_INTL_WALLET_PATH = '/plugins/dsh-xdpool/autoclaw/wallet'
+export const POOL_AUTOCLAW_INTL_SEND_CODE_PATH = '/dsh-xdpool/autoclaw/send-code'
+export const POOL_AUTOCLAW_INTL_CODE_LOGIN_PATH = '/dsh-xdpool/autoclaw/code-login'
+export const POOL_AUTOCLAW_CN_SEND_CODE_PATH = '/dsh-xdpool/autoclaw-cn/send-code'
+export const POOL_AUTOCLAW_CN_CODE_LOGIN_PATH = '/dsh-xdpool/autoclaw-cn/code-login'
+export const POOL_AUTOCLAW_INTL_WALLET_PATH = '/dsh-xdpool/autoclaw/wallet'
 /** AutoClaw 国内: its own account on a different host. */
-export const POOL_AUTOCLAW_CN_SESSION_PATH = '/plugins/dsh-xdpool/autoclaw-cn/session'
-export const POOL_AUTOCLAW_CN_WALLET_PATH = '/plugins/dsh-xdpool/autoclaw-cn/wallet'
+export const POOL_AUTOCLAW_CN_SESSION_PATH = '/dsh-xdpool/autoclaw-cn/session'
+export const POOL_AUTOCLAW_CN_WALLET_PATH = '/dsh-xdpool/autoclaw-cn/wallet'
 
 /** Install the newest build. The host applies it on the next start. */
-export const POOL_UPDATE_INSTALL_PATH = '/plugins/dsh-xdpool/update/install'
+export const POOL_UPDATE_INSTALL_PATH = '/dsh-xdpool/update/install'
 /** Set or clear one account's reserved-credit floor. */
-export const POOL_CREDIT_RESERVE_PATH = '/plugins/dsh-xdpool/accounts/credit-reserve'
+export const POOL_CREDIT_RESERVE_PATH = '/dsh-xdpool/accounts/credit-reserve'
 /**
  * Estimated credit spend, per channel and per model.
  *
@@ -138,41 +152,7 @@ export const POOL_CREDIT_RESERVE_PATH = '/plugins/dsh-xdpool/accounts/credit-res
  *
  * `?days=N` limits the window; the ledger keeps 90 days.
  */
-export const POOL_CREDITS_SPEND_PATH = '/plugins/dsh-xdpool/credits/spend'
-/**
- * Credits actually spent TODAY, measured rather than priced.
- *
- * A different question from {@link POOL_CREDITS_SPEND_PATH}, and the difference is
- * the reason this route exists: the spend document is built from the pack's token
- * ledger, and a pack that has stopped writing it returns an empty window — which
- * reads, on screen, as "you used nothing". This route instead asks cost-meter what it
- * OBSERVED: that plugin samples every pooled account's balance and books each drop
- * under the local day, so its total survives a DSH restart and covers work done by
- * anything else using the same accounts.
- *
- * GET only, no parameters. `available: false` means nothing has been recorded for the
- * day, which is not the same answer as `total: 0`.
- */
-export const POOL_CREDITS_TODAY_PATH = '/plugins/dsh-xdpool/credits/today'
-/**
- * The dashboard's own document: real credit spend and grants per account and day.
- *
- * A ROUTE OF ITS OWN, not a field on the status document, and not a reuse of
- * {@link POOL_CREDITS_SPEND_PATH}. Three reasons, all of them measured:
- *
- *   - it costs the upstream meter ~30 requests per account (the window has to be
- *     walked a day at a time; the meter rate-limits a burst with a bare 429), so
- *     it must never ride the 30-second status poll;
- *   - it is the only figure in the plugin taken from what the vendor actually
- *     CHARGED rather than from tokens × a coefficient, and folding it into the
- *     token ledger's route would let the two be confused;
- *   - the payload is a month of per-day, per-account rows, which is orders of
- *     magnitude larger than any other document the card reads.
- *
- * The host caches the assembled document for a few minutes; `?refresh=1` forces a
- * re-read, which is what the panel's own "refresh" button sends.
- */
-export const POOL_SPEND_REPORT_PATH = '/plugins/dsh-xdpool/spend/report'
+export const POOL_CREDITS_SPEND_PATH = '/dsh-xdpool/credits/spend'
 /**
  * Name the account to try first, or hand the choice back to the strategy.
  *
@@ -182,7 +162,7 @@ export const POOL_SPEND_REPORT_PATH = '/plugins/dsh-xdpool/spend/report'
  * write, pushes it into the pool immediately so the very next request sees it,
  * and is the one path both halves share.
  */
-export const POOL_ACCOUNT_PREFER_PATH = '/plugins/dsh-xdpool/accounts/preferred'
+export const POOL_ACCOUNT_PREFER_PATH = '/dsh-xdpool/accounts/preferred'
 /**
  * Read the aggregate lane's state: every registry provider, its saved setting
  * (never its key), and whether it can serve anything right now.
@@ -193,7 +173,7 @@ export const POOL_ACCOUNT_PREFER_PATH = '/plugins/dsh-xdpool/accounts/preferred'
  * status document would make every 30-second poll of the pool card carry a
  * directory nobody reads most of the time.
  */
-export const POOL_AGGREGATE_PATH = '/plugins/dsh-xdpool/aggregate'
+export const POOL_AGGREGATE_PATH = '/dsh-xdpool/aggregate'
 /**
  * Save one aggregate provider's setting: its key, its on/off switch, its base-URL
  * override, or the model ids a listing round discovered.
@@ -201,7 +181,7 @@ export const POOL_AGGREGATE_PATH = '/plugins/dsh-xdpool/aggregate'
  * POST only, and one provider per request — read-modify-write on the host side,
  * so two tabs editing two providers cannot clobber each other.
  */
-export const POOL_AGGREGATE_SAVE_PATH = '/plugins/dsh-xdpool/aggregate/save'
+export const POOL_AGGREGATE_SAVE_PATH = '/dsh-xdpool/aggregate/save'
 /**
  * Verify one provider's key with a cheap non-generating call, and report what
  * its listing answered.
@@ -210,7 +190,7 @@ export const POOL_AGGREGATE_SAVE_PATH = '/plugins/dsh-xdpool/aggregate/save'
  * network: a probe must never run as a side effect of saving a setting, or
  * "save" would silently spend the user's rate limit.
  */
-export const POOL_AGGREGATE_TEST_PATH = '/plugins/dsh-xdpool/aggregate/test'
+export const POOL_AGGREGATE_TEST_PATH = '/dsh-xdpool/aggregate/test'
 /**
  * Send one real streaming call to one model and report how it answered.
  *
@@ -224,7 +204,7 @@ export const POOL_AGGREGATE_TEST_PATH = '/plugins/dsh-xdpool/aggregate/test'
  * rather than through this plugin's lanes, because that registry is the only
  * place that knows which credential and endpoint a given provider id serves.
  */
-export const POOL_MODEL_PROBE_PATH = '/plugins/dsh-xdpool/model/test'
+export const POOL_MODEL_PROBE_PATH = '/dsh-xdpool/model/test'
 /**
  * POST-only: ask what models several login channels contribute right now.
  *
@@ -239,7 +219,7 @@ export const POOL_MODEL_PROBE_PATH = '/plugins/dsh-xdpool/model/test'
  * this is for. The host's catalogue is the same one the model picker reads, so
  * the two agree by construction instead of by luck.
  */
-export const POOL_CHANNEL_MODELS_PATH = '/plugins/dsh-xdpool/channels/models'
+export const POOL_CHANNEL_MODELS_PATH = '/dsh-xdpool/channels/models'
 /** The body of {@link POOL_CHANNEL_MODELS_PATH}. */
 export interface PoolWebChannelModelsRequest {
   providers: readonly string[]
@@ -290,7 +270,7 @@ export interface PoolWebChannelModels {
  * changes what the provider contributes to the picker — so it is its own route
  * with its own confirmation, and a failed round keeps the previous roster.
  */
-export const POOL_AGGREGATE_DISCOVER_PATH = '/plugins/dsh-xdpool/aggregate/discover'
+export const POOL_AGGREGATE_DISCOVER_PATH = '/dsh-xdpool/aggregate/discover'
 /**
  * The thirteen login channels the vendored pack provides.
  *
@@ -299,7 +279,7 @@ export const POOL_AGGREGATE_DISCOVER_PATH = '/plugins/dsh-xdpool/aggregate/disco
  * channel list is "what can I scan a QR code into", and mixing them in one poll
  * would put a third-party directory on the critical path of the pool card.
  */
-export const POOL_CHANNELS_PATH = '/plugins/dsh-xdpool/channels'
+export const POOL_CHANNELS_PATH = '/dsh-xdpool/channels'
 
 /**
  * Per-channel usage order.
@@ -309,7 +289,7 @@ export const POOL_CHANNELS_PATH = '/plugins/dsh-xdpool/channels'
  * this route is how it reads and writes — the alternative is a page that cannot change a control
  * it displays.
  */
-export const POOL_CHANNEL_USAGE_PATH = '/plugins/dsh-xdpool/channels/usage'
+export const POOL_CHANNEL_USAGE_PATH = '/dsh-xdpool/channels/usage'
 
 /**
  * The Doubao lane's session.
@@ -317,19 +297,19 @@ export const POOL_CHANNEL_USAGE_PATH = '/plugins/dsh-xdpool/channels/usage'
  * POST starts an interactive browser sign-in and answers once it lands;
  * GET reports whether a session is stored; DELETE forgets it.
  */
-export const POOL_DOUBAO_SESSION_PATH = '/plugins/dsh-xdpool/doubao/session'
+export const POOL_DOUBAO_SESSION_PATH = '/dsh-xdpool/doubao/session'
 
 /** The Doubao quota: the windows the account has, with their reset countdowns. */
-export const POOL_DOUBAO_QUOTA_PATH = '/plugins/dsh-xdpool/doubao/quota'
+export const POOL_DOUBAO_QUOTA_PATH = '/dsh-xdpool/doubao/quota'
 
 /** The models the account may use, as the vendor publishes them. */
-export const POOL_DOUBAO_MODELS_PATH = '/plugins/dsh-xdpool/doubao/models'
+export const POOL_DOUBAO_MODELS_PATH = '/dsh-xdpool/doubao/models'
 
 /** The account's credit tasks: what is waiting, and what has been collected. */
-export const POOL_DOUBAO_CAMPAIGN_PATH = '/plugins/dsh-xdpool/doubao/campaign'
+export const POOL_DOUBAO_CAMPAIGN_PATH = '/dsh-xdpool/doubao/campaign'
 
 /** Collect every claimable task. */
-export const POOL_DOUBAO_CLAIM_PATH = '/plugins/dsh-xdpool/doubao/claim'
+export const POOL_DOUBAO_CLAIM_PATH = '/dsh-xdpool/doubao/claim'
 
 /**
  * Doubao's credit automation: read the switch, or turn it on and off.
@@ -338,16 +318,7 @@ export const POOL_DOUBAO_CLAIM_PATH = '/plugins/dsh-xdpool/doubao/claim'
  * "collect whatever is claimable, on a schedule" — the same promise WorkBuddy's automation
  * makes, over a different mechanism.
  */
-export const POOL_DOUBAO_AUTOMATION_PATH = '/plugins/dsh-xdpool/doubao/automation'
-
-/**
- * 自动打开登录页面的偏好（阶段 A4）：读当前值 / 写入开关。
- * 默认开，只有显式 `false` 才关 —— 语义见 login-preferences.ts。
- */
-export const POOL_LOGIN_PREFERENCES_PATH = '/plugins/dsh-xdpool/login-preferences'
-
-/** 实时路由决策轨迹（CreditDot 弹窗轮询）。 */
-export const POOL_ROUTE_TRACE_PATH = '/plugins/dsh-xdpool/route-trace'
+export const POOL_DOUBAO_AUTOMATION_PATH = '/dsh-xdpool/doubao/automation'
 /**
  * The `reason` the channel document carries when the login-channel route is
  * already owned by another plugin.
@@ -370,7 +341,7 @@ export const ROUTE_OWNED_ELSEWHERE = 'already-mounted-elsewhere'
  * vendors is a list nobody can pick from. Reading two documents on one panel
  * open would also mean the roster could be a second older than the chains.
  */
-export const POOL_COMBOS_PATH = '/plugins/dsh-xdpool/combos'
+export const POOL_COMBOS_PATH = '/dsh-xdpool/combos'
 /**
  * Replace the whole chain list in one write.
  *
@@ -380,11 +351,7 @@ export const POOL_COMBOS_PATH = '/plugins/dsh-xdpool/combos'
  * merge rule would have to guess, and a wrong guess silently resurrects a row the
  * user deleted.
  */
-export const POOL_COMBOS_SAVE_PATH = '/plugins/dsh-xdpool/combos/save'
-
-/** 路由组的读写（阶段 B4-4）：与 combos 同构的文档 + 保存端点。 */
-export const POOL_GROUPS_PATH = '/plugins/dsh-xdpool/groups'
-export const POOL_GROUPS_SAVE_PATH = '/plugins/dsh-xdpool/groups/save'
+export const POOL_COMBOS_SAVE_PATH = '/dsh-xdpool/combos/save'
 /**
  * The LAN relay's own state, and the only way to change it.
  *
@@ -393,7 +360,7 @@ export const POOL_GROUPS_SAVE_PATH = '/plugins/dsh-xdpool/groups/save'
  * a relay left listening on a network interface is the one failure here that
  * keeps mattering after the plugin is closed.
  */
-export const POOL_RELAY_PATH = '/plugins/dsh-xdpool/relay'
+export const POOL_RELAY_PATH = '/dsh-xdpool/relay'
 /**
  * The pack's own management route, which the card posts to directly.
  *
@@ -586,19 +553,6 @@ export interface PoolWebAggregateProvider {
    * rows and never put one back.
    */
   availableModels: readonly string[]
-  /**
-   * True when the registry declares no models, so the ids are the user's to
-   * type.
-   *
-   * Four records are in that state today: `custom` (a gateway the registry
-   * cannot know about), Azure (ids are per-deployment) and the three local
-   * servers (the ids are whatever the user loaded). None of them can be served
-   * until someone names a model, and none can offer a chooser over a roster
-   * that does not exist — so this flag is what tells the card to draw a text
-   * field instead. The flag travels rather than the id, because the card must
-   * not keep a list of vendor names that mean "empty on purpose".
-   */
-  manualModels: boolean
   /** True when the exposed set came from a live listing rather than the registry. */
   discovered: boolean
   /** When the provider was first configured. */
@@ -905,97 +859,7 @@ export interface PoolWebAggregateProbe {
  * Node-free precisely so the browser half can import the SAME declaration
  * instead of a second one that could quietly drift.
  */
-export const POOL_USAGE_PATH = '/plugins/dsh-xdpool/usage'
-/**
- * Response of {@link POOL_CREDITS_TODAY_PATH}.
- *
- * `available` is the only field a caller must branch on: when it is false the day has
- * no record at all and `total` is absent, because a zero would claim the day was spent
- * and observed to be nothing. `source` names the observer so a future second observer
- * can be added without the client having to guess which one answered.
- */
-export interface PoolWebCreditsToday {
-  /** Local calendar day, `YYYY-MM-DD`. */
-  day: string
-  /**
-   * The day's bounds, `[00:00:00.000, 24:00:00.000)` local, in epoch milliseconds.
-   *
-   * Spelled out rather than implied: "today" is a local calendar day, not a rolling 24h
-   * window, and a caller must be able to CHECK the reset at 0:00 instead of trusting it.
-   */
-  window?: { from: number; to: number; zone: 'local' }
-  /** Credits booked that day, summed over every observed account. */
-  total?: number
-  /** How many accounts carried a figure for that day. */
-  accounts: number
-  /**
-   * Which observer produced the figure.
-   *
-   * `cost-meter` is the sampler's booked drops, `balance-baseline` adds back the drops no
-   * sample witnessed, and the two ledger sources are PRICED from recorded token counts.
-   */
-  source: 'cost-meter' | 'balance-baseline' | 'cost-meter-ledger' | 'pack-ledger'
-  /**
-   * `total` was priced from recorded token counts, not observed as a balance drop.
-   *
-   * The strip draws a priced figure with a `≈` for the same reason this flag exists: an
-   * estimate and a measurement are not interchangeable.
-   */
-  priced?: boolean
-  /** Credits the day-start baseline recovered that no sample booked. */
-  recovered?: number
-  /** How many accounts that recovery came from. */
-  recoveredAccounts?: number
-  /** False when nothing recorded the day; `total` is then absent. */
-  available: boolean
-}
-/**
- * 某个会话「现在走哪家、用哪个号」。
- *
- * GET only，`?sessionId=<id>`。它是 `POOL_USAGE_PATH` 回答不了的那一问：
- * 用量账本按「一次请求一个 turnId」记账，还不知道 DSH 的会话是谁；这一条按会话 id
- * 直接回答当前归属，所以聊天框旁边的角标可以只画一行字，不必把整张表拉下来。
- *
- * 路径与账本分开，而不是给账本再加一个查询参数，理由有两条：读取频次不同
- * （角标每次换模型/每轮结束都要读，账本是用户主动点开），以及形状不同
- * （这里只有一条记录，账本是一份多表文档）。
- */
-export const POOL_SESSION_ROUTE_PATH = '/plugins/dsh-xdpool/session'
-/**
- * 强制某个会话用指定账号：`POST /plugins/dsh-xdpool/session/pin?sessionId=<id>`，
- * body `{accountId: string | null}`，`null` 表示取消。
- *
- * 与只读的归属路由分开：这一条会改选号行为，所以只收 POST、只信本机 origin、
- * 只接一个很小的 JSON body。它只存账号 id 字符串，不碰凭据（见 session-route.ts）。
- */
-export const POOL_SESSION_PIN_PATH = '/plugins/dsh-xdpool/session/pin'
-/** The session-route answer, mirrored by the browser half. */
-export interface PoolWebSessionRoute {
-  /** Echoes the id that was asked for, so a late answer cannot be applied to the wrong chat. */
-  sessionId: string
-  /** Unknown id: nothing has served this conversation yet in this process. */
-  known: boolean
-  /**
-   * The serving route, present only when `known`.
-   *
-   * Field-by-field rather than a nested object so the browser half can read it
-   * without importing the server's type: the two halves share this declaration.
-   */
-  channel?: string
-  region?: string
-  model?: string
-  account?: string
-  /** Epoch milliseconds of the last answered call. */
-  at?: number
-  /**
-   * 这个会话被强制指定的账号 id，没有指定时为 undefined。
-   *
-   * 和上面的 `account` 是两件事：`account` 是服务端记下的「实际服务者」，pin 是用户
-   * 的「只允许/优先用这个号」。角标要靠它区分「用户固定到这个号」和「池子正好轮换
-   * 到这个号」，并在刷新后仍能把下拉框放回固定项、显示「已固定」。
-   */
-  pinnedAccountId?: string
-}
+export const POOL_USAGE_PATH = '/dsh-xdpool/usage'
 /** Body of the reserve route: exactly one account per request. */
 export interface PoolWebCreditReserve {
   /** Pool account id, as reported in `PoolWebAccount.id`. */
@@ -1104,85 +968,6 @@ export interface PoolWebAccount {
    */
   checkin?: PoolWebCheckin
   checkinError?: string
-  /**
-   * Per-task claim state for this account, read-only.
-   *
-   * Exists because `automationToday` answers "how much did it earn" but not the
-   * question a person actually asks: WHICH rewards are still sitting there. The
-   * two are different in a way that matters — a pass can report
-   * `claimed: 0 / credit: 0` (nothing left to take) while the board still shows
-   * unclaimed rows, and it can report a healthy `claimed: 5` while six tasks
-   * have never progressed. Neither number says which.
-   *
-   * Absent when the board could not be read, so the card stays quiet rather than
-   * drawing an empty list that reads like "you have nothing".
-   */
-  tasks?: PoolWebTaskBoard
-  tasksError?: string
-}
-
-/**
- * One task on the growth board, as the card shows it.
- *
- * The states are the upstream's own vocabulary, collapsed to the three a person
- * can act on:
- *
- * - `claimed`   — reward collected; nothing to do.
- * - `claimable` — progress met, reward NOT yet collected. This is the only
- *                 state where the automation has work left, so it is the one
- *                 worth surfacing loudest.
- * - `locked`    — upstream marked it unreachable right now.
- * - `todo`      — accepted and still short of its target. Some of these the
- *                 automation can finish (it drives the expert/chat tasks);
- *                 some it cannot (`wb_wechat_oa_subscribe_task` needs a human
- *                 to follow an official account), which is why `automatable`
- *                 is carried separately rather than folded into the state.
- */
-export interface PoolWebTask {
-  /** Upstream task code; the card's stable key. */
-  code: string
-  /** Human title from the board, already localised upstream. */
-  title: string
-  /** Credits this task pays when collected. */
-  credit: number
-  /** `current`/`target` progress, for the "0/1" the board itself prints. */
-  current: number
-  target: number
-  /** One of `claimed` / `claimable` / `todo` / `locked`. */
-  state: PoolWebTaskState
-  /**
-   * Whether the automation has a chain that can score this task.
-   *
-   * A `todo` task with `automatable: false` will never move on its own — that is
-   * the honest distinction between "it hasn't run yet" and "it will never".
-   */
-  automatable: boolean
-}
-export type PoolWebTaskState = 'claimed' | 'claimable' | 'todo' | 'locked'
-
-/**
- * Per-account totals derived from the task board.
- *
- * Counts rather than just a credit sum, because "3 of 19 still unclaimed" is
- * the actionable fact and "1600 credits" is not.
- */
-export interface PoolWebTaskBoard {
-  /** Tasks whose reward is already collected. */
-  claimed: number
-  /** Tasks with progress met but reward outstanding — the automation's queue. */
-  claimable: number
-  /** Tasks accepted and still short of target. */
-  todo: number
-  /** Tasks the upstream reports as unreachable. */
-  locked: number
-  /** Total rows on the board. */
-  total: number
-  /** Credits still collectable (`claimable` rows only). */
-  claimableCredit: number
-  /** Credits already collected on the board. */
-  claimedCredit: number
-  /** The rows themselves, in board order. */
-  rows: readonly PoolWebTask[]
 }
 /** One credit package (as surfaced by the pool's upstream client), node-free. */
 export interface PoolWebCreditPackage {
@@ -1493,6 +1278,25 @@ export interface PoolWebAutomationJob {
 }
 /** How one item of an automation run ended. */
 export type PoolWebAutomationItemStatus = 'claimed' | 'already' | 'skipped' | 'failed'
+
+/**
+ * The jobs a manual automation run may name.
+ *
+ * Mirrors `AUTOMATION_JOB_KINDS` in `scheduler.ts`; the card needs the list to
+ * draw one row per job, and the scheduler module cannot be imported by the
+ * browser bundle (it pulls the pool and the upstream clients). A test asserts
+ * the two lists stay identical.
+ */
+export const POOL_AUTOMATION_JOB_KINDS = [
+  'checkin',
+  'report',
+  'tasks',
+  'streak',
+  'travel',
+  'compensation',
+] as const
+/** One runnable automation job. */
+export type PoolWebAutomationJobKind = typeof POOL_AUTOMATION_JOB_KINDS[number]
 /** One item an automation job considered, with what happened to it. */
 export interface PoolWebAutomationItem {
   /** The task board's own title, or a short label for a non-task step. */

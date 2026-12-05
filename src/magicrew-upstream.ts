@@ -56,7 +56,13 @@ async function call(
     method?: string
     jwt?: string
     apiKey?: string
-    /** 浏览器登录时读到的组织码；国内站缺这个头会被判「用户所在组织不存在」（#230）。 */
+    /**
+     * The org code that pairs with the key.
+     *
+     * International accounts are refused with `{"code":2182}` when a request carries the key but
+     * not the org it belongs to, so every credential-bearing call has to send it — not only the
+     * gateway-key refresh, which is where it used to be the only place it travelled.
+     */
     organizationCode?: string | undefined
     body?: unknown
     signal?: AbortSignal | undefined
@@ -107,7 +113,12 @@ async function call(
         ? String((parsed as { message?: unknown }).message ?? '')
         : ''
       if (numericCode === 2182) {
-        return { ok: false, status: response.status, body: parsed, error: '缺少组织码（国际站必需）' }
+        return {
+          ok: false,
+          status: response.status,
+          body: parsed,
+          error: '组织码缺失或与 API key 不配套（上游 2182）',
+        }
       }
       if (numericCode === 401 || numericCode === 403) {
         return { ok: false, status: response.status, body: parsed, error: '登录态已失效，请重新登录' }
@@ -167,7 +178,11 @@ export async function magicrewBalance(
   product: MagicrewProduct = MAGICREW_CN,
   signal?: AbortSignal,
 ): Promise<{ ok: true; value: MagicrewBalance } | { ok: false; error: string }> {
-  const answer = await call(product, '/api/v1/quota/points/total', { jwt: credential.jwt, organizationCode: credential.organizationCode, signal })
+  const answer = await call(product, '/api/v1/quota/points/total', {
+    jwt: credential.jwt,
+    organizationCode: credential.organizationCode,
+    signal,
+  })
   if (!answer.ok) return { ok: false, error: answer.error ?? '读取积分失败' }
   const body = answer.body
   if (body === null || typeof body !== 'object') return { ok: false, error: '积分接口返回了空内容' }
@@ -249,7 +264,11 @@ export async function magicrewCatalog(
   product: MagicrewProduct = MAGICREW_CN,
   signal?: AbortSignal,
 ): Promise<{ ok: true; value: readonly MagicrewModel[] } | { ok: false; error: string }> {
-  const answer = await call(product, '/api/v1/flows/models', { jwt: credential.jwt, organizationCode: credential.organizationCode, signal })
+  const answer = await call(product, '/api/v1/flows/models', {
+    jwt: credential.jwt,
+    organizationCode: credential.organizationCode,
+    signal,
+  })
   if (!answer.ok) return { ok: false, error: answer.error ?? '读取模型目录失败' }
   const body = answer.body
   const data = body !== null && typeof body === 'object'
@@ -291,7 +310,13 @@ export async function magicrewCheckin(
   product: MagicrewProduct = MAGICREW_CN,
   signal?: AbortSignal,
 ): Promise<{ ok: true; gained?: number; message: string } | { ok: false; error: string }> {
-  const answer = await call(product, '/api/v1/login-gift', { method: 'POST', jwt: credential.jwt, organizationCode: credential.organizationCode, body: {}, signal })
+  const answer = await call(product, '/api/v1/login-gift', {
+    method: 'POST',
+    jwt: credential.jwt,
+    organizationCode: credential.organizationCode,
+    body: {},
+    signal,
+  })
   if (!answer.ok) return { ok: false, error: answer.error ?? '签到失败' }
   const body = answer.body
   const data = body !== null && typeof body === 'object'

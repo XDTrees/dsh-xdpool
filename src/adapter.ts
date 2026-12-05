@@ -92,15 +92,48 @@ export const POOL_NAME_BY_REGION = {
 } as const
 /** Provider idle ceiling while one stream read is outstanding. */
 export const WORKBUDDY_STREAM_IDLE_TIMEOUT_MS = 300_000
-/** Image-request budgets at the dsh-llm-pi-ai defaults. */
-const REQUEST_IMAGE_BUDGETS = {
+/**
+ * Image-request budgets for every route this factory builds.
+ *
+ * `requestImageBudgetCount` is load-bearing on the 0.2.x host, not decoration.
+ * `dsh-llm-pi-ai` derives the per-image cap with
+ *
+ *   floor(maxRequestImageBytes / requestImageBudgetCount / 4) * 3
+ *
+ * so an absent count makes that NaN, and `dsh-attachment-local` then refuses the
+ * request with `INVALID_ATTACHMENT_REF: Image request maxImageBytes must be a
+ * positive integer.` — the image pass the capability gate, then fail at
+ * serialization. The pinned 0.1.5 build this plugin was verified against never
+ * read the field (#239 recorded it as absent from that line), which is why it
+ * went missing precisely where a host upgrade made it mandatory.
+ *
+ * `maxImageBytes` is the same host's hard per-image cap; keeping it at the old
+ * encoded-byte target preserves the behaviour this plugin had before the field
+ * existed, instead of silently raising every image to the host default.
+ */
+export const REQUEST_IMAGE_BUDGETS = {
   maxRequestImageBytes: 20_971_520,
   requestImagePixelBudget: 4_194_304,
+  /** 0.1.x pin: the encoded-byte target. Still spread for older hosts. */
   requestImageMaxBytes: 1_048_576,
-  /* pi-ai 的 allocate() 拿 maxRequestImageBytes / requestImageBudgetCount 算单图字节数；
-     缺这个字段时除数是 undefined → NaN → "maxImageBytes must be a positive integer"（issue #239）。 */
-  requestImageBudgetCount: 20,
+  /** 0.2.x: how many images share `maxRequestImageBytes`. */
+  requestImageBudgetCount: 8,
+  /** 0.2.x: hard per-image byte cap. */
+  maxImageBytes: 1_048_576,
 } as const
+
+/**
+ * The per-image byte cap the 0.2.x host derives from these budgets.
+ *
+ * Mirrors the host's arithmetic so a missing/zero count produces NaN HERE, in a
+ * unit test, rather than a rejected image in the user's chat.
+ */
+export function requestImageMaxBytes(): number {
+  const allocated = Math.floor(
+    REQUEST_IMAGE_BUDGETS.maxRequestImageBytes / REQUEST_IMAGE_BUDGETS.requestImageBudgetCount / 4,
+  ) * 3
+  return Math.min(allocated, REQUEST_IMAGE_BUDGETS.maxImageBytes)
+}
 /**
  * Inert pi-ai auth plane. The route authenticates only through the shim shared
  * secret resolved per request, so pi-ai's own credential lifecycle must never
@@ -245,31 +278,6 @@ function withCatalogDisplay(name: string, info: WorkBuddyModelInfo): string {
   const suffix = displaySuffix(info)
   return suffix === undefined ? name : `${name}${DISPLAY_SEPARATOR}${suffix}`
 }
-/**
- * The `compat` every row pointing at the loopback shim carries.
- *
- * `sendSessionAffinityHeaders` is the whole reason this exists. pi-ai offers
- * `GenerateOptions.sessionId` to an OpenAI-shaped API as session-affinity
- * headers, but it defaults the flag OFF for any endpoint it does not recognise
- * (`detectCompat` returns `sendSessionAffinityHeaders: false`). Our rows point
- * at `127.0.0.1`, so without this override the session id the agent loop puts on
- * every request is silently dropped, and the shim cannot tell which
- * conversation a turn belongs to — the ledger files each call under a
- * per-request id and the panel can only show "some account served something".
- *
- * Turning it on costs one header pair on a request that goes to our own loopback
- * listener. `openai` format is chosen deliberately over `openrouter`: the
- * shim reads `x-session-affinity`, and the `openrouter` format sends
- * `x-session-id` instead, which nothing on this path reads.
- *
- * Verified present in both pi-ai generations this plugin has shipped against
- * (0.85.1 pinned here, and the 1.x line the current host bundles), so this does
- * not pin the plugin to one host release.
- */
-const LOOPBACK_COMPAT = {
-  sendSessionAffinityHeaders: true,
-  sessionAffinityFormat: 'openai',
-} as const
 /** Build one pi-ai model descriptor pointing at the loopback shim. */
 function toPiModel(info: WorkBuddyModelInfo, baseUrl: string, providerId: string): Model<Api> {
   const map = thinkingLevelMap(info)
@@ -285,7 +293,7 @@ function toPiModel(info: WorkBuddyModelInfo, baseUrl: string, providerId: string
     maxTokens: info.maxOutputTokens,
     reasoning: map !== undefined,
     ...map === undefined ? {} : { thinkingLevelMap: map },
-    compat: { ...LOOPBACK_COMPAT, supportsReasoningEffort: map !== undefined },
+    compat: { supportsReasoningEffort: map !== undefined },
   } as unknown as Model<Api>
 }
 /**
@@ -374,7 +382,7 @@ function toExtraLaneModel(row: FreeModelRow, baseUrl: string, providerId: string
     maxTokens: row.maxOutput,
     reasoning: row.reasoning,
     ...map === undefined ? {} : { thinkingLevelMap: map },
-    compat: { ...LOOPBACK_COMPAT, supportsReasoningEffort: map !== undefined },
+    compat: { supportsReasoningEffort: map !== undefined },
   } as unknown as Model<Api>
 }
 /**
