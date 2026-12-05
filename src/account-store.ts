@@ -15,6 +15,7 @@
 
 import { open, readFile, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { WorkBuddyAccount, WorkBuddyCredential } from './accounts.ts'
 import { ensureSecretDir, writeSecretFile } from './file-perms.ts'
@@ -107,19 +108,113 @@ async function replaceSecret(path: string, text: string): Promise<void> {
   }
 }
 
-/** Serialize the entire scan/read/merge/write, including across cooperating processes.
- * An orphaned lock fails closed; never steal a lock based on age or a reused PID.
+/**
+ * The owner recorded inside a lock file.
+ *
+ * Written immediately after the exclusive create, so a lock left behind by a
+ * dead process can be told apart from one a live process still holds. It is
+ * deliberately NOT used as a "steal after N seconds" rule: a long write is a
+ * legitimate holder, and age alone cannot distinguish the two.
+ */
+interface StoreLockOwner {
+  pid: number
+  host: string
+  startedAt: string
+}
+
+/**
+ * How long one transaction waits for a live holder before giving up.
+ *
+ * Read per call rather than at import time so a test can shorten the wait; the
+ * default is the production 5 s.
+ */
+function storeLockWaitMs(): number {
+  const raw = Number(process.env['DSH_XDPOOL_STORE_LOCK_WAIT_MS'] ?? '')
+  return Number.isSafeInteger(raw) && raw >= 50 ? raw : 5000
+}
+
+/** Read the owner record, or undefined when the file cannot prove one. */
+async function readStoreLockOwner(lockPath: string): Promise<StoreLockOwner | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(lockPath, 'utf8')) as Partial<StoreLockOwner>
+    if (typeof parsed.pid !== 'number' || !Number.isSafeInteger(parsed.pid) || parsed.pid <= 0) return undefined
+    return {
+      pid: parsed.pid,
+      host: typeof parsed.host === 'string' ? parsed.host : '',
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the recorded owner is provably gone.
+ *
+ * Only a PID from THIS host can be judged; another machine's lock stays
+ * untouchable because its PID numbers mean nothing here. A PID that still
+ * exists counts as alive even when its holder is unrelated (EPERM), and a
+ * reused PID can therefore only ever make us MORE conservative.
+ */
+function storeLockOwnerIsDead(owner: StoreLockOwner): boolean {
+  if (owner.host !== hostname()) return false
+  try {
+    process.kill(owner.pid, 0)
+    return false
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
+  }
+}
+
+/**
+ * Serialize the entire scan/read/merge/write, including across cooperating processes.
+ *
+ * A lock whose recorded owner is provably dead is reclaimed once; anything else
+ * fails closed, because a live holder must never have its write interleaved.
+ *
+ * This used to fail closed for EVERY orphan as well, which bricked the store:
+ * a crash between create and release left an empty lock that the plugin then
+ * refused to pass forever — no write, no repair, and no way out short of
+ * deleting the file by hand (found on the real profile, 2026-12-05).
  */
 export async function withAccountStoreTransaction<T>(path: string, work: () => Promise<T>): Promise<T> {
   return withStoreLock(path, async () => {
     await ensureSecretDir(join(path, '..'))
     const lockPath = `${path}.lock`
-    const deadline = Date.now() + 5000
+    const deadline = Date.now() + storeLockWaitMs()
     let handle
+    let reclaimed = false
     while (handle === undefined) {
-      try { handle = await open(lockPath, 'wx', 0o600) } catch (error) {
+      try {
+        handle = await open(lockPath, 'wx', 0o600)
+        const owner: StoreLockOwner = { pid: process.pid, host: hostname(), startedAt: new Date().toISOString() }
+        await handle.write(JSON.stringify(owner))
+      } catch (error) {
+        if (handle !== undefined) {
+          // The create succeeded but the owner record did not; never leave a
+          // half-initialised lock behind.
+          await handle.close().catch(() => undefined)
+          await unlink(lockPath).catch(() => undefined)
+          handle = undefined
+        }
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-        if (Date.now() >= deadline) throw new Error('Account store is locked; preserve it and inspect the lock owner before recovery')
+        if (Date.now() >= deadline) {
+          if (!reclaimed) {
+            const owner = await readStoreLockOwner(lockPath)
+            if (owner !== undefined && storeLockOwnerIsDead(owner)) {
+              await unlink(lockPath).catch(() => undefined)
+              reclaimed = true
+              continue
+            }
+            throw new Error(
+              `Account store is locked by ${owner === undefined
+                ? 'an unidentifiable owner (no readable owner record)'
+                : `pid ${owner.pid} on ${owner.host} since ${owner.startedAt}`}`
+              + `; lock file: ${lockPath}. If that process is gone, remove the file or run the plugin's "unlock" command.`,
+            )
+          }
+          throw new Error(`Account store stayed locked after reclaiming a dead owner; lock file: ${lockPath}`)
+        }
         await new Promise(resolve => setTimeout(resolve, 25))
       }
     }
