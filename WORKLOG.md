@@ -427,3 +427,18 @@
 ### 交付文档
 
 `CORE_BIG_REPAIR_REPORT.md`、`REPAIR_BRANCH_REPORT.md`、`USER_ACCEPTANCE_CHECKLIST.md`、`DEFERRED_AND_FORKED.md`；本文件与 `INTEGRATION_TEST_REPORT.md`、`LOCAL_REPAIR_HANDOFF.md` 已更新。
+
+## 实机验收记录（2026-12-05，desktop 档案，安装 integration 构建）
+
+安装：快照 `C:\Users\choka\AppData\Local\xdpool-plugin` → profile `dsh-xdpool`（link）+ bundles；宿主侧路由探测为 401（存在）而伪造路径 404，确认已挂载；`plugin-errors.json` 为空。
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 账号池 | 符合预期 | 用户未登录 WorkBuddy 桌面 App，主池为空；登录了 CodeArts，卡片显示 `CodeArts 1 …42ee`（独立渠道，不进主池） |
+| #227 金额 | ✅ 通过 | CodeArts 明细：总包 551.18/600、基础 452.09/500、赠送 99.09/100，分项和 = 总包；不再出现百分比放大 |
+| #215 图片 | ✅ 通过 | 用户实测 CodeArts 读图成功；会话 `session-a6a3351a-a51b-4946-bba5-2cdeebd209b7`（会话日志多帧 zstd，未解析，以实测为准） |
+| #233 Stream | ◐ 部分 | `false`/`true` 需每进程随机网关密钥（只有宿主持有），无法手工发请求；自动化 12 项覆盖；缺省态由正常聊天实际走过 |
+| #183/#200/#206 账本恢复 | ✅ 隔离验证 8/8 | 以与安装包逐字节一致的 `lib/index.js` + 临时 `DSH_HOME` 走真实代码路径：备份生成 → 损坏 → 隔离 → 重建 → 恢复后可写；日志 `repair-artifacts/s10-*`（自动化） |
+| 图片能力三态 | ⏳ 未做 | 需切换图片开关并重启宿主 |
+
+结论：金额与图片两项在真实渠道上得到确认；账本恢复的代码路径已在安装构建上验证，宿主级“隔离并重建”分支要等主池有 Workbuddy 账号后、由卡片“重新检测账号”触发，无需重启。
