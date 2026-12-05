@@ -108,9 +108,13 @@ body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
 .dsm-xdpool-dotstat-v[data-accent='warn']{color:var(--xdp-low)}
 .dsm-xdpool-dotstat-v[data-accent='ok']{color:var(--xdp-ok)}
 
-/* Same-channel accounts list (compact cards with 1-click switch/pin) */
-.dsm-xdpool-dotaccts{display:flex;flex-direction:column;gap:6px}
-.dsm-xdpool-dotaccts-head{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--dsw-alias-label-tertiary,#71717a);padding:0 1px}
+/* Same-channel accounts list (compact cards with 1-click switch/pin, independently scrollable for many accounts) */
+.dsm-xdpool-dotaccts{display:flex;flex-direction:column;gap:6px;min-height:0}
+.dsm-xdpool-dotaccts-head{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--dsw-alias-label-tertiary,#71717a);padding:0 1px;flex:none}
+.dsm-xdpool-dotaccts-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;padding-right:2px}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar{width:4px;height:4px}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar-track{background:transparent}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar-thumb{background:rgb(128 128 128 / 32%);border-radius:3px}
 .dsm-xdpool-dotacct{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border-radius:8px;background:var(--xdp-card);border:1px solid var(--xdp-line-sub);transition:border-color .15s ease,background-color .15s ease}
 .dsm-xdpool-dotacct[data-active='true']{border-color:color-mix(in srgb, var(--xdp-ok) 45%, transparent);background:color-mix(in srgb, var(--xdp-ok) 6%, var(--xdp-card))}
 .dsm-xdpool-dotacct-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}

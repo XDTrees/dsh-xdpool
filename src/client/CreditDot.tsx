@@ -1839,6 +1839,7 @@ export function CreditDot(input: {
                     <span>{`本渠道账号 (${String(lane.accountItems.length)})`}</span>
                     {lane.accountItems.length > 1 ? <span>点击切换使用账号</span> : null}
                   </div>
+                  <div className="dsm-xdpool-dotaccts-list">
                   {lane.accountItems.map(acct => {
                     const isWorkBuddy = lane.id === 'buddy' || lane.id === 'workbuddy'
                     const isAcctPinned = isWorkBuddy && pinnedId === acct.id
@@ -1890,6 +1891,7 @@ export function CreditDot(input: {
                       </div>
                     )
                   })}
+                  </div>
                 </div>
               ) : null}
 
