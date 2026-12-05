@@ -265,3 +265,11 @@ POST /dsh-xdpool/models/refresh   -> 200 cn=34 模型 live
 无头浏览器复核：账号池显示 **2 总数 / 2 已连**（CodeArts 1 + WorkBuddy 国内版 1），404 横幅全部消失。卡片的「重新检测账号」现在真正触发服务端重扫。
 
 **说明**：中途某次截图显示「0 账号」是页面切换的中间态（路由修复后接口恢复、数据未受影响）；账号文件 `accounts.json` 始终有 1 个 WorkBuddy 账号，`channel-pack/state.json` 有 CodeArts 与 buddy 各 1。
+
+## 账号区块停产（2026-12-05 补充，1276461）
+
+上一节修好路由后用户仍看不到「重新检测账号」。原因不是按钮文案，而是**整块插件池账号区从未渲染**：`PoolCard` 用自身的 `selectedChannel` state 做开关，而这个 state 没有任何写入路径（中栏没有 onSelect 回传），永远为空串 → `showPoolAccounts` 恒为 false → `regionCards` 恒为 undefined。3.0 重做时这块连同账号卡一起消失，属于同一处改动的连带损失。
+
+修复：`regionCards` 改成按「中栏实际选中渠道」渲染的回调，由 `ChannelPoolSection` 用自身的 `chosen` 调用；region 映射移进回调，只产出匹配区域且该区域有账号时的卡片。
+
+真实界面复核（无头 CDP，设置 → XD Pool → 账号池 → WorkBuddy 国内版）：标题「国内版 · 1」右侧出现「重新检测账号」，账号卡（Chillpaw / 当前使用 / 4,263 合计）、账号 1、模型 26/26、剩余积分 4263.95 均正常；渠道分区的「刷新余额 / 全部领取」保持不变。
