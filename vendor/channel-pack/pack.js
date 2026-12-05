@@ -68826,7 +68826,10 @@ var OPENCODE_CATALOG_TIMEOUT_MS = 8e3;
 var name = "codearts-auth";
 var inject = ["credentials", "commands", "llm"];
 var Config = Schema2.object({
-  providers: Schema2.dict(Schema2.any()).default({}).volatile()
+  providers: (() => {
+    const schema = Schema2.dict(Schema2.any()).default({});
+    return typeof schema.volatile === "function" ? schema.volatile() : schema;
+  })()
 });
 function registerProviderSettings(ctx, ...namespaces) {
   const settings = settingsOf(ctx);

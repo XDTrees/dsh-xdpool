@@ -73,6 +73,9 @@ import {
   type PoolWebModel,
   type PoolWebModelSelection,
   type PoolWebStatus,
+  type PoolWebTask,
+  type PoolWebTaskState,
+  type PoolWebTaskBoard,
   type PoolWebIgnoredAccount,
   type PoolWebCatalogSource,
   type PoolRegion,
@@ -318,6 +321,10 @@ export interface PoolStatusRouteOptions {
    * own cadence.
    */
   creditsSpend?: (days: number | undefined) => Promise<unknown>
+  /** Credits actually spent today, measured by the cost meter. */
+  creditsToday?: () => Promise<unknown>
+  /** Cached credit history for the dashboard; `refresh=1` bypasses the cache. */
+  spendReport?: (days: number | undefined, refresh: boolean) => Promise<unknown>
   /**
    * The relay's current state, or undefined when this build has no relay.
    *

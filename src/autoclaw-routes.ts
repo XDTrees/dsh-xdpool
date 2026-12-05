@@ -183,7 +183,7 @@ function mountSite(ctx: Context, site: AutoclawSite, paths: {
       if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
       if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
       try {
-        const previous = await autoclawCredentialFor(site)
+        const previous = await autoclawCredentialFor(site.id)
         const result = await autoclawBrowserSignIn({
           site,
           ...(previous === undefined ? {} : { previousToken: previous.accessToken }),
