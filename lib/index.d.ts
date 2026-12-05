@@ -4738,11 +4738,6 @@ interface PoolStatusRouteOptions {
   /** Apply a relay patch, re-evaluate the listener, and answer with the new state. */
   saveRelay?: (patch: PoolWebRelayPatch) => Promise<PoolWebRelayStatus>;
 }
-/**
- * Assemble the card's status document. Per-account credits and check-in state
- * are queried live; a failing query degrades to `creditsError` / `checkinError`
- * rather than failing the whole document. Never throws.
- */
 export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The

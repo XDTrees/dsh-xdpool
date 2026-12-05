@@ -868,6 +868,44 @@ function toWebModel(
  * are queried live; a failing query degrades to `creditsError` / `checkinError`
  * rather than failing the whole document. Never throws.
  */
+/**
+ * How many accounts are probed at once when the card refreshes.
+ *
+ * Each account costs two sequential round trips (credits, then check-in), so a
+ * serial loop made the whole document take N×2 upstream calls back to back: a
+ * dozen accounts was a visibly hung card. Four at a time keeps the load on the
+ * gateway bounded — turning it into "unbounded" would just move the stall to
+ * the upstream — while collapsing the wall-clock time by the same factor.
+ */
+export const ACCOUNT_PROBE_CONCURRENCY = 4
+
+/**
+ * Run `work` over `items` with at most `limit` in flight, preserving order.
+ *
+ * Results land at their input index, so callers that build an ordered document
+ * do not have to re-sort: the card's account list must not reshuffle because
+ * one account answered first.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  const width = Math.max(1, Math.min(Math.trunc(limit) || 1, items.length))
+  let cursor = 0
+  const workers = Array.from({ length: width }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      results[index] = await work(items[index] as T, index)
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 export async function poolWebStatus(
   deps: PoolStatusRouteOptions,
   region: PoolRegion = 'cn',
@@ -893,9 +931,15 @@ export async function poolWebStatus(
   // The selection the card diffs its draft against. Sourced from the
   // catalog, which is where the settings section pushes it.
   const selection: PoolWebModelSelection = deps.catalogs[region].currentSelection()
-  const rows: PoolWebAccount[] = []
+  const rows: PoolWebAccount[] = new Array<PoolWebAccount>(accounts.length)
   const now = Date.now()
-  for (const account of accounts) {
+  /**
+   * One account's live probes.
+   *
+   * The two calls stay sequential inside an account: a dead sign-in must not be
+   * probed for check-in, and the mark this iteration makes decides that.
+   */
+  const probe = async (account: (typeof accounts)[number], index: number): Promise<void> => {
     const row = toWebAccount(
       account,
       deps.pool.isDisabled(account.id),
@@ -965,8 +1009,9 @@ export async function poolWebStatus(
         }
       }
     }
-    rows.push(row)
+    rows[index] = row
   }
+  await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
   const cooling = rows.filter(row => row.cooling).length
     // "In use now" is what actually served last, not what would serve next:
     // under `balanced` the next pick is a weighted draw, so there is no fixed
