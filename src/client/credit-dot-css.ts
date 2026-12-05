@@ -63,4 +63,26 @@ export const CREDIT_DOT_CSS = `
    圆点落在模型名左边；它自家的 seat 自带 4px 内边距，这里再让出 6px 呼吸。 */
 .dsm-xdpool-dotwrap{height:20px}
 body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
+
+
+/* 角标旁常驻的两行归属（和弹出面板里那两行同源，不用点开就能看见）。
+   横向排布、字号压到 10px，避免把输入框那一行撑高；值过长时省略号截断。 */
+.dsm-xdpool-dotroute{display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;max-width:160px;margin-left:4px}
+.dsm-xdpool-dotroute-line{display:flex;align-items:baseline;gap:4px;min-width:0;font-size:10px;line-height:13px}
+.dsm-xdpool-dotroute-line .dsm-xdpool-dotpanel-k{font-size:10px;line-height:13px}
+.dsm-xdpool-dotroute-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#b9bfcc)}
+/* 会话账号被固定时的小标记：角标旁两行里的小字，别把那一行撑高。 */
+.dsm-xdpool-dotpin{font-size:9px;line-height:13px;margin-left:4px;color:#22c55e;white-space:nowrap}
+/* 弹出面板里的账号下拉框：10.5px、宽度自适应、不撑破 max-content 的面板。
+   max-width:100% + min-width:0 让长账号名由 option 自己截断，而不是把面板拉宽。 */
+.dsm-xdpool-dotpin-select{max-width:100%;min-width:0;font-size:10.5px;line-height:16px;padding:1px 4px;border-radius:6px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent);background:var(--dsw-alias-bg-layer-1,#23262d);color:var(--dsw-alias-label-primary,#e8eaf0);cursor:pointer}
+.dsm-xdpool-dotpin-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+/* 免费额度恢复提醒：角标旁一条紧凑提示 +「切换」按钮，点击复用 pin POST。
+   和常驻归属两行共用 10px 字号，避免把输入框那一行撑高。 */
+.dsm-xdpool-dotrecovery{display:inline-flex;align-items:center;gap:5px;max-width:210px;margin-left:6px;padding:1px 4px;border-radius:6px;font-size:10px;line-height:14px;color:#22c55e;background:rgb(34 197 94 / 12%);white-space:nowrap}
+.dsm-xdpool-dotrecovery-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dsm-xdpool-dotrecovery-btn{flex:none;appearance:none;-webkit-appearance:none;padding:0 5px;border:1px solid rgb(34 197 94 / 45%);border-radius:5px;background:none;color:#22c55e;font-size:10px;line-height:14px;cursor:pointer}
+.dsm-xdpool-dotrecovery-btn:hover{background:rgb(34 197 94 / 18%)}
+.dsm-xdpool-dotrecovery-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+.dsm-xdpool-dotrecovery-ok{margin-left:6px;font-size:10px;line-height:14px;color:#22c55e;white-space:nowrap}
 `
