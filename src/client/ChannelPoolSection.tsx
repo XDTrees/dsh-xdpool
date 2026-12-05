@@ -61,6 +61,7 @@ import {
   type ChannelProviderStatus,
 } from './channel-rpc.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
 import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
@@ -87,7 +88,9 @@ import {
 } from '../status-paths.ts'
 
 import {
+  POOL_AUTOMATION_RUN_PATH,
   POOL_CATALOG_REFRESH_PATH,
+  POOL_DOUBAO_AUTOMATION_PATH,
   POOL_DOUBAO_CLAIM_PATH,
   POOL_DOUBAO_MODELS_PATH,
   POOL_DOUBAO_QUOTA_PATH,
@@ -1288,7 +1291,15 @@ const OWN_CHECKIN_CHANNELS: Readonly<Record<string, string>> = {
  * 一个分发器而不是四处复制：文案与随后的余额刷新必须一致，复制四份就会漂。
  * 返回一句给用户看的结果，失败也返回（而不是抛），调用处直接显示。
  */
-async function ownCheckin(channel: string): Promise<string | undefined> {
+export interface OwnCheckinResult {
+  ok: boolean
+  /** Today's reward was already there; nothing new was granted. */
+  already: boolean
+  message: string
+  credit?: number
+}
+
+async function ownCheckin(channel: string): Promise<OwnCheckinResult | undefined> {
   const route = OWN_CHECKIN_CHANNELS[channel]
   if (route === undefined) return undefined
   try {
@@ -1297,11 +1308,28 @@ async function ownCheckin(channel: string): Promise<string | undefined> {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
-    const body = await response.json() as { ok?: boolean; credit?: number; reason?: string; error?: string }
-    if (body.ok === false) return body.reason ?? body.error ?? '签到失败'
-    return typeof body.credit === 'number' ? `已领 ${String(body.credit)} 积分` : '已签到'
+    /* 三家自有路由的字段不同：magicrew 给 gained，baizhi / astudio 给 credit + outcome。 */
+    const body = await response.json() as {
+      ok?: boolean
+      outcome?: string
+      credit?: number
+      gained?: number
+      message?: string
+      reason?: string
+      error?: string
+    }
+    const ok = body.ok !== false
+    const credit = typeof body.credit === 'number' ? body.credit : body.gained
+    const already = body.outcome === 'done' || body.outcome === 'inactive'
+      || (ok && credit === undefined)
+    return {
+      ok,
+      already,
+      message: body.message ?? body.reason ?? body.error ?? (ok ? '已签到' : '签到失败'),
+      ...typeof credit === 'number' ? { credit } : {},
+    }
   } catch {
-    return '签到失败'
+    return { ok: false, already: false, message: '签到失败' }
   }
 }
 
@@ -1479,6 +1507,10 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   /** pack 冷启动时自动重读的次数（见 load 里的合并规则）。 */
   const coldRetries = useRef(0)
   const [notice, setNotice] = useState<string | undefined>(undefined)
+  /** `undefined` when idle; otherwise how far the global claim has got. */
+  const [claimAllProgress, setClaimAllProgress] = useState<{ done: number; total: number } | undefined>(undefined)
+  /** Guards against a second press landing before React disables the button. */
+  const claimAllRunning = useRef(false)
   /** provider → the open list, or `undefined` for a card with both folded. */
   const [folds, setFolds] = useState<ReadonlyMap<string, Fold | undefined>>(new Map())
   /** provider → the set of model ids the user has ticked. */
@@ -2933,10 +2965,169 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     try {
       const said = await ownCheckin(provider)
       if (!mountedRef.current) return
-      if (said !== undefined) setNotice(said)
+      if (said !== undefined) setNotice(said.message)
       await refreshBalances(provider, true)
     } finally {
       if (mountedRef.current) markBusy(provider, false)
+    }
+  }
+  /*
+    一键全部领取：所有有账号、且有领取路径的渠道跑一遍。
+
+    顺序执行而不是并发：pack 的领取本身就在逐个账号之间留了间隔，十二家一起
+    打过去只会更容易触发风控；按钮上显示进度，读者知道它没卡住。
+  */
+  const claimTargets = claimTargetsOf(entries, OWN_CHECKIN_CHANNELS)
+
+  /** One channel's answer, without touching the page notice. */
+  const claimQuietly = async (target: ClaimTarget, accountCount: number): Promise<ClaimOutcome> => {
+    if (target.kind === 'own') {
+      const said = await ownCheckin(target.provider)
+      if (said === undefined) {
+        return { name: target.name, claimed: 0, alreadyClaimed: 0, failed: 1, credit: 0, error: '没有签到路由' }
+      }
+      return {
+        name: target.name,
+        claimed: said.ok && !said.already ? 1 : 0,
+        alreadyClaimed: said.ok && said.already ? 1 : 0,
+        failed: said.ok ? 0 : 1,
+        credit: said.credit ?? 0,
+        ...said.ok ? {} : { error: said.message },
+      }
+    }
+    if (target.kind === 'doubao') {
+      const response = await fetch(POOL_DOUBAO_AUTOMATION_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      const body = await response.json().catch(() => undefined) as
+        | { ok?: boolean; lastClaimed?: number; lastNote?: string; error?: string }
+        | undefined
+      if (!response.ok || body?.ok === false) {
+        return {
+          name: target.name,
+          claimed: 0,
+          alreadyClaimed: 0,
+          failed: 1,
+          credit: 0,
+          error: body?.error ?? `HTTP ${String(response.status)}`,
+        }
+      }
+      const claimed = typeof body?.lastClaimed === 'number' ? body.lastClaimed : 0
+      return { name: target.name, claimed, alreadyClaimed: 0, failed: 0, credit: claimed }
+    }
+    const envelope = await callPack('credits.claimAll', { provider: target.provider })
+    const result = claimResultFrom(envelope)
+    if (result === undefined) {
+      return {
+        name: target.name,
+        claimed: 0,
+        alreadyClaimed: 0,
+        failed: Math.max(1, accountCount),
+        credit: 0,
+        error: envelope.error?.message ?? '领取失败',
+      }
+    }
+    /* The pack reports one message per account; the first failure is what the
+       reader needs (a ZCode captcha refusal, for example), not just a count. */
+    const rows = (envelope.value as { results?: unknown } | undefined)?.results
+    const firstError = Array.isArray(rows)
+      ? rows
+          .map(row => (row as { outcome?: { message?: unknown } } | null)?.outcome?.message)
+          .find((message): message is string => typeof message === 'string' && message !== '')
+      : undefined
+    return {
+      name: target.name,
+      claimed: result.claimed,
+      alreadyClaimed: result.alreadyClaimed,
+      failed: result.failed,
+      credit: result.totalCredit,
+      ...result.failed > 0
+        ? {
+            error: firstError
+              ?? t?.('channelpool.claimFailed', { failed: result.failed })
+              ?? `${String(result.failed)} 个账号领取失败`,
+          }
+        : {},
+    }
+  }
+
+  /**
+   * Start the WorkBuddy desktop check-in in the background.
+   *
+   * Separate from the channel rows: those accounts live in this plugin's own
+   * pool, not in the pack, and the scheduler is the only bulk path that has
+   * the right pacing for them. The call only starts the pass — the page polls
+   * the status document for its result.
+   */
+  const startBuddyCheckin = async (): Promise<string | undefined> => {
+    try {
+      const response = await fetch(POOL_AUTOMATION_RUN_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ job: 'checkin' }),
+      })
+      const body = await response.json().catch(() => undefined) as { started?: boolean; error?: string } | undefined
+      if (!response.ok) return body?.error ?? `HTTP ${String(response.status)}`
+      return body?.started === false ? '已在运行或本小时已跑过' : undefined
+    } catch (cause: unknown) {
+      return cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+
+  const claimEverything = async (): Promise<void> => {
+    if (claimAllRunning.current) return
+    if (claimTargets.length === 0) {
+      setNotice(t?.('channelpool.claimAllNone') ?? '没有可领取的账号。')
+      return
+    }
+    claimAllRunning.current = true
+    setClaimAllProgress({ done: 0, total: claimTargets.length })
+    const outcomes: ClaimOutcome[] = []
+    try {
+      const buddyNote = automation === undefined ? undefined : await startBuddyCheckin()
+      for (const [index, target] of claimTargets.entries()) {
+        const accountCount = entries.find(entry => entry.channel.id === target.provider)?.accounts.length ?? 1
+        try {
+          outcomes.push(await claimQuietly(target, accountCount))
+        } catch (cause: unknown) {
+          outcomes.push({
+            name: target.name,
+            claimed: 0,
+            alreadyClaimed: 0,
+            failed: 1,
+            credit: 0,
+            error: cause instanceof Error ? cause.message : String(cause),
+          })
+        }
+        if (!mountedRef.current) return
+        setClaimAllProgress({ done: index + 1, total: claimTargets.length })
+      }
+      if (!mountedRef.current) return
+      const summary = summarizeClaimRun(outcomes)
+      const parts: string[] = []
+      if (summary.claimed + summary.alreadyClaimed > 0) {
+        parts.push(t?.('channelpool.claimAllDone', {
+          channels: summary.channels,
+          claimed: summary.claimed,
+          already: summary.alreadyClaimed,
+        }) ?? `共 ${String(summary.channels)} 个渠道，新领 ${String(summary.claimed)} 个账号，今日已领 ${String(summary.alreadyClaimed)} 个。`)
+      } else {
+        parts.push(t?.('channelpool.claimAllNone') ?? '没有可领取的账号。')
+      }
+      if (summary.failures.length > 0) {
+        const shown = summary.failures.slice(0, 4).map(row => `${row.name}（${row.error}）`)
+        if (summary.failures.length > 4) shown.push(`等 ${String(summary.failures.length)} 个`)
+        parts.push(t?.('channelpool.claimAllFailures', { list: shown.join('；') }) ?? `失败：${shown.join('；')}`)
+      }
+      if (buddyNote !== undefined) parts.push(`WorkBuddy 桌面签到：${buddyNote}`)
+      setNotice(parts.join(' '))
+      void load()
+    } finally {
+      claimAllRunning.current = false
+      if (mountedRef.current) setClaimAllProgress(undefined)
     }
   }
   /** 「重新检测账号」：丢掉缓存，重读账号与余额。 */
@@ -2961,8 +3152,23 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             ? <span className="pill" data-tone="ok">{t?.('channelpool.stateReady') ?? '已连接'}</span>
             : <span className="pill">{t?.('channelpool.stateNone') ?? '未登录'}</span>}
         </div>
-        {onAddAccount === undefined && !canStartLoginInPlace(channel.id) ? null : (
+        {claimTargets.length === 0 && onAddAccount === undefined && !canStartLoginInPlace(channel.id) ? null : (
           <div className="mhead-actions">
+            {claimTargets.length === 0 ? null : (
+              <button
+                type="button"
+                className="btn"
+                disabled={claimAllProgress !== undefined}
+                onClick={() => { void claimEverything() }}
+              >
+                {claimAllProgress === undefined
+                  ? (t?.('channelpool.claimAllNow') ?? '一键全部领取')
+                  : (t?.('channelpool.claimAllRunning', {
+                      done: claimAllProgress.done,
+                      total: claimAllProgress.total,
+                    }) ?? `正在领取 ${String(claimAllProgress.done)}/${String(claimAllProgress.total)}…`)}
+              </button>
+            )}
             {/*
               就地登录：能自己发起的渠道直接在这里开始，不再跳去登录通道。
               剩下真正做不了的（既没有开窗路由也没有粘贴路由）才回退到跳转。
@@ -3392,6 +3598,8 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                 const value = balance === undefined ? account.credits?.total : balanceAmount(balance.balance)
                 const checkin = statusOf(account.id)
                 const buckets = balance === undefined ? [] : balancePackages(balance.balance)
+                /* 已用完（remaining = 0）的批次不进明细：一次几十行，全是没有的数字 */
+                const visibleBuckets = buckets.filter(b => typeof b.remaining !== 'number' || b.remaining > 0)
                 /* 每包的展示口径：有绝对值就用绝对值，百分比只在生产者真的给百分比时才算 */
                 const figures = buckets.map(packageFigures)
                 const disabled = account.enabled === false

@@ -1,0 +1,97 @@
+/**
+ * Which channels a global "claim all" press touches, and how their answers
+ * fold into one sentence.
+ *
+ * Kept out of the page component so the two rules that are easy to get wrong
+ * are testable: a channel with no account is not attempted, and a channel with
+ * its own check-in route must not also be sent to the pack (the pack answers
+ * "unsupported provider" for those, which reads like a failure).
+ *
+ * @module dsh-xdpool/client/claim-all
+ */
+
+/** The shape of a roster entry this module needs. */
+export interface ClaimTargetChannel {
+  id: string
+  name: string
+  credits?: { claim?: boolean } | undefined
+}
+export interface ClaimTargetEntry {
+  channel: ClaimTargetChannel
+  accounts: readonly unknown[]
+}
+
+export type ClaimTargetKind = 'pack' | 'own' | 'doubao'
+
+export interface ClaimTarget {
+  provider: string
+  name: string
+  kind: ClaimTargetKind
+}
+
+/**
+ * Channels to attempt, in page order.
+ *
+ * Doubao is included without a `claim` flag because its credits come from
+ * campaign tasks behind its own automation route, not from the pack.
+ */
+export function claimTargetsOf(
+  entries: readonly ClaimTargetEntry[],
+  ownCheckinRoutes: Readonly<Record<string, string>>,
+): readonly ClaimTarget[] {
+  const targets: ClaimTarget[] = []
+  for (const entry of entries) {
+    if (entry.accounts.length === 0) continue
+    const provider = entry.channel.id
+    if (provider === 'doubao') {
+      targets.push({ provider, name: entry.channel.name, kind: 'doubao' })
+      continue
+    }
+    if (ownCheckinRoutes[provider] !== undefined) {
+      targets.push({ provider, name: entry.channel.name, kind: 'own' })
+      continue
+    }
+    if (entry.channel.credits?.claim === true) {
+      targets.push({ provider, name: entry.channel.name, kind: 'pack' })
+    }
+  }
+  return targets
+}
+
+/** One channel's answer, already normalised into account counts. */
+export interface ClaimOutcome {
+  name: string
+  claimed: number
+  alreadyClaimed: number
+  failed: number
+  credit: number
+  error?: string | undefined
+}
+
+export interface ClaimRunSummary {
+  /** Channels that answered with anything at all. */
+  channels: number
+  claimed: number
+  alreadyClaimed: number
+  failed: number
+  failures: readonly { name: string; error: string }[]
+}
+
+/** Sum a run's outcomes and keep the failure reasons, one per channel. */
+export function summarizeClaimRun(outcomes: readonly ClaimOutcome[]): ClaimRunSummary {
+  let claimed = 0
+  let alreadyClaimed = 0
+  let failed = 0
+  const failures: { name: string; error: string }[] = []
+  for (const outcome of outcomes) {
+    claimed += outcome.claimed
+    alreadyClaimed += outcome.alreadyClaimed
+    failed += outcome.failed
+    if (outcome.error !== undefined && outcome.error !== '') {
+      failures.push({ name: outcome.name, error: outcome.error })
+    } else if (outcome.failed > 0) {
+      failures.push({ name: outcome.name, error: String(outcome.failed) })
+    }
+  }
+  return { channels: outcomes.length, claimed, alreadyClaimed, failed, failures }
+}
