@@ -66,7 +66,7 @@ import { adoptChannelPackAccounts } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
 import { createFreeLaneSource } from './free-lane.ts'
 import { getProvider } from './providers.ts'
-import type { WorkBuddyModelInfo } from './catalog.ts'
+import type { ModelSelection, WorkBuddyModelInfo } from './catalog.ts'
 import {
   buildComboCatalog,
   comboId,
@@ -710,7 +710,16 @@ export const Config: z<Config> = z.object({
   disabledAccountIds: asVolatile(z.array(z.string()).default([]).description('Account ids excluded from the pool (empty = every discovered account participates)')),
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
-  imageModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
+  /**
+   * No `.default([])` on purpose.
+   *
+   * A default makes "never chose" and "chose none" the same JSON, and the two are read very
+   * differently downstream: absent means "follow the upstream image flag", while an empty list
+   * overrides it to "no model accepts images". With the default, every fresh install and every
+   * document written before this key existed started out text-only — the host then refused
+   * every attachment for models the gateway serves with `supportsImages: true`.
+   */
+  imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet (absent = follow the upstream image flag)')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -1039,10 +1048,24 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Every region reads its OWN key. A region that has never been saved falls
     // back to the legacy flat keys, so an upgrade keeps the list the user was
     // already using instead of resetting one side to "everything".
-    const legacySelection = {
-      ...enabledModelIds === undefined ? {} : { enabledModelIds },
-      ...imageModelIds === undefined ? {} : { imageModelIds },
-      ...contextBudgets === undefined ? {} : { contextBudgets },
+    /**
+     * An empty legacy value is the same statement as an absent one: "never configured".
+     *
+     * The schema used to default all three legacy keys (`[]`, `[]`, `{}`), so a document
+     * that never touched them still handed this function real empty values. Passing them
+     * through then told `fallbackSelection` "the user did choose — they chose nothing", which
+     * is the exact inversion the `enabledModelIds` guard in `visible()` was written for, and
+     * it cost image input: an empty `imageModelIds` means "no model accepts images", so every
+     * model the upstream gateway reports as `supportsImages: true` was published as text-only
+     * and the host refused the attachment (the "can't upload images with xdpool" report).
+     *
+     * Dropping the empties here keeps ONE reading of "empty = absent" for the whole fallback
+     * chain instead of a special case per key.
+     */
+    const legacySelection: ModelSelection = {
+      ...enabledModelIds === undefined || enabledModelIds.length === 0 ? {} : { enabledModelIds },
+      ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds },
+      ...contextBudgets === undefined || Object.keys(contextBudgets).length === 0 ? {} : { contextBudgets },
     }
     // When NEITHER the region key NOR the legacy keys name anything, keep the
     // selection already in force instead of applying an empty one.
@@ -1055,16 +1078,17 @@ export function apply(ctx: Context, config: Config = {}): void {
     // degrade to "unchanged", never to "everything".
     const fallbackSelection = (region: 'cn' | 'global') => {
       /**
-       * An empty ARRAY counts as absent here too.
+       * An empty legacy value counts as absent, and `legacySelection` above already dropped
+       * them, so a key that is present here is one the user really set.
        *
-       * The legacy keys may be present but empty: a host that initialises
-       * `enabledModelIds: []` before the picker is first used (DSH 0.2.2-rc.1 does) makes
-       * "the key exists" a very different statement from "the user chose models". Reading
-       * `[]` as a real selection narrowed the catalog to zero models — the `has no
-       * configured model "<id>"` report in issue #122.
+       * The keys may also be present but empty in the stored document: a host that
+       * initialises `enabledModelIds: []` before the picker is first used (DSH 0.2.2-rc.1
+       * does) makes "the key exists" a very different statement from "the user chose models".
+       * Reading `[]` as a real selection narrowed the catalog to zero models — the `has no
+       * configured model "<id>"` report in issue #122 — and the same reading of an empty
+       * `imageModelIds` silently published every model as text-only.
        */
-      const list = legacySelection.enabledModelIds
-      const legacyEmpty = (list === undefined || list.length === 0)
+      const legacyEmpty = legacySelection.enabledModelIds === undefined
         && legacySelection.imageModelIds === undefined
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
