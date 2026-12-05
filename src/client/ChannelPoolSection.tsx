@@ -48,6 +48,7 @@ import {
   fetchChannelModels,
   fetchChannels,
   modelsFrom,
+  packageFigures,
   pollFrom,
   providerStatusesFrom,
   setChannelModelContextBudget,
@@ -580,6 +581,8 @@ async function readDoubaoBalance(): Promise<readonly ChannelBalance[]> {
       return {
         name: typeof window.label === 'string' && window.label !== '' ? window.label : '额度',
         unit: '点',
+        /* 绝对值也单独给一份：明细按 `amount` 打，不再反算百分比。 */
+        ...(points === undefined ? {} : { amount: points }),
         remaining: remainingPercent,
         ...(total === undefined ? {} : { total }),
         ...(points === undefined ? {} : { points }),
@@ -644,7 +647,12 @@ const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
 const POOL_STORE_MAX_AGE_MS = 7 * 24 * 3_600_000
 
 interface StoredPool {
-  v: 2
+  /*
+   * v3: package snapshots written by v2 stored the pack's absolute `remaining` in a field the
+   * card reads as a percentage, so a stale snapshot would keep showing the inflated figure until
+   * the next live read. Bumping the version drops those snapshots instead of reinterpreting them.
+   */
+  v: 3
   at: number
   entries: readonly ChannelEntry[]
   marvis?: readonly MarvisQuota[] | undefined
@@ -663,7 +671,7 @@ function readStoredPool(): StoredPool | undefined {
     const raw = globalThis.localStorage?.getItem(POOL_STORE_KEY)
     if (raw === null || raw === undefined) return undefined
     const parsed = JSON.parse(raw) as Partial<StoredPool> | null
-    if (parsed === null || parsed.v !== 2 || typeof parsed.at !== 'number') return undefined
+    if (parsed === null || parsed.v !== 3 || typeof parsed.at !== 'number') return undefined
     if (Date.now() - parsed.at > POOL_STORE_MAX_AGE_MS) return undefined
     if (!Array.isArray(parsed.entries)) return undefined
     const entries: ChannelEntry[] = []
@@ -687,7 +695,7 @@ function readStoredPool(): StoredPool | undefined {
     }
     if (entries.length === 0) return undefined
     return {
-      v: 2,
+      v: 3,
       at: parsed.at,
       entries,
       ...(Array.isArray(parsed.marvis) ? { marvis: parsed.marvis } : {}),
@@ -719,7 +727,7 @@ function writeStoredPool(entries: readonly ChannelEntry[], marvis: readonly Marv
       statuses: entry.statuses,
       ...(entry.status === undefined ? {} : { status: entry.status }),
     }))
-    const blob: StoredPool = { v: 2, at: Date.now(), entries: slim as unknown as ChannelEntry[], ...(marvis === undefined ? {} : { marvis }) }
+    const blob: StoredPool = { v: 3, at: Date.now(), entries: slim as unknown as ChannelEntry[], ...(marvis === undefined ? {} : { marvis }) }
     globalThis.localStorage?.setItem(POOL_STORE_KEY, JSON.stringify(blob))
   } catch {
     // 写不进去就算了，下次照常从后端读
@@ -3113,10 +3121,19 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                 const value = balance === undefined ? undefined : balanceAmount(balance.balance)
                 const checkin = statusOf(account.id)
                 const buckets = balance === undefined ? [] : balancePackages(balance.balance)
+                /* 每包的展示口径：有绝对值就用绝对值，百分比只在生产者真的给百分比时才算 */
+                const figures = buckets.map(packageFigures)
                 const disabled = account.enabled === false
                 const soon = expiryText(account.expiresAt, t)
-                /* 进度条：有分包就用第一包的剩余百分比；没有就不画（不编一个数） */
-                const pct = buckets[0]?.remaining
+                /* 进度条：百分比直接用；绝对值则按 剩余/总量 折算；都没有就不画（不编一个数） */
+                const first = figures[0]
+                const pct = first === undefined
+                  ? undefined
+                  : first.percent !== undefined
+                    ? first.percent
+                    : first.amount !== undefined && first.total !== undefined && first.total > 0
+                      ? (first.amount / first.total) * 100
+                      : undefined
                 return (
                   <article key={account.id} className="acct" data-off={disabled}>
                     <div className="acct-head">
@@ -3154,7 +3171,12 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                       {soon === undefined ? null : <span className="acct-soon">{soon}</span>}
                     </div>
                     {pct === undefined ? null : (
-                      <div className="acct-bar" title={buckets.map(b => `${b.name} ${String(Math.round(b.remaining ?? 0))}%`).join(' · ')}>
+                      <div className="acct-bar" title={buckets.map((b, i) => {
+                        const f = figures[i]
+                        if (f?.percent !== undefined) return `${b.name} ${String(Math.round(f.percent))}%`
+                        if (f?.amount !== undefined) return `${b.name} ${amount(f.amount)}${typeof f.total === 'number' ? ` / ${amount(f.total)}` : ''}`
+                        return b.name
+                      }).join(' · ')}>
                         <span style={{ width: `${String(Math.max(0, Math.min(100, Math.round(pct))))}%` }} />
                       </div>
                     )}
@@ -3166,17 +3188,20 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                             <dt>{b.name}</dt>
                             {/* 设计稿写的是「398 / 500」—— 剩余 / 总量 */}
                             <dd>
-                              {typeof b.total === 'number'
-                                ? <>
-                                    {typeof b.remaining === 'number'
-                                      ? amount(Math.round(b.total * b.remaining / 100))
-                                      : (typeof b.amount === 'number' ? amount(b.amount) : '—')}
-                                    {' / '}
-                                    {amount(b.total)}
-                                  </>
-                                : typeof b.remaining === 'number'
-                                  ? `剩余 ${String(Math.round(b.remaining))}%`
-                                  : '—'}
+                              {(() => {
+                                const f = packageFigures(b)
+                                if (f.amount !== undefined) {
+                                  return f.total === undefined
+                                    ? amount(f.amount)
+                                    : <>{amount(f.amount)}{' / '}{amount(f.total)}</>
+                                }
+                                if (f.percent !== undefined) {
+                                  return f.total === undefined
+                                    ? `剩余 ${String(Math.round(f.percent))}%`
+                                    : <>{amount(Math.round(f.total * f.percent / 100))}{' / '}{amount(f.total)}</>
+                                }
+                                return f.total === undefined ? '—' : <>—{' / '}{amount(f.total)}</>
+                              })()}
                             </dd>
                           </div>
                         ))}
