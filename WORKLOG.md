@@ -463,3 +463,11 @@ capability probe [after-seed] accounts=1 catalogRows=34 catalogImages=true adapt
 ```
 
 全量回归：主 tsc 0、客户端 tsc 0、构建 0、Vitest **175 文件 / 1845 项通过**（`repair-artifacts/s12-*`、`s13-*`）。
+
+## 账号账本真实档案验收 + 孤儿锁修复（2026-12-05 下午）
+
+**账本恢复实测（#183/#200/#206）**：先把真实 `~/.dsh/.xdpool/accounts.json`（3875 字节，1 个账号）与 `.bak` 备份到独立目录并校验 SHA256；再把主文件截断成 1744 字节坏 JSON。生产路径随后把它隔离为 `accounts.json.corrupt-2026-12-05T07-02-21-880Z`，隔离文件与改坏内容逐字节一致，主文件重建为合法 JSON（账号 `Chillpaw#2cfa5833` 保留），`.bak` 哈希与修复前一致。
+
+**顺带发现的缺陷（`3098b77`）**：`.xdpool/accounts.json.lock` 残留 0 字节孤儿锁，导致 CLI 与所有写入路径永久 fail-closed（用 .NET 独占打开与改名双重验证：无进程持有）。修复：锁文件记录 owner，等待超时后仅当“同主机 + PID 已不存在”时回收一次；另加 `dsh-xdpool unlock` 兜底命令。`tests/account-store-lock-recovery.test.ts` 4 项覆盖。
+
+全量：主 tsc 0、构建 0、Vitest **176 文件 / 1849 项通过**（`repair-artifacts/s14-*`）。

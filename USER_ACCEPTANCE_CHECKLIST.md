@@ -11,7 +11,7 @@
 | 6 金额显示 | ✅ 通过 | CodeArts 卡片：总积分包 `551.18 / 600`、基础 `452.09 / 500`、赠送 `99.09 / 100`；分项之和等于总包（452.09 + 99.09 = 551.18），不再出现“绝对值按百分比放大” |
 | 4 图片能力：池通道读图 | ✅ 通过 | 模型 `xdpool / hy4flash-free`（免费），图片 `image/jpeg 1080x2400` 149698 字节；会话 `session-e40ab37c-2667-4f81-9d6a-fbd56bc3b826` 第 2 轮 `turn/end {"turn":2,"reason":{"kind":"completed"}}`，回复准确描述画面（JK 制服、蓝天、头戴耳机、银色数码相机、矿泉水瓶、冷蓝调）。这一项先后暴露两个真 bug，见下文“图片链路”一节 |
 | 4b 图片三态：显式全关 / 非空允许 | ◐ 语义已改并测 | “空数组 = 跟随上游”由 `image-selection-semantics.test.ts`、`image-request-budget.test.ts` 覆盖；非空列表的“只允许这些模型看图”未在真实界面逐一切换验收 |
-| 1/2 账号账本 | ✅ 安装构建隔离验证 8/8 | 用与安装包**逐字节一致**的 `lib/index.js` 在临时 `DSH_HOME` 跑完整流程：备份生成、损坏后隔离、隔离文件逐字节保留、备份未被污染、主文件重建、恢复后可继续写入 |
+| 1/2 账号账本 | ✅ **真实档案实测通过** | 用真实 `~/.dsh/.xdpool` 走了一遍：先备份并校验哈希 → 把 `accounts.json` 截断成坏 JSON → 生产代码路径把损坏文件隔离为 `accounts.json.corrupt-2026-12-05T07-02-21-880Z`（1744 字节，与改坏内容**逐字节一致**，SHA256 `A86B838D…D65914`）→ 主文件重建为合法 JSON（1 个账号 `Chillpaw#2cfa5833`）→ `.bak` 哈希与修复前一致（未被污染）→ 随后 CLI 事务正常加锁/释放。过程中还发现并修复了“孤儿锁永久阻塞写入”，见下节 | 
 | 5 Stream 三态 | ◐ 部分 | `false`/`true` 需要网关密钥（每进程随机、只有宿主持有），无法手工发请求；由 `non-streaming.test.ts` 12 项覆盖。缺省态（SSE）由“用 XD Pool 模型正常聊天”实际走过 |
 | 1 账号池为空 | 说明 | `没有账号` 属预期：主池只收 WorkBuddy 账号，而这次只登录了 CodeArts（独立渠道，卡片里能看到 `CodeArts 1 …42ee`） |
 
@@ -216,3 +216,22 @@ capability probe [after-seed]  accounts=1 catalogRows=34 catalogImages=true adap
 三处不一致时这条日志会先于用户报错指出是哪一层：`catalogImages` 是插件目录、`adapterList` 是适配器发布给宿主的快照、`resolved` 是宿主图片校验实际读到的那一份。
 
 **残留语义**：空的 `imageModelIds` 现在一律视为“跟随上游”，“显式全关”暂时不可表达（卡片无法区分两种意图）。要做真正的“全关”开关，需要给选择项加一个显式的 touched 标记，已记入 `DEFERRED_AND_FORKED.md`。
+
+---
+
+## 孤儿锁（2026-12-05 实测发现并修复）
+
+**现象**：账本修复完成后，插件 CLI 的 `accounts` 命令持续报
+`Account store is locked; preserve it and inspect the lock owner before recovery`，
+而 `.xdpool/accounts.json.lock` 是一个 0 字节、无任何进程持有的残留文件。用 .NET 独占打开 + 改名两步验证确认：**没有进程持有它，但插件永久拒绝写入**。
+
+**根因**：`withAccountStoreTransaction()` 对“任何已存在的锁”都 fail-closed，且按设计“不按年龄抢锁”。一旦进程在 `open(lock,'wx')` 与 `finally` 的 unlink 之间崩溃（或旧版本遗留），账本从此不可写——连插件自己的修复路径也过不去。
+
+**修复**（`3098b77`）：
+
+1. 加锁时把 owner（`pid` / `host` / `startedAt`）写进锁文件；
+2. 等待超时后只在**记录的主机相同、且该 PID 已确定不存在**（`process.kill(pid,0)` 得到 `ESRCH`）时回收一次；
+3. 活进程、别的机器、或没有 owner 记录的锁仍然 fail-closed，错误信息会打印锁文件路径与记录到的 owner；
+4. 新增 `dsh-xdpool unlock` 命令作为兜底：先打印 owner，再删除锁；不会删除当前进程自己的锁。
+
+**自动化**：`tests/account-store-lock-recovery.test.ts` 4 项（死 owner 回收、活 owner 保留、无 owner 保留、持锁期间写入 owner 记录），全量 **176 文件 / 1849 项通过**。
