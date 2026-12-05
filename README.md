@@ -19,7 +19,7 @@
   <img src="assets/community-qr-qq.jpg" width="240" alt="QQ 群二维码：直接扫码加入 XD 交流群">
   <br>
   <b>左：微信（机器人）</b> —— 扫码添加机器人后<b>发送「XD」</b>，它才会拉你进群；只扫码不加不发是不会有反应的。<br>
-  <b>右：QQ 群</b> —— 直接扫码即可加入（2 群），群号 1139040898。
+  <b>右：QQ 群</b> —— 直接扫码即可加入（2 群），群号 1139040898；旧群号 1103463688（已满）。
   <br>
   <sub>两个群都在，哪个方便用哪个。二维码失效了在 <a href="https://github.com/XDTrees/dsh-xdpool/issues">issues</a> 说一声会换新。</sub>
   <br>
@@ -28,10 +28,6 @@
 
 <p align="center">
   <sub>觉得这个池子有用？<a href="https://afdian.com/a/XDtrees">在爱发电上支持一下</a>。</sub>
-</p>
-
-<p align="center">
-  <sub>下载量徽章读的是 npm 上 <code>dsh-xdpool</code> 自己的实时统计，不再是改名前的快照。</sub>
 </p>
 
 [English](./README.en.md) | 中文
