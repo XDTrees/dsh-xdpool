@@ -744,6 +744,8 @@ export const Config: z<Config> = z.object({
   // scheduler-shaped blob: the settings mirror is the only channel both sides
   // share, and an undeclared key would be stripped on the way in.
   sidebarRow: asVolatile(z.boolean().default(true).description('Show the XD Pool entry in the left sidebar (the Settings page keeps working either way)')),
+  /** Show the native quota indicator and tooltip near the model selector. */
+  quotaIndicator: asVolatile(z.boolean().default(true).description('Show quota status and tooltip near the model selector')),
   /**
    * The 免密 free lane (`free:` models).
    *

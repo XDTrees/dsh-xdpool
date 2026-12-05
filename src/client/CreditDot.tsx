@@ -44,6 +44,12 @@ import {
   type FreeCooldownSnapshot,
   type FreeRecoveryNotice,
 } from './free-recovery.ts'
+import {
+  formatResetDuration,
+  nearestCooldownUntil,
+  resolveQuotaTone,
+  type QuotaTone,
+} from './quota-indicator.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -612,6 +618,47 @@ function selectValueOf(pinnedId: string | undefined, accountName: string, choice
   return matched?.id ?? ''
 }
 
+/**
+ * Geometric status mark paired with colour so state is never communicated by
+ * colour alone (filled dot = ok, triangle = low, barred ring = empty,
+ * exclamation = error, dashed ring = no data, arc = loading, diamond = unmetered).
+ */
+function QuotaToneMark({ tone }: { readonly tone: QuotaTone }): ReactElement {
+  return (
+    <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+      {tone === 'ok' ? <circle cx="4" cy="4" r="3" fill="currentColor" />
+        : tone === 'low' ? <path d="M4 1L7.3 6.8H.7L4 1Z" fill="currentColor" />
+          : tone === 'error' ? (
+            <>
+              <circle cx="4" cy="4" r="3.5" fill="currentColor" />
+              <path d="M4 2v2.2M4 5.7h.01" stroke="#fff" strokeWidth="1.2" strokeLinecap="round" />
+            </>
+          )
+            : tone === 'empty' ? (
+              <>
+                <circle cx="4" cy="4" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M2.5 4h3" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+              </>
+            )
+              : tone === 'nodata' ? (
+                <circle cx="4" cy="4" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeDasharray="1.6 1.2" />
+              )
+                : tone === 'loading' ? (
+                  <path d="M4 1.2a2.8 2.8 0 012.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+                )
+                  : <path d="M4 1.2L6.8 4L4 6.8L1.2 4Z" fill="none" stroke="currentColor" strokeWidth="1.2" />}
+    </svg>
+  )
+}
+
+/** Split a formatted balance into numeric part and unit for clearer hierarchy. */
+function splitBalance(value: number, unit: string): { num: string; unit: string } {
+  if (unit === 'token') return { num: wan(value), unit: 'token' }
+  if (unit === '%') return { num: `${String(Math.round(value))}%`, unit: '' }
+  if (unit === '美元') return { num: `$${value.toFixed(2)}`, unit: 'USD' }
+  return { num: grouped(value), unit }
+}
+
 export function CreditDot(input: {
   readonly t?: Translate | undefined
   /**
@@ -1085,11 +1132,36 @@ export function CreditDot(input: {
   const unmetered = ready && snapshot.channel !== undefined && !snapshot.channel.metered
   const state = alive ? 'alive' : unmetered ? 'none' : 'empty'
   const lane = ready ? snapshot.channel : undefined
+  const tone = resolveQuotaTone({
+    failed,
+    hasSnapshot: snapshot !== undefined,
+    metered: lane?.metered ?? false,
+    hasChannel: lane !== undefined,
+    total: lane?.total,
+    unit: lane?.unit ?? '',
+    baseline: snapshot?.baseline ?? 0,
+    spent: lane?.spent,
+  })
+  const toneLabel = tone === 'ok'
+    ? (t?.('dot.statusOk') ?? '正常')
+    : tone === 'low'
+      ? (t?.('dot.statusLow') ?? '额度偏低')
+      : tone === 'empty'
+        ? (t?.('dot.statusEmpty') ?? '已用完')
+        : tone === 'error'
+          ? (t?.('dot.statusError') ?? '读取异常')
+          : tone === 'nodata'
+            ? (t?.('dot.statusNoData') ?? '无数据')
+            : tone === 'loading'
+              ? (t?.('dot.statusLoading') ?? '读取中')
+              : (t?.('dot.statusUnmetered') ?? '不计积分')
   const label = alive
-    ? (t?.('dot.alive') ?? '还有积分')
+    ? (tone === 'low' ? toneLabel : (t?.('dot.alive') ?? '还有积分'))
     : unmetered
       ? '当前渠道不按积分计费'
-      : (t?.('dot.empty') ?? '没有积分了')
+      : tone === 'error' || tone === 'nodata' || tone === 'loading'
+        ? toneLabel
+        : (t?.('dot.empty') ?? '没有积分了')
   /** 今日已用：有定价就是积分 / token，没定价就写经它走了多少 token。 */
   const spentText = lane === undefined
     ? '—'
@@ -1098,13 +1170,51 @@ export function CreditDot(input: {
       : lane.tokensToday > 0
         ? `${wan(lane.tokensToday)} token`
         : lane.served ? '—' : '0'
-  const fill = snapshot === undefined || snapshot.baseline <= 0 || lane === undefined
+  const fill = snapshot === undefined || snapshot.baseline <= 0 || lane === undefined || lane.total === undefined
     ? undefined
     : Math.min(100, Math.max(0, (lane.spent ?? 0) / snapshot.baseline * 100))
+  const cooldownUntil = nearestCooldownUntil(rawRef.current?.status)
+  const resetText = lane?.id === 'marvis'
+    ? (t?.('dot.resetDaily') ?? '每日 00:00 重置')
+    : cooldownUntil !== undefined
+      ? (t?.('dot.resetCooldown', { time: formatResetDuration(cooldownUntil - Date.now()) })
+        ?? `约 ${formatResetDuration(cooldownUntil - Date.now())} 后恢复`)
+      : undefined
+  const tooltipSummary = (() => {
+    const parts: string[] = [toneLabel]
+    if (lane !== undefined) {
+      parts.push(lane.name)
+      if (!lane.metered) {
+        parts.push(t?.('dot.statusUnmetered') ?? '不计积分')
+      } else if (lane.total !== undefined) {
+        parts.push(withUnit(lane.total, lane.unit))
+        if (fill !== undefined) parts.push(`${t?.('dot.usedRatio') ?? '已用占比'} ${String(Math.round(fill))}%`)
+      } else {
+        parts.push('—')
+      }
+    }
+    if (resetText !== undefined) parts.push(resetText)
+    return parts.join(' · ')
+  })()
+  const inlineText = tone === 'loading'
+    ? '…'
+    : tone === 'error'
+      ? toneLabel
+      : lane === undefined
+        ? '—'
+        : !lane.metered
+          ? lane.name
+          : lane.total === undefined
+            ? `${lane.name} —`
+            : `${lane.name} ${withUnit(lane.total, lane.unit)}`
+  const metric = lane !== undefined && lane.metered && lane.total !== undefined
+    ? splitBalance(lane.total, lane.unit)
+    : undefined
 
   return (
     <span
       className="dsm-xdpool-dotwrap"
+      data-tone={tone}
       style={{ ['--xdpool-dot-mask' as string]: `url("${POOL_NAV_ICON_MASK_URL}")` }}
     >
       <button
@@ -1112,24 +1222,26 @@ export function CreditDot(input: {
         type="button"
         className="dsm-xdpool-dot"
         data-state={state}
-        aria-label={label}
+        data-tone={tone}
+        aria-label={`${label}${lane === undefined ? '' : ` · ${lane.name}`}`}
         aria-expanded={open}
-        title={lane === undefined
-          ? label
-          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        title={tooltipSummary}
         onClick={() => { setOpen(current => !current) }}
       >
-        {/* 插件自己的图标做遮罩，颜色跟着 data-state 走 */}
+        {/* 插件自己的图标做遮罩，颜色与角标形状共同表达状态 */}
         <span className="dsm-xdpool-dot-glyph" aria-hidden="true" />
+        <span className="dsm-xdpool-dot-badge" data-tone={tone} aria-hidden="true">
+          <QuotaToneMark tone={tone} />
+        </span>
       </button>
       <span
         className="dsm-xdpool-dotlabel"
         data-state={state}
-        title={lane === undefined
-          ? '—'
-          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        data-tone={tone}
+        title={tooltipSummary}
       >
-        {lane === undefined ? '—' : `${lane.name} ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        <span className="dsm-xdpool-dotlabel-main">{inlineText}</span>
+        {tone === 'low' ? <span className="dsm-xdpool-dotlabel-tag">· {toneLabel}</span> : null}
       </span>
       {/*
         归属两行常驻在角标旁，不用点开就能看见「本会话走哪家、用哪个号」。
@@ -1201,27 +1313,56 @@ export function CreditDot(input: {
           style={pos === undefined ? { visibility: 'hidden' } : { top: `${String(pos.top)}px`, left: `${String(pos.left)}px` }}
         >
           {!ready ? (
-            <p className="dsm-xdpool-dotpanel-hint">
-              {failed
-                ? (t?.('dot.loadFailed') ?? '积分数据读取失败')
-                : (t?.('dot.loading') ?? '正在读取积分…')}
-            </p>
+            <>
+              <div className="dsm-xdpool-dotpanel-head">
+                <span className="dsm-xdpool-dotpanel-channel">{t?.('dot.panelTitle') ?? '本会话'}</span>
+                <span className="dsm-xdpool-dotpanel-status" data-tone={tone}>
+                  <QuotaToneMark tone={tone} />
+                  <span>{toneLabel}</span>
+                </span>
+              </div>
+              <p className="dsm-xdpool-dotpanel-hint">
+                {failed
+                  ? (t?.('dot.loadFailed') ?? '积分数据读取失败')
+                  : (t?.('dot.loading') ?? '正在读取积分…')}
+              </p>
+            </>
           ) : null}
           {!ready ? null : (
             <>
-              {/* 头部：当前模型走的渠道 · 它还剩多少 */}
+              {/* 头部：当前模型走的渠道 + 图形化状态徽章 */}
               <div className="dsm-xdpool-dotpanel-head">
-                <span className="dsm-xdpool-dotpanel-channel">
+                <span className="dsm-xdpool-dotpanel-channel" title={lane?.name}>
                   {lane === undefined
                     ? (t?.('dot.channelUnknown') ?? '没认出当前模型的渠道')
-                    : !lane.metered
-                      ? `${lane.name} · 不按积分计费`
-                      : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+                    : lane.name}
+                </span>
+                <span className="dsm-xdpool-dotpanel-status" data-tone={tone}>
+                  <QuotaToneMark tone={tone} />
+                  <span>{toneLabel}</span>
                 </span>
               </div>
               {lane === undefined || snapshot.why === '' ? null : (
                 <span className="dsm-xdpool-dotpanel-k-sub">{`依据：${snapshot.why}`}</span>
               )}
+              {/* 核心额度区：突出剩余数字与单位，并在有真实基线时展示已用占比（无数据绝不显示 0%） */}
+              {lane !== undefined && lane.metered ? (
+                <div className="dsm-xdpool-dotpanel-metric">
+                  <span className="dsm-xdpool-dotpanel-metric-main">
+                    <span className="dsm-xdpool-dotpanel-num" data-tone={tone}>
+                      {metric === undefined ? '—' : metric.num}
+                    </span>
+                    {metric !== undefined && metric.unit !== '' ? (
+                      <span className="dsm-xdpool-dotpanel-unit">{metric.unit}</span>
+                    ) : null}
+                  </span>
+                  {fill === undefined ? null : (
+                    <span className="dsm-xdpool-dotpanel-pct" data-full={fill >= 85 ? 'true' : 'false'}>
+                      {`${t?.('dot.usedRatio') ?? '已用占比'} ${String(Math.round(fill))}%`}
+                    </span>
+                  )}
+                </div>
+              ) : null}
               {/* 用量条：今天用掉的占比，越满用得越多，过 90% 变琥珀色 */}
               {fill === undefined || lane === undefined || !lane.metered ? null : (
                 <div className="dsm-xdpool-dotbar" role="img" aria-label={t?.('dot.barLabel') ?? '今日已用占比'}>
@@ -1232,18 +1373,29 @@ export function CreditDot(input: {
                   />
                 </div>
               )}
-              <div className="dsm-xdpool-dotpanel-sec">
-                <span className="dsm-xdpool-dotpanel-k">{t?.('dot.spentToday') ?? '今日已用'}</span>
-                <span className="dsm-xdpool-dotpanel-v">
-                  {lane?.quotaTotal === undefined ? spentText : `${spentText} / ${wan(lane.quotaTotal)}`}
-                </span>
-              </div>
-              <div className="dsm-xdpool-dotpanel-sec">
-                <span className="dsm-xdpool-dotpanel-k">{t?.('dot.model') ?? '模型'}</span>
-                <span className="dsm-xdpool-dotpanel-v">
-                  {snapshot.model === '' ? '—' : snapshot.model}
-                  {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
-                </span>
+              <div className="dsm-xdpool-dotpanel-rows">
+                <div className="dsm-xdpool-dotpanel-sec">
+                  <span className="dsm-xdpool-dotpanel-k">{t?.('dot.spentToday') ?? '今日已用'}</span>
+                  <span className="dsm-xdpool-dotpanel-v">
+                    {lane?.quotaTotal === undefined ? spentText : `${spentText} / ${wan(lane.quotaTotal)}`}
+                  </span>
+                </div>
+                {resetText === undefined ? null : (
+                  <div className="dsm-xdpool-dotpanel-sec">
+                    <span className="dsm-xdpool-dotpanel-k">{t?.('dot.resetAt') ?? '重置周期'}</span>
+                    <span className="dsm-xdpool-dotpanel-v" title={resetText}>{resetText}</span>
+                  </div>
+                )}
+                <div className="dsm-xdpool-dotpanel-sec">
+                  <span className="dsm-xdpool-dotpanel-k">{t?.('dot.model') ?? '模型'}</span>
+                  <span
+                    className="dsm-xdpool-dotpanel-v"
+                    title={snapshot.model === '' ? undefined : `${snapshot.model}${snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}`}
+                  >
+                    {snapshot.model === '' ? '—' : snapshot.model}
+                    {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
+                  </span>
+                </div>
               </div>
               {/*
                 本会话真正被谁服务。
