@@ -471,3 +471,9 @@ capability probe [after-seed] accounts=1 catalogRows=34 catalogImages=true adapt
 **顺带发现的缺陷（`3098b77`）**：`.xdpool/accounts.json.lock` 残留 0 字节孤儿锁，导致 CLI 与所有写入路径永久 fail-closed（用 .NET 独占打开与改名双重验证：无进程持有）。修复：锁文件记录 owner，等待超时后仅当“同主机 + PID 已不存在”时回收一次；另加 `dsh-xdpool unlock` 兜底命令。`tests/account-store-lock-recovery.test.ts` 4 项覆盖。
 
 全量：主 tsc 0、构建 0、Vitest **176 文件 / 1849 项通过**（`repair-artifacts/s14-*`）。
+
+## 路由前缀被宿主占用（2026-12-05 下午，dfc03bc）
+
+用户反馈「设置里找不到 XD Pool 卡片」→ 无头浏览器登录真实界面确认卡片一直存在，但卡片报「池状态不可用：HTTP 404」。排查到宿主 0.2.x 把 /plugins/ 前缀整体让给客户端资源服务，插件 72 条路由全部不可达（404/405），注册却成功、日志无错。
+
+修复：路由前缀改为 /dsh-xdpool/；渠道页按钮改名「刷新余额」；manifest 去掉已改名的包。验证：重启后 GET /dsh-xdpool/status 200、POST rescan 200、models/refresh 200；无头浏览器账号池 2/2 已连、无 404。

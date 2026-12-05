@@ -235,3 +235,33 @@ capability probe [after-seed]  accounts=1 catalogRows=34 catalogImages=true adap
 4. 新增 `dsh-xdpool unlock` 命令作为兜底：先打印 owner，再删除锁；不会删除当前进程自己的锁。
 
 **自动化**：`tests/account-store-lock-recovery.test.ts` 4 项（死 owner 回收、活 owner 保留、无 owner 保留、持锁期间写入 owner 记录），全量 **176 文件 / 1849 项通过**。
+
+---
+
+## 路由前缀（2026-12-05 实测发现并修复：/plugins/ 被宿主占用）
+
+**现象**：用户在设置里找不到「XD Pool 卡片」、设置里的「重新检测账号」没反应。用无头浏览器登录真实 Web 界面确认：**设置 → XD Pool 一直存在**（设置导航最后一项、左侧栏也有同名入口）。但卡片界面出现「池状态不可用：HTTP 404」「读取扫码渠道失败：HTTP 404」。
+
+**根因**：宿主 0.2.x 把 **`/plugins/` 前缀整体让给了客户端资源服务**（`/plugins/??@scope/pkg/client.js`），该服务先于插件路由应答：未知资源路径返回无 body 的 404，非 GET 一律 `405 Allow: GET, HEAD`。插件把 72 条路由都注册在 `/plugins/dsh-xdpool/...` 下，在 0.2.3 上**全部不可达**——而注册本身成功，日志还写着 `routes ... ok`，毫无报错。
+
+**实测对照**（0.2.3-alpha.3、已认证会话）：
+
+```
+GET  /plugins/dsh-xdpool/status           -> 404（资源服务）
+POST /plugins/dsh-xdpool/accounts/rescan  -> 405 Allow: GET, HEAD
+GET  /dsh-prompt-optimizer/optimize       -> 405（来自 handler，说明此类前缀才能挂路由）
+```
+
+**修复**（`dfc03bc`）：72 条路由常量全部改到插件独立前缀 `/dsh-xdpool/…`（宿主自家插件用的就是这种顶层前缀）；渠道页的本地刷新按钮改名「刷新余额」并加提示，与设置卡片的真重扫区分；manifest 去掉已改名的 `dsh-client-ui-settings-plugins`；新增 `tests/route-prefix.test.ts` 锁死（常量必须以 `/dsh-xdpool/` 开头、代码中不得再出现 `/plugins/dsh-xdpool`、manifest 不得引用已改名包）。
+
+**验证**（重启后、认证会话）：
+
+```
+GET  /dsh-xdpool/status           -> 200，account 与模型齐全
+POST /dsh-xdpool/accounts/rescan  -> 200 {"accounts":1}
+POST /dsh-xdpool/models/refresh   -> 200 cn=34 模型 live
+```
+
+无头浏览器复核：账号池显示 **2 总数 / 2 已连**（CodeArts 1 + WorkBuddy 国内版 1），404 横幅全部消失。卡片的「重新检测账号」现在真正触发服务端重扫。
+
+**说明**：中途某次截图显示「0 账号」是页面切换的中间态（路由修复后接口恢复、数据未受影响）；账号文件 `accounts.json` 始终有 1 个 WorkBuddy 账号，`channel-pack/state.json` 有 CodeArts 与 buddy 各 1。
