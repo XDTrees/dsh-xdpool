@@ -830,6 +830,17 @@ export class WorkBuddyScheduler {
    */
   startRun(kind: 'all' | AutomationJobKind, force = false): boolean {
     if (this.runInFlight) return false
+    /*
+     * A second press inside the same hour used to answer `true` while `runNow`
+     * immediately short-circuited: the card flashed "started", the row spun for
+     * a no-op, and a user watching the ledger could not tell a skipped press
+     * from a real one. The skip decision belongs here, where the answer is
+     * returned, so `false` can mean "nothing was started" truthfully.
+     *
+     * `all` keeps its explicit do-everything-now meaning (runAll intentionally
+     * ignores the hour ledger), so only a single named job is guarded.
+     */
+    if (!force && kind !== 'all' && this.states[kind].lastFiredHour === slotKey(this.now())) return false
     this.runInFlight = true
     const work = kind === 'all'
       ? this.runAll()

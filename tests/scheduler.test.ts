@@ -1006,8 +1006,10 @@ describe('running one job on demand', () => {
     await until(() => upstream.calls.filter(call => call === 'report').length === 1, 'the first report call')
     await until(() => scheduler.status().runInProgress === false, 'the first run to finish')
 
-    // Second press inside the same hour: a no-op unless the card forces it.
-    expect(scheduler.startRun('report')).toBe(true)
+    // Second press inside the same hour: nothing starts, and the answer says so.
+    // It used to return true while runNow short-circuited, so the card flashed
+    // "started" for a no-op the user could not see.
+    expect(scheduler.startRun('report')).toBe(false)
     await until(() => scheduler.status().runInProgress === false, 'the no-op run to finish')
     expect(upstream.calls.filter(call => call === 'report')).toHaveLength(1)
 
