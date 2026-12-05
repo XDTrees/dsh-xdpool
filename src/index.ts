@@ -2962,11 +2962,11 @@ function canonicalJson(value: unknown): string {
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
           releaseAdapterAutoclaw = ctx.llm.registerAdapter(
             [AUTOCLAW_INTL.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawCredentialFor(AUTOCLAW_INTL.id) }),
           )
           releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
             [AUTOCLAW_CN.id],
-            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN) }),
+            new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawCredentialFor(AUTOCLAW_CN.id) }),
           )
           /**
            * A sign-in must reach the picker without a restart.
