@@ -1784,7 +1784,12 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             // existed in the render, but the writer hard-coded `false`, so it
             // was unreachable dead code and the wait was invisible.
             balances: [] as readonly ChannelBalance[],
-            statuses: laneCheckin,
+            // Pool-owned lanes read their check-in state from their own status
+            // document; pack channels that declare `credits.status` read the
+            // answer parsed above. The parsed variable used to be computed and
+            // thrown away (only the lane list was wired), so a pack channel's
+            // 「今日已领」 could never count either (#264).
+            statuses: laneRegionOf(provider) !== undefined ? laneCheckin : statuses,
             balancePending: wantBalances,
             balanceError: undefined,
             modelError: modelEmptyBecauseRefused
@@ -1842,8 +1847,10 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         provider.status 把每家都数成 0。原来直接用这份答案整个替换，于是缓存里的
         余额、模型、甚至账号一进来就被抹成「—」，读者看到的还是一排杠在加载。
 
-        规则：
-          - 余额 / 签到状态：第一波一律沿用屏幕上的，第二波真读到了再换；
+          规则：
+          - 余额：第一波一律沿用屏幕上的，第二波真读到了再换；
+          - 签到状态：本次读到非空才替换，读到空/旧版本文档才沿用屏幕上的 ——
+            占位行的空数组不能把真实的签到数据永久挡掉（#264）；
           - 模型：这次读失败（或 pack 冷启动）就沿用上一次的，读成功就用新的；
           - 账号：pack 冷启动（全部数成 0 但上一次明明有号）时沿用上一次，
             并在 2 秒后重读，最多 5 次；之后仍是 0 才算真没有。
@@ -1889,7 +1896,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             modelError: keepModels ? undefined : fresh.modelError,
             facts: previous !== undefined && previous.facts.size > 0 ? previous.facts : fresh.facts,
             balances: previous?.balances ?? fresh.balances,
-            statuses: previous?.statuses ?? fresh.statuses,
+            statuses: fresh.statuses.length > 0 ? fresh.statuses : previous?.statuses ?? fresh.statuses,
             status,
           }
         })

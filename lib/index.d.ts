@@ -2623,6 +2623,28 @@ interface PoolWebCheckinClaim {
   streakDays: number;
   isStreakDay: boolean;
 }
+/**
+ * One account's daily check-in state, flattened onto the status DOCUMENT (#264).
+ *
+ * The account rows already carry the full {@link PoolWebCheckin}; this list
+ * exists because two places read ONE array instead of walking the rows — the
+ * channel page's 「今日签到」 line and the automation card's 「今日已领 N/M」
+ * counter. It is derived from the same probe results the rows were built from,
+ * so the two views cannot disagree.
+ *
+ * Only accounts whose check-in probe answered appear here: a failed probe is
+ * absent, never reported as "not checked in". `todayCredit` is present only
+ * when the upstream reported a number — a missing value is not filled with 0.
+ */
+interface PoolWebCheckinStatus {
+  accountId: string;
+  /** Present when the account row carries one. */
+  nickname?: string;
+  /** Stated only when true; absence means "not checked in (or not known yet)". */
+  todayCheckedIn?: boolean;
+  /** Credits collected today, when the upstream reported a number. */
+  todayCredit?: number;
+}
 /** One model the pool exposes to DSH, with cost / free tags. */
 interface PoolWebModel {
   id: string;
@@ -2712,6 +2734,13 @@ interface PoolWebModelSelection {
 interface PoolWebStatus {
   ok: boolean;
   accounts: readonly PoolWebAccount[];
+  /**
+   * Today's check-in state for every account whose probe answered, flattened.
+   *
+   * The channel page's 「今日签到」 line and the 「今日已领 N/M」 counter read
+   * this one list; see {@link PoolWebCheckinStatus} for the absence rules.
+   */
+  checkin?: readonly PoolWebCheckinStatus[];
   /** The next account the pool would use (rotation cursor). */
   activeAccountId?: string;
   /**

@@ -31,6 +31,18 @@ describe('check-in badge wiring', () => {
     expect(section).toContain('const claimedToday')
   })
 
+  it('wires the parsed pack statuses into the channel entry (#264)', () => {
+    // The parsed answer used to be computed and discarded: only the lane list
+    // was assigned, so `claimedToday` for pack channels could never count.
+    expect(section).toContain('statuses: laneRegionOf(provider) !== undefined ? laneCheckin : statuses')
+  })
+
+  it('lets a fresh non-empty list replace the stale placeholder list (#264)', () => {
+    // `previous?.statuses ?? fresh.statuses` kept the placeholder's empty array
+    // forever, which is why 「今日签到」 stayed 未领 while the account card said 已签到.
+    expect(section).toContain('fresh.statuses.length > 0 ? fresh.statuses : previous?.statuses')
+  })
+
   it('refreshes the badge on claim and on a balance refresh', () => {
     expect(section).toContain('await refreshCreditStatuses(provider)')
     expect(section).toContain('void refreshCreditStatuses(provider)')

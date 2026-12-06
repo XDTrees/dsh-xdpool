@@ -10,7 +10,7 @@
  *
  * @module dsh-xdpool/client/lane-helpers
  */
-import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
+import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebAccount, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import { freeBadgeKind } from '../badges.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
@@ -95,7 +95,16 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
     ...row.credits !== undefined ? { credits: row.credits } : {},
   }))
   // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
-  // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。
+  // 文档顶层 `checkin` 是服务端从同一批探测结果汇总的（#264）；旧版本文档没有该字段时，
+  // 退回按账号行自身折叠，行为与之前一致。
+  const checkin: readonly ChannelCreditStatus[] = Array.isArray(status.value?.checkin)
+    ? status.value.checkin
+    : foldRowCheckin(rows)
+  return { ok: true, value: { accounts, checkin } }
+}
+
+/** Fold the per-account `row.checkin` for status documents older than #264's top-level list. */
+function foldRowCheckin(rows: readonly PoolWebAccount[]): ChannelCreditStatus[] {
   const checkin: ChannelCreditStatus[] = []
   for (const row of rows) {
     const today = row.checkin
@@ -107,7 +116,7 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
       ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
     })
   }
-  return { ok: true, value: { accounts, checkin } }
+  return checkin
 }
 
 async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | undefined> {

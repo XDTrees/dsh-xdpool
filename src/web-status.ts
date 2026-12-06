@@ -70,6 +70,7 @@ import {
   type PoolWebCreditReserve,
   type PoolWebAutomationRun,
   type PoolWebCheckin,
+  type PoolWebCheckinStatus,
   type PoolWebModel,
   type PoolWebModelSelection,
   type PoolWebStatus,
@@ -1010,6 +1011,32 @@ async function taskBoardOf(
   }
 }
 
+/**
+ * Flatten the per-row check-in probes into the document-level `checkin` list (#264).
+ *
+ * The rows are the source of truth — they carry the full {@link PoolWebCheckin}
+ * — and this function is the one place that list is derived, so the channel
+ * page's 「今日签到」 and the account cards cannot disagree about an account.
+ *
+ * A row whose probe failed has no `checkin` and is omitted: absence means
+ * "unknown", never "not checked in". `todayCredit` is copied only when it is a
+ * number; a missing one is not filled in as 0.
+ */
+export function checkinStatusesOf(rows: readonly PoolWebAccount[]): readonly PoolWebCheckinStatus[] {
+  const statuses: PoolWebCheckinStatus[] = []
+  for (const row of rows) {
+    const checkin = row.checkin
+    if (checkin === undefined) continue
+    statuses.push({
+      accountId: row.id,
+      ...row.nickname === undefined ? {} : { nickname: row.nickname },
+      ...checkin.todayCheckedIn === true ? { todayCheckedIn: true } : {},
+      ...typeof checkin.todayCredit === 'number' ? { todayCredit: checkin.todayCredit } : {},
+    })
+  }
+  return statuses
+}
+
 export async function poolWebStatus(
   deps: PoolStatusRouteOptions,
   region: PoolRegion = 'cn',
@@ -1170,6 +1197,9 @@ export async function poolWebStatus(
   return {
     ok: accounts.length > 0 && cooling < accounts.length,
     accounts: rows,
+    // Flattened check-in state, derived from the same probes the rows carry
+    // (#264): the channel page and the 「今日已领」 counter read this one list.
+    checkin: checkinStatusesOf(rows),
     ...firstUsable === undefined ? {} : { activeAccountId: firstUsable.id },
     ...preferredAccountId === undefined ? {} : { preferredAccountId },
     cooling,
