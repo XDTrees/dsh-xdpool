@@ -32,11 +32,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # 只按 commit 反查 open PR；head_sha 是 GitHub 给的，不是 PR 作者文本
-          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
+          # fork PR 的 commit 在基础仓库查不到，要在 head_repository 里反查
+          pr=$(gh api "repos/$HEAD_REPO/commits/$HEAD_SHA/pulls" \
             -H 'Accept: application/vnd.github+json' \
             --jq '.[] | select(.state == "open" and .draft == false) | .number' | head -1)
           if [ -z "$pr" ]; then
