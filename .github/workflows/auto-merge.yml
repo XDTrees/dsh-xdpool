@@ -43,9 +43,11 @@ jobs:
         run: |
           set -euo pipefail
           # 用前后逗号包住做精确匹配，避免 'automerge-old' 之类的误命中
+          # release-please 建 PR 时固定打 autorelease: pending，配置里的
+          # labels: ["automerge"] 只用于查找已有 release PR，不是创建时的标签
           case ",$PR_LABELS," in
-            *,automerge,*) echo "has_label=true"  >> "$GITHUB_OUTPUT" ;;
-            *)             echo "has_label=false" >> "$GITHUB_OUTPUT" ;;
+            *,automerge,*|*,"autorelease: pending",*) echo "has_label=true"  >> "$GITHUB_OUTPUT" ;;
+            *)                                        echo "has_label=false" >> "$GITHUB_OUTPUT" ;;
           esac
           if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
             echo "is_dependabot=true" >> "$GITHUB_OUTPUT"
