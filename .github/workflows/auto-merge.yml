@@ -1,9 +1,11 @@
-## 其他用户的 PR 自动合并。
+## release-please 的 bump PR 自动合并。
 ##
 ## 安全底线（改这个文件时别破坏）：
-##   - 触发用 pull_request_target：它能拿到写权限去合并，但**本文件里没有
-##     actions/checkout**，所以 PR 里的任何代码都不会被下载、被执行。
-##     想加 checkout 先想清楚：那等于让 fork 作者在我们的 token 下跑脚本。
+##   - 触发用 pull_request：本文件里没有 actions/checkout，所以 PR 里的任何
+##     代码都不会被下载、被执行。想加 checkout 先想清楚：那等于让 fork
+##     作者在我们的 token 下跑脚本。
+##   - fork PR 拿不到 secrets.AUTOMERGE_TOKEN，会在这里显式拒绝执行，
+##     所以外部 PR 永远不会自动合并；release-please 的同仓库 PR 才合。
 ##   - PR 标题 / 分支名一律经 env: 传入，绝不在 shell 里直接展开
 ##     （`${{ }}` 写进 run: 会被 PR 作者用 `$(...)` 注入）。
 ##   - 默认只有两类 PR 会被合并：带 `automerge` 标签的，或 dependabot 的
@@ -15,7 +17,7 @@
 name: Auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 ## 最小权限：合并动作由 PAT 完成，这里只是兜底声明
