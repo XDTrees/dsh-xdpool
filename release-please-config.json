@@ -8,6 +8,12 @@
       "changelog-path": "CHANGELOG.md",
       "bootstrap-sha": "9c90a370c3233a54338abc670075c7fedc036fc9",
       "labels": ["automerge"],
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "src/version.ts"
+        }
+      ],
       "changelog-sections": [
         { "type": "feat", "section": "Features" },
         { "type": "fix", "section": "Bug Fixes" },
