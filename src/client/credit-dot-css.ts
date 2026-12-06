@@ -11,92 +11,194 @@
  * 颜色走宿主自己的 --dsw-alias-* 变量，深浅色都跟着 DSH 走。
  */
 export const CREDIT_DOT_CSS = `
-/* ── Composer credit dot ────────────────────────────────────────────────────
-   A 9px dot on the composer's own row, beside the model name it describes. Its COLOUR
-   is the whole at-a-glance message — green while the serving channel has credits, grey
-   once it does not — and the detail lives behind a click, because that row already
-   holds a back button, a model name, a multiplier and a reasoning level. */
-.dsm-xdpool-dotwrap{position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;margin:0 2px}
-.dsm-xdpool-dotlabel{font-size:12px;font-weight:500;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-secondary,#b9becd);font-variant-numeric:tabular-nums;max-width:180px;overflow:hidden;text-overflow:ellipsis}
-.dsm-xdpool-dotlabel[data-state='alive']{color:#22c55e}
-.dsm-xdpool-dotlabel[data-state='empty']{color:var(--dsw-alias-label-tertiary,#8a90a0)}
-.dsm-xdpool-dot{appearance:none;-webkit-appearance:none;display:grid;place-items:center;width:16px;height:16px;padding:0;margin:0;border:0;background:none;cursor:pointer;flex:none;border-radius:4px;transition:background-color .16s ease}
-.dsm-xdpool-dot:hover{background:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 12%, transparent)}
-.dsm-xdpool-dot-glyph{display:block;width:13px;height:13px;background-color:currentColor;-webkit-mask-image:var(--xdpool-dot-mask, none);mask-image:var(--xdpool-dot-mask, none);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:13px 13px;mask-size:13px 13px;transition:color .18s ease}
-.dsm-xdpool-dot[data-state='alive']{color:#22c55e}
-.dsm-xdpool-dot[data-state='empty']{color:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 85%, transparent)}
-.dsm-xdpool-dot:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:3px}
-/* Measured coordinates, not flow: the composer sits at the bottom of the viewport, so a
-   panel laid out downward would be clipped. */
-.dsm-xdpool-dotpanel{position:fixed;z-index:80;width:max-content;min-width:172px;max-width:min(280px,calc(100vw - 24px));display:flex;flex-direction:column;gap:7px;padding:10px 12px 11px;border-radius:14px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 92%, transparent);background:var(--dsw-alias-bg-layer-2,#1c1e22);box-shadow:0 18px 48px rgb(0 0 0 / 44%),0 3px 10px rgb(0 0 0 / 24%),inset 0 1px 0 rgb(255 255 255 / 7%);animation:dsm-xdpool-dotpanel-in .16s cubic-bezier(.16,1,.3,1)}
-@keyframes dsm-xdpool-dotpanel-in{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:none}}
-.dsm-xdpool-dotpanel-head{display:flex;align-items:center;gap:8px;min-width:0}
-.dsm-xdpool-dotpanel-channel{font-size:12.5px;font-weight:600;letter-spacing:.01em;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-.dsm-xdpool-dotpanel-chip{margin-left:auto;padding:1px 8px;border-radius:999px;font-size:10px;line-height:16px;font-weight:500}
-.dsm-xdpool-dotpanel-chip[data-state='alive']{color:#22c55e;background:rgb(34 197 94 / 15%)}
-.dsm-xdpool-dotpanel-chip[data-state='empty']{color:var(--dsw-alias-label-tertiary,#8a90a0);background:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 15%, transparent)}
-.dsm-xdpool-dotpanel-sec{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:baseline;font-size:12px;line-height:18px}
+/* ── Composer native quota indicator (bottom dock + compact card popover) ────
+   Lives in conversation.composer.dock. Uses semantic data-tone states with
+   BOTH colour and geometric badge shape so status is never colour-only. */
+.dsm-xdpool-dotwrap{--xdp-ok:#34d399;--xdp-low:#f59e0b;--xdp-err:#f87171;--xdp-brand:#6366f1;--xdp-muted:var(--dsw-alias-label-tertiary,#8a90a0);position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;height:22px;margin:0 2px;vertical-align:middle}
+body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
+.dsm-xdpool-dot{position:relative;appearance:none;-webkit-appearance:none;display:inline-grid;place-items:center;width:20px;height:20px;padding:0;margin:0;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 70%, transparent);background:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#1c1e22) 72%, transparent);cursor:pointer;flex:none;border-radius:6px;color:var(--xdp-muted);transition:background-color .15s ease,border-color .15s ease,color .15s ease}
+.dsm-xdpool-dot:hover{background:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 11%, transparent);border-color:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 24%, transparent)}
+.dsm-xdpool-dot[aria-expanded='true']{background:color-mix(in srgb, var(--dsw-alias-label-primary,#e8eaf0) 14%, transparent);border-color:color-mix(in srgb, currentColor 45%, transparent)}
+.dsm-xdpool-dot-glyph{display:block;width:12px;height:12px;background-color:currentColor;-webkit-mask-image:var(--xdpool-dot-mask, none);mask-image:var(--xdpool-dot-mask, none);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:12px 12px;mask-size:12px 12px;transition:color .15s ease}
+.dsm-xdpool-dot-badge{position:absolute;right:-3px;bottom:-3px;width:9px;height:9px;display:grid;place-items:center;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#1c1e22);color:currentColor;box-shadow:0 0 0 1px var(--dsw-alias-bg-layer-2,#1c1e22);pointer-events:none}
+.dsm-xdpool-dot-badge svg{display:block;width:8px;height:8px}
+.dsm-xdpool-dot[data-state='alive']{color:var(--xdp-ok)}
+.dsm-xdpool-dot[data-state='empty']{color:var(--xdp-muted)}
+.dsm-xdpool-dot[data-state='none']{color:var(--dsw-alias-label-secondary,#b9bfcc)}
+.dsm-xdpool-dot[data-tone='ok']{color:var(--xdp-ok);border-color:color-mix(in srgb, var(--xdp-ok) 32%, transparent);background:color-mix(in srgb, var(--xdp-ok) 9%, transparent)}
+.dsm-xdpool-dot[data-tone='low']{color:var(--xdp-low);border-color:color-mix(in srgb, var(--xdp-low) 42%, transparent);background:color-mix(in srgb, var(--xdp-low) 12%, transparent)}
+.dsm-xdpool-dot[data-tone='empty']{color:var(--xdp-muted);border-color:color-mix(in srgb, var(--xdp-muted) 32%, transparent)}
+.dsm-xdpool-dot[data-tone='error']{color:var(--xdp-err);border-color:color-mix(in srgb, var(--xdp-err) 42%, transparent);background:color-mix(in srgb, var(--xdp-err) 11%, transparent)}
+.dsm-xdpool-dot[data-tone='nodata']{color:var(--xdp-muted);border-style:dashed;border-color:color-mix(in srgb, var(--xdp-muted) 42%, transparent)}
+.dsm-xdpool-dot[data-tone='loading']{color:var(--xdp-muted);opacity:.82}
+.dsm-xdpool-dot[data-tone='unmetered']{color:var(--dsw-alias-label-secondary,#b9bfcc)}
+.dsm-xdpool-dot:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
+
+.dsm-xdpool-dotlabel{display:inline-flex;align-items:baseline;gap:4px;min-width:14px;max-width:210px;font-size:12px;font-weight:500;line-height:16px;white-space:nowrap;color:var(--dsw-alias-label-secondary,#b9becd);font-variant-numeric:tabular-nums;overflow:hidden;cursor:pointer}
+.dsm-xdpool-dotlabel-main{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotlabel[data-state='alive']{color:var(--xdp-ok)}
+.dsm-xdpool-dotlabel[data-state='empty']{color:var(--xdp-muted)}
+.dsm-xdpool-dotlabel[data-tone='ok']{color:var(--xdp-ok)}
+.dsm-xdpool-dotlabel[data-tone='low']{color:var(--xdp-low);font-weight:600}
+.dsm-xdpool-dotlabel[data-tone='error']{color:var(--xdp-err)}
+.dsm-xdpool-dotlabel[data-tone='nodata'],.dsm-xdpool-dotlabel[data-tone='loading'],.dsm-xdpool-dotlabel[data-tone='empty']{color:var(--xdp-muted)}
+.dsm-xdpool-dotlabel[data-tone='unmetered']{color:var(--dsw-alias-label-secondary,#b9bfcc)}
+.dsm-xdpool-dotlabel-tag{flex:none;font-size:10px;line-height:14px;font-weight:600;opacity:.92}
+
+/* ── Compact card popover (inspired by dsh-magpie-usage) ──────────────────── */
+.dsm-xdpool-dotpanel{--xdp-ok:#34d399;--xdp-low:#f59e0b;--xdp-err:#f87171;--xdp-brand:#6366f1;--xdp-muted:var(--dsw-alias-label-tertiary,#8a90a0);--xdp-surface:color-mix(in srgb, var(--dsw-alias-bg-layer-2,#18181b) 95%, transparent);--xdp-card:rgb(255 255 255 / 4%);--xdp-card-sub:rgb(255 255 255 / 2.5%);--xdp-line:rgb(255 255 255 / 10%);--xdp-line-sub:rgb(255 255 255 / 6%);position:fixed;z-index:80;width:min(344px,calc(100vw - 24px));max-height:min(490px,calc(100vh - 72px));display:flex;flex-direction:column;gap:10px;padding:12px 13px;border-radius:12px;border:1px solid var(--xdp-line);background:var(--xdp-surface);color:var(--dsw-alias-label-primary,#f4f4f5);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);box-shadow:0 22px 44px rgb(0 0 0 / 56%),0 0 0 1px rgb(255 255 255 / 5%);overflow-y:auto;box-sizing:border-box;animation:dsm-xdpool-dotpanel-in .14s cubic-bezier(.16,1,.3,1)}
+.dsm-xdpool-dotpanel::-webkit-scrollbar{width:5px;height:5px}
+.dsm-xdpool-dotpanel::-webkit-scrollbar-track{background:transparent}
+.dsm-xdpool-dotpanel::-webkit-scrollbar-thumb{background:rgb(128 128 128 / 32%);border-radius:3px}
+@keyframes dsm-xdpool-dotpanel-in{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:none}}
+
+/* Top header: brand + title + used/remaining switch + refresh */
+.dsm-xdpool-dotpanel-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--xdp-line-sub)}
+.dsm-xdpool-dotpanel-brand{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.dsm-xdpool-dotpanel-brand-icon{display:block;width:15px;height:15px;flex:none;background-color:var(--xdp-brand);-webkit-mask-image:var(--xdpool-dot-mask, none);mask-image:var(--xdpool-dot-mask, none);-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:15px 15px;mask-size:15px 15px}
+.dsm-xdpool-dotpanel-title{font-size:13px;font-weight:650;color:var(--dsw-alias-label-primary,#f4f4f5);white-space:nowrap}
+.dsm-xdpool-dotpanel-tools{display:inline-flex;align-items:center;gap:6px;flex:none}
+.dsm-xdpool-dotseg{display:inline-flex;padding:2px;border-radius:6px;background:var(--xdp-card-sub);border:1px solid var(--xdp-line-sub)}
+.dsm-xdpool-dotseg-btn{appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#a1a1aa);font-size:11px;line-height:15px;padding:2px 7px;border-radius:4px;cursor:pointer;transition:background-color .15s ease,color .15s ease}
+.dsm-xdpool-dotseg-btn[data-active='true']{background:var(--xdp-brand);color:#fff;font-weight:600}
+.dsm-xdpool-dotrefresh{appearance:none;-webkit-appearance:none;display:inline-grid;place-items:center;width:24px;height:22px;padding:0;border-radius:6px;border:1px solid var(--xdp-line-sub);background:var(--xdp-card-sub);color:var(--dsw-alias-label-secondary,#a1a1aa);cursor:pointer;transition:background-color .15s ease,color .15s ease}
+.dsm-xdpool-dotrefresh:hover{background:var(--xdp-card);color:var(--dsw-alias-label-primary,#f4f4f5)}
+
+/* Session banner */
+.dsm-xdpool-dotbanner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 9px;border-radius:7px;background:var(--xdp-card-sub);border:1px solid var(--xdp-line-sub);font-size:11px;line-height:15px;color:var(--dsw-alias-label-secondary,#a1a1aa)}
+.dsm-xdpool-dotbanner-left{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden}
+.dsm-xdpool-dotbanner-bolt{color:var(--xdp-ok);flex:none}
+.dsm-xdpool-dotbanner-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotbanner-action{flex:none;appearance:none;-webkit-appearance:none;border:0;background:none;padding:0;color:var(--dsw-alias-label-tertiary,#71717a);font-size:10.5px;cursor:pointer;white-space:nowrap}
+.dsm-xdpool-dotbanner-action:hover{color:var(--dsw-alias-label-primary,#f4f4f5);text-decoration:underline}
+
+/* Nested channel & account cards */
+.dsm-xdpool-dotcard{display:flex;flex-direction:column;gap:8px;padding:10px 11px;border-radius:9px;background:var(--xdp-card);border:1px solid var(--xdp-line)}
+.dsm-xdpool-dotpanel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.dsm-xdpool-dotpanel-head-left{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden}
+.dsm-xdpool-dotpanel-dot{width:7px;height:7px;border-radius:50%;flex:none;background:var(--xdp-ok)}
+.dsm-xdpool-dotpanel-dot[data-tone='low']{background:var(--xdp-low)}
+.dsm-xdpool-dotpanel-dot[data-tone='error']{background:var(--xdp-err)}
+.dsm-xdpool-dotpanel-dot[data-tone='empty'],.dsm-xdpool-dotpanel-dot[data-tone='nodata'],.dsm-xdpool-dotpanel-dot[data-tone='loading']{background:var(--xdp-muted)}
+.dsm-xdpool-dotpanel-dot[data-tone='unmetered']{background:var(--xdp-brand)}
+.dsm-xdpool-dotpanel-channel{font-size:13px;font-weight:650;letter-spacing:.01em;color:var(--dsw-alias-label-primary,#f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dsm-xdpool-dotpanel-status{flex:none;display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:5px;font-size:10.5px;line-height:16px;font-weight:600;white-space:nowrap;color:var(--xdp-muted);background:color-mix(in srgb, var(--xdp-muted) 14%, transparent);border:1px solid color-mix(in srgb, var(--xdp-muted) 22%, transparent)}
+.dsm-xdpool-dotpanel-status[data-tone='ok']{color:var(--xdp-ok);background:color-mix(in srgb, var(--xdp-ok) 13%, transparent);border-color:color-mix(in srgb, var(--xdp-ok) 25%, transparent)}
+.dsm-xdpool-dotpanel-status[data-tone='low']{color:var(--xdp-low);background:color-mix(in srgb, var(--xdp-low) 15%, transparent);border-color:color-mix(in srgb, var(--xdp-low) 30%, transparent)}
+.dsm-xdpool-dotpanel-status[data-tone='error']{color:var(--xdp-err);background:color-mix(in srgb, var(--xdp-err) 14%, transparent);border-color:color-mix(in srgb, var(--xdp-err) 28%, transparent)}
+.dsm-xdpool-dotpanel-status[data-tone='unmetered']{color:var(--dsw-alias-label-secondary,#b9bfcc);background:var(--xdp-card-sub);border-color:var(--xdp-line-sub)}
+
+/* Progress row inside channel card */
+.dsm-xdpool-dotprog-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;line-height:16px}
+.dsm-xdpool-dotprog-k{color:var(--dsw-alias-label-primary,#f4f4f5);font-weight:500}
+.dsm-xdpool-dotprog-v{display:inline-flex;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums}
+.dsm-xdpool-dotprog-pct{font-weight:650;color:var(--xdp-ok)}
+.dsm-xdpool-dotprog-pct[data-full='true']{color:var(--xdp-low)}
+.dsm-xdpool-dotprog-rem{font-size:10.5px;color:var(--dsw-alias-label-secondary,#a1a1aa)}
+.dsm-xdpool-dotbar{height:6px;border-radius:999px;overflow:hidden;background:rgb(255 255 255 / 9%);margin:0}
+.dsm-xdpool-dotbar-fill{height:100%;border-radius:999px;background:var(--xdp-ok);transition:width .25s cubic-bezier(.16,1,.3,1),background-color .18s ease}
+.dsm-xdpool-dotbar-fill[data-full='true']{background:var(--xdp-low)}
+.dsm-xdpool-dotprog-sub{font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#71717a);text-align:right}
+
+/* 4-cell summary grid: total / expiring / permanent / spentToday */
+.dsm-xdpool-dotgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.dsm-xdpool-dotstat{display:flex;flex-direction:column;gap:1px;padding:5px 7px;border-radius:6px;background:var(--xdp-card-sub);border:1px solid var(--xdp-line-sub);min-width:0}
+.dsm-xdpool-dotstat-k{font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#71717a);white-space:nowrap}
+.dsm-xdpool-dotstat-v{font-size:12px;line-height:16px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotstat-v[data-accent='warn']{color:var(--xdp-low)}
+.dsm-xdpool-dotstat-v[data-accent='ok']{color:var(--xdp-ok)}
+
+/* Same-channel accounts list (compact cards with 1-click switch/pin, independently scrollable for many accounts) */
+.dsm-xdpool-dotaccts{display:flex;flex-direction:column;gap:6px;min-height:0}
+.dsm-xdpool-dotaccts-head{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--dsw-alias-label-tertiary,#71717a);padding:0 1px;flex:none}
+.dsm-xdpool-dotaccts-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;padding-right:2px}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar{width:4px;height:4px}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar-track{background:transparent}
+.dsm-xdpool-dotaccts-list::-webkit-scrollbar-thumb{background:rgb(128 128 128 / 32%);border-radius:3px}
+.dsm-xdpool-dotacct{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border-radius:8px;background:var(--xdp-card);border:1px solid var(--xdp-line-sub);transition:border-color .15s ease,background-color .15s ease}
+.dsm-xdpool-dotacct[data-active='true']{border-color:color-mix(in srgb, var(--xdp-ok) 45%, transparent);background:color-mix(in srgb, var(--xdp-ok) 6%, var(--xdp-card))}
+.dsm-xdpool-dotacct-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.dsm-xdpool-dotacct-name{font-size:11.5px;font-weight:600;color:var(--dsw-alias-label-primary,#f4f4f5);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dsm-xdpool-dotacct-actions{display:inline-flex;align-items:center;gap:4px;flex:none}
+.dsm-xdpool-dotacct-tag{font-size:9.5px;line-height:14px;padding:0 5px;border-radius:4px;background:var(--xdp-card-sub);border:1px solid var(--xdp-line-sub);color:var(--dsw-alias-label-secondary,#a1a1aa);white-space:nowrap}
+.dsm-xdpool-dotacct-tag[data-kind='serving']{color:var(--xdp-ok);border-color:color-mix(in srgb, var(--xdp-ok) 35%, transparent);background:color-mix(in srgb, var(--xdp-ok) 12%, transparent)}
+.dsm-xdpool-dotacct-tag[data-kind='warn']{color:var(--xdp-low);border-color:color-mix(in srgb, var(--xdp-low) 35%, transparent);background:color-mix(in srgb, var(--xdp-low) 12%, transparent)}
+.dsm-xdpool-dotacct-btn{appearance:none;-webkit-appearance:none;padding:1px 6px;border-radius:4px;border:1px solid var(--xdp-line);background:var(--xdp-card-sub);color:var(--dsw-alias-label-secondary,#a1a1aa);font-size:10px;line-height:15px;cursor:pointer;white-space:nowrap;transition:all .14s ease}
+.dsm-xdpool-dotacct-btn:hover{border-color:color-mix(in srgb, var(--xdp-brand) 55%, transparent);color:var(--dsw-alias-label-primary,#f4f4f5);background:color-mix(in srgb, var(--xdp-brand) 16%, transparent)}
+.dsm-xdpool-dotacct-btn[data-pinned='true']{border-color:color-mix(in srgb, var(--xdp-brand) 55%, transparent);background:color-mix(in srgb, var(--xdp-brand) 22%, transparent);color:#c7d2fe}
+.dsm-xdpool-dotacct-nums{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;font-size:10.5px;line-height:15px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#a1a1aa)}
+.dsm-xdpool-dotacct-nums b{font-weight:600;color:var(--dsw-alias-label-primary,#f4f4f5)}
+.dsm-xdpool-dotacct-nums .is-exp{color:var(--xdp-low)}
+.dsm-xdpool-dotacct-bar{height:4px;border-radius:999px;overflow:hidden;background:rgb(255 255 255 / 8%)}
+.dsm-xdpool-dotacct-bar span{display:block;height:100%;border-radius:999px;background:var(--xdp-ok)}
+.dsm-xdpool-dotacct-bar span[data-low='true']{background:var(--xdp-low)}
+
+/* Detail key-value rows & footer */
+.dsm-xdpool-dotpanel-rows{display:flex;flex-direction:column;gap:4px}
+.dsm-xdpool-dotpanel-sec{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;align-items:baseline;font-size:11px;line-height:16px}
 .dsm-xdpool-dotpanel-k{color:var(--dsw-alias-label-tertiary,#8a90a0);white-space:nowrap}
-.dsm-xdpool-dotpanel-v{text-align:right;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* The spend bar. A fuller bar means MORE used, so it reads as a fuel gauge draining
-   toward the right; it turns amber past 90% because that is the point at which a long
-   task becomes a gamble. */
-.dsm-xdpool-dotbar{height:4px;border-radius:999px;overflow:hidden;background:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 22%, transparent);margin:1px 0 2px}
-.dsm-xdpool-dotbar-fill{height:100%;border-radius:999px;background:#22c55e;transition:width .3s cubic-bezier(.16,1,.3,1),background-color .2s ease}
-.dsm-xdpool-dotbar-fill[data-full='true']{background:#f59e0b}
-.dsm-xdpool-dotpanel-more{display:flex;flex-direction:column;gap:2px;padding-top:6px;margin-top:1px;border-top:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 62%, transparent)}
+.dsm-xdpool-dotpanel-v{text-align:right;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dsm-xdpool-dotpanel-more{display:flex;flex-direction:column;gap:3px;padding-top:7px;margin-top:1px;border-top:1px solid var(--xdp-line-sub)}
 .dsm-xdpool-dotpanel-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;font-size:11px;line-height:16px}
 .dsm-xdpool-dotpanel-rowname{color:var(--dsw-alias-label-tertiary,#8a90a0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* The channel that served today gets a brighter label; the rest still count
-   toward the total and are shown, because hiding them is what made the composer
-   dot disagree with the account-pool card. */
 .dsm-xdpool-dotpanel-rowname[data-used='true']{color:var(--dsw-alias-label-secondary,#b9bfcc)}
-.dsm-xdpool-dotpanel-rowval{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#b9bfcc)}
+.dsm-xdpool-dotpanel-rowval{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#b9bfcc);white-space:nowrap}
+.dsm-xdpool-dotpanel-hint{margin:0;font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotpanel-k-sub{display:block;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotpanel-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--xdp-line-sub);font-size:10px;color:var(--dsw-alias-label-tertiary,#71717a)}
+.dsm-xdpool-dotpanel-foot-model{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
 
-/* 面板里的提示行、说明（旧版没有的两个类） */
-.dsm-xdpool-dotpanel-hint{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
-.dsm-xdpool-dot[data-state='none']{color:var(--dsw-alias-label-secondary,#b9bfcc)}
-/* 认出渠道的依据、「同一模型的其他渠道」这种小字 */
-.dsm-xdpool-dotpanel-k-sub{display:block;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0);margin-top:-3px}
-.dsm-xdpool-dotpanel-more .dsm-xdpool-dotpanel-k-sub{margin:0 0 2px}
-
-/* 工具行里的落位：20px 高，与模型选择器那一排对齐。克劳德风格把工具行收进卡片，
-   圆点落在模型名左边；它自家的 seat 自带 4px 内边距，这里再让出 6px 呼吸。 */
-.dsm-xdpool-dotwrap{height:20px}
-body[data-dsh-claude-style] .dsm-xdpool-dotwrap{margin:0 6px 0 0}
-
-
-/* 角标旁常驻的两行归属（和弹出面板里那两行同源，不用点开就能看见）。
-   横向排布、字号压到 10px，避免把输入框那一行撑高；值过长时省略号截断。 */
+/* Inline session route + pin + free recovery */
 .dsm-xdpool-dotroute{display:flex;flex-direction:column;justify-content:center;gap:1px;min-width:0;max-width:160px;margin-left:4px}
 .dsm-xdpool-dotroute-line{display:flex;align-items:baseline;gap:4px;min-width:0;font-size:10px;line-height:13px}
 .dsm-xdpool-dotroute-line .dsm-xdpool-dotpanel-k{font-size:10px;line-height:13px}
 .dsm-xdpool-dotroute-v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary,#b9bfcc)}
-/* 会话账号被固定时的小标记：角标旁两行里的小字，别把那一行撑高。 */
-.dsm-xdpool-dotpin{font-size:9px;line-height:13px;margin-left:4px;color:#22c55e;white-space:nowrap}
-/* 弹出面板里的账号下拉框：10.5px、宽度自适应、不撑破 max-content 的面板。
-   max-width:100% + min-width:0 让长账号名由 option 自己截断，而不是把面板拉宽。 */
-.dsm-xdpool-dotpin-select{max-width:100%;min-width:0;font-size:10.5px;line-height:16px;padding:1px 4px;border-radius:6px;border:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent);background:var(--dsw-alias-bg-layer-1,#23262d);color:var(--dsw-alias-label-primary,#e8eaf0);cursor:pointer}
+.dsm-xdpool-dotpin{font-size:9px;line-height:13px;margin-left:4px;color:var(--xdp-ok);white-space:nowrap}
+.dsm-xdpool-dotpin-select{max-width:100%;min-width:0;font-size:10.5px;line-height:16px;padding:1px 5px;border-radius:6px;border:1px solid var(--xdp-line);background:var(--dsw-alias-bg-layer-1,#23262d);color:var(--dsw-alias-label-primary,#e8eaf0);cursor:pointer}
 .dsm-xdpool-dotpin-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-/* 免费额度恢复提醒：角标旁一条紧凑提示 +「切换」按钮，点击复用 pin POST。
-   和常驻归属两行共用 10px 字号，避免把输入框那一行撑高。 */
-.dsm-xdpool-dotrecovery{display:inline-flex;align-items:center;gap:5px;max-width:210px;margin-left:6px;padding:1px 4px;border-radius:6px;font-size:10px;line-height:14px;color:#22c55e;background:rgb(34 197 94 / 12%);white-space:nowrap}
+.dsm-xdpool-dotrecovery{display:inline-flex;align-items:center;gap:5px;max-width:210px;margin-left:6px;padding:1px 5px;border-radius:6px;font-size:10px;line-height:14px;color:var(--xdp-ok);background:color-mix(in srgb, var(--xdp-ok) 12%, transparent);white-space:nowrap}
 .dsm-xdpool-dotrecovery-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
-.dsm-xdpool-dotrecovery-btn{flex:none;appearance:none;-webkit-appearance:none;padding:0 5px;border:1px solid rgb(34 197 94 / 45%);border-radius:5px;background:none;color:#22c55e;font-size:10px;line-height:14px;cursor:pointer}
-.dsm-xdpool-dotrecovery-btn:hover{background:rgb(34 197 94 / 18%)}
+.dsm-xdpool-dotrecovery-btn{flex:none;appearance:none;-webkit-appearance:none;padding:0 5px;border:1px solid color-mix(in srgb, var(--xdp-ok) 45%, transparent);border-radius:5px;background:none;color:var(--xdp-ok);font-size:10px;line-height:14px;cursor:pointer}
+.dsm-xdpool-dotrecovery-btn:hover{background:color-mix(in srgb, var(--xdp-ok) 18%, transparent)}
 .dsm-xdpool-dotrecovery-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#5686fe);outline-offset:2px}
-.dsm-xdpool-dotrecovery-ok{margin-left:6px;font-size:10px;line-height:14px;color:#22c55e;white-space:nowrap}
+.dsm-xdpool-dotrecovery-ok{margin-left:6px;font-size:10px;line-height:14px;color:var(--xdp-ok);white-space:nowrap}
 
-/* 实时路由链路（issue: magpie 式「最近一个请求怎么路由的」精简版）。
-   小弹窗空间有限，用左侧竖线串起账号/成员，命中的那个亮色 + 浅绿底。 */
-.dsm-xdpool-dotroute{display:flex;flex-direction:column;gap:0;padding:2px 0}
-.dsm-xdpool-dotroute-node{position:relative;padding:4px 6px 4px 14px;margin-left:5px;border-left:1px solid color-mix(in srgb, var(--dsw-alias-border-l2,#ffffff1f) 80%, transparent)}
+/* 实时路由链路（限定在弹出面板内） */
+.dsm-xdpool-dotpanel .dsm-xdpool-dotroute{display:flex;flex-direction:column;gap:0;padding:2px 0;max-width:none;margin-left:0}
+.dsm-xdpool-dotroute-node{position:relative;padding:4px 6px 4px 14px;margin-left:5px;border-left:1px solid var(--xdp-line)}
 .dsm-xdpool-dotroute-node::before{content:'';position:absolute;left:-3.5px;top:10px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary,#8a90a0)}
-.dsm-xdpool-dotroute-node[data-served='true']{border-left-color:#22c55e;background:rgb(34 197 94 / 7%);border-radius:0 6px 6px 0}
-.dsm-xdpool-dotroute-node[data-served='true']::before{background:#22c55e}
-.dsm-xdpool-dotroute-name{display:block;font-size:12px;line-height:16px;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dsm-xdpool-dotroute-why{display:block;font-size:12px;line-height:15px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
-.dsm-xdpool-dotroute-bar{height:3px;border-radius:999px;background:color-mix(in srgb, var(--dsw-alias-label-tertiary,#8a90a0) 22%, transparent);margin-top:3px;overflow:hidden}
-.dsm-xdpool-dotroute-bar span{display:block;height:100%;border-radius:999px;background:#22c55e}
-.dsm-xdpool-dotroute-bar span[data-full='true']{background:#f59e0b}
+.dsm-xdpool-dotroute-node[data-served='true']{border-left-color:var(--xdp-ok);background:color-mix(in srgb, var(--xdp-ok) 7%, transparent);border-radius:0 6px 6px 0}
+.dsm-xdpool-dotroute-node[data-served='true']::before{background:var(--xdp-ok)}
+.dsm-xdpool-dotroute-name{display:block;font-size:11px;line-height:15px;color:var(--dsw-alias-label-primary,#e8eaf0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dsm-xdpool-dotroute-why{display:block;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary,#8a90a0)}
+.dsm-xdpool-dotroute-bar{height:3px;border-radius:999px;background:rgb(255 255 255 / 9%);margin-top:3px;overflow:hidden}
+.dsm-xdpool-dotroute-bar span{display:block;height:100%;border-radius:999px;background:var(--xdp-ok)}
+.dsm-xdpool-dotroute-bar span[data-full='true']{background:var(--xdp-low)}
+
+/* 浅色主题成套覆盖（高对比度 AA + 柔和阴影） */
+:root[data-theme='light'] .dsm-xdpool-dotwrap,:root.light .dsm-xdpool-dotwrap,body[data-theme='light'] .dsm-xdpool-dotwrap,body.light .dsm-xdpool-dotwrap,
+:root[data-theme='light'] .dsm-xdpool-dotpanel,:root.light .dsm-xdpool-dotpanel,body[data-theme='light'] .dsm-xdpool-dotpanel,body.light .dsm-xdpool-dotpanel{
+  --xdp-ok:#047857;--xdp-low:#b45309;--xdp-err:#dc2626;--xdp-brand:#4f46e5;--xdp-muted:var(--dsw-alias-label-tertiary,#61666b);
+  --xdp-surface:rgb(255 255 255 / 97%);--xdp-card:rgb(15 17 21 / 3.5%);--xdp-card-sub:rgb(15 17 21 / 2%);--xdp-line:rgb(15 17 21 / 12%);--xdp-line-sub:rgb(15 17 21 / 7%);
+}
+:root[data-theme='light'] .dsm-xdpool-dotpanel,:root.light .dsm-xdpool-dotpanel,body[data-theme='light'] .dsm-xdpool-dotpanel,body.light .dsm-xdpool-dotpanel{
+  box-shadow:0 16px 40px rgb(15 17 21 / 16%),0 0 0 1px rgb(15 17 21 / 4%);
+}
+:root[data-theme='light'] .dsm-xdpool-dotbar,:root.light .dsm-xdpool-dotbar,body[data-theme='light'] .dsm-xdpool-dotbar,body.light .dsm-xdpool-dotbar,
+:root[data-theme='light'] .dsm-xdpool-dotacct-bar,:root.light .dsm-xdpool-dotacct-bar,body[data-theme='light'] .dsm-xdpool-dotacct-bar,body.light .dsm-xdpool-dotacct-bar{
+  background:rgb(15 17 21 / 8%);
+}
+:root[data-theme='light'] .dsm-xdpool-dotacct-btn[data-pinned='true'],body[data-theme='light'] .dsm-xdpool-dotacct-btn[data-pinned='true']{
+  color:#4338ca;
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme='dark']):not(.dark) .dsm-xdpool-dotwrap,
+  :root:not([data-theme='dark']):not(.dark) .dsm-xdpool-dotpanel{
+    --xdp-ok:#047857;--xdp-low:#b45309;--xdp-err:#dc2626;--xdp-brand:#4f46e5;
+  }
+}
+@media (max-width: 520px){
+  .dsm-xdpool-dotlabel{max-width:110px}
+  .dsm-xdpool-dotroute{display:none}
+}
 `

@@ -17,6 +17,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createElement as h } from 'react'
 import { SIDEBAR_ROW_FIELD, readSidebarRow } from './sidebar-row.ts'
+import { QUOTA_INDICATOR_FIELD, readQuotaIndicator } from './quota-indicator.ts'
 import { DIST_OPTIONS, distHint, distLabel } from './distribution.ts'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
@@ -466,8 +467,13 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
    */
   const [sidebarRow, setSidebarRowState] = useState(() => readSidebarRow(settingsScope))
   const [sidebarRowBusy, setSidebarRowBusy] = useState(false)
+  const [quotaIndicator, setQuotaIndicatorState] = useState(() => readQuotaIndicator(settingsScope))
+  const [quotaIndicatorBusy, setQuotaIndicatorBusy] = useState(false)
   useEffect(() => {
-    const unsubscribe = settingsScope?.subscribe?.(() => { setSidebarRowState(readSidebarRow(settingsScope)) })
+    const unsubscribe = settingsScope?.subscribe?.(() => {
+      setSidebarRowState(readSidebarRow(settingsScope))
+      setQuotaIndicatorState(readQuotaIndicator(settingsScope))
+    })
     return () => { unsubscribe?.() }
   }, [settingsScope])
   /** Which region tab is showing. A CN-only install never leaves this. */
@@ -1276,6 +1282,37 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
     }
   }
   /**
+   * Show or hide the native quota indicator near the model selector.
+   *
+   * Persisted through the same host settings scope as `sidebarRow`; turning it off
+   * unmounts the composer indicator and stops its indicator-only polling without
+   * affecting shared quota data services or model routing.
+   */
+  const setQuotaIndicator = async (next: boolean): Promise<void> => {
+    const write = settingsScope?.set
+    if (write === undefined) {
+      setError(t?.('row.modelsSaveError', { message: 'settings scope is read-only' })
+        ?? 'settings scope is read-only')
+      return
+    }
+    setQuotaIndicatorBusy(true)
+    setFlash(undefined)
+    try {
+      const accepted = await write.call(settingsScope, QUOTA_INDICATOR_FIELD, next)
+      if (accepted === false) {
+        if (mounted.current) {
+          setError(t?.('row.modelsConflict') ?? 'The settings changed elsewhere; review and save again')
+        }
+        return
+      }
+      if (mounted.current) setQuotaIndicatorState(next)
+    } catch (cause: unknown) {
+      if (mounted.current) setError(String(cause))
+    } finally {
+      if (mounted.current) setQuotaIndicatorBusy(false)
+    }
+  }
+  /**
    * Switch the daily-points automation on or off.
    *
    * The whole `automation` object is written as one key, because that is how the
@@ -1562,22 +1599,41 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
         之前它是一张 position:absolute 的卡片，钉在详情列右下角，压在账号卡和模型列表上面。
       */
       links={
-        <button
-          type="button"
-          className="rail-item"
-          role="switch"
-          aria-checked={sidebarRow}
-          disabled={!settingsWritable || sidebarRowBusy}
-          title={sidebarRow
-            ? (t?.('row.sidebarRowOn') ?? 'XD Pool has its own row in the left sidebar. Turn it off to open the pool from Settings instead.')
-            : (t?.('row.sidebarRowOff') ?? 'The sidebar row is hidden; the pool still opens from Settings → XD Pool, and models are unaffected.')}
-          onClick={() => { void setSidebarRow(!sidebarRow) }}
-        >
-          <RailIcon name="sidebar" />
-          <span>{t?.('row.sidebarRowTitle') ?? '侧栏入口'}</span>
-          <span className="sw" role="presentation" aria-checked={sidebarRow}
-            style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
-        </button>
+        <>
+          <button
+            type="button"
+            className="rail-item"
+            role="switch"
+            aria-checked={sidebarRow}
+            disabled={!settingsWritable || sidebarRowBusy}
+            title={sidebarRow
+              ? (t?.('row.sidebarRowOn') ?? 'XD Pool has its own row in the left sidebar. Turn it off to open the pool from Settings instead.')
+              : (t?.('row.sidebarRowOff') ?? 'The sidebar row is hidden; the pool still opens from Settings → XD Pool, and models are unaffected.')}
+            onClick={() => { void setSidebarRow(!sidebarRow) }}
+          >
+            <RailIcon name="sidebar" />
+            <span>{t?.('row.sidebarRowTitle') ?? '侧栏入口'}</span>
+            <span className="sw" role="presentation" aria-checked={sidebarRow}
+              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
+          </button>
+          <button
+            type="button"
+            className="rail-item"
+            role="switch"
+            data-testid="xdpool-quota-indicator-toggle"
+            aria-checked={quotaIndicator}
+            disabled={!settingsWritable || quotaIndicatorBusy}
+            title={quotaIndicator
+              ? (t?.('row.quotaIndicatorOn') ?? '在模型选择器附近显示额度状态和悬浮信息。')
+              : (t?.('row.quotaIndicatorOff') ?? '模型选择器附近的额度指示器已隐藏；模型路由与共用额度服务不受影响。')}
+            onClick={() => { void setQuotaIndicator(!quotaIndicator) }}
+          >
+            <RailIcon name="quota" />
+            <span>{t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}</span>
+            <span className="sw" role="presentation" aria-checked={quotaIndicator}
+              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
+          </button>
+        </>
       }
     >
       {page === 'aggregate' ? <AggregatePage t={t} />

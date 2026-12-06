@@ -32,11 +32,11 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { POOL_CREDITS_SPEND_PATH, POOL_ROUTE_TRACE_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
+import { POOL_ACCOUNT_PREFER_PATH, POOL_CREDITS_SPEND_PATH, POOL_ROUTE_TRACE_PATH, POOL_SESSION_PIN_PATH, POOL_SESSION_ROUTE_PATH, POOL_STATUS_PATH, POOL_USAGE_PATH } from '../status-paths.ts'
 
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { brandKey, brandName } from './ledger-charts.tsx'
-import { balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
+import { balanceAmount, balancePackages, balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
 import { baseName, multiplierOf } from './model-facts.ts'
 import {
   detectFreeRecoveries,
@@ -44,9 +44,32 @@ import {
   type FreeCooldownSnapshot,
   type FreeRecoveryNotice,
 } from './free-recovery.ts'
+import {
+  formatExpiryShort,
+  formatResetDuration,
+  nearestCooldownUntil,
+  normalizeProviderId,
+  resolveQuotaTone,
+  splitCreditPackages,
+  type CreditPackageLike,
+  type QuotaTone,
+} from './quota-indicator.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
+
+/** 单个账号在卡片上的紧凑明细（支持 WorkBuddy 与所有登录渠道）。 */
+interface LaneAccount {
+  id: string
+  name: string
+  total: number | undefined
+  expiring: number | undefined
+  permanent: number | undefined
+  nearestExpiryMs: number | undefined
+  preferred?: boolean | undefined
+  cooling?: boolean | undefined
+  disabled?: boolean | undefined
+}
 
 /** WorkBuddy 账号池按地区合并后的一行。 */
 interface RegionBalance {
@@ -54,6 +77,10 @@ interface RegionBalance {
   name: string
   total: number
   accounts: number
+  expiring: number | undefined
+  permanent: number | undefined
+  nearestExpiryMs: number | undefined
+  accountItems: readonly LaneAccount[]
 }
 
 /** 一家渠道在卡片上的样子。 */
@@ -63,11 +90,19 @@ interface Lane {
   name: string
   /** 剩余；undefined = 这家不报余额，或者还没读到 */
   total: number | undefined
+  /** 所有账号汇总的临期积分 */
+  expiring?: number | undefined
+  /** 所有账号汇总的永久/长期积分 */
+  permanent?: number | undefined
+  /** 最近一份临期积分的到期时间戳 */
+  nearestExpiryMs?: number | undefined
   /** 余额的单位 */
   unit: string
   /** 这家按积分 / 额度计费（免密通道、填 key 的聚合厂商不算） */
   metered: boolean
   accounts: number
+  /** 该渠道下的各个账号明细（支持单卡片展示与切换） */
+  accountItems: readonly LaneAccount[]
   /** 今天花了多少（和 total 同单位）；undefined = 不知道 */
   spent: number | undefined
   /** 今天经它走的 token（花费没定价时的兜底） */
@@ -152,24 +187,83 @@ function regionOfDomain(domain: string): 'cn' | 'global' {
   return domain.toLowerCase().includes('workbuddy.ai') ? 'global' : 'cn'
 }
 
+interface RegionAcc {
+  total: number
+  accounts: number
+  expiring: number
+  sawExpiring: boolean
+  permanent: number
+  sawPermanent: boolean
+  nearestExpiryMs: number | undefined
+  items: LaneAccount[]
+}
+
 function channelsOf(value: unknown): RegionBalance[] {
   if (value === null || typeof value !== 'object') return []
   const accounts = (value as { accounts?: unknown }).accounts
   if (!Array.isArray(accounts)) return []
-  const byRegion = new Map<string, { total: number; accounts: number }>()
+  const byRegion = new Map<string, RegionAcc>()
   for (const raw of accounts) {
     if (raw === null || typeof raw !== 'object') continue
     const row = raw as Record<string, unknown>
     const credits = row['credits']
     if (credits === null || typeof credits !== 'object') continue
-    const total = (credits as Record<string, unknown>)['total']
+    const creditObj = credits as Record<string, unknown>
+    const total = creditObj['total']
     // 没读到余额的账号不算进总数（算成 0 会低估），但它仍属于这个地区
     if (typeof total !== 'number' || !Number.isFinite(total)) continue
+    const preferredId = typeof (value as { preferredAccountId?: unknown }).preferredAccountId === 'string'
+      ? (value as { preferredAccountId: string }).preferredAccountId
+      : undefined
     const domain = typeof row['domain'] === 'string' ? row['domain'] : ''
     const region = regionOfDomain(domain)
-    const current = byRegion.get(region) ?? { total: 0, accounts: 0 }
+    const current = byRegion.get(region) ?? {
+      total: 0,
+      accounts: 0,
+      expiring: 0,
+      sawExpiring: false,
+      permanent: 0,
+      sawPermanent: false,
+      nearestExpiryMs: undefined,
+      items: [],
+    }
+    const packages = Array.isArray(creditObj['packages']) ? creditObj['packages'] as CreditPackageLike[] : []
+    const expiringSoon = typeof creditObj['expiringSoon'] === 'number' ? creditObj['expiringSoon'] : undefined
+    const nearestRaw = typeof creditObj['nearestExpiryMs'] === 'number' ? creditObj['nearestExpiryMs'] : undefined
+    const breakdown = splitCreditPackages({
+      total,
+      packages,
+      expiringSoon,
+      nearestExpiryMs: nearestRaw,
+    })
     current.total += total
     current.accounts += 1
+    if (breakdown.expiring !== undefined) {
+      current.expiring += breakdown.expiring
+      current.sawExpiring = true
+    }
+    if (breakdown.permanent !== undefined) {
+      current.permanent += breakdown.permanent
+      current.sawPermanent = true
+    }
+    if (breakdown.nearestExpiryMs !== undefined
+      && (current.nearestExpiryMs === undefined || breakdown.nearestExpiryMs < current.nearestExpiryMs)) {
+      current.nearestExpiryMs = breakdown.nearestExpiryMs
+    }
+    const id = typeof row['id'] === 'string' ? row['id'] : `acct-${String(current.accounts)}`
+    const label = typeof row['label'] === 'string' ? row['label'] : ''
+    const nickname = typeof row['nickname'] === 'string' ? row['nickname'] : ''
+    current.items.push({
+      id,
+      name: accountLabel({ id, label, nickname }),
+      total,
+      expiring: breakdown.expiring,
+      permanent: breakdown.permanent,
+      nearestExpiryMs: breakdown.nearestExpiryMs,
+      preferred: preferredId !== undefined && preferredId === id,
+      cooling: row['cooling'] === true,
+      disabled: row['disabled'] === true,
+    })
     byRegion.set(region, current)
   }
   return [...byRegion.entries()]
@@ -179,8 +273,30 @@ function channelsOf(value: unknown): RegionBalance[] {
       name: region === 'global' ? 'WorkBuddy 国际版' : 'WorkBuddy 国内版',
       total: value2.total,
       accounts: value2.accounts,
+      expiring: value2.sawExpiring ? Math.round(value2.expiring * 100) / 100 : undefined,
+      permanent: value2.sawPermanent ? Math.round(value2.permanent * 100) / 100 : undefined,
+      nearestExpiryMs: value2.nearestExpiryMs,
+      accountItems: value2.items,
     }))
     .sort((a, b) => b.total - a.total)
+}
+
+/** 嗅探 DSH 宿主当前选中的模型 id 与触发按钮文本（兼容非 WorkBuddy 渠道）。 */
+function readActiveModelContext(): { modelId: string; labelText: string } {
+  if (typeof document === 'undefined') return { modelId: '', labelText: '' }
+  let modelId = ''
+  let labelText = ''
+  const modelSpan = document.querySelector('[data-model-id]')
+  if (modelSpan !== null) {
+    modelId = (modelSpan.getAttribute('data-model-id') ?? '').trim()
+  }
+  const triggerBtn = document.querySelector('button[aria-haspopup="menu"][title*="·"]')
+    ?? document.querySelector('button[data-selection-focus]')
+    ?? document.querySelector('[class*="trigger"][title*="·"]')
+  if (triggerBtn !== null) {
+    labelText = `${triggerBtn.getAttribute('title') ?? ''} ${triggerBtn.textContent ?? ''}`.trim()
+  }
+  return { modelId, labelText }
 }
 
 /**
@@ -196,37 +312,50 @@ function readSelectedModel(): string {
 
 /** 当前模型的按钮文字，拆成「模型名」和「倍率」。 */
 function readSelectedCaption(): { model: string; multiplier: number | undefined } | undefined {
-  if (typeof document === 'undefined') return undefined
-  // 只在输入框那一块找，免得把聊天记录里的模型名当成当前选择
-  const roots = document.querySelectorAll('[data-composer-seat], [data-composer-dock]')
-  for (const root of roots) {
-    for (const button of root.querySelectorAll('button')) {
-      const text = (button.textContent ?? '').trim()
-      if (text === '') continue
-      // 模型按钮的文字带倍率后缀，这是它和返回、发送按钮的区别
-      const priced = /·\s*x\d/u.test(text)
-      // 登录渠道的免费模型写的是「· 免费」而不是倍率
-      const free = /·\s*(?:限时)?免费/u.test(text)
-      if (!priced && !free) continue
-      const model = text.split('·')[0]?.trim() ?? ''
-      if (model === '') continue
-      const mult = /·\s*x\s*([\d.]+)/u.exec(text)?.[1]
-      const multiplier = free ? 0 : mult === undefined ? undefined : Number(mult)
-      return { model, multiplier: multiplier !== undefined && Number.isFinite(multiplier) ? multiplier : undefined }
+  if (typeof document !== 'undefined') {
+    // 只在输入框那一块找，免得把聊天记录里的模型名当成当前选择
+    const roots = document.querySelectorAll('[data-composer-seat], [data-composer-dock]')
+    for (const root of roots) {
+      for (const button of root.querySelectorAll('button')) {
+        const text = (button.textContent ?? '').trim()
+        if (text === '') continue
+        // 模型按钮的文字带倍率后缀，这是它和返回、发送按钮的区别
+        const priced = /·\s*x\d/u.test(text)
+        // 登录渠道的免费模型写的是「· 免费」而不是倍率
+        const free = /·\s*(?:限时)?免费/u.test(text)
+        if (!priced && !free) continue
+        const model = text.split('·')[0]?.trim() ?? ''
+        if (model === '') continue
+        const mult = /·\s*x\s*([\d.]+)/u.exec(text)?.[1]
+        const multiplier = free ? 0 : mult === undefined ? undefined : Number(mult)
+        return { model, multiplier: multiplier !== undefined && Number.isFinite(multiplier) ? multiplier : undefined }
+      }
     }
+  }
+  // 非 WorkBuddy 渠道（如 TRAE / CodeArts / Doubao / Marvis / 聚合模型等）按钮往往不带倍率后缀：
+  // 依次从宿主 DOM 的 [data-model-id] / 触发按钮、再从 localStorage 读取当前模型。
+  const domCtx = readActiveModelContext()
+  if (domCtx.modelId !== '') {
+    return { model: domCtx.modelId, multiplier: undefined }
+  }
+  if (domCtx.labelText !== '') {
+    const first = domCtx.labelText.split('·')[0]?.trim() ?? ''
+    if (first !== '') return { model: first, multiplier: undefined }
+  }
+  const choice = readSelectedChoice()
+  if (choice !== undefined && choice.model !== '') {
+    return { model: choice.model, multiplier: undefined }
   }
   return undefined
 }
 
 /**
- * 宿主自己存的当前选择里带的渠道 id（如果有）。
+ * 宿主自己存的当前选择（provider + model）。
  *
  * 宿主的模型选择存在 localStorage 里，但键名和结构插件拿不到正式说明，所以这里只做
- * 宽松的查找：键名带 model、值是 JSON、里面某层有 current / selected 对象带 provider。
- * 找到的 provider 只有在那家渠道真的发布了当前模型时才会被采用（pickLane 里把关），
- * 找错了也只是退回下一个依据，不会显示错的渠道。
+ * 宽松的查找：键名带 model、值是 JSON、里面某层有 current / selected / active 对象。
  */
-function readSelectedProvider(): string | undefined {
+function readSelectedChoice(): { provider: string; model: string } | undefined {
   try {
     const store = globalThis.localStorage
     if (store === undefined || store === null) return undefined
@@ -235,7 +364,7 @@ function readSelectedProvider(): string | undefined {
       if (key === null || !/model/iu.test(key) || key.startsWith('dsh-xdpool')) continue
       const raw = store.getItem(key)
       if (raw === null || raw.length > 50_000 || !raw.trimStart().startsWith('{')) continue
-      const found = findProvider(JSON.parse(raw) as unknown, 0)
+      const found = findSelectedChoice(JSON.parse(raw) as unknown, 0)
       if (found !== undefined) return found
     }
   } catch {
@@ -244,7 +373,11 @@ function readSelectedProvider(): string | undefined {
   return undefined
 }
 
-function findProvider(node: unknown, depth: number): string | undefined {
+function readSelectedProvider(): string | undefined {
+  return readSelectedChoice()?.provider
+}
+
+function findSelectedChoice(node: unknown, depth: number): { provider: string; model: string } | undefined {
   if (depth > 4 || node === null || typeof node !== 'object' || Array.isArray(node)) return undefined
   const record = node as Record<string, unknown>
   for (const slot of ['current', 'selected', 'active']) {
@@ -253,11 +386,13 @@ function findProvider(node: unknown, depth: number): string | undefined {
       const row = value as Record<string, unknown>
       const provider = row['providerId'] ?? row['provider']
       const model = row['modelId'] ?? row['model']
-      if (typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== '') return provider
+      if (typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== '') {
+        return { provider, model }
+      }
     }
   }
   for (const value of Object.values(record)) {
-    const found = findProvider(value, depth + 1)
+    const found = findSelectedChoice(value, depth + 1)
     if (found !== undefined) return found
   }
   return undefined
@@ -290,17 +425,87 @@ interface StoredLane {
   metered: boolean
   accounts: number
   total: number | undefined
+  expiring: number | undefined
+  permanent: number | undefined
+  nearestExpiryMs: number | undefined
+  accountItems: readonly LaneAccount[]
   models: readonly { id: string; name: string }[]
 }
 
-/** 读账号池页面存下的快照。没打开过账号池页面就是空的。 */
+/** 从 PackBalance[] 聚合渠道级临期/永久/总积分与单账号明细。 */
+function accountItemsFromPack(
+  rawAccounts: readonly { id: string; nickname?: string | undefined; preferred?: boolean | undefined; enabled?: boolean | undefined }[],
+  balances: readonly PackBalance[],
+): {
+  total: number | undefined
+  expiring: number | undefined
+  permanent: number | undefined
+  nearestExpiryMs: number | undefined
+  items: LaneAccount[]
+} {
+  const byId = new Map<string, PackBalance>()
+  for (const b of balances) byId.set(b.accountId, b)
+  const ids = new Set<string>([...rawAccounts.map(a => a.id), ...balances.map(b => b.accountId)])
+  let totalSum = 0
+  let sawTotal = false
+  let expiringSum = 0
+  let sawExpiring = false
+  let permanentSum = 0
+  let sawPermanent = false
+  let nearest: number | undefined
+  const items: LaneAccount[] = []
+
+  for (const id of ids) {
+    const acc = rawAccounts.find(a => a.id === id)
+    const bal = byId.get(id)
+    const amount = bal === undefined ? undefined : balanceAmount(bal.balance)
+    const pkgs = bal === undefined
+      ? []
+      : (bal.packages !== undefined && bal.packages.length > 0 ? bal.packages : balancePackages(bal.balance))
+    const bd = splitCreditPackages({ total: amount, packages: pkgs })
+    if (amount !== undefined && Number.isFinite(amount)) {
+      totalSum += amount
+      sawTotal = true
+    }
+    if (bd.expiring !== undefined) {
+      expiringSum += bd.expiring
+      sawExpiring = true
+    }
+    if (bd.permanent !== undefined) {
+      permanentSum += bd.permanent
+      sawPermanent = true
+    }
+    if (bd.nearestExpiryMs !== undefined && (nearest === undefined || bd.nearestExpiryMs < nearest)) {
+      nearest = bd.nearestExpiryMs
+    }
+    items.push({
+      id,
+      name: (bal?.nickname || acc?.nickname || id).trim() || id,
+      total: amount,
+      expiring: bd.expiring,
+      permanent: bd.permanent,
+      nearestExpiryMs: bd.nearestExpiryMs,
+      preferred: acc?.preferred === true,
+      disabled: acc?.enabled === false,
+    })
+  }
+  return {
+    total: sawTotal ? Math.round(totalSum * 100) / 100 : balancesTotal(balances),
+    expiring: sawExpiring ? Math.round(expiringSum * 100) / 100 : undefined,
+    permanent: sawPermanent ? Math.round(permanentSum * 100) / 100 : undefined,
+    nearestExpiryMs: nearest,
+    items,
+  }
+}
+
+/** 读账号池页面存下的快照（同时兼容 v2 与 v3）。没打开过账号池页面就是空的。 */
 function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total: number; available: number }[] } {
   const empty = { lanes: [], marvis: [] }
   try {
     const raw = globalThis.localStorage?.getItem(POOL_STORE_KEY)
     if (raw === null || raw === undefined) return empty
     const parsed = JSON.parse(raw) as { v?: unknown; entries?: unknown; marvis?: unknown } | null
-    if (parsed === null || parsed.v !== 2 || !Array.isArray(parsed.entries)) return empty
+    if (parsed === null || (parsed.v !== 2 && parsed.v !== 3) || !Array.isArray(parsed.entries)) return empty
     const lanes: StoredLane[] = []
     for (const item of parsed.entries as unknown[]) {
       if (item === null || typeof item !== 'object') continue
@@ -310,9 +515,17 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
       const credits = channel.credits !== null && typeof channel.credits === 'object'
         ? channel.credits as { unit?: unknown; quota?: unknown }
         : undefined
-      const accounts = Array.isArray(entry.accounts)
-        ? (entry.accounts as { id?: unknown }[]).filter(row => typeof row.id === 'string' && !row.id.startsWith('cached-')).length
-        : 0
+      const rawAccounts = Array.isArray(entry.accounts)
+        ? (entry.accounts as { id?: unknown; nickname?: unknown; preferred?: unknown; enabled?: unknown }[])
+          .filter((row): row is { id: string; nickname?: unknown; preferred?: unknown; enabled?: unknown } =>
+            typeof row.id === 'string' && !row.id.startsWith('cached-'))
+          .map(row => ({
+            id: row.id,
+            ...(typeof row.nickname === 'string' ? { nickname: row.nickname } : {}),
+            ...(row.preferred === true ? { preferred: true } : {}),
+            ...(typeof row.enabled === 'boolean' ? { enabled: row.enabled } : {}),
+          }))
+        : []
       const models = Array.isArray(entry.models)
         ? (entry.models as { id?: unknown; name?: unknown }[])
           .filter((row): row is { id: string; name: string } =>
@@ -320,6 +533,7 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
           .map(row => ({ id: row.id, name: row.name }))
         : []
       const balances = Array.isArray(entry.balances) ? entry.balances as PackBalance[] : []
+      const summary = accountItemsFromPack(rawAccounts, balances)
       lanes.push({
         id: channel.id,
         name: typeof channel.name === 'string' ? channel.name : brandName(channel.id),
@@ -328,8 +542,12 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
             : credits?.unit === 'tokens' ? 'token'
               : credits?.quota === true ? '%' : '积分',
         metered: credits !== undefined || channel.id === 'marvis',
-        accounts,
-        total: balancesTotal(balances),
+        accounts: rawAccounts.length,
+        total: summary.total,
+        expiring: summary.expiring,
+        permanent: summary.permanent,
+        nearestExpiryMs: summary.nearestExpiryMs,
+        accountItems: summary.items,
         models,
       })
     }
@@ -355,10 +573,15 @@ interface Raw {
   spendChannels: readonly { channel: string; credits: number | undefined; requests: number; tokens: number }[]
   spendRows: readonly { channel: string; model: string; requests: number }[]
   usage: readonly { channel: string; region: string; model: string; at: number }[]
+  sessionRoute?: SessionRouteAnswer | undefined
 }
 
 /** 把几处数据合成每家渠道一行。 */
-function buildLanes(raw: Raw, live: ReadonlyMap<string, number>): Map<string, Lane> {
+function buildLanes(
+  raw: Raw,
+  live: ReadonlyMap<string, number>,
+  liveBalances?: ReadonlyMap<string, readonly PackBalance[]>,
+): Map<string, Lane> {
   const lanes = new Map<string, Lane>()
   const stored = readStoredLanes()
   const startOfToday = new Date(new Date().setHours(0, 0, 0, 0)).getTime()
@@ -375,6 +598,7 @@ function buildLanes(raw: Raw, live: ReadonlyMap<string, number>): Map<string, La
       unit: '',
       metered: false,
       accounts: 0,
+      accountItems: [],
       spent: spend?.credits,
       tokensToday: spend?.tokens ?? 0,
       served: (spend?.requests ?? 0) > 0 || usageToday(id) > 0,
@@ -382,12 +606,28 @@ function buildLanes(raw: Raw, live: ReadonlyMap<string, number>): Map<string, La
     }
   }
   for (const row of stored.lanes) {
+    const freshPack = liveBalances?.get(row.id)
+    const freshSummary = freshPack !== undefined && freshPack.length > 0
+      ? accountItemsFromPack(
+        row.accountItems.map(item => ({
+          id: item.id,
+          nickname: item.name,
+          preferred: item.preferred,
+          enabled: item.disabled === true ? false : true,
+        })),
+        freshPack,
+      )
+      : undefined
     lanes.set(row.id, {
       ...base(row.id, row.name),
-      total: live.get(row.id) ?? row.total,
+      total: freshSummary?.total ?? live.get(row.id) ?? row.total,
+      expiring: freshSummary?.expiring ?? row.expiring,
+      permanent: freshSummary?.permanent ?? row.permanent,
+      nearestExpiryMs: freshSummary?.nearestExpiryMs ?? row.nearestExpiryMs,
       unit: row.unit,
       metered: row.metered,
-      accounts: row.accounts,
+      accounts: Math.max(row.accounts, freshSummary?.items.length ?? 0),
+      accountItems: freshSummary?.items ?? row.accountItems,
       models: row.models,
     })
   }
@@ -404,9 +644,13 @@ function buildLanes(raw: Raw, live: ReadonlyMap<string, number>): Map<string, La
       ...(before ?? base(region.id, region.name)),
       name: region.name,
       total: region.total,
+      expiring: region.expiring,
+      permanent: region.permanent,
+      nearestExpiryMs: region.nearestExpiryMs,
       unit: '积分',
       metered: true,
       accounts: region.accounts,
+      accountItems: region.accountItems,
       models: poolModels.length > 0 ? poolModels : before?.models ?? [],
     })
   }
@@ -450,11 +694,30 @@ function pickLane(
   const candidates = [...lanes.values()].filter(lane => publishes(lane, key))
   if (key === '') return { lane: undefined, why: '', candidates: [] }
 
-  /* 1. 宿主当前选择里的 provider */
+  /* 1. 宿主当前选择里的 provider（含 DOM [data-model-id] 前缀与触发按钮名称） */
   const provider = readSelectedProvider()
   if (provider !== undefined) {
-    const direct = lanes.get(provider)
-    if (direct !== undefined && publishes(direct, key)) return { lane: direct, why: '当前选择', candidates }
+    const normalized = normalizeProviderId(provider)
+    const direct = lanes.get(provider) ?? lanes.get(normalized)
+    if (direct !== undefined && (publishes(direct, key) || direct.models.length === 0)) {
+      return { lane: direct, why: '当前选择', candidates }
+    }
+  }
+  const domCtx = readActiveModelContext()
+  const modelPrefix = (domCtx.modelId || selected).split('/')[0]?.toLowerCase() ?? ''
+  if (modelPrefix !== '' && (domCtx.modelId.includes('/') || selected.includes('/'))) {
+    const byPrefix = lanes.get(normalizeProviderId(modelPrefix))
+    if (byPrefix !== undefined) return { lane: byPrefix, why: '当前选择', candidates }
+  }
+  if (domCtx.labelText !== '') {
+    const lowerLabel = domCtx.labelText.toLowerCase()
+    for (const lane of lanes.values()) {
+      const id = lane.id.toLowerCase()
+      const name = lane.name.toLowerCase()
+      if ((id.length > 2 && lowerLabel.includes(id)) || (name.length > 2 && lowerLabel.includes(name))) {
+        return { lane, why: '当前选择', candidates }
+      }
+    }
   }
   /* 2. 本次启动以来最近一次调用这个模型的渠道 */
   const latest = [...raw.usage]
@@ -487,13 +750,50 @@ function pickLane(
   }
   const best = [...candidates].sort((a, b) => score(b) - score(a))[0]
   if (best !== undefined) return { lane: best, why: candidates.length > 1 ? '模型目录（多家都有，按倍率和余额推断）' : '模型目录', candidates }
+  // 5. 兜底：优先使用服务端记录的本会话真实渠道，其次使用宿主当前选择里的 provider；
+  //    避免非 WorkBuddy 渠道（如登录渠道、聚合渠道、免密渠道、外部插件渠道）误报「未连接渠道」。
+  const fallbackChannelId = (() => {
+    if (raw.sessionRoute?.known === true && raw.sessionRoute.channel !== '') {
+      return brandKey(raw.sessionRoute.channel, raw.sessionRoute.region)
+    }
+    if (provider !== undefined) return normalizeProviderId(provider)
+    return ''
+  })()
+  if (fallbackChannelId !== '') {
+    const why = raw.sessionRoute?.known === true && raw.sessionRoute.channel !== '' ? '本会话归属' : '当前选择'
+    const existing = lanes.get(fallbackChannelId)
+    if (existing !== undefined) return { lane: existing, why, candidates }
+    return {
+      lane: {
+        id: fallbackChannelId,
+        name: brandName(fallbackChannelId),
+        total: undefined,
+        unit: '',
+        metered: false,
+        accounts: 0,
+        accountItems: [],
+        spent: undefined,
+        tokensToday: 0,
+        served: false,
+        models: [],
+      },
+      why,
+      candidates,
+    }
+  }
   return { lane: undefined, why: '', candidates }
 }
 
 /** 把一次轮询的原始数据和当前模型合成卡片。 */
-function compose(raw: Raw, live: ReadonlyMap<string, number>, caption: { model: string; multiplier: number | undefined } | undefined, poolMultiplier: number | undefined): Snapshot {
-  const lanes = buildLanes(raw, live)
-  const model = caption?.model ?? ''
+function compose(
+  raw: Raw,
+  live: ReadonlyMap<string, number>,
+  caption: { model: string; multiplier: number | undefined } | undefined,
+  poolMultiplier: number | undefined,
+  liveBalances?: ReadonlyMap<string, readonly PackBalance[]>,
+): Snapshot {
+  const lanes = buildLanes(raw, live, liveBalances)
+  const model = caption?.model || (raw.sessionRoute?.known === true ? raw.sessionRoute.model : '')
   const multiplier = caption?.multiplier ?? poolMultiplier
   const { lane, why, candidates } = pickLane(model, multiplier, raw, lanes)
   const all = candidates.filter(row => row.id !== lane?.id && (row.accounts > 0 || row.total !== undefined))
@@ -612,6 +912,47 @@ function selectValueOf(pinnedId: string | undefined, accountName: string, choice
   return matched?.id ?? ''
 }
 
+/**
+ * Geometric status mark paired with colour so state is never communicated by
+ * colour alone (filled dot = ok, triangle = low, barred ring = empty,
+ * exclamation = error, dashed ring = no data, arc = loading, diamond = unmetered).
+ */
+function QuotaToneMark({ tone }: { readonly tone: QuotaTone }): ReactElement {
+  return (
+    <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true">
+      {tone === 'ok' ? <circle cx="4" cy="4" r="3" fill="currentColor" />
+        : tone === 'low' ? <path d="M4 1L7.3 6.8H.7L4 1Z" fill="currentColor" />
+          : tone === 'error' ? (
+            <>
+              <circle cx="4" cy="4" r="3.5" fill="currentColor" />
+              <path d="M4 2v2.2M4 5.7h.01" stroke="#fff" strokeWidth="1.2" strokeLinecap="round" />
+            </>
+          )
+            : tone === 'empty' ? (
+              <>
+                <circle cx="4" cy="4" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M2.5 4h3" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" />
+              </>
+            )
+              : tone === 'nodata' ? (
+                <circle cx="4" cy="4" r="2.8" fill="none" stroke="currentColor" strokeWidth="1.15" strokeDasharray="1.6 1.2" />
+              )
+                : tone === 'loading' ? (
+                  <path d="M4 1.2a2.8 2.8 0 012.8 2.8" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+                )
+                  : <path d="M4 1.2L6.8 4L4 6.8L1.2 4Z" fill="none" stroke="currentColor" strokeWidth="1.2" />}
+    </svg>
+  )
+}
+
+/** Split a formatted balance into numeric part and unit for clearer hierarchy. */
+function splitBalance(value: number, unit: string): { num: string; unit: string } {
+  if (unit === 'token') return { num: wan(value), unit: 'token' }
+  if (unit === '%') return { num: `${String(Math.round(value))}%`, unit: '' }
+  if (unit === '美元') return { num: `$${value.toFixed(2)}`, unit: 'USD' }
+  return { num: grouped(value), unit }
+}
+
 export function CreditDot(input: {
   readonly t?: Translate | undefined
   /**
@@ -653,7 +994,25 @@ export function CreditDot(input: {
   const rawRef = useRef<Raw | undefined>(undefined)
   /** 向 pack 现读到的余额（只读当前那一家），渠道 id → 余额 */
   const liveRef = useRef<Map<string, number>>(new Map())
+  /** 向 pack 现读到的账号余额明细，渠道 id → PackBalance[] */
+  const liveBalancesRef = useRef<Map<string, readonly PackBalance[]>>(new Map())
   const liveAtRef = useRef<Map<string, number>>(new Map())
+  /** 已用 / 剩余视角切换，持久化到 localStorage。 */
+  const [viewMode, setViewModeState] = useState<'remaining' | 'used'>(() => {
+    try {
+      return globalThis.localStorage?.getItem('dsh-xdpool.dot.viewMode') === 'used' ? 'used' : 'remaining'
+    } catch {
+      return 'remaining'
+    }
+  })
+  const setViewMode = useCallback((next: 'remaining' | 'used'): void => {
+    setViewModeState(next)
+    try { globalThis.localStorage?.setItem('dsh-xdpool.dot.viewMode', next) } catch { /* ignore */ }
+  }, [])
+  /** 最近一次成功刷新时间（用于卡片底栏显示）。 */
+  const [updatedAt, setUpdatedAt] = useState<number | undefined>(undefined)
+  /** 正在切换首选/固定账号的 id。 */
+  const [switchingAccountId, setSwitchingAccountId] = useState<string | undefined>(undefined)
   /** 上一轮 poll 里还在冷却的免费模型；和这一轮比就能看出「刚恢复」。 */
   const prevFreeCooldownRef = useRef<FreeCooldownSnapshot | undefined>(undefined)
   /** 最近提示过一次的 (账号, 模型) → 时间，30 秒内不重复提示同一条。 */
@@ -673,7 +1032,7 @@ export function CreditDot(input: {
     const chosen = caption?.model ?? ''
     const row = chosen === '' ? undefined : models.find(candidate => candidate['id'] === chosen || candidate['name'] === chosen)
     const poolMultiplier = typeof row?.['multiplier'] === 'number' ? row['multiplier'] as number : undefined
-    const next = compose(raw, liveRef.current, caption, poolMultiplier)
+    const next = compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current)
     setSnapshot(next)
     /*
      * The lane total is authoritative from the status document itself. When it
@@ -686,7 +1045,7 @@ export function CreditDot(input: {
     if (creditLane !== undefined && creditLane.metered && creditLane.total !== undefined
       && creditKey !== undefined && liveRef.current.get(creditKey) !== creditLane.total) {
       liveRef.current.set(creditKey, creditLane.total)
-      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier))
+      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current))
     }
     /* 当前渠道是走 pack 的登录渠道：现读一次它的余额（45 秒内不重复） */
     const lane = next.channel
@@ -696,10 +1055,11 @@ export function CreditDot(input: {
       void callPack('credits.balances', { provider: lane.id })
         .then(envelope => {
           if (!envelope.ok) return
-          const total = balancesTotal(balancesFrom(envelope))
-          if (total === undefined || liveRef.current.get(lane.id) === total) return
-          liveRef.current.set(lane.id, total)
-          recompose()
+          const balances = balancesFrom(envelope)
+          if (balances.length > 0) liveBalancesRef.current.set(lane.id, balances)
+          const total = balancesTotal(balances)
+          if (total !== undefined) liveRef.current.set(lane.id, total)
+          if (balances.length > 0 || total !== undefined) recompose()
         })
         .catch(() => undefined)
     }
@@ -868,6 +1228,7 @@ export function CreditDot(input: {
         const answered = await fetchSessionRoute(sessionId).catch(() => undefined)
         if (mounted.current) {
           setRoute(answered)
+          if (rawRef.current !== undefined) rawRef.current = { ...rawRef.current, sessionRoute: answered }
           // 服务端是 pin 的权威来源：刷新后从这里补回真实的固定状态，
           // 也在外部取消（别的标签页）后跟着回退，不让本地状态说谎。
           if (answered !== undefined) setPinnedId(answered.pinnedAccountId)
@@ -875,6 +1236,7 @@ export function CreditDot(input: {
       }
       recompose()
       setFailed(false)
+      setUpdatedAt(Date.now())
     } catch {
       if (mounted.current) setFailed(true)
     }
@@ -912,6 +1274,38 @@ export function CreditDot(input: {
       if (mounted.current) setPinFailed(true)
     }
   }, [sessionId])
+
+  /**
+   * 在小卡片里一键切换同渠道的不同账号：
+   *   - WorkBuddy 池且有 sessionId：走会话固定（再次点击已固定账号则取消固定回到自动）；
+   *   - 其他登录渠道或无 sessionId：走 POOL_ACCOUNT_PREFER_PATH 设为首选账号。
+   */
+  const switchChannelAccount = useCallback(async (laneId: string, accountId: string): Promise<void> => {
+    setSwitchingAccountId(accountId)
+    try {
+      const isWorkBuddy = laneId === 'buddy' || laneId === 'workbuddy'
+      if (isWorkBuddy && sessionId !== undefined && sessionId !== '') {
+        const nextPin = pinnedId === accountId ? '' : accountId
+        await changePin(nextPin)
+        return
+      }
+      const response = await fetch(POOL_ACCOUNT_PREFER_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ accountId }),
+      })
+      if (!response.ok) throw new Error('prefer rejected')
+      if (mounted.current) {
+        setPinFailed(false)
+        await load()
+      }
+    } catch {
+      if (mounted.current) setPinFailed(true)
+    } finally {
+      if (mounted.current) setSwitchingAccountId(undefined)
+    }
+  }, [changePin, load, pinnedId, sessionId])
 
   /**
    * 提醒上的「切换」：固定到刚恢复免费额度的那个号，复用已有的 pin POST。
@@ -970,7 +1364,13 @@ export function CreditDot(input: {
       scheduled = true
       window.requestAnimationFrame(sync)
     })
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['data-model-id', 'title'],
+    })
     return () => { observer.disconnect() }
   }, [recompose])
 
@@ -1085,11 +1485,36 @@ export function CreditDot(input: {
   const unmetered = ready && snapshot.channel !== undefined && !snapshot.channel.metered
   const state = alive ? 'alive' : unmetered ? 'none' : 'empty'
   const lane = ready ? snapshot.channel : undefined
+  const tone = resolveQuotaTone({
+    failed,
+    hasSnapshot: snapshot !== undefined,
+    metered: lane?.metered ?? false,
+    hasChannel: lane !== undefined,
+    total: lane?.total,
+    unit: lane?.unit ?? '',
+    baseline: snapshot?.baseline ?? 0,
+    spent: lane?.spent,
+  })
+  const toneLabel = tone === 'ok'
+    ? (t?.('dot.statusOk') ?? '正常')
+    : tone === 'low'
+      ? (t?.('dot.statusLow') ?? '额度偏低')
+      : tone === 'empty'
+        ? (t?.('dot.statusEmpty') ?? '已用完')
+        : tone === 'error'
+          ? (t?.('dot.statusError') ?? '读取异常')
+          : tone === 'nodata'
+            ? (t?.('dot.statusNoData') ?? '无数据')
+            : tone === 'loading'
+              ? (t?.('dot.statusLoading') ?? '读取中')
+              : (t?.('dot.statusUnmetered') ?? '不计积分')
   const label = alive
-    ? (t?.('dot.alive') ?? '还有积分')
+    ? (tone === 'low' ? toneLabel : (t?.('dot.alive') ?? '还有积分'))
     : unmetered
       ? '当前渠道不按积分计费'
-      : (t?.('dot.empty') ?? '没有积分了')
+      : tone === 'error' || tone === 'nodata' || tone === 'loading'
+        ? toneLabel
+        : (t?.('dot.empty') ?? '没有积分了')
   /** 今日已用：有定价就是积分 / token，没定价就写经它走了多少 token。 */
   const spentText = lane === undefined
     ? '—'
@@ -1098,13 +1523,51 @@ export function CreditDot(input: {
       : lane.tokensToday > 0
         ? `${wan(lane.tokensToday)} token`
         : lane.served ? '—' : '0'
-  const fill = snapshot === undefined || snapshot.baseline <= 0 || lane === undefined
+  const fill = snapshot === undefined || snapshot.baseline <= 0 || lane === undefined || lane.total === undefined
     ? undefined
     : Math.min(100, Math.max(0, (lane.spent ?? 0) / snapshot.baseline * 100))
+  const cooldownUntil = nearestCooldownUntil(rawRef.current?.status)
+  const resetText = lane?.id === 'marvis'
+    ? (t?.('dot.resetDaily') ?? '每日 00:00 重置')
+    : cooldownUntil !== undefined
+      ? (t?.('dot.resetCooldown', { time: formatResetDuration(cooldownUntil - Date.now()) })
+        ?? `约 ${formatResetDuration(cooldownUntil - Date.now())} 后恢复`)
+      : undefined
+  const tooltipSummary = (() => {
+    const parts: string[] = [toneLabel]
+    if (lane !== undefined) {
+      parts.push(lane.name)
+      if (!lane.metered) {
+        parts.push(t?.('dot.statusUnmetered') ?? '不计积分')
+      } else if (lane.total !== undefined) {
+        parts.push(withUnit(lane.total, lane.unit))
+        if (fill !== undefined) parts.push(`${t?.('dot.usedRatio') ?? '已用占比'} ${String(Math.round(fill))}%`)
+      } else {
+        parts.push('—')
+      }
+    }
+    if (resetText !== undefined) parts.push(resetText)
+    return parts.join(' · ')
+  })()
+  const inlineText = tone === 'loading'
+    ? '…'
+    : tone === 'error'
+      ? toneLabel
+      : lane === undefined
+        ? '—'
+        : !lane.metered
+          ? lane.name
+          : lane.total === undefined
+            ? `${lane.name} —`
+            : `${lane.name} ${withUnit(lane.total, lane.unit)}`
+  const metric = lane !== undefined && lane.metered && lane.total !== undefined
+    ? splitBalance(lane.total, lane.unit)
+    : undefined
 
   return (
     <span
       className="dsm-xdpool-dotwrap"
+      data-tone={tone}
       style={{ ['--xdpool-dot-mask' as string]: `url("${POOL_NAV_ICON_MASK_URL}")` }}
     >
       <button
@@ -1112,24 +1575,27 @@ export function CreditDot(input: {
         type="button"
         className="dsm-xdpool-dot"
         data-state={state}
-        aria-label={label}
+        data-tone={tone}
+        aria-label={`${label}${lane === undefined ? '' : ` · ${lane.name}`}`}
         aria-expanded={open}
-        title={lane === undefined
-          ? label
-          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        title={tooltipSummary}
         onClick={() => { setOpen(current => !current) }}
       >
-        {/* 插件自己的图标做遮罩，颜色跟着 data-state 走 */}
+        {/* 插件自己的图标做遮罩，颜色与角标形状共同表达状态 */}
         <span className="dsm-xdpool-dot-glyph" aria-hidden="true" />
+        <span className="dsm-xdpool-dot-badge" data-tone={tone} aria-hidden="true">
+          <QuotaToneMark tone={tone} />
+        </span>
       </button>
       <span
         className="dsm-xdpool-dotlabel"
         data-state={state}
-        title={lane === undefined
-          ? '—'
-          : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        data-tone={tone}
+        title={tooltipSummary}
+        onClick={() => { setOpen(current => !current) }}
       >
-        {lane === undefined ? '—' : `${lane.name} ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+        <span className="dsm-xdpool-dotlabel-main">{inlineText}</span>
+        {tone === 'low' ? <span className="dsm-xdpool-dotlabel-tag">· {toneLabel}</span> : null}
       </span>
       {/*
         归属两行常驻在角标旁，不用点开就能看见「本会话走哪家、用哪个号」。
@@ -1200,50 +1666,246 @@ export function CreditDot(input: {
           aria-label={t?.('dot.panelTitle') ?? '本会话积分'}
           style={pos === undefined ? { visibility: 'hidden' } : { top: `${String(pos.top)}px`, left: `${String(pos.left)}px` }}
         >
+          {/* 顶部栏：XD Pool 额度摘要 + 已用/剩余切换 + 手动刷新 */}
+          <div className="dsm-xdpool-dotpanel-top" style={{ ['--xdpool-dot-mask' as string]: `url("${POOL_NAV_ICON_MASK_URL}")` }}>
+            <div className="dsm-xdpool-dotpanel-brand">
+              <span className="dsm-xdpool-dotpanel-brand-icon" aria-hidden="true" />
+              <span className="dsm-xdpool-dotpanel-title">XD Pool 额度摘要</span>
+            </div>
+            <div className="dsm-xdpool-dotpanel-tools">
+              <div className="dsm-xdpool-dotseg" role="group" aria-label="视角切换">
+                <button
+                  type="button"
+                  className="dsm-xdpool-dotseg-btn"
+                  data-active={viewMode === 'used' ? 'true' : 'false'}
+                  onClick={() => { setViewMode('used') }}
+                >已用</button>
+                <button
+                  type="button"
+                  className="dsm-xdpool-dotseg-btn"
+                  data-active={viewMode === 'remaining' ? 'true' : 'false'}
+                  onClick={() => { setViewMode('remaining') }}
+                >剩余</button>
+              </div>
+              <button
+                type="button"
+                className="dsm-xdpool-dotrefresh"
+                title="立即刷新"
+                aria-label="立即刷新"
+                onClick={() => {
+                  liveAtRef.current.clear()
+                  void load()
+                }}
+              >
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.6-6.4L21 8" /><path d="M21 3v5h-5" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
           {!ready ? (
-            <p className="dsm-xdpool-dotpanel-hint">
-              {failed
-                ? (t?.('dot.loadFailed') ?? '积分数据读取失败')
-                : (t?.('dot.loading') ?? '正在读取积分…')}
-            </p>
+            <div className="dsm-xdpool-dotcard">
+              <div className="dsm-xdpool-dotpanel-head">
+                <span className="dsm-xdpool-dotpanel-channel">{t?.('dot.panelTitle') ?? '本会话'}</span>
+                <span className="dsm-xdpool-dotpanel-status" data-tone={tone}>
+                  <QuotaToneMark tone={tone} />
+                  <span>{toneLabel}</span>
+                </span>
+              </div>
+              <p className="dsm-xdpool-dotpanel-hint">
+                {failed
+                  ? (t?.('dot.loadFailed') ?? '积分数据读取失败')
+                  : (t?.('dot.loading') ?? '正在读取积分…')}
+              </p>
+            </div>
           ) : null}
           {!ready ? null : (
             <>
-              {/* 头部：当前模型走的渠道 · 它还剩多少 */}
-              <div className="dsm-xdpool-dotpanel-head">
-                <span className="dsm-xdpool-dotpanel-channel">
-                  {lane === undefined
-                    ? (t?.('dot.channelUnknown') ?? '没认出当前模型的渠道')
-                    : !lane.metered
-                      ? `${lane.name} · 不按积分计费`
-                      : `${lane.name} · ${lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}`}
+              {/* 跟随当前会话状态条 */}
+              <div className="dsm-xdpool-dotbanner">
+                <span className="dsm-xdpool-dotbanner-left">
+                  <svg className="dsm-xdpool-dotbanner-bolt" viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                  </svg>
+                  <span className="dsm-xdpool-dotbanner-text">
+                    {lane === undefined
+                      ? '未匹配当前模型渠道'
+                      : `跟随当前会话：${lane.name}`}
+                  </span>
                 </span>
+                {isPinned && routeKnown ? (
+                  <button
+                    type="button"
+                    className="dsm-xdpool-dotbanner-action"
+                    onClick={() => { void changePin('') }}
+                  >恢复自动</button>
+                ) : lane !== undefined && lane.accountItems.length > 1 ? (
+                  <span className="dsm-xdpool-dotpanel-k-sub">点账号可切换</span>
+                ) : null}
               </div>
-              {lane === undefined || snapshot.why === '' ? null : (
-                <span className="dsm-xdpool-dotpanel-k-sub">{`依据：${snapshot.why}`}</span>
-              )}
-              {/* 用量条：今天用掉的占比，越满用得越多，过 90% 变琥珀色 */}
-              {fill === undefined || lane === undefined || !lane.metered ? null : (
-                <div className="dsm-xdpool-dotbar" role="img" aria-label={t?.('dot.barLabel') ?? '今日已用占比'}>
-                  <div
-                    className="dsm-xdpool-dotbar-fill"
-                    data-full={fill >= 90 ? 'true' : 'false'}
-                    style={{ width: `${String(fill)}%` }}
-                  />
+
+              {/* 主渠道汇总卡片（类似 Magpie 卡片视觉 + 总积分/临期/永久/今日已用） */}
+              <div className="dsm-xdpool-dotcard">
+                <div className="dsm-xdpool-dotpanel-head">
+                  <span className="dsm-xdpool-dotpanel-head-left">
+                    <span className="dsm-xdpool-dotpanel-dot" data-tone={tone} aria-hidden="true" />
+                    <span className="dsm-xdpool-dotpanel-channel" title={lane?.name}>
+                      {lane === undefined
+                        ? (t?.('dot.channelUnknown') ?? '没认出当前模型的渠道')
+                        : lane.name}
+                    </span>
+                  </span>
+                  <span className="dsm-xdpool-dotpanel-status" data-tone={tone}>
+                    <QuotaToneMark tone={tone} />
+                    <span>{toneLabel}</span>
+                  </span>
                 </div>
-              )}
-              <div className="dsm-xdpool-dotpanel-sec">
-                <span className="dsm-xdpool-dotpanel-k">{t?.('dot.spentToday') ?? '今日已用'}</span>
-                <span className="dsm-xdpool-dotpanel-v">
-                  {lane?.quotaTotal === undefined ? spentText : `${spentText} / ${wan(lane.quotaTotal)}`}
-                </span>
+                {lane === undefined || snapshot.why === '' ? null : (
+                  <span className="dsm-xdpool-dotpanel-k-sub">
+                    {`依据：${snapshot.why}`}
+                    {lane.accounts > 0 ? ` · ${String(lane.accounts)} 个账号` : ''}
+                  </span>
+                )}
+                {/* 主进度条（已用 / 剩余视角切换；无数据时绝不显示虚假 0%） */}
+                {lane !== undefined && lane.metered ? (
+                  <>
+                    <div className="dsm-xdpool-dotprog-head">
+                      <span className="dsm-xdpool-dotprog-k">{lane.unit === 'token' ? 'Token 额度' : '积分合计'}</span>
+                      <span className="dsm-xdpool-dotprog-v">
+                        {fill === undefined ? null : (
+                          <span className="dsm-xdpool-dotprog-pct" data-full={fill >= 85 ? 'true' : 'false'}>
+                            {viewMode === 'used'
+                              ? `已用 ${String(Math.round(fill))}%`
+                              : `剩余 ${String(Math.max(0, Math.round(100 - fill)))}%`}
+                          </span>
+                        )}
+                        <span className="dsm-xdpool-dotprog-rem">
+                          {metric === undefined ? '—' : `剩余 ${metric.num}${metric.unit === '' ? '' : ` ${metric.unit}`}`}
+                        </span>
+                      </span>
+                    </div>
+                    {fill === undefined ? null : (
+                      <div className="dsm-xdpool-dotbar" role="img" aria-label={t?.('dot.barLabel') ?? '今日已用占比'}>
+                        <div
+                          className="dsm-xdpool-dotbar-fill"
+                          data-full={fill >= 90 ? 'true' : 'false'}
+                          style={{ width: `${String(viewMode === 'used' ? fill : Math.max(0, 100 - fill))}%` }}
+                        />
+                      </div>
+                    )}
+                    {lane.nearestExpiryMs !== undefined ? (
+                      <div className="dsm-xdpool-dotprog-sub">{`最近到期 ${formatExpiryShort(lane.nearestExpiryMs)}`}</div>
+                    ) : resetText !== undefined ? (
+                      <div className="dsm-xdpool-dotprog-sub">{resetText}</div>
+                    ) : null}
+                  </>
+                ) : null}
+                {/* 4 格汇总指标：所有账号总积分 / 临期积分 / 永久积分 / 今日已用 */}
+                {lane !== undefined ? (
+                  <div className="dsm-xdpool-dotgrid">
+                    <div className="dsm-xdpool-dotstat">
+                      <span className="dsm-xdpool-dotstat-k">总剩余</span>
+                      <span className="dsm-xdpool-dotstat-v" data-accent={tone === 'low' ? 'warn' : tone === 'ok' ? 'ok' : undefined}>
+                        {!lane.metered ? '不计积分' : lane.total === undefined ? '—' : withUnit(lane.total, lane.unit)}
+                      </span>
+                    </div>
+                    <div className="dsm-xdpool-dotstat">
+                      <span className="dsm-xdpool-dotstat-k">{t?.('dot.spentToday') ?? '今日已用'}</span>
+                      <span className="dsm-xdpool-dotstat-v">
+                        {lane.quotaTotal === undefined ? spentText : `${spentText} / ${wan(lane.quotaTotal)}`}
+                      </span>
+                    </div>
+                    <div className="dsm-xdpool-dotstat">
+                      <span className="dsm-xdpool-dotstat-k">临期积分</span>
+                      <span className="dsm-xdpool-dotstat-v" data-accent={(lane.expiring ?? 0) > 0 ? 'warn' : undefined}>
+                        {lane.expiring === undefined ? '—' : withUnit(lane.expiring, lane.unit || '积分')}
+                      </span>
+                    </div>
+                    <div className="dsm-xdpool-dotstat">
+                      <span className="dsm-xdpool-dotstat-k">永久积分</span>
+                      <span className="dsm-xdpool-dotstat-v">
+                        {lane.permanent === undefined ? '—' : withUnit(lane.permanent, lane.unit || '积分')}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
               </div>
-              <div className="dsm-xdpool-dotpanel-sec">
-                <span className="dsm-xdpool-dotpanel-k">{t?.('dot.model') ?? '模型'}</span>
-                <span className="dsm-xdpool-dotpanel-v">
-                  {snapshot.model === '' ? '—' : snapshot.model}
-                  {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
-                </span>
+
+              {/* 同渠道账号列表：简洁展示各账号的临期/永久/总积分，支持一键切换 */}
+              {lane !== undefined && lane.accountItems.length > 0 ? (
+                <div className="dsm-xdpool-dotaccts">
+                  <div className="dsm-xdpool-dotaccts-head">
+                    <span>{`本渠道账号 (${String(lane.accountItems.length)})`}</span>
+                    {lane.accountItems.length > 1 ? <span>点击切换使用账号</span> : null}
+                  </div>
+                  <div className="dsm-xdpool-dotaccts-list">
+                  {lane.accountItems.map(acct => {
+                    const isWorkBuddy = lane.id === 'buddy' || lane.id === 'workbuddy'
+                    const isAcctPinned = isWorkBuddy && pinnedId === acct.id
+                    const isAcctServing = route?.known === true && (route.account === acct.name || route.account === acct.id)
+                    const isActive = isAcctPinned || isAcctServing || (!isWorkBuddy && acct.preferred === true)
+                    const acctRatio = acct.total !== undefined && acct.total > 0 && acct.expiring !== undefined
+                      ? Math.min(100, Math.max(0, (acct.expiring / acct.total) * 100))
+                      : undefined
+                    return (
+                      <div className="dsm-xdpool-dotacct" data-active={isActive ? 'true' : 'false'} key={acct.id}>
+                        <div className="dsm-xdpool-dotacct-top">
+                          <span className="dsm-xdpool-dotacct-name" title={acct.name}>{acct.name}</span>
+                          <span className="dsm-xdpool-dotacct-actions">
+                            {isAcctServing ? <span className="dsm-xdpool-dotacct-tag" data-kind="serving">当前</span> : null}
+                            {acct.cooling === true ? <span className="dsm-xdpool-dotacct-tag" data-kind="warn">冷却中</span> : null}
+                            {acct.disabled === true ? <span className="dsm-xdpool-dotacct-tag">已停用</span> : null}
+                            {lane.accountItems.length > 1 && acct.disabled !== true ? (
+                              <button
+                                type="button"
+                                className="dsm-xdpool-dotacct-btn"
+                                data-pinned={isAcctPinned || (!isWorkBuddy && acct.preferred === true) ? 'true' : 'false'}
+                                disabled={switchingAccountId === acct.id}
+                                onClick={() => { void switchChannelAccount(lane.id, acct.id) }}
+                              >
+                                {switchingAccountId === acct.id
+                                  ? '切换中…'
+                                  : isAcctPinned
+                                    ? '📌 已固定'
+                                    : !isWorkBuddy && acct.preferred === true
+                                      ? '首选'
+                                      : '切换'}
+                              </button>
+                            ) : null}
+                          </span>
+                        </div>
+                        <div className="dsm-xdpool-dotacct-nums">
+                          <span>总 <b>{acct.total === undefined ? '—' : withUnit(acct.total, lane.unit || '积分')}</b></span>
+                          <span>临期 <b className={(acct.expiring ?? 0) > 0 ? 'is-exp' : undefined}>{acct.expiring === undefined ? '—' : withUnit(acct.expiring, lane.unit || '积分')}</b></span>
+                          <span>永久 <b>{acct.permanent === undefined ? '—' : withUnit(acct.permanent, lane.unit || '积分')}</b></span>
+                        </div>
+                        {acct.nearestExpiryMs !== undefined ? (
+                          <div className="dsm-xdpool-dotprog-sub">{`到期 ${formatExpiryShort(acct.nearestExpiryMs)}`}</div>
+                        ) : null}
+                        {acctRatio === undefined ? null : (
+                          <div className="dsm-xdpool-dotacct-bar" aria-hidden="true">
+                            <span data-low={acctRatio > 50 ? 'true' : 'false'} style={{ width: `${String(Math.max(4, 100 - acctRatio))}%` }} />
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="dsm-xdpool-dotpanel-rows">
+                <div className="dsm-xdpool-dotpanel-sec">
+                  <span className="dsm-xdpool-dotpanel-k">{t?.('dot.model') ?? '模型'}</span>
+                  <span
+                    className="dsm-xdpool-dotpanel-v"
+                    title={snapshot.model === '' ? undefined : `${snapshot.model}${snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}`}
+                  >
+                    {snapshot.model === '' ? '—' : snapshot.model}
+                    {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
+                  </span>
+                </div>
               </div>
               {/*
                 本会话真正被谁服务。
@@ -1354,6 +2016,20 @@ export function CreditDot(input: {
                   })()}
                 </div>
               )}
+              {/* 底部状态栏：更新时间 + 当前模型简称 */}
+              <div className="dsm-xdpool-dotpanel-foot">
+                <span>
+                  {updatedAt === undefined
+                    ? ''
+                    : (() => {
+                      const d = new Date(updatedAt)
+                      return `更新于 ${String(d.getMonth() + 1)}月${String(d.getDate())}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+                    })()}
+                </span>
+                <span className="dsm-xdpool-dotpanel-foot-model" title={snapshot.model === '' ? undefined : snapshot.model}>
+                  {snapshot.model === '' ? '' : snapshot.model}
+                </span>
+              </div>
             </>
           )}
         </div>

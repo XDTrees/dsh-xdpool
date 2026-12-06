@@ -22,6 +22,7 @@ export const RAIL_ICONS = {
   star: '<path d="M12 3l2.6 5.6 6.4.8-4.7 4.4 1.2 6.2L12 17l-5.5 3 1.2-6.2L3 9.4l6.4-.8z"/>',
   group: '<path d="M21 12a9 9 0 11-4.5-7.8L21 3l-1 4.5"/><path d="M8 12h8M12 8v8"/>',
   sidebar: '<circle cx="12" cy="12" r="9"/><path d="M9 12h6"/>',
+  quota: '<path d="M12 4a8 8 0 108 8"/><path d="M12 12l5-5"/><circle cx="12" cy="12" r="1.5"/>',
   dock: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   /*
     主题开关的两枚图标：太阳 / 月亮。

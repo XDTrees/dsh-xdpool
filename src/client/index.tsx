@@ -42,6 +42,7 @@ import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import { installPackRpc } from './channel-rpc.ts'
 import { installDesignCss } from './design-style.ts'
 import { readSidebarRow } from './sidebar-row.ts'
+import { readQuotaIndicator } from './quota-indicator.ts'
 import type { PoolCardInjected } from './PoolCard.tsx'
 import { en, zh } from './locales.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
@@ -267,16 +268,37 @@ export function apply(ctx: WorkBuddyClientContext): void {
         order: 20,
         inject: (): { t?: PoolCardInjected['t'] } => (t === undefined ? {} : { t }),
       })
-      const registerDot = (slotName: string) => (): (() => void) | undefined => {
-        try {
-          return ctx.slots.register(dotEntry(slotName), CreditDot)
-        } catch (error: unknown) {
-          console.error(`[dsh-xdpool] the credit dot could not use the ${slotName} slot:`, error)
-          if (slotName === 'conversation.composer.dock') return undefined
-          return ctx.slots.register(dotEntry('conversation.composer.dock'), CreditDot)
+      let disposeDot: (() => void) | undefined
+      const syncQuotaIndicator = (slotName: string): void => {
+        const wanted = readQuotaIndicator(settingsScope)
+        if (wanted && disposeDot === undefined) {
+          try {
+            disposeDot = ctx.slots.register(dotEntry(slotName), CreditDot)
+          } catch (error: unknown) {
+            console.error(`[dsh-xdpool] the credit dot could not use the ${slotName} slot:`, error)
+            if (slotName !== 'conversation.input.right') {
+              disposeDot = ctx.slots.register(dotEntry('conversation.input.right'), CreditDot)
+            }
+          }
+        } else if (!wanted && disposeDot !== undefined) {
+          disposeDot()
+          disposeDot = undefined
         }
       }
-      ctx.slots.inject('conversation.input.right', registerDot('conversation.input.right'))
+      ctx.slots.inject('conversation.composer.dock', () => {
+        syncQuotaIndicator('conversation.composer.dock')
+        // Follow the settings switch at runtime without a restart: turning it off
+        // disposes the slot entry so CreditDot unmounts and stops its polling/observers
+        // while shared backend quota services stay untouched.
+        const unsubscribe = settingsScope?.subscribe?.(() => {
+          syncQuotaIndicator('conversation.composer.dock')
+        })
+        return () => {
+          unsubscribe?.()
+          disposeDot?.()
+          disposeDot = undefined
+        }
+      })
     } catch (error: unknown) {
       console.error('[dsh-xdpool] composer credit dot unavailable (everything else unaffected):', error)
     }
