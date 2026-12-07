@@ -105,7 +105,7 @@ export interface PoolCardSettingsScope {
  */
 export type PoolCardProps = PropsRuntime<'settings.plugin.item'>
   & Partial<PoolCardInjected>
-  & { settingsScope?: PoolCardSettingsScope }
+  & { settingsScope?: PoolCardSettingsScope; modeControl?: import('react').ReactNode }
 /**
  * Default context window the card offers as the "capped" choice, in tokens.
  * Mirrors the host-side DEFAULT_CONTEXT_BUDGET; declared here rather than
@@ -454,7 +454,7 @@ function tagFor(
   return undefined
 }
 /** Render pool health, per-account credits/cooldown, and the model directory. */
-export function PoolCard({ t, settingsScope }: PoolCardProps) {
+export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   // The slot tells us whether the settings document is writable; a
   // read-only scope (locked profile) renders the model rows disabled.
   const settingsWritable = settingsScope?.getSnapshot().writable === true
@@ -1591,6 +1591,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
       tabs={shellTabs}
       active={page}
       onSelect={setPage}
+      modeControl={modeControl}
       /* 账号池是三列（有中栏），其余六页是两列 */
       wide={page !== 'pool'}
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */

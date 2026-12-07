@@ -111,6 +111,9 @@ import type {
 import { describeError, recordStartupNote } from './diagnostics.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
 import { probeModelConnectivity } from './model-probe.ts'
+import { applyMagpieMode } from './backend/magpie-mode.ts'
+import { createModeController, createModeRouteHandler } from './backend/mode-controller.ts'
+import { POOL_MODE_PATH } from './status-paths.ts'
 /**
  * One aggregate catalog row as the card renders it.
  *
@@ -549,6 +552,17 @@ export interface Config {
    * upstream. One explicit flag says exactly what the user pressed.
    */
   doubaoHideAllModels?: boolean
+  /**
+   * Magpie-enhanced mode. When true the plugin deliberately skips the local
+   * Node lane (account pool, shims, local providers, local scheduler) and
+   * serves models only through Magpie's Gateway. The token is not stored in
+   * DSH settings; it lives in `<DSH_HOME>/.xdpool/magpie-pairing.json`.
+   */
+  magpieMode?: boolean
+  /** The XDPool Bridge control URL; defaults to http://127.0.0.1:3477. */
+  magpieControlUrl?: string
+  /** Reuse an existing `magpie` provider instead of registering a duplicate. */
+  magpieProviderMode?: 'auto' | 'own' | 'reuse'
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {
@@ -776,6 +790,22 @@ export const Config: z<Config> = z.object({
     z.boolean().default(false)
       .description('Hide every Doubao model in the picker (the card\'s 全关 switch)'),
   ),
+  /**
+   * Magpie-enhanced mode. Stored here so the host can select it before the
+   * local pool is built; the pairing token itself is never stored in settings.
+   */
+  magpieMode: asVolatile(
+    z.boolean().default(false)
+      .description('Use Magpie as the only model backend (no local Node lane, no silent fallback)'),
+  ),
+  magpieControlUrl: asVolatile(
+    z.string().default('http://127.0.0.1:3477')
+      .description('XDPool Bridge control URL for Magpie mode'),
+  ),
+  magpieProviderMode: asVolatile(
+    z.union(['auto', 'own', 'reuse']).default('auto')
+      .description('Reuse an existing Magpie provider (auto), always register xdpool-magpie (own), or require an existing one (reuse)'),
+  ),
 })
 /** Everything the CLI needs from a live plugin instance. */
 export interface WorkBuddyPoolApi {
@@ -889,6 +919,46 @@ let freeLaneSwitch: (enabled: boolean) => void = () => {}
  * because its models read the shim origin at construction time.
  */
 export function apply(ctx: Context, config: Config = {}): void {
+  /*
+   * Volatile settings fields arrive as `{ get(): T }` on newer hosts. The
+   * branch below runs before `current()` exists, so peel the references here;
+   * otherwise a saved `magpieMode: true` would read as an object and silently
+   * boot the Local lane instead.
+   */
+  const earlyConfig = unwrapVolatileDeep(config)
+  const rootFiber = ctx.fiber
+  const controller = createModeController({
+    initialMode: earlyConfig.magpieMode === true ? 'magpie' : 'local',
+    getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
+    mountLane: (mode) => {
+      if (mode === 'magpie') {
+        return ctx.plugin((childCtx) => {
+          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).catch((error: unknown) => {
+            childCtx.logger.warn(`dsh-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
+          })
+        })
+      }
+      return ctx.plugin((childCtx) => {
+        applyLocalLane(childCtx, config, rootFiber)
+      })
+    },
+    onModeChanged: (mode) => {
+      ctx.logger.info(`dsh-xdpool: 运行模式已切换为 ${mode === 'magpie' ? 'Magpie 模式' : 'Local 模式'}`)
+    },
+  })
+  controller.start()
+  ctx.effect(() => () => { controller.dispose() })
+  ctx.inject(['webServer'], (webCtx) => {
+    const disposeRoute = webCtx.webServer.register({
+      kind: 'exact',
+      path: POOL_MODE_PATH,
+      handler: createModeRouteHandler(controller),
+    })
+    webCtx.effect(() => disposeRoute)
+  })
+}
+
+function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
   // A fresh mount must not call the previous mount's disposed handles.
   ownAdapterRefresherSlot.current = undefined
   const core = createCore(ctx.logger)
@@ -1225,7 +1295,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // 0.1.7: the host derives the form from this entry and persists edits to
     // the profile patch itself. Registering the policy through `ctx.effect`
     // keeps the disposer wired to this plugin lifetime.
-    ctx.effect(() => settingsService.configure?.({ auto: true }, ctx.fiber) ?? (() => {}))
+    ctx.effect(() => settingsService.configure?.({ auto: true }, rootFiber) ?? (() => {}))
   }
   if (typeof settingsService.installSection !== 'function' && typeof settingsService.configure !== 'function') {
     ctx.logger.warn?.('dsh-xdpool: settings service exposes neither installSection nor configure; the card will not mount')

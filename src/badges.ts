@@ -131,7 +131,7 @@ export function shouldSpellOutFree(model: { multiplier?: number; tags?: readonly
  * is why this returns a presentation rather than a boolean.
  */
 export function freeBadgeKind(
-  model: { id?: string; multiplier?: number; tags?: readonly string[] },
+  model: { id?: string | undefined; multiplier?: number | undefined; tags?: readonly string[] | undefined },
 ): 'badge' | 'generic' | undefined {
   if (hasFreeBadge(model.tags)) return 'badge'
   if (model.multiplier === 0 || (model.tags ?? []).includes('free')) return 'generic'
@@ -151,7 +151,7 @@ export function freeBadgeKind(
  * 只改展示顺序，不改 id 映射或 enabledModelIds 集合语义。显式带上原 index 兜底，
  * 避免不同 JS 引擎的 Array.sort 稳定性差异导致同组顺序漂移。
  */
-export function sortFreeFirst<T extends { id?: string; multiplier?: number; tags?: readonly string[] }>(rows: readonly T[]): T[] {
+export function sortFreeFirst<T extends { id?: string | undefined; multiplier?: number | undefined; tags?: readonly string[] | undefined }>(rows: readonly T[]): T[] {
   return rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => {

@@ -26,7 +26,8 @@
 
 import { type ReactNode } from 'react'
 
-import { PoolCard, type PoolCardProps } from './PoolCard.tsx'
+import { type PoolCardProps } from './PoolCard.tsx'
+import { MagpieAwareCard } from './MagpieAwareCard.tsx'
 
 /**
  * `PoolCard`, sized and scrolled for the main column.
@@ -38,8 +39,8 @@ import { PoolCard, type PoolCardProps } from './PoolCard.tsx'
  */
 export function PoolPage(props: PoolCardProps): ReactNode {
   return (
-    <div className="page">
-      <PoolCard {...props} />
+    <div className="page" style={{ height: '100%', minHeight: 0, overflow: 'auto', boxSizing: 'border-box' }}>
+      <MagpieAwareCard {...props} />
     </div>
   )
 }
