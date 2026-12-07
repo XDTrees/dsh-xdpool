@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.3.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.2.0...dsh-xdpool-v3.3.0) (2026-12-07)
+
+
+### Features
+
+* **magpie:** Magpie mode + unified quota center on 3.2.0, with per-unit credit isolation ([#265](https://github.com/XDTrees/dsh-xdpool/issues/265)) ([ab33172](https://github.com/XDTrees/dsh-xdpool/commit/ab33172639e236bb3d626fda6db852aaf75715ec))
+
 ## [3.2.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.1.10...dsh-xdpool-v3.2.0) (2026-12-06)
 
 
