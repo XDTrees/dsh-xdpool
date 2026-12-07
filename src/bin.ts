@@ -14,6 +14,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { homedir, platform } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
@@ -28,6 +29,10 @@ import { ACCOUNTS_FILE_NAME } from './account-store.ts'
 import { ignoreAccount, readIgnoredAccounts, unignoreAccount } from './ignored.ts'
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
+import { POOL_VERSION } from './version.ts'
+import { MagpieControlClient } from './backend/magpie-client.ts'
+import { readPairing, writePairing } from './backend/pairing-store.ts'
+import { applyMigration, exportMagpieSnapshot, planMigration, readAggregateFile, type CommandRunner } from './backend/migration.ts'
 
 /** Directory holding imported account snapshots. */
 const ACCOUNT_DIR_NAME = '.xdpool'
@@ -83,6 +88,10 @@ function usage(): string {
     '  login               Guide for adding another account (desktop app is single-sign-in)',
     '  checkin [all|<acct>] Daily check-in: report status, or collect with `all` / a label',
     '  reset               Clear all rate-limit cooldowns immediately',
+    '  magpie-status       Show the XDPool Bridge connection (add --json)',
+    '  magpie-pair         Pair this DSH with Magpie; prints the 6-digit code (add --url)',
+    '  magpie-migrate      Plan XDPool API-key providers -> Magpie (add --apply to import)',
+    '  magpie-export       Export a read-only Magpie accounts/quotas snapshot',
     '',
     'Options:',
     '  --json              Machine-readable output',
@@ -698,6 +707,137 @@ async function commandAccounts(args: string[]): Promise<number> {
   return 0
 }
 
+function argValue(args: string[], name: string): string | undefined {
+  const index = args.indexOf(name)
+  return index >= 0 ? args[index + 1] : undefined
+}
+
+interface PairingFile {
+  version: 1
+  controlUrl: string
+  token: string
+  clientId?: string
+  savedAt: string
+}
+
+async function commandMagpieStatus(args: string[]): Promise<number> {
+  const pairing = readPairing()
+  if (pairing === undefined) {
+    console.error('未配对。先运行 `magpie-pair`，在 Magpie 的 XDPool Bridge 页面输入配对码。')
+    return 1
+  }
+  const client = new MagpieControlClient({ baseUrl: pairing.controlUrl, token: pairing.token })
+  const health = await client.health()
+  if (args.includes('--json')) {
+    console.log(JSON.stringify({ controlUrl: pairing.controlUrl, paired: true, health }, null, 2))
+    return 0
+  }
+  console.log(`XDPool Bridge: ${pairing.controlUrl}`)
+  console.log(`协议: ${health.service.protocol}  Magpie Gateway: ${health.gateway.baseUrl}`)
+  console.log(`Gateway ${health.gateway.online ? '在线' : '离线'}${health.gateway.version === undefined ? '' : `  v${health.gateway.version}`}`)
+  return health.gateway.online ? 0 : 1
+}
+
+async function commandMagpiePair(args: string[]): Promise<number> {
+  const url = argValue(args, '--url') ?? readPairing()?.controlUrl ?? 'http://127.0.0.1:3477'
+  const client = new MagpieControlClient({ baseUrl: url })
+  const challenge = await client.startPairing('DSH XDPool', POOL_VERSION)
+  console.log(`配对已发起：${url}`)
+  console.log(`在 Magpie 的 XDPool Bridge 页面输入配对码：${challenge.code}`)
+  console.log(`请求 ${challenge.requestId}，过期时间 ${challenge.expiresAt}`)
+  const deadline = Date.now() + 5 * 60_000
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    const status = await client.pairStatus(challenge.requestId)
+    if (status.status === 'approved' && status.token !== undefined) {
+      const pairing: PairingFile = {
+        version: 1,
+        controlUrl: client.baseUrl,
+        token: status.token,
+        ...(status.clientId === undefined ? {} : { clientId: status.clientId }),
+        savedAt: new Date().toISOString(),
+      }
+      writePairing(pairing)
+      console.log('配对成功，token 已保存到 DSH 自己的 .xdpool/magpie-pairing.json。')
+      return 0
+    }
+    if (status.status === 'denied' || status.status === 'expired') {
+      console.error(`配对${status.status === 'denied' ? '被拒绝' : '已过期'}，请重新运行 magpie-pair。`)
+      return 1
+    }
+  }
+  console.error('配对超时（5 分钟）。')
+  return 1
+}
+
+function magpieCliRunner(): CommandRunner {
+  return {
+    run(args, options) {
+      return new Promise((resolve) => {
+        const child = spawn('magpie', args, { windowsHide: true })
+        let stdout = ''
+        let stderr = ''
+        child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+        child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+        child.on('error', (error) => resolve({ ok: false, stdout, stderr: `${stderr}${error.message}` }))
+        child.on('close', (code) => resolve({ ok: code === 0, stdout, stderr }))
+        if (options?.stdin !== undefined) child.stdin?.end(options.stdin)
+        else child.stdin?.end()
+      })
+    },
+  }
+}
+
+async function commandMagpieMigrate(args: string[]): Promise<number> {
+  const pairing = readPairing()
+  if (pairing === undefined) {
+    console.error('未配对，无法读取 Magpie 现有账号。先运行 `magpie-pair`。')
+    return 1
+  }
+  const aggregatePath = argValue(args, '--aggregate') ?? join(accountDir(), 'aggregate.json')
+  const aggregate = readAggregateFile(aggregatePath)
+  const client = new MagpieControlClient({ baseUrl: pairing.controlUrl, token: pairing.token })
+  const magpieAccounts = await client.accounts()
+  const plan = planMigration({ aggregate, aggregatePath, magpieAccounts })
+  console.log(`迁移计划：import=${plan.counts.import} skip=${plan.counts.skip} conflict=${plan.counts.conflict} unsupported=${plan.counts.unsupported}`)
+  for (const item of plan.items) {
+    console.log(`  [${item.decision}] ${item.providerId}: ${item.reason}`)
+  }
+  if (!args.includes('--apply')) {
+    console.log('这是 dry-run。确认后加 --apply；导入前会备份 aggregate.json，使用 Magpie 官方 CLI 写入。')
+    return 0
+  }
+  const result = await applyMigration({
+    plan,
+    aggregate,
+    aggregatePath,
+    dshDataDir: accountDir(),
+    runner: magpieCliRunner(),
+    confirm: true,
+  })
+  console.log(`已导入: ${result.imported.join(', ') || '(none)'}`)
+  console.log(`跳过: ${result.skipped.join(', ') || '(none)'}`)
+  for (const warning of result.warnings) console.warn(`提示: ${warning}`)
+  if (result.failed.length > 0) {
+    for (const failure of result.failed) console.error(`失败 ${failure.providerId}: ${failure.error}`)
+  }
+  console.log(`备份目录: ${result.backup?.dir ?? '(none)'}`)
+  return result.ok ? 0 : 1
+}
+
+async function commandMagpieExport(args: string[]): Promise<number> {
+  const pairing = readPairing()
+  if (pairing === undefined) {
+    console.error('未配对，无法导出 Magpie 数据。先运行 `magpie-pair`。')
+    return 1
+  }
+  const client = new MagpieControlClient({ baseUrl: pairing.controlUrl, token: pairing.token })
+  const [accounts, quotas] = await Promise.all([client.accounts(), client.quotas()])
+  const path = exportMagpieSnapshot({ accounts, quotas, outputDir: accountDir() })
+  console.log(`已导出 ${accounts.length} 个账号、${quotas.length} 条额度记录（不含凭据）：${path}`)
+  return 0
+}
+
 /** Entry point; returns the process exit code. */
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv
@@ -738,6 +878,14 @@ export async function main(argv: string[]): Promise<number> {
       return commandReset()
     case 'checkin':
       return commandCheckin(rest)
+    case 'magpie-status':
+      return commandMagpieStatus(rest)
+    case 'magpie-pair':
+      return commandMagpiePair(rest)
+    case 'magpie-migrate':
+      return commandMagpieMigrate(rest)
+    case 'magpie-export':
+      return commandMagpieExport(rest)
     default:
       console.error(`unknown command: ${command}\n\n${usage()}`)
       return 2

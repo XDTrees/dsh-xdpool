@@ -1,0 +1,380 @@
+import { describe, expect, it } from 'vitest'
+import http from 'node:http'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { MagpieControlClient } from '../src/backend/magpie-client.ts'
+import { ProtocolError } from '../src/backend/protocol.ts'
+import { applyMigration, planMigration, rollbackMigration, type CommandRunner } from '../src/backend/migration.ts'
+import { BackendRegistry, LocalBackend, MagpieBackend } from '../src/backend/backend.ts'
+import { applyMagpieMode, findExistingMagpieProvider } from '../src/backend/magpie-mode.ts'
+import { createModeController } from '../src/backend/mode-controller.ts'
+import { readPairing, writePairing } from '../src/backend/pairing-store.ts'
+
+function listen(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<{ server: http.Server; port: number }> {
+  return new Promise((resolve) => {
+    const server = http.createServer(handler)
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: (server.address() as { port: number }).port }))
+  })
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body)
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
+  res.end(text)
+}
+
+async function fakeMagpie(version = '0.1.5685') {
+  return await listen((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname === '/api/hello') return json(res, 200, { name: 'magpie', version })
+    if (url.pathname === '/v1/models') return json(res, 200, { data: [
+      { id: 'group/smart-split', display_name: 'Smart Split', owned_by: 'workbuddy', kind: 'chat', context_window: 1000000, max_output_tokens: 128000, modalities: { input: ['text', 'image'], output: ['text'] }, reasoning: true, reasoning_levels: ['low', 'high'] },
+    ] })
+    if (url.pathname === '/v1/magpie/accounts') return json(res, 200, { data: [{ provider: 'workbuddy', id: 'a1', label: '个人', kind: 'account', on: true }] })
+    if (url.pathname === '/v1/magpie/quotas') return json(res, 200, { data: [{ provider: 'workbuddy', name: 'WorkBuddy', kind: 'subscription', windows: [{ name: 'Total', used: 1, limit: 10, unit: 'credits', display: '1 / 10' }] }] })
+    if (url.pathname === '/v1/magpie/usage') return json(res, 200, { period: '30d', calls: 2, errors: 0, input: 10, output: 4, cache_read: 0, cache_write: 0, cost: 0 })
+    return json(res, 404, { error: { message: 'not found' } })
+  })
+}
+
+/**
+ * The XDPool Bridge is a separate Magpie plugin and is deliberately not part of
+ * this repository. These tests need a control plane, so this helper implements
+ * only the protocol surface the DSH side consumes (no Magpie internals).
+ */
+async function fakeControl(gatewayBase: string) {
+  const token = 'pairing-token-0123456789'
+  const requestId = 'req-1'
+  const code = 'ABC234'
+  let approved = false
+  return await listen((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const authed = req.headers.authorization === `Bearer ${token}`
+    if (url.pathname === '/xdpool/health') {
+      return json(res, 200, {
+        ok: true,
+        service: { name: 'magpie-xdpool', version: 'test', protocol: '1.0' },
+        gateway: { baseUrl: gatewayBase, version: '0.1.5685', online: true, latencyMs: 1 },
+        paired: authed,
+      })
+    }
+    if (url.pathname === '/xdpool/pair/request') {
+      return json(res, 200, {
+        requestId,
+        code,
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        service: { name: 'magpie-xdpool', version: 'test', protocol: '1.0' },
+        gateway: { baseUrl: gatewayBase },
+      })
+    }
+    if (url.pathname === '/xdpool/pair/approve') {
+      approved = true
+      return json(res, 200, { ok: true })
+    }
+    if (url.pathname === '/xdpool/pair/status') {
+      return json(res, 200, approved ? { status: 'approved', token } : { status: 'pending' })
+    }
+    if (!authed) {
+      return json(res, 401, { ok: false, error: { code: 'pairing_required', message: 'pair first' } })
+    }
+    if (url.pathname === '/xdpool/catalog') {
+      return json(res, 200, {
+        data: {
+          revision: '0123456789abcdef',
+          fetchedAt: new Date().toISOString(),
+          models: [{
+            id: 'group/smart-split',
+            displayName: 'Smart Split',
+            provider: 'workbuddy',
+            kind: 'chat',
+            contextWindow: 1_000_000,
+            maxOutputTokens: 128_000,
+            inputModalities: ['text', 'image'],
+            outputModalities: ['text'],
+            reasoning: true,
+            reasoningLevels: ['low', 'high'],
+          }],
+        },
+      })
+    }
+    if (url.pathname === '/xdpool/accounts') {
+      return json(res, 200, { data: [{ provider: 'workbuddy', id: 'a1', label: '个人', kind: 'account', enabled: true }] })
+    }
+    if (url.pathname === '/xdpool/quotas') {
+      return json(res, 200, {
+        data: [{
+          provider: 'workbuddy',
+          name: 'WorkBuddy',
+          kind: 'subscription',
+          windows: [{ name: 'Total', used: 1, limit: 10, unit: 'credits', display: '1 / 10' }],
+        }],
+      })
+    }
+    if (url.pathname === '/xdpool/usage') {
+      return json(res, 200, {
+        data: { period: url.searchParams.get('period') ?? '30d', calls: 2, errors: 0, input: 10, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0, currency: 'USD' },
+      })
+    }
+    if (['/xdpool/providers', '/xdpool/groups', '/xdpool/plugins', '/xdpool/gateway-keys'].includes(url.pathname)) {
+      return json(res, 200, { data: [] })
+    }
+    return json(res, 404, { ok: false, error: { code: 'not_found', message: 'not found' } })
+  })
+}
+
+async function request(base: string, path: string, init: { method?: string; body?: unknown; token?: string } = {}) {
+  const response = await fetch(`${base}${path}`, {
+    method: init.method ?? 'GET',
+    headers: {
+      ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  })
+  return { status: response.status, body: await response.json() }
+}
+
+describe('Magpie control client + bridge', () => {
+  it('pairs and reads normalized data through the control protocol', async () => {
+    const magpie = await fakeMagpie()
+    const control = await fakeControl(`http://127.0.0.1:${magpie.port}`)
+    const base = `http://127.0.0.1:${control.port}`
+    try {
+      const client = new MagpieControlClient({ baseUrl: base })
+      const health = await client.health()
+      expect(health.gateway.online).toBe(true)
+      expect(health.service.protocol).toBe('1.0')
+
+      const challenge = await client.startPairing('DSH XDPool', 'test')
+      expect(challenge.code).toMatch(/^[A-Z2-9]{6}$/)
+      const pending = await client.pairStatus(challenge.requestId)
+      expect(pending.status).toBe('pending')
+
+      const approved = await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.requestId, code: challenge.code } })
+      expect(approved.status).toBe(200)
+
+      const status = await client.pairStatus(challenge.requestId)
+      expect(status.status).toBe('approved')
+      expect(status.token).toBeTruthy()
+      const authed = new MagpieControlClient({ baseUrl: base, token: status.token })
+      const authedHealth = await authed.health()
+      expect(authedHealth.paired).toBe(true)
+      const catalog = await authed.catalog()
+      expect(catalog.models).toHaveLength(1)
+      expect(catalog.models[0]?.id).toBe('group/smart-split')
+      expect(catalog.revision).toHaveLength(16)
+      const accounts = await authed.accounts()
+      expect(accounts[0]?.label).toBe('个人')
+      const quotas = await authed.quotas()
+      expect(quotas[0]?.windows[0]?.used).toBe(1)
+      const usage = await authed.usage('30d')
+      expect(usage.calls).toBe(2)
+    } finally {
+      control.server.close()
+      magpie.server.close()
+    }
+  })
+
+  it('rejects a control plane with a 2.x protocol', async () => {
+    const server = await listen((_req, res) => json(res, 200, {
+      ok: true,
+      service: { name: 'magpie-xdpool', version: '9', protocol: '2.0' },
+      gateway: { baseUrl: 'http://127.0.0.1:3425', online: true, latencyMs: 1 },
+      paired: false,
+    }))
+    const client = new MagpieControlClient({ baseUrl: `http://127.0.0.1:${server.port}` })
+    await expect(client.health()).rejects.toBeInstanceOf(ProtocolError)
+    server.server.close()
+  })
+})
+
+describe('migration planner', () => {
+  it('imports only missing API-key providers and backs up before applying', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'xdpool-migration-test-'))
+    const aggregatePath = join(dir, 'aggregate.json')
+    writeFileSync(aggregatePath, JSON.stringify({
+      providers: {
+        deepseek: { apiKey: 'sk-a' },
+        openrouter: { apiKeys: ['sk-b', 'sk-c'] },
+        workbuddy: { baseUrl: 'https://example.invalid' },
+      },
+    }), 'utf8')
+    const plan = planMigration({
+      aggregate: JSON.parse(await import('node:fs').then((fs) => fs.readFileSync(aggregatePath, 'utf8'))),
+      aggregatePath,
+      magpieAccounts: [{ provider: 'openrouter', id: 'x', label: 'x', kind: 'key', enabled: true }],
+    })
+    expect(plan.counts.import).toBe(1)
+    expect(plan.counts.skip).toBe(1)
+    expect(plan.counts.unsupported).toBe(1)
+
+    const calls: string[][] = []
+    const runner: CommandRunner = {
+      async run(args) { calls.push(args); return { ok: true, stdout: '', stderr: '' } },
+    }
+    const result = await applyMigration({
+      plan,
+      aggregate: JSON.parse(await import('node:fs').then((fs) => fs.readFileSync(aggregatePath, 'utf8'))),
+      aggregatePath,
+      dshDataDir: dir,
+      runner,
+      confirm: true,
+    })
+    expect(result.ok).toBe(true)
+    expect(result.imported).toEqual(['deepseek'])
+    expect(result.backup?.dir).toBeTruthy()
+    expect(existsSync(result.backup!.dir)).toBe(true)
+    expect(calls.some((args) => args.join(' ') === 'provider add deepseek -')).toBe(true)
+
+    const rollback = await rollbackMigration({ result, runner, confirm: true })
+    expect(rollback.removed).toEqual(['deepseek'])
+  })
+})
+
+describe('backend registry', () => {
+  it('keeps local mode independent and never falls back from a missing Magpie backend', async () => {
+    const local = new LocalBackend()
+    expect((await local.health()).mode).toBe('local')
+    expect(await local.catalog()).toBeNull()
+
+    const registry = new BackendRegistry({ mode: 'local', local })
+    expect(registry.current().mode).toBe('local')
+    expect((await registry.health()).online).toBe(true)
+
+    const magpieOnly = new BackendRegistry({ mode: 'magpie', local })
+    expect(() => magpieOnly.current()).toThrow(/不会回退/)
+  })
+
+  it('maps an offline Magpie control plane to offline, not to local', async () => {
+    const server = await listen((_req, res) => json(res, 503, { ok: false, error: { code: 'magpie_offline', message: 'down' } }))
+    const backend = new MagpieBackend(new MagpieControlClient({ baseUrl: `http://127.0.0.1:${server.port}` }))
+    const health = await backend.health()
+    expect(health.mode).toBe('magpie')
+    expect(health.online).toBe(false)
+    server.server.close()
+  })
+})
+
+describe('DSH Magpie mode', () => {
+  it('reuses a Magpie provider registered by another DSH plugin', () => {
+    expect(findExistingMagpieProvider([{ id: 'magpie', name: 'Magpie' }])).toBe('magpie')
+    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie', name: 'Magpie' }])).toBeUndefined()
+    expect(findExistingMagpieProvider([{ id: 'other', name: 'Other' }])).toBeUndefined()
+  })
+
+  it('registers only the Magpie provider and tears down cleanly', async () => {
+    const magpie = await fakeMagpie()
+    const control = await fakeControl(`http://127.0.0.1:${magpie.port}`)
+    const dataDir = mkdtempSync(join(tmpdir(), 'xdpool-magpie-mode-'))
+    const base = `http://127.0.0.1:${control.port}`
+    const challenge = await request(base, '/xdpool/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
+    await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
+    const status = await request(base, `/xdpool/pair/status?requestId=${challenge.body.requestId}`)
+
+    const oldHome = process.env.DSH_HOME
+    process.env.DSH_HOME = dataDir
+    writePairing({ version: 1, controlUrl: base, token: status.body.token, savedAt: new Date().toISOString() })
+
+    const effects: Array<() => void> = []
+    const registrations: string[][] = []
+    const ctx = {
+      logger: { info() {}, warn() {}, error() {} },
+      effect: (fn: () => (() => void) | void) => { const dispose = fn(); if (typeof dispose === 'function') effects.push(dispose) },
+      inject: (_names: string[], cb: (webCtx: unknown) => void) => cb({ webServer: { register: () => () => {} } }),
+      get: () => undefined,
+      llm: {
+        listProviders: () => [],
+        registerAdapter: (routes: string[]) => {
+          registrations.push(routes)
+          return Object.assign(() => {}, { replace: () => {} })
+        },
+      },
+    } as never
+    try {
+      await applyMagpieMode(ctx, { magpieMode: true })
+      expect(registrations).toEqual([['xdpool-magpie']])
+    } finally {
+      for (const dispose of effects.reverse()) {
+        try { dispose() } catch {}
+      }
+      control.server.close()
+      magpie.server.close()
+      if (oldHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = oldHome
+    }
+  })
+
+  it('switches Magpie <-> Local atomically, pre-checks Magpie availability, preserves pairing, and rolls back on failure', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'xdpool-mode-switch-'))
+    const oldHome = process.env.DSH_HOME
+    process.env.DSH_HOME = dataDir
+    writePairing({ version: 1, controlUrl: 'http://127.0.0.1:3477', token: 'test-pairing-token-0001', savedAt: new Date().toISOString() })
+
+    const events: string[] = []
+    let probeState = { online: false, paired: false, reason: 'Gateway offline' }
+    let failNextMount = false
+
+    const controller = createModeController({
+      initialMode: 'magpie',
+      getControlUrl: () => 'http://127.0.0.1:3477',
+      probeMagpie: async () => probeState,
+      mountLane: (mode) => {
+        if (failNextMount) {
+          failNextMount = false
+          throw new Error('simulated mount error')
+        }
+        events.push(`mount:${mode}`)
+        return { dispose: () => { events.push(`dispose:${mode}`) } }
+      },
+    })
+
+    try {
+      controller.start()
+      expect(controller.mode).toBe('magpie')
+      expect(events).toEqual(['mount:magpie'])
+
+      // 1. Magpie -> Local succeeds and preserves pairing file
+      const toLocal = await controller.switchTo('local')
+      expect(toLocal.ok).toBe(true)
+      expect(toLocal.mode).toBe('local')
+      expect(controller.mode).toBe('local')
+      expect(readPairing()?.token).toBe('test-pairing-token-0001')
+      expect(events).toEqual(['mount:magpie', 'dispose:magpie', 'mount:local'])
+
+      // 2. Local -> Magpie blocked when offline (Local lane stays untouched)
+      const offlineRes = await controller.switchTo('magpie')
+      expect(offlineRes.ok).toBe(false)
+      expect(offlineRes.mode).toBe('local')
+      expect(offlineRes.error?.code).toBe('magpie_offline')
+      expect(controller.mode).toBe('local')
+      expect(events).toEqual(['mount:magpie', 'dispose:magpie', 'mount:local'])
+
+      // 3. Local -> Magpie blocked when online but unpaired
+      probeState = { online: true, paired: false, reason: 'Not paired' }
+      const unpairedRes = await controller.switchTo('magpie')
+      expect(unpairedRes.ok).toBe(false)
+      expect(unpairedRes.mode).toBe('local')
+      expect(unpairedRes.error?.code).toBe('not_paired')
+
+      // 4. Mount failure rolls back cleanly to previous mode
+      probeState = { online: true, paired: true, reason: '' }
+      failNextMount = true
+      const failRes = await controller.switchTo('magpie')
+      expect(failRes.ok).toBe(false)
+      expect(failRes.mode).toBe('local')
+      expect(failRes.error?.code).toBe('switch_failed')
+      expect(controller.mode).toBe('local')
+
+      // 5. Local -> Magpie succeeds when online & paired
+      const toMagpie = await controller.switchTo('magpie')
+      expect(toMagpie.ok).toBe(true)
+      expect(toMagpie.mode).toBe('magpie')
+      expect(controller.mode).toBe('magpie')
+    } finally {
+      controller.dispose()
+      if (oldHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = oldHome
+    }
+  })
+})

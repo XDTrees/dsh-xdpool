@@ -26,6 +26,24 @@
  */
 /** Plugin-owned read-only pool status endpoint (account rows + models + shim). */
 export const POOL_STATUS_PATH = '/dsh-xdpool/status'
+/** Runtime run-mode query and atomic live-switch endpoint (`magpie` <-> `local`). */
+export const POOL_MODE_PATH = '/dsh-xdpool/mode'
+/** Magpie-mode control plane routes (Magpie is the only backend in this mode). */
+export const POOL_MAGPIE_STATUS_PATH = '/dsh-xdpool/magpie/status'
+export const POOL_MAGPIE_PAIR_START_PATH = '/dsh-xdpool/magpie/pair/start'
+export const POOL_MAGPIE_PAIR_STATUS_PATH = '/dsh-xdpool/magpie/pair/status'
+export const POOL_MAGPIE_UNPAIR_PATH = '/dsh-xdpool/magpie/unpair'
+export const POOL_MAGPIE_USAGE_PATH = '/dsh-xdpool/magpie/usage'
+export const POOL_MAGPIE_QUOTAS_PATH = '/dsh-xdpool/magpie/quotas'
+export const POOL_MAGPIE_ACCOUNTS_PATH = '/dsh-xdpool/magpie/accounts'
+export const POOL_MAGPIE_CATALOG_PATH = '/dsh-xdpool/magpie/catalog'
+export const POOL_MAGPIE_PROVIDERS_PATH = '/dsh-xdpool/magpie/providers'
+export const POOL_MAGPIE_PROVIDER_MODELS_PATH = '/dsh-xdpool/magpie/provider/models'
+export const POOL_MAGPIE_GROUPS_PATH = '/dsh-xdpool/magpie/groups'
+export const POOL_MAGPIE_PLUGINS_PATH = '/dsh-xdpool/magpie/plugins'
+export const POOL_MAGPIE_GATEWAY_KEYS_PATH = '/dsh-xdpool/magpie/gateway-keys'
+export const POOL_MAGPIE_ACTION_PATH = '/dsh-xdpool/magpie/action'
+export const POOL_MAGPIE_MIGRATION_PLAN_PATH = '/dsh-xdpool/magpie/migration/plan'
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
 export const POOL_RESCAN_PATH = '/dsh-xdpool/accounts/rescan'
 /**
