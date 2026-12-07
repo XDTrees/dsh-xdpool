@@ -2,9 +2,18 @@
  * Pure 3-level quota aggregation (Channel -> Account -> Resource Package).
  *
  * Strict correctness invariants:
+ * 0. Every window resolves to exactly ONE `ResourceUnitInfo` first. Structured
+ *    metadata (`unit`, `kind`/`resourceType`, `estimated`) wins; the display name
+ *    is only the documented legacy fallback for payloads that omit it (Magpie's
+ *    WorkBuddy pack is `deepseek-v4.1-flash tokens (est.)` with no `unit` at all).
+ *    An explicitly estimated token resource is never allowed into the credit
+ *    ledger, even when a vendor mirrors it under a generic `unit: credits` —
+ *    letting it through would inflate the credit total by hundreds of millions.
  * 1. Never double-count summary windows (`Total credits` / `总积分`) together
  *    with their `aside: true` sub-packages.
- * 2. Never mix different units (credits vs tokens vs other).
+ * 2. Never mix different units: credits / tokens / requests / each vendor custom
+ *    unit are summed, displayed and ordered separately. No cross-unit "account
+ *    total" is ever produced.
  * 3. Only classify credits as expiring when a real timestamp (`runsOutAt` or
  *    `resetsAt`) falls within the explicit horizon (default 30 days).
  * 4. Only classify credits as permanent when API explicitly marks non-expiring
@@ -18,8 +27,24 @@
 export const DEFAULT_EXPIRING_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
 
-export type ResourceUnitKind = 'credits' | 'tokens' | 'other'
+export type ResourceUnitKind = 'credits' | 'tokens' | 'requests' | 'other'
 export type PackageRole = 'summary' | 'package'
+export type UnitEvidence = 'unit' | 'metadata' | 'name' | 'display' | 'unknown'
+
+/**
+ * One resolved unit of measure. Figures of different units never meet: no sum,
+ * no percentage and no "account total" is computed across two `ResourceUnitInfo`s.
+ */
+export interface ResourceUnitInfo {
+  kind: ResourceUnitKind
+  /** Stable grouping id inside `kind`; each custom unit keeps its own id. */
+  id: string
+  /** Label printed next to a figure. */
+  label: string
+  /** `tokens (est.)`-style estimate: kept visible, never counted as credits. */
+  estimated: boolean
+  evidence: UnitEvidence
+}
 
 export interface RawQuotaWindow {
   name: string
@@ -35,6 +60,11 @@ export interface RawQuotaWindow {
   aside?: boolean
   unlimited?: boolean
   display: string
+  /** Optional structured unit metadata that Magpie / vendors may attach. */
+  kind?: string | null
+  resourceType?: string | null
+  estimated?: boolean
+  estimate?: boolean
 }
 
 export interface RawQuotaEntry {
@@ -69,6 +99,15 @@ export interface UnitTotals {
   remainingPercent: number | null
 }
 
+export interface TokenTotals extends UnitTotals {
+  /** True when at least one token bucket is an estimate rather than a billed balance. */
+  includesEstimate: boolean
+}
+
+export interface CustomUnitTotals extends UnitTotals {
+  unit: ResourceUnitInfo
+}
+
 export interface CreditBreakdown extends UnitTotals {
   expiringSoon: number
   permanent: number
@@ -78,8 +117,10 @@ export interface CreditBreakdown extends UnitTotals {
 
 export interface PackageNode {
   name: string
+  unit: ResourceUnitInfo
   unitKind: ResourceUnitKind
   unitLabel: string
+  estimated: boolean
   role: PackageRole
   usedAmount: number | null
   totalAmount: number | null
@@ -109,7 +150,9 @@ export interface AccountQuotaNode {
   readAt: string | null
   lastServedAt: string | null
   credits: CreditBreakdown | null
-  tokens: UnitTotals | null
+  tokens: TokenTotals | null
+  requests: UnitTotals | null
+  others: CustomUnitTotals[]
   packages: PackageNode[]
 }
 
@@ -119,22 +162,116 @@ export interface ChannelQuotaSummary {
   accountCount: number
   enabledAccountCount: number
   credits: CreditBreakdown | null
-  tokens: UnitTotals | null
+  tokens: TokenTotals | null
+  requests: UnitTotals | null
+  others: CustomUnitTotals[]
   latestReadAt: string | null
   latestServedAt: string | null
   accounts: AccountQuotaNode[]
 }
 
 const SUMMARY_NAME_RE = /^(total\s*credits|总积分)$/iu
-const TOKEN_NAME_RE = /\btokens?\b|令牌/iu
+const TOKEN_NAME_RE = /\btokens?\b|令牌|词元/iu
+const CREDIT_NAME_RE = /\bcredits?\b|积分/iu
+const REQUEST_NAME_RE = /\brequests?\b|\bcalls?\b|请求次数|调用次数/iu
+const ESTIMATE_RE = /估算|预估|估计|\best\b|≈|~/iu
 
-export function classifyUnit(w: Pick<RawQuotaWindow, 'unit' | 'name'>): ResourceUnitKind {
-  const unit = (w.unit || '').trim().toLowerCase()
-  if (unit === 'credits' || unit === 'credit' || unit === '积分') return 'credits'
-  if (unit === 'tokens' || unit === 'token') return 'tokens'
-  if (TOKEN_NAME_RE.test(w.name)) return 'tokens'
-  if (/credit|积分/iu.test(w.name)) return 'credits'
-  return 'other'
+const CREDIT_UNIT_KEYS = new Set(['credit', 'credits', '积分'])
+const TOKEN_UNIT_KEYS = new Set(['token', 'tokens', 'tok', '令牌', '词元'])
+const REQUEST_UNIT_KEYS = new Set([
+  'request', 'requests', 'call', 'calls', '次', '次数', '请求', '请求次数', '调用', '调用次数',
+])
+
+function normalizeUnitKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s_\-–—:：/\\()（）[\]【】]+/gu, '')
+}
+
+function unitKindFromKey(key: string): ResourceUnitKind | null {
+  if (key === '') return null
+  if (CREDIT_UNIT_KEYS.has(key)) return 'credits'
+  if (TOKEN_UNIT_KEYS.has(key)) return 'tokens'
+  if (REQUEST_UNIT_KEYS.has(key)) return 'requests'
+  return null
+}
+
+function unitKindFromMetadata(w: Pick<RawQuotaWindow, 'kind' | 'resourceType'>): ResourceUnitKind | null {
+  for (const raw of [w.resourceType, w.kind]) {
+    if (typeof raw !== 'string' || raw.trim() === '') continue
+    if (TOKEN_NAME_RE.test(raw)) return 'tokens'
+    if (CREDIT_NAME_RE.test(raw)) return 'credits'
+    if (REQUEST_NAME_RE.test(raw)) return 'requests'
+  }
+  return null
+}
+
+function unitLabelFor(kind: ResourceUnitKind, rawUnit: string): string {
+  switch (kind) {
+    case 'credits': return '积分'
+    case 'tokens': return 'Token'
+    case 'requests': return '次'
+    case 'other': return rawUnit.trim() || '自定义额度'
+  }
+}
+
+function makeUnit(
+  kind: ResourceUnitKind,
+  rawUnit: string,
+  estimated: boolean,
+  evidence: UnitEvidence,
+): ResourceUnitInfo {
+  return {
+    kind,
+    id: kind === 'other' ? normalizeUnitKey(rawUnit) || 'other' : kind,
+    label: unitLabelFor(kind, rawUnit),
+    estimated,
+    evidence,
+  }
+}
+
+/**
+ * Resolve one window to exactly one unit.
+ *
+ * Evidence order:
+ * 1. an explicit estimated-token resource (safety rule, see invariant 0);
+ * 2. the structured `unit` field Magpie forwards;
+ * 3. `kind` / `resourceType` metadata;
+ * 4. the display name (legacy fallback; the WorkBuddy token pack has no `unit`);
+ * 5. an unrecognised `unit` string stays a vendor custom unit, never credits.
+ */
+export function classifyResourceUnit(
+  w: Pick<RawQuotaWindow, 'unit' | 'name' | 'display' | 'kind' | 'resourceType' | 'estimated' | 'estimate'>,
+): ResourceUnitInfo {
+  const rawUnit = typeof w.unit === 'string' ? w.unit.trim() : ''
+  const name = typeof w.name === 'string' ? w.name : ''
+  const display = typeof w.display === 'string' ? w.display : ''
+  const estimated = w.estimated === true || w.estimate === true
+    || ESTIMATE_RE.test(name) || ESTIMATE_RE.test(display)
+  const nameLooksToken = TOKEN_NAME_RE.test(name)
+  const displayLooksToken = TOKEN_NAME_RE.test(display)
+
+  // Safety rule 0: an explicitly estimated token resource is never credits.
+  if (estimated && (nameLooksToken || displayLooksToken)) {
+    return makeUnit('tokens', rawUnit, true, nameLooksToken ? 'name' : 'display')
+  }
+
+  const fromUnit = unitKindFromKey(normalizeUnitKey(rawUnit))
+  if (fromUnit !== null) return makeUnit(fromUnit, rawUnit, estimated, 'unit')
+
+  const fromMetadata = unitKindFromMetadata(w)
+  if (fromMetadata !== null) return makeUnit(fromMetadata, rawUnit, estimated, 'metadata')
+
+  if (nameLooksToken) return makeUnit('tokens', rawUnit, estimated, 'name')
+  if (CREDIT_NAME_RE.test(name)) return makeUnit('credits', rawUnit, estimated, 'name')
+  if (REQUEST_NAME_RE.test(name)) return makeUnit('requests', rawUnit, estimated, 'name')
+
+  return makeUnit('other', rawUnit || name, estimated, rawUnit === '' ? 'unknown' : 'unit')
+}
+
+/** Back-compat shorthand: the unit kind only. */
+export function classifyUnit(
+  w: Pick<RawQuotaWindow, 'unit' | 'name' | 'display' | 'kind' | 'resourceType' | 'estimated' | 'estimate'>,
+): ResourceUnitKind {
+  return classifyResourceUnit(w).kind
 }
 
 function parseTimestamp(iso: string | null | undefined): number | null {
@@ -176,7 +313,7 @@ function isSummaryWindow(w: RawQuotaWindow, allSameUnit: readonly RawQuotaWindow
 
 function buildPackageNode(
   w: RawQuotaWindow,
-  unitKind: ResourceUnitKind,
+  unit: ResourceUnitInfo,
   role: PackageRole,
   readAt: string | null,
   nowMs: number,
@@ -191,7 +328,7 @@ function buildPackageNode(
   let permanentAmount = 0
   let unknownExpiryAmount = 0
 
-  if (unitKind === 'credits' && remaining !== null) {
+  if (unit.kind === 'credits' && remaining !== null) {
     const explicitRunsOut = typeof w.runsOut === 'number' && Number.isFinite(w.runsOut) && w.runsOut > 0 ? w.runsOut : null
     const explicitOutlasts = typeof w.outlasts === 'number' && Number.isFinite(w.outlasts) && w.outlasts > 0 ? w.outlasts : null
 
@@ -215,8 +352,10 @@ function buildPackageNode(
 
   return {
     name: w.name,
-    unitKind,
-    unitLabel: w.unit || (unitKind === 'credits' ? 'credits' : unitKind === 'tokens' ? 'tokens' : ''),
+    unit,
+    unitKind: unit.kind,
+    unitLabel: unit.label,
+    estimated: unit.estimated,
     role,
     usedAmount: used,
     totalAmount: total,
@@ -282,29 +421,29 @@ export function buildChannelHierarchy(options: {
     )
     if (matched !== undefined) matchedAccountIds.add(`${matched.provider}:${matched.id}`)
 
-    const creditWindows = q.windows.filter((w) => classifyUnit(w) === 'credits')
-    const tokenWindows = q.windows.filter((w) => classifyUnit(w) === 'tokens')
-    const otherWindows = q.windows.filter((w) => classifyUnit(w) === 'other')
+    const classified = q.windows.map((w) => ({ w, unit: classifyResourceUnit(w) }))
+    const creditEntries = classified.filter((entry) => entry.unit.kind === 'credits')
+    const tokenEntries = classified.filter((entry) => entry.unit.kind === 'tokens')
+    const requestEntries = classified.filter((entry) => entry.unit.kind === 'requests')
+    const otherEntries = classified.filter((entry) => entry.unit.kind === 'other')
 
+    const creditWindows = creditEntries.map((entry) => entry.w)
     const summaryCreditWindows = creditWindows.filter((w) => isSummaryWindow(w, creditWindows))
+    const summaryCreditSet = new Set(summaryCreditWindows)
     const authoritativeCreditWindows = summaryCreditWindows.length > 0
       ? summaryCreditWindows
       : creditWindows.filter((w) => w.aside !== true).length > 0
         ? creditWindows.filter((w) => w.aside !== true)
         : creditWindows
 
-    const packages: PackageNode[] = [
-      ...creditWindows.map((w) => buildPackageNode(
-        w,
-        'credits',
-        summaryCreditWindows.includes(w) ? 'summary' : 'package',
-        q.readAt ?? null,
-        nowMs,
-        horizonMs,
-      )),
-      ...tokenWindows.map((w) => buildPackageNode(w, 'tokens', 'package', q.readAt ?? null, nowMs, horizonMs)),
-      ...otherWindows.map((w) => buildPackageNode(w, 'other', 'package', q.readAt ?? null, nowMs, horizonMs)),
-    ]
+    const packages: PackageNode[] = classified.map(({ w, unit }) => buildPackageNode(
+      w,
+      unit,
+      unit.kind === 'credits' && summaryCreditSet.has(w) ? 'summary' : 'package',
+      q.readAt ?? null,
+      nowMs,
+      horizonMs,
+    ))
 
     // Sort packages: earliest expiry first, then unknown/no-expiry
     packages.sort((a, b) => {
@@ -328,7 +467,7 @@ export function buildChannelHierarchy(options: {
       let cUnk = 0
       let hasAny = false
       for (const w of authoritativeCreditWindows) {
-        const node = buildPackageNode(w, 'credits', 'summary', q.readAt ?? null, nowMs, horizonMs)
+        const node = buildPackageNode(w, classifyResourceUnit(w), 'summary', q.readAt ?? null, nowMs, horizonMs)
         if (node.totalAmount !== null && node.usedAmount !== null && node.remainingAmount !== null) {
           hasAny = true
           cTotal += node.totalAmount
@@ -351,13 +490,14 @@ export function buildChannelHierarchy(options: {
     }
 
     // Aggregate tokens separately (never mixed with credits)
-    let tokens: UnitTotals | null = null
-    if (tokenWindows.length > 0) {
+    let tokens: TokenTotals | null = null
+    if (tokenEntries.length > 0) {
       let tTotal = 0
       let tUsed = 0
       let tRem = 0
       let hasAny = false
-      for (const w of tokenWindows) {
+      let includesEstimate = false
+      for (const { w, unit } of tokenEntries) {
         const { total, used, remaining } = resolveAmounts(w)
         if (total !== null && used !== null && remaining !== null) {
           hasAny = true
@@ -365,9 +505,48 @@ export function buildChannelHierarchy(options: {
           tUsed += used
           tRem += remaining
         }
+        if (unit.estimated) includesEstimate = true
       }
-      if (hasAny) tokens = makeUnitTotals(tTotal, tUsed, tRem)
+      if (hasAny) tokens = { ...makeUnitTotals(tTotal, tUsed, tRem), includesEstimate }
     }
+
+    // Requests / calls are a third, independent dimension.
+    let requests: UnitTotals | null = null
+    if (requestEntries.length > 0) {
+      let qTotal = 0
+      let qUsed = 0
+      let qRem = 0
+      let hasAny = false
+      for (const { w } of requestEntries) {
+        const { total, used, remaining } = resolveAmounts(w)
+        if (total !== null && used !== null && remaining !== null) {
+          hasAny = true
+          qTotal += total
+          qUsed += used
+          qRem += remaining
+        }
+      }
+      if (hasAny) requests = makeUnitTotals(qTotal, qUsed, qRem)
+    }
+
+    // Vendor custom units stay split per unit: `images` + `requests` is meaningless.
+    const otherGroups = new Map<string, { unit: ResourceUnitInfo; total: number; used: number; remaining: number; hasAny: boolean }>()
+    for (const { w, unit } of otherEntries) {
+      const group = otherGroups.get(unit.id)
+        ?? { unit, total: 0, used: 0, remaining: 0, hasAny: false }
+      const { total, used, remaining } = resolveAmounts(w)
+      if (total !== null && used !== null && remaining !== null) {
+        group.hasAny = true
+        group.total += total
+        group.used += used
+        group.remaining += remaining
+      }
+      otherGroups.set(unit.id, group)
+    }
+    const others: CustomUnitTotals[] = [...otherGroups.values()]
+      .filter((group) => group.hasAny)
+      .map((group) => ({ ...makeUnitTotals(group.total, group.used, group.remaining), unit: group.unit }))
+      .sort((a, b) => a.unit.label.localeCompare(b.unit.label) || a.unit.id.localeCompare(b.unit.id))
 
     const displayLabel = q.alias || q.user || matched?.label || q.name || `账号 ${i + 1}`
     ch.accounts.push({
@@ -386,6 +565,8 @@ export function buildChannelHierarchy(options: {
       lastServedAt: q.lastServedAt ?? null,
       credits,
       tokens,
+      requests,
+      others,
       packages,
     })
   }
@@ -407,6 +588,8 @@ export function buildChannelHierarchy(options: {
       lastServedAt: null,
       credits: null,
       tokens: null,
+      requests: null,
+      others: [],
       packages: [],
     })
   }
@@ -426,6 +609,14 @@ export function buildChannelHierarchy(options: {
     let tUsed = 0
     let tRem = 0
     let hasTokens = false
+    let tokensIncludeEstimate = false
+
+    let rTotal = 0
+    let rUsed = 0
+    let rRem = 0
+    let hasRequests = false
+
+    const otherAgg = new Map<string, { unit: ResourceUnitInfo; total: number; used: number; remaining: number; hasAny: boolean }>()
 
     let latestReadMs = -1
     let latestReadAt: string | null = null
@@ -447,6 +638,22 @@ export function buildChannelHierarchy(options: {
         tTotal += acc.tokens.total
         tUsed += acc.tokens.used
         tRem += acc.tokens.remaining
+        if (acc.tokens.includesEstimate) tokensIncludeEstimate = true
+      }
+      if (acc.requests !== null) {
+        hasRequests = true
+        rTotal += acc.requests.total
+        rUsed += acc.requests.used
+        rRem += acc.requests.remaining
+      }
+      for (const entry of acc.others) {
+        const group = otherAgg.get(entry.unit.id)
+          ?? { unit: entry.unit, total: 0, used: 0, remaining: 0, hasAny: false }
+        group.hasAny = true
+        group.total += entry.total
+        group.used += entry.used
+        group.remaining += entry.remaining
+        otherAgg.set(entry.unit.id, group)
       }
       const rm = parseTimestamp(acc.readAt)
       if (rm !== null && rm > latestReadMs) {
@@ -474,7 +681,14 @@ export function buildChannelHierarchy(options: {
             expiringWindowDays: expiringDays,
           }
         : null,
-      tokens: hasTokens ? makeUnitTotals(tTotal, tUsed, tRem) : null,
+      tokens: hasTokens
+        ? { ...makeUnitTotals(tTotal, tUsed, tRem), includesEstimate: tokensIncludeEstimate }
+        : null,
+      requests: hasRequests ? makeUnitTotals(rTotal, rUsed, rRem) : null,
+      others: [...otherAgg.values()]
+        .filter((group) => group.hasAny)
+        .map((group) => ({ ...makeUnitTotals(group.total, group.used, group.remaining), unit: group.unit }))
+        .sort((a, b) => a.unit.label.localeCompare(b.unit.label) || a.unit.id.localeCompare(b.unit.id)),
       latestReadAt,
       latestServedAt,
       accounts: ch.accounts,
@@ -492,6 +706,95 @@ export function buildChannelHierarchy(options: {
   })
 
   return channels
+}
+
+export interface ChannelUnitSummary {
+  credits: CreditBreakdown | null
+  tokens: TokenTotals | null
+  requests: UnitTotals | null
+  others: CustomUnitTotals[]
+}
+
+/**
+ * Sum one unit across channels. Same-unit sums are legitimate (17,602 credits is
+ * 17,602 credits), but this function never adds a token, a call or a custom unit
+ * to the credit bucket — each dimension is returned separately.
+ */
+export function summarizeChannels(channels: readonly ChannelQuotaSummary[]): ChannelUnitSummary {
+  let cTotal = 0
+  let cUsed = 0
+  let cRem = 0
+  let cExp = 0
+  let cPerm = 0
+  let cUnk = 0
+  let hasCredits = false
+
+  let tTotal = 0
+  let tUsed = 0
+  let tRem = 0
+  let hasTokens = false
+  let tokensIncludeEstimate = false
+
+  let rTotal = 0
+  let rUsed = 0
+  let rRem = 0
+  let hasRequests = false
+
+  const otherAgg = new Map<string, { unit: ResourceUnitInfo; total: number; used: number; remaining: number; hasAny: boolean }>()
+
+  for (const ch of channels) {
+    if (ch.credits !== null) {
+      hasCredits = true
+      cTotal += ch.credits.total
+      cUsed += ch.credits.used
+      cRem += ch.credits.remaining
+      cExp += ch.credits.expiringSoon
+      cPerm += ch.credits.permanent
+      cUnk += ch.credits.unknownExpiry
+    }
+    if (ch.tokens !== null) {
+      hasTokens = true
+      tTotal += ch.tokens.total
+      tUsed += ch.tokens.used
+      tRem += ch.tokens.remaining
+      if (ch.tokens.includesEstimate) tokensIncludeEstimate = true
+    }
+    if (ch.requests !== null) {
+      hasRequests = true
+      rTotal += ch.requests.total
+      rUsed += ch.requests.used
+      rRem += ch.requests.remaining
+    }
+    for (const entry of ch.others) {
+      const group = otherAgg.get(entry.unit.id)
+        ?? { unit: entry.unit, total: 0, used: 0, remaining: 0, hasAny: false }
+      group.hasAny = true
+      group.total += entry.total
+      group.used += entry.used
+      group.remaining += entry.remaining
+      otherAgg.set(entry.unit.id, group)
+    }
+  }
+
+  return {
+    credits: hasCredits
+      ? {
+          ...makeUnitTotals(cTotal, cUsed, cRem),
+          expiringSoon: cExp,
+          permanent: cPerm,
+          unknownExpiry: cUnk,
+          expiringWindowDays: DEFAULT_EXPIRING_DAYS,
+        }
+      : null,
+    tokens: hasTokens
+      ? { ...makeUnitTotals(tTotal, tUsed, tRem), includesEstimate: tokensIncludeEstimate }
+      : null,
+    requests: hasRequests ? makeUnitTotals(rTotal, rUsed, rRem) : null,
+    others: [...otherAgg.values()]
+      .filter((group) => group.hasAny)
+      .map((group) => ({ ...makeUnitTotals(group.total, group.used, group.remaining), unit: group.unit }))
+      .sort((a, b) => a.unit.label.localeCompare(b.unit.label) || a.unit.id.localeCompare(b.unit.id)),
+  }
 }
 
 export function pickDockChannel(channels: readonly ChannelQuotaSummary[]): {
@@ -590,21 +893,34 @@ export function sortPackagesByExpiry(packages: readonly PackageNode[], nowMs = D
   })
 }
 
-/** Compute the earliest expiry badge across an account's packages. */
-export function earliestAccountExpiry(acc: AccountQuotaNode, nowMs = Date.now()): ExpiryBadgeInfo {
+/**
+ * Compute the earliest expiry badge for ONE unit across an account's packages.
+ * A token reset must never answer a credits question (and vice versa), so the
+ * dimension is explicit instead of "whatever package expires first".
+ */
+export function earliestAccountExpiry(
+  acc: AccountQuotaNode,
+  nowMs = Date.now(),
+  unitKind: ResourceUnitKind = 'credits',
+): ExpiryBadgeInfo {
   let best: ExpiryBadgeInfo = { label: '到期未知', urgency: 'unknown', sortKey: UNKNOWN_SORT_KEY, expiresAt: null }
   for (const pkg of acc.packages) {
+    if (pkg.unitKind !== unitKind) continue
     const info = classifyExpiry(pkg.expiresAt, pkg.permanentAmount, pkg.unknownExpiryAmount, nowMs)
     if (info.sortKey < best.sortKey) best = info
   }
   return best
 }
 
-/** Compute the earliest expiry badge across all accounts in a channel. */
-export function earliestChannelExpiry(ch: ChannelQuotaSummary, nowMs = Date.now()): ExpiryBadgeInfo {
+/** Compute the earliest expiry badge for ONE unit across all accounts in a channel. */
+export function earliestChannelExpiry(
+  ch: ChannelQuotaSummary,
+  nowMs = Date.now(),
+  unitKind: ResourceUnitKind = 'credits',
+): ExpiryBadgeInfo {
   let best: ExpiryBadgeInfo = { label: '到期未知', urgency: 'unknown', sortKey: UNKNOWN_SORT_KEY, expiresAt: null }
   for (const acc of ch.accounts) {
-    const info = earliestAccountExpiry(acc, nowMs)
+    const info = earliestAccountExpiry(acc, nowMs, unitKind)
     if (info.sortKey < best.sortKey) best = info
   }
   return best
@@ -617,47 +933,77 @@ export interface ExpiringQuotaItem {
   accountKey: string
   accountLabel: string
   packageName: string
+  unit: ResourceUnitInfo
   unitKind: ResourceUnitKind
+  unitLabel: string
+  estimated: boolean
   usedAmount: number | null
   remainingAmount: number | null
   totalAmount: number | null
   remainingPercent: number | null
   accountTotalCredits: number | null
   accountTotalTokens: number | null
+  accountTotalRequests: number | null
+  /** Total of THIS item's own unit on the account. Never a cross-unit sum. */
+  accountUnitTotal: number | null
   display: string
   expiry: ExpiryBadgeInfo
 }
 
+function accountUnitTotal(acc: AccountQuotaNode, unit: ResourceUnitInfo): number | null {
+  switch (unit.kind) {
+    case 'credits': return acc.credits?.total ?? null
+    case 'tokens': return acc.tokens?.total ?? null
+    case 'requests': return acc.requests?.total ?? null
+    case 'other': return acc.others.find((entry) => entry.unit.id === unit.id)?.total ?? null
+  }
+}
+
 /**
- * Build an expiry-priority list of quota items across channels (today -> soonest -> permanent -> unknown).
- * Never mixes units, never merges distinct packages of the same account, and skips redundant
- * summary windows when sub-packages exist on the same account.
+ * Build an expiry-priority list for ONE unit across channels
+ * (today -> soonest -> permanent -> unknown).
+ *
+ * Only packages of `unitKind` enter the list: credits sort among credits, tokens
+ * among tokens, requests among requests, each custom unit among its own kind.
+ * Distinct packages are never merged, and redundant summary windows are skipped
+ * when sub-packages exist on the same account.
  */
-export function buildExpiringQueue(channels: readonly ChannelQuotaSummary[], nowMs = Date.now()): ExpiringQuotaItem[] {
+export function buildExpiringQueue(
+  channels: readonly ChannelQuotaSummary[],
+  nowMs = Date.now(),
+  unitKind: ResourceUnitKind = 'credits',
+): ExpiringQuotaItem[] {
   const items: ExpiringQuotaItem[] = []
   for (const ch of channels) {
     for (const acc of ch.accounts) {
-      const hasSubPackages = acc.packages.some((p) => p.role === 'package')
+      const unitPackages = acc.packages.filter((pkg) => pkg.unitKind === unitKind)
+      if (unitPackages.length === 0) continue
+      const hasSubPackages = unitPackages.some((p) => p.role === 'package')
       const sourcePkgs = hasSubPackages
-        ? acc.packages.filter((p) => p.role === 'package')
-        : acc.packages
+        ? unitPackages.filter((p) => p.role === 'package')
+        : unitPackages
       for (let i = 0; i < sourcePkgs.length; i += 1) {
         const pkg = sourcePkgs[i]!
         const expiry = classifyExpiry(pkg.expiresAt, pkg.permanentAmount, pkg.unknownExpiryAmount, nowMs)
         items.push({
-          id: `${acc.key}::${pkg.name}::${i}`,
+          id: `${acc.key}::${unitKind}::${pkg.unit.id}::${pkg.name}::${i}`,
           provider: ch.provider,
           channelName: ch.name,
           accountKey: acc.key,
           accountLabel: acc.label,
           packageName: pkg.name,
-          unitKind: pkg.unitKind,
+          unit: pkg.unit,
+          unitKind,
+          unitLabel: pkg.unit.label,
+          estimated: pkg.estimated,
           usedAmount: pkg.usedAmount,
           remainingAmount: pkg.remainingAmount,
           totalAmount: pkg.totalAmount,
           remainingPercent: pkg.remainingPercent,
           accountTotalCredits: acc.credits?.total ?? null,
           accountTotalTokens: acc.tokens?.total ?? null,
+          accountTotalRequests: acc.requests?.total ?? null,
+          accountUnitTotal: accountUnitTotal(acc, pkg.unit),
           display: pkg.display,
           expiry,
         })
@@ -665,11 +1011,34 @@ export function buildExpiringQueue(channels: readonly ChannelQuotaSummary[], now
     }
   }
   items.sort((a, b) => {
+    // Custom units keep their own ordering; two different vendors' units never interleave.
+    if (unitKind === 'other' && a.unit.id !== b.unit.id) return a.unit.id.localeCompare(b.unit.id)
     if (a.expiry.sortKey !== b.expiry.sortKey) return a.expiry.sortKey - b.expiry.sortKey
     if (a.channelName !== b.channelName) return a.channelName.localeCompare(b.channelName)
-    return a.accountLabel.localeCompare(b.accountLabel)
+    if (a.accountLabel !== b.accountLabel) return a.accountLabel.localeCompare(b.accountLabel)
+    return a.packageName.localeCompare(b.packageName)
   })
   return items
+}
+
+export interface ExpiringQueues {
+  credits: ExpiringQuotaItem[]
+  tokens: ExpiringQuotaItem[]
+  requests: ExpiringQuotaItem[]
+  others: ExpiringQuotaItem[]
+}
+
+/** One expiry queue per unit dimension — the UI never has to filter a mixed list. */
+export function buildExpiringQueues(
+  channels: readonly ChannelQuotaSummary[],
+  nowMs = Date.now(),
+): ExpiringQueues {
+  return {
+    credits: buildExpiringQueue(channels, nowMs, 'credits'),
+    tokens: buildExpiringQueue(channels, nowMs, 'tokens'),
+    requests: buildExpiringQueue(channels, nowMs, 'requests'),
+    others: buildExpiringQueue(channels, nowMs, 'other'),
+  }
 }
 
 /** Providers that have an official Magpie check-in capability. */

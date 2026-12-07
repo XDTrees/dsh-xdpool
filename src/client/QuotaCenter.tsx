@@ -12,8 +12,10 @@ import {
   classifyExpiry,
   computeUsageMetrics,
   sortPackagesByExpiry,
+  summarizeChannels,
   supportsMagpieCheckin,
   type ChannelQuotaSummary,
+  type ResourceUnitKind,
 } from './quota-aggregate.ts'
 import { displaySensitive } from './privacy-mask.ts'
 import { switchRunMode, type ModeSettingsScope } from './mode-switch.ts'
@@ -79,6 +81,7 @@ export function QuotaCenter({
 }: QuotaCenterProps): ReactElement {
   const isPop = variant === 'popover'
   const [viewMode, setViewMode] = useState<'expiry' | 'channels'>('expiry')
+  const [unitView, setUnitView] = useState<ResourceUnitKind>('credits')
   const [query, setQuery] = useState('')
   const [providerFilter, setProviderFilter] = useState('all')
   const [expandedChannels, setExpandedChannels] = useState<Set<string>>(() =>
@@ -103,14 +106,55 @@ export function QuotaCenter({
     })
   }, [center.channels, query, providerFilter])
 
+  const queues = center.expiringQueues
+
+  // Which unit dimensions actually exist in this pool's data. Token resources are
+  // always offered as their own tab when present, even if none is expiring soon.
+  const unitPresence = useMemo(() => {
+    const present: Record<ResourceUnitKind, boolean> = { credits: false, tokens: false, requests: false, other: false }
+    for (const ch of center.channels) {
+      if (ch.credits !== null) present.credits = true
+      if (ch.tokens !== null) present.tokens = true
+      if (ch.requests !== null) present.requests = true
+      if (ch.others.length > 0) present.other = true
+    }
+    return present
+  }, [center.channels])
+
+  const unitTabs = useMemo(() => ([
+    { kind: 'credits' as const, label: '积分', count: queues.credits.length },
+    { kind: 'tokens' as const, label: 'Token', count: queues.tokens.length },
+    { kind: 'requests' as const, label: '请求次数', count: queues.requests.length },
+    { kind: 'other' as const, label: '其他单位', count: queues.others.length },
+  ]).filter((tab) => tab.kind === 'credits' || unitPresence[tab.kind]), [queues, unitPresence])
+  const selectedUnitLabel = unitTabs.find((tab) => tab.kind === unitView)?.label ?? '额度'
+  const channelsWithSelectedUnit = useMemo(() => center.channels.filter((ch) => {
+    switch (unitView) {
+      case 'credits': return ch.credits !== null
+      case 'tokens': return ch.tokens !== null
+      case 'requests': return ch.requests !== null
+      case 'other': return ch.others.length > 0
+    }
+  }).length, [center.channels, unitView])
+
+  const queuesByUnit: Record<ResourceUnitKind, typeof queues.credits> = {
+    credits: queues.credits,
+    tokens: queues.tokens,
+    requests: queues.requests,
+    other: queues.others,
+  }
+  const activeExpiryItems = queuesByUnit[unitView]
+
+  const filteredUnitSummary = useMemo(() => summarizeChannels(filteredChannels), [filteredChannels])
+
   const filteredExpiry = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return center.expiringQueue.filter((item) => {
+    return activeExpiryItems.filter((item) => {
       if (providerFilter !== 'all' && item.provider !== providerFilter) return false
       if (q === '') return true
       return `${item.channelName} ${item.provider} ${item.accountLabel} ${item.packageName}`.toLowerCase().includes(q)
     })
-  }, [center.expiringQueue, query, providerFilter])
+  }, [activeExpiryItems, query, providerFilter])
 
   const toggleChannel = (provider: string) => {
     setExpandedChannels((prev) => {
@@ -326,6 +370,28 @@ export function QuotaCenter({
                 )}
                 <span>刷新于 {fmtIsoShort(heroChannel.latestReadAt)}</span>
               </div>
+              {heroChannel.tokens !== null && (
+                <div className="qc-hero-unit" data-testid="qc-hero-tokens">
+                  Token 资源：剩余 <strong>{fmtTokens(heroChannel.tokens.remaining)}</strong>
+                  {' / 共 '}{fmtTokens(heroChannel.tokens.total)}
+                  {heroChannel.tokens.includesEstimate ? ' · 含估算' : ''}
+                  {' · 独立计量，不参与积分汇总'}
+                </div>
+              )}
+              {heroChannel.requests !== null && (
+                <div className="qc-hero-unit">
+                  请求次数：剩余 <strong>{fmtNum(heroChannel.requests.remaining)}</strong>
+                  {' / 共 '}{fmtNum(heroChannel.requests.total)}
+                  {' · 独立计量，不参与积分汇总'}
+                </div>
+              )}
+              {heroChannel.others.map((entry) => (
+                <div key={entry.unit.id} className="qc-hero-unit">
+                  {entry.unit.label}：剩余 <strong>{fmtNum(entry.remaining)}</strong>
+                  {' / 共 '}{fmtNum(entry.total)}
+                  {' · 独立计量，不参与积分汇总'}
+                </div>
+              ))}
             </>
           ) : heroChannel.tokens !== null ? (
             <>
@@ -339,6 +405,7 @@ export function QuotaCenter({
                 )}
               </div>
               <div className="qc-hero-meta">
+                {heroChannel.tokens.includesEstimate && <span>含估算 Token 资源，独立计量</span>}
                 <span>刷新于 {fmtIsoShort(heroChannel.latestReadAt)}</span>
               </div>
             </>
@@ -416,17 +483,99 @@ export function QuotaCenter({
             )}
           </div>
 
+          {viewMode === 'expiry' && (
+            <div className="qc-unit-bar" data-testid="qc-unit-bar">
+              <div className="qc-seg qc-unit-tabs" role="tablist" aria-label="额度单位">
+                {unitTabs.map((tab) => (
+                  <button
+                    key={tab.kind}
+                    type="button"
+                    className="qc-seg-btn"
+                    data-active={unitView === tab.kind ? 'true' : 'false'}
+                    onClick={() => { setUnitView(tab.kind) }}
+                    data-testid={`qc-unit-tab-${tab.kind}`}
+                  >
+                    {tab.label} ({tab.count})
+                  </button>
+                ))}
+              </div>
+              <div className="qc-unit-summary" data-testid="qc-unit-summary">
+                {providerFilter === 'all' ? (
+                  <>
+                    按渠道分别统计，不跨渠道相加
+                    {' · '}{channelsWithSelectedUnit} 个渠道含「{selectedUnitLabel}」额度
+                    {channelsWithSelectedUnit > 0 && ' · 主界面按渠道筛选可查看单个渠道合计'}
+                  </>
+                ) : unitView === 'credits' ? (
+                  filteredUnitSummary.credits !== null ? (
+                    <>
+                      积分：剩余 <strong>{fmtNum(filteredUnitSummary.credits.remaining)}</strong>
+                      {' / 共 '}{fmtNum(filteredUnitSummary.credits.total)}
+                       {' · 临期 '}{fmtNum(filteredUnitSummary.credits.expiringSoon)}
+                       {' · 永久 '}{fmtNum(filteredUnitSummary.credits.permanent)}
+                      {' · 仅积分，Token/次数等不计入'}
+                    </>
+                  ) : (
+                    <>积分：当前筛选渠道暂无可量化积分读数</>
+                  )
+                ) : unitView === 'tokens' ? (
+                  filteredUnitSummary.tokens !== null ? (
+                    <>
+                      Token：剩余 <strong>{fmtTokens(filteredUnitSummary.tokens.remaining)}</strong>
+                      {' / 共 '}{fmtTokens(filteredUnitSummary.tokens.total)}
+                      {' · '}{filteredUnitSummary.tokens.includesEstimate ? '含估算' : '非估算'}
+                      {' · 独立计量，不参与积分汇总'}
+                    </>
+                  ) : (
+                    <>Token：当前筛选渠道暂无 Token 资源</>
+                  )
+                ) : unitView === 'requests' ? (
+                  filteredUnitSummary.requests !== null ? (
+                    <>
+                      请求次数：剩余 <strong>{fmtNum(filteredUnitSummary.requests.remaining)}</strong>
+                      {' / 共 '}{fmtNum(filteredUnitSummary.requests.total)}
+                      {' · 独立计量，不参与积分汇总'}
+                    </>
+                  ) : (
+                    <>请求次数：当前筛选渠道暂无请求次数额度</>
+                  )
+                ) : filteredUnitSummary.others.length > 0 ? (
+                  <>
+                    {filteredUnitSummary.others.map((entry, index) => (
+                      <span key={entry.unit.id}>
+                        {index > 0 ? ' · ' : ''}
+                        {entry.unit.label}：剩余 {fmtNum(entry.remaining)} / 共 {fmtNum(entry.total)}
+                      </span>
+                    ))}
+                    <span>{' · 各单位独立计量，不跨单位汇总'}</span>
+                  </>
+                ) : (
+                  <>其他单位：当前筛选渠道暂无自定义额度</>
+                )}
+              </div>
+            </div>
+          )}
+
           {center.quotas === undefined && center.loadingQuotas ? (
             <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>正在读取渠道与账号额度…</div>
           ) : viewMode === 'expiry' ? (
             filteredExpiry.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>暂无额度条目。</div>
+              <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>暂无{selectedUnitLabel}临期条目。</div>
             ) : (
               <div className="qc-exp-list" data-testid="qc-expiry-list">
                 {(isPop ? filteredExpiry.slice(0, 12) : filteredExpiry).map((item) => {
                   const g = channelGlyph(item.provider, item.channelName)
                   const safeAcct = displaySensitive(item.accountLabel, privacyRevealed)
-                  const isTok = item.unitKind === 'tokens'
+                  const unitName = item.unitLabel
+                  const unitSuffix = item.unitKind === 'tokens' ? ' Token' : ` ${unitName}`
+                  const fmtAmount = (n: number): string => item.unitKind === 'tokens' ? fmtTokens(n) : fmtNum(n)
+                  const accountTotalLabel = item.unitKind === 'credits'
+                    ? '账号总积分'
+                    : item.unitKind === 'tokens'
+                      ? '账号总 Token'
+                      : item.unitKind === 'requests'
+                        ? '账号总请求次数'
+                        : `账号 ${unitName} 额度`
                   return (
                     <div key={item.id} className="qc-exp-row">
                       <div className="qc-exp-left">
@@ -435,23 +584,27 @@ export function QuotaCenter({
                           <strong>{item.channelName}</strong>
                         </div>
                         <div className="qc-exp-main">
-                          {safeAcct} · {item.packageName}
+                          <span>{safeAcct} · {item.packageName}</span>
+                          <span className="qc-unit-tag" data-unit={item.unitKind}>{unitName}</span>
+                          {item.estimated && (
+                            <span className="qc-unit-tag" data-estimated="true" title="估算额度，不参与积分汇总">估算</span>
+                          )}
                         </div>
                         <div style={{ fontSize: 11, color: 'var(--qc-dim)' }}>
-                          {isTok
-                            ? (item.accountTotalTokens !== null ? `账号总额度：共 ${fmtTokens(item.accountTotalTokens)}` : '单位：Token')
-                            : (item.accountTotalCredits !== null ? `账号总积分：${fmtNum(item.accountTotalCredits)}` : '单位：积分')}
+                          {item.accountUnitTotal !== null
+                            ? `${accountTotalLabel}：${fmtAmount(item.accountUnitTotal)}${item.unitKind === 'tokens' && item.estimated ? '（估算）' : ''}`
+                            : `单位：${unitName}`}
                         </div>
                       </div>
                       <div className="qc-exp-right">
                         <span style={{ fontSize: 12.5 }}>
                           剩余 <strong>
                             {item.remainingAmount !== null
-                              ? (isTok ? fmtTokens(item.remainingAmount) : fmtNum(item.remainingAmount))
+                              ? <>{fmtAmount(item.remainingAmount)}{unitSuffix}</>
                               : '未知'}
                           </strong>
                           {item.totalAmount !== null
-                            ? ` / 共 ${isTok ? fmtTokens(item.totalAmount) : fmtNum(item.totalAmount)}`
+                            ? <> / 共 {fmtAmount(item.totalAmount)}{unitSuffix}</>
                             : ''}
                         </span>
                         <span className="qc-exp-tag" data-urgency={item.expiry.urgency}>
@@ -494,11 +647,11 @@ export function QuotaCenter({
                           <strong style={{ fontSize: 13 }}>{ch.name}</strong>
                           <span style={{ fontSize: 11, color: 'var(--qc-dim)' }}>{ch.accountCount} 账号</span>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12 }}>
-                          {c !== null ? (
-                            <>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontSize: 12, minWidth: 0 }}>
+                          {c !== null && (
+                            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
                               <span>
-                                剩余 <strong>{fmtNum(c.remaining)}</strong> / {fmtNum(c.total)} 积分
+                                积分 剩 <strong>{fmtNum(c.remaining)}</strong> / {fmtNum(c.total)}
                               </span>
                               {pct !== null && (
                                 <span style={{ fontWeight: 600, color: pctTone(pct) === 'ok' ? 'var(--qc-ok)' : pctTone(pct) === 'warn' ? 'var(--qc-warn)' : 'var(--qc-bad)' }}>
@@ -508,12 +661,26 @@ export function QuotaCenter({
                               {c.expiringSoon > 0 && (
                                 <span style={{ fontSize: 11, color: 'var(--qc-warn)' }}>临期 {fmtNum(c.expiringSoon)}</span>
                               )}
-                            </>
-                          ) : tk !== null ? (
-                            <span>
-                              剩余 <strong>{fmtTokens(tk.remaining)}</strong> / {fmtTokens(tk.total)} tok
-                            </span>
-                          ) : (
+                            </div>
+                          )}
+                          {tk !== null && (
+                            <div style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+                              Token 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtTokens(tk.remaining)}</strong> / {fmtTokens(tk.total)}
+                              {tk.includesEstimate ? '（含估算）' : ''}
+                              {' · 独立'}
+                            </div>
+                          )}
+                          {ch.requests !== null && (
+                            <div style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+                              请求次数 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(ch.requests.remaining)}</strong> / {fmtNum(ch.requests.total)}
+                            </div>
+                          )}
+                          {ch.others.map((entry) => (
+                            <div key={entry.unit.id} style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+                              {entry.unit.label} 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(entry.remaining)}</strong> / {fmtNum(entry.total)}
+                            </div>
+                          ))}
+                          {c === null && tk === null && ch.requests === null && ch.others.length === 0 && (
                             <span style={{ color: 'var(--qc-dim)' }}>无额度读数</span>
                           )}
                         </div>
@@ -552,21 +719,32 @@ export function QuotaCenter({
                                     {acc.plan && <span style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>{acc.plan}</span>}
                                     {renderCheckinControl(ch.provider)}
                                   </div>
-                                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 11.5 }}>
-                                    {ac !== null ? (
-                                      <>
-                                        <span>
-                                          剩 <strong>{fmtNum(ac.remaining)}</strong> / {fmtNum(ac.total)}
-                                          {ac.remainingPercent !== null ? ` (${Math.round(ac.remainingPercent)}%)` : ''}
-                                        </span>
-                                        {ac.expiringSoon > 0 && <span style={{ color: 'var(--qc-warn)' }}>临期 {fmtNum(ac.expiringSoon)}</span>}
-                                        {ac.permanent > 0 && <span style={{ color: 'var(--qc-dim)' }}>永久 {fmtNum(ac.permanent)}</span>}
-                                      </>
-                                    ) : at !== null ? (
-                                      <span>剩 <strong>{fmtTokens(at.remaining)}</strong> / {fmtTokens(at.total)} tok</span>
-                                    ) : acc.balance ? (
+                                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 11.5, flexWrap: 'wrap' }}>
+                                    {ac !== null && (
+                                      <span>
+                                        积分 剩 <strong>{fmtNum(ac.remaining)}</strong> / {fmtNum(ac.total)}
+                                        {ac.remainingPercent !== null ? ` (${Math.round(ac.remainingPercent)}%)` : ''}
+                                      </span>
+                                    )}
+                                    {ac !== null && ac.expiringSoon > 0 && <span style={{ color: 'var(--qc-warn)' }}>临期 {fmtNum(ac.expiringSoon)}</span>}
+                                    {ac !== null && ac.permanent > 0 && <span style={{ color: 'var(--qc-dim)' }}>永久 {fmtNum(ac.permanent)}</span>}
+                                    {at !== null && (
+                                      <span>
+                                        Token 剩 <strong>{fmtTokens(at.remaining)}</strong> / {fmtTokens(at.total)}
+                                        {at.includesEstimate ? '（估算）' : ''}
+                                      </span>
+                                    )}
+                                    {acc.requests !== null && (
+                                      <span>次数 剩 <strong>{fmtNum(acc.requests.remaining)}</strong> / {fmtNum(acc.requests.total)}</span>
+                                    )}
+                                    {acc.others.map((entry) => (
+                                      <span key={entry.unit.id}>
+                                        {entry.unit.label} 剩 <strong>{fmtNum(entry.remaining)}</strong> / {fmtNum(entry.total)}
+                                      </span>
+                                    ))}
+                                    {ac === null && at === null && acc.requests === null && acc.others.length === 0 && acc.balance && (
                                       <span>{acc.balance}</span>
-                                    ) : null}
+                                    )}
                                     {acc.readAt && <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>{fmtIsoShort(acc.readAt)}</span>}
                                   </div>
                                 </div>
@@ -582,16 +760,23 @@ export function QuotaCenter({
                                     {sortedPkgs.map((pkg, idx) => {
                                       const exp = classifyExpiry(pkg.expiresAt, pkg.permanentAmount, pkg.unknownExpiryAmount)
                                       const isTok = pkg.unitKind === 'tokens'
+                                      const pkgUnitSuffix = isTok ? '' : ` ${pkg.unitLabel}`
                                       return (
                                         <div key={`${pkg.name}-${idx}`} className="qc-pkg-row">
                                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={pkg.name}>
                                             {pkg.name}
+                                            {pkg.unitKind !== 'credits' && (
+                                              <span className="qc-unit-tag" data-unit={pkg.unitKind}>{pkg.unitLabel}</span>
+                                            )}
+                                            {pkg.estimated && (
+                                              <span className="qc-unit-tag" data-estimated="true">估算</span>
+                                            )}
                                           </span>
                                           <span style={{ color: 'var(--qc-muted)', whiteSpace: 'nowrap' }}>
                                             {pkg.totalAmount !== null && pkg.remainingAmount !== null
                                               ? (isTok
-                                                ? <>已用 {fmtTokens(pkg.usedAmount)} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtTokens(pkg.remainingAmount)}</strong></>
-                                                : <>已用 {fmtNum(pkg.usedAmount)} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(pkg.remainingAmount)}</strong></>)
+                                                ? <>已用 {fmtTokens(pkg.usedAmount)} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtTokens(pkg.remainingAmount)}</strong> Token</>
+                                                : <>已用 {fmtNum(pkg.usedAmount)}{pkgUnitSuffix} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(pkg.remainingAmount)}</strong>{pkgUnitSuffix}</>)
                                               : pkg.display}
                                           </span>
                                           <span className="qc-exp-tag" data-urgency={exp.urgency}>

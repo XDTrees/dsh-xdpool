@@ -102,4 +102,20 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(cardSrc).toContain('switchRunMode')
     expect(dotSrc).toContain('XDPOOL_MODE_CHANGED_EVENT')
   })
+
+  it('keeps credits, tokens and vendor units in separate Quota Center dimensions', () => {
+    // The UI must ask for one unit queue at a time instead of filtering a mixed list.
+    expect(hookSrc).toContain('buildExpiringQueues')
+    expect(hookSrc).toContain('expiringQueues')
+    expect(qcSrc).toContain('qc-unit-bar')
+    expect(qcSrc).toContain('data-testid={`qc-unit-tab-${tab.kind}`}')
+    expect(qcSrc).toContain('不参与积分汇总')
+    expect(qcSrc).toContain('账号总积分')
+    expect(qcSrc).toContain('账号总 Token')
+    expect(qcSrc).toContain('qc-hero-tokens')
+    expect(qcSrc).toContain('估算')
+    // A token reset can no longer answer a credits expiry badge in the dock preview.
+    expect(dotSrc).toContain("earliestChannelExpiry(ch, now, 'credits')")
+    expect(dotSrc).toContain("earliestChannelExpiry(ch, now, 'tokens')")
+  })
 })

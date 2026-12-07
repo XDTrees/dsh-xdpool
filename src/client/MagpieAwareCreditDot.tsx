@@ -309,7 +309,10 @@ function MagpieCreditDot({
             <div>
               {hoverChannels.map((ch) => {
                 const cg = channelGlyph(ch.provider, ch.name)
-                const exp = earliestChannelExpiry(ch)
+                const now = Date.now()
+                // Expiry is a per-unit fact: a token reset never answers a credits badge.
+                const creditExpiry = ch.credits !== null ? earliestChannelExpiry(ch, now, 'credits') : null
+                const tokenExpiry = ch.tokens !== null ? earliestChannelExpiry(ch, now, 'tokens') : null
                 const isRecent = ch.provider === dockCh?.provider && center.dockBasis === 'recent'
                 return (
                   <div key={ch.provider} className="qc-hover-row">
@@ -319,12 +322,21 @@ function MagpieCreditDot({
                         <strong style={{ fontSize: 12 }}>{ch.name}</strong>
                         {isRecent && <span style={{ fontSize: 10, color: 'var(--qc-accent)' }}>最近</span>}
                       </div>
-                      <span className="qc-exp-tag" data-urgency={exp.urgency} style={{ alignSelf: 'flex-start' }}>
-                        {exp.label}
-                      </span>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {creditExpiry !== null && (
+                          <span className="qc-exp-tag" data-urgency={creditExpiry.urgency} style={{ alignSelf: 'flex-start' }}>
+                            积分 · {creditExpiry.label}
+                          </span>
+                        )}
+                        {tokenExpiry !== null && (
+                          <span className="qc-exp-tag" data-urgency={tokenExpiry.urgency} style={{ alignSelf: 'flex-start' }}>
+                            Token · {tokenExpiry.label}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div style={{ textAlign: 'right', fontSize: 11.5, flex: 'none' }}>
-                      {ch.credits !== null ? (
+                      {ch.credits !== null && (
                         <>
                           <div>
                             <strong>剩余 {fmtShortNum(ch.credits.remaining)}</strong> 积分
@@ -333,16 +345,19 @@ function MagpieCreditDot({
                             {ch.credits.remainingPercent !== null ? `剩余 ${Math.round(ch.credits.remainingPercent)}%` : '比例未知'}
                           </div>
                         </>
-                      ) : ch.tokens !== null ? (
+                      )}
+                      {ch.tokens !== null && (
                         <>
-                          <div>
-                            <strong>剩余 {fmtShortTokens(ch.tokens.remaining)}</strong> tok
+                          <div style={{ marginTop: ch.credits !== null ? 3 : 0 }}>
+                            <strong>Token 剩 {fmtShortTokens(ch.tokens.remaining)}</strong>
+                            {ch.tokens.includesEstimate ? <span style={{ fontSize: 10, color: 'var(--qc-warn)' }}>（估算）</span> : null}
                           </div>
                           <div style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>
-                            {ch.tokens.remainingPercent !== null ? `剩余 ${Math.round(ch.tokens.remainingPercent)}%` : '比例未知'}
+                            {ch.tokens.remainingPercent !== null ? `${Math.round(ch.tokens.remainingPercent)}% · 独立计量` : '独立计量'}
                           </div>
                         </>
-                      ) : (
+                      )}
+                      {ch.credits === null && ch.tokens === null && (
                         <span style={{ color: 'var(--qc-dim)' }}>未知</span>
                       )}
                     </div>

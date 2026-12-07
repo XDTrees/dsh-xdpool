@@ -100,9 +100,9 @@ describe('privacy-mask security invariants', () => {
   })
 
   it('always keeps API keys and tokens masked even when revealed=true', () => {
-    expect(maskSecret('sk-test-1234567890')).toBe('sk-t…7890')
-    expect(displaySensitive('sk-test-1234567890', true)).toBe('sk-t…7890')
-    expect(displayAuthSummary('sk-test-1234567890', true)).toBe('sk-t…7890')
+    expect(maskSecret('sk-test-0000000000')).toBe('sk-t…0000')
+    expect(displaySensitive('sk-test-0000000000', true)).toBe('sk-t…0000')
+    expect(displayAuthSummary('sk-test-0000000000', true)).toBe('sk-t…0000')
   })
 })
 
@@ -155,13 +155,15 @@ describe('bottom dock channel selection semantics', () => {
         },
       ],
     })
-    const queue = buildExpiringQueue(channels, now)
-    expect(queue.map((x) => x.packageName)).toEqual(['令牌用量', 'Daily Pool', 'Monthly Pack', 'Permanent Pack'])
-    expect(queue[0]?.expiry.urgency).toBe('today')
-    expect(queue[0]?.unitKind).toBe('tokens')
-    expect(queue[1]?.expiry.urgency).toBe('today')
-    expect(queue[1]?.unitKind).toBe('credits')
-    expect(queue[3]?.expiry.urgency).toBe('permanent')
+    // Units have their own queues: a token reset never sorts against a credit pack.
+    const creditQueue = buildExpiringQueue(channels, now, 'credits')
+    const tokenQueue = buildExpiringQueue(channels, now, 'tokens')
+    expect(creditQueue.map((x) => x.packageName)).toEqual(['Daily Pool', 'Monthly Pack', 'Permanent Pack'])
+    expect(tokenQueue.map((x) => x.packageName)).toEqual(['令牌用量'])
+    expect(tokenQueue[0]?.unitKind).toBe('tokens')
+    expect(creditQueue[0]?.expiry.urgency).toBe('today')
+    expect(creditQueue[0]?.unitKind).toBe('credits')
+    expect(creditQueue[2]?.expiry.urgency).toBe('permanent')
 
     expect(classifyExpiry(null, 0, 100, now).label).toBe('到期未知')
     expect(supportsMagpieCheckin('workbuddy')).toBe(true)

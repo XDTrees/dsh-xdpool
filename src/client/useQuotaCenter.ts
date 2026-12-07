@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   buildChannelHierarchy,
-  buildExpiringQueue,
+  buildExpiringQueues,
   DEFAULT_EXPIRING_DAYS,
   pickDockChannel,
   type RawAccountEntry,
@@ -190,14 +190,17 @@ export function useQuotaCenter({
     expiringDays: DEFAULT_EXPIRING_DAYS,
   }), [quotas, accounts])
 
-  const expiringQueue = useMemo(() => buildExpiringQueue(channels), [channels])
+  // One queue per unit dimension: credits never sort against tokens, requests or
+  // vendor custom units. `expiringQueue` stays the credits queue for back-compat.
+  const expiringQueues = useMemo(() => buildExpiringQueues(channels), [channels])
   const dockSelection = useMemo(() => pickDockChannel(channels), [channels])
 
   return {
     quotas,
     accounts,
     channels,
-    expiringQueue,
+    expiringQueues,
+    expiringQueue: expiringQueues.credits,
     dockChannel: dockSelection.channel,
     dockBasis: dockSelection.basis,
     groups,

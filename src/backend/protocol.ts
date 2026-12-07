@@ -50,6 +50,10 @@ export interface MagpieQuotaWindow {
   aside?: boolean
   unlimited?: boolean
   display: string
+  /** Structured unit metadata forwarded by the Bridge; names are only a fallback. */
+  kind?: string
+  resourceType?: string
+  estimated?: boolean
 }
 
 export interface MagpieQuota {
@@ -305,6 +309,9 @@ function parseWindow(value: unknown): MagpieQuotaWindow | null {
     runsOutAt: typeof value.runsOutAt === 'string' ? value.runsOutAt : null,
     runsOut: num(value.runsOut),
     outlasts: num(value.outlasts),
+    ...(str(value.kind).trim() ? { kind: str(value.kind).trim() } : {}),
+    ...(str(value.resourceType).trim() ? { resourceType: str(value.resourceType).trim() } : {}),
+    ...(value.estimated === true || value.estimate === true ? { estimated: true } : {}),
     ...(value.aside === true ? { aside: true } : {}),
     ...(value.unlimited === true ? { unlimited: true } : {}),
     display: str(value.display).trim(),
