@@ -333,6 +333,12 @@ function modelFrom(value: unknown): ChannelModel | undefined {
   const tags = (value as { tags?: unknown }).tags
   const dead = (value as { dead?: unknown }).dead
   const reasoning = (value as { reasoning?: unknown }).reasoning
+  const tagList = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : undefined
+  const isFreeByBadge = freeBadgeKind({
+    id,
+    ...(typeof multiplier === 'number' ? { multiplier } : {}),
+    ...(tagList === undefined ? {} : { tags: tagList }),
+  }) !== undefined
   return {
     id,
     // A nameless model still has to be clickable, and the id is what the host
@@ -342,9 +348,9 @@ function modelFrom(value: unknown): ChannelModel | undefined {
     // The upstream's own free claim (Cline's `isFree`, a zero multiplier, a
     // `badge:限时免费` tag, an `-free` id) outranks the name sniff below, but a
     // name-only claim still counts — the vendor wrote the price into the name.
-    ...isFree === true || freeBadgeKind({ id, multiplier, tags }) !== undefined ? { isFree: true } : {},
+    ...isFree === true || isFreeByBadge ? { isFree: true } : {},
     ...typeof multiplier === 'number' && Number.isFinite(multiplier) ? { multiplier } : {},
-    ...Array.isArray(tags) ? { tags: tags.filter((tag): tag is string => typeof tag === 'string') } : {},
+    ...tagList === undefined ? {} : { tags: tagList },
     ...dead === true ? { dead: true } : {},
     ...reasoning === true ? { reasoning: true } : {},
     ...typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0
