@@ -81,12 +81,16 @@ if (existing.ok) {
 //    subtitle is the CHANGELOG heading's own tail. Deriving it instead of
 //    typing it is what keeps the release page and the changelog from drifting.
 const changelog = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8')
-const version = tag.replace(/^v/u, '')
-const heading = changelog.split('\n').find(line => line.startsWith(`## ${version} `))
+const version = tag.replace(/^(?:dsh-xdpool-)?v/u, '')
+// release-please 写 `## [3.3.0](compare-url) (date)`，手写 changelog 是 `## 3.3.0 — 标题`
+const heading = changelog.split('\n').find(line =>
+  line.startsWith(`## ${version} `) || line.startsWith(`## [${version}](`))
 if (heading === undefined) throw new Error(`CHANGELOG has no "## ${version} " heading`)
 const dash = heading.indexOf(' — ')
 const subtitle = dash === -1 ? '' : heading.slice(dash + 3).trim()
-const name = subtitle === '' ? tag : `${tag} — ${subtitle}`
+// release-please 的 Release 已有自己的标题，别在这里重复加 component 前缀
+const releaseTag = tag.replace(/^dsh-xdpool-/u, '')
+const name = subtitle === '' ? releaseTag : `${releaseTag} — ${subtitle}`
 console.log(`title: ${name}`)
 
 const created = await gh(`/repos/${REPO}/releases`, {
