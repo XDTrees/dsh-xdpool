@@ -37,3 +37,5 @@ jobs:
           token: ${{ secrets.AUTOMERGE_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          # release.yml 只监听 v*，带组件名的 dsh-xdpool-v* 不会触发 npm 发布
+          include-component-in-tag: false
