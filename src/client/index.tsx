@@ -33,9 +33,9 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // (slots, locale) are declared by the packages imported below, and the
 // section registration is narrowed locally at its call site.
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
-import { PoolCard } from './PoolCard.tsx'
+import { MagpieAwareCard } from './MagpieAwareCard.tsx'
 import { CreditStrip } from './credit-strip.tsx'
-import { CreditDot } from './CreditDot.tsx'
+import { MagpieAwareCreditDot } from './MagpieAwareCreditDot.tsx'
 import { PanelIcon } from './panel-icon.tsx'
 import { PoolPage } from './page.tsx'
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
@@ -154,7 +154,7 @@ export function apply(ctx: WorkBuddyClientContext): void {
       inject: (): Partial<PoolCardInjected> => settingsScope === undefined
         ? { t }
         : { t, settingsScope },
-    }, PoolCard))
+    }, MagpieAwareCard))
 
     // The registration contract projects only id / order / label, so there is no
     // icon field to pass: the shell paints its own 16px glyph in every nav row
@@ -273,11 +273,11 @@ export function apply(ctx: WorkBuddyClientContext): void {
         const wanted = readQuotaIndicator(settingsScope)
         if (wanted && disposeDot === undefined) {
           try {
-            disposeDot = ctx.slots.register(dotEntry(slotName), CreditDot)
+        disposeDot = ctx.slots.register(dotEntry(slotName), MagpieAwareCreditDot)
           } catch (error: unknown) {
             console.error(`[dsh-xdpool] the credit dot could not use the ${slotName} slot:`, error)
             if (slotName !== 'conversation.input.right') {
-              disposeDot = ctx.slots.register(dotEntry('conversation.input.right'), CreditDot)
+              disposeDot = ctx.slots.register(dotEntry('conversation.input.right'), MagpieAwareCreditDot)
             }
           }
         } else if (!wanted && disposeDot !== undefined) {

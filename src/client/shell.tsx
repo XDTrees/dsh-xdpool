@@ -72,6 +72,8 @@ export interface PoolShellProps {
    * the page is for, and the card's copy is the only place that does.
    */
   hero?: ReactNode | undefined
+  /** 顶部附加的运行模式选择器（挂在 .rail-brand 下方）。 */
+  modeControl?: ReactNode | undefined
   /** 底部附加的行（侧栏入口开关等），挂在 .rail-foot 里。 */
   links?: ReactNode | undefined
   /** 页面脚注。 */
@@ -200,6 +202,7 @@ export function PoolShell({
   active,
   onSelect,
   hero,
+  modeControl,
   links,
   footer,
   children,
@@ -435,6 +438,7 @@ export function PoolShell({
       style={{ position: 'relative' }}>
       <nav className="rail" aria-label={'Pages'} ref={railRef} onKeyDown={onKeyDown}>
         {brand}
+        {modeControl}
         {tabs.map(tab => (
           /*
             选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
