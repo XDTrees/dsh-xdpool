@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.3.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.0...dsh-xdpool-v3.3.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* 兼容 release-please 的 CHANGELOG 标题格式 ([79ddc1f](https://github.com/XDTrees/dsh-xdpool/commit/79ddc1f48f1e572aa4d611f0e08a8da9ffc32d04))
+
 ## [3.3.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.2.0...dsh-xdpool-v3.3.0) (2026-12-07)
 
 
