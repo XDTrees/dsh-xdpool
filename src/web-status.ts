@@ -98,6 +98,7 @@ import { updateToLatest } from './update-install.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
+import type { PackFallback } from './pack-fallback.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -264,7 +265,18 @@ export interface PoolStatusRouteOptions {
   channelModels?: (
     providers: readonly string[],
     ids?: Readonly<Record<string, readonly string[]>>,
+    options?: { readonly packRpc?: PackFallback | null },
   ) => Promise<Readonly<Record<string, readonly PoolWebChannelModel[]>>>
+  /**
+   * The peer channel pack, when another copy of it owns this process.
+   *
+   * Standing aside for the `/api/channel-pack` route race leaves no adapter under
+   * any channel id here, so `channelModels` has nothing to ask. This dep lets the
+   * host half reach the copy that won, on the same host and through the pack's own
+   * management route. Absent or `null` means "do not try", which is the behaviour
+   * every consumer had before it existed.
+   */
+  packFallback?: PackFallback | null
   /**
    * Fetch one provider's live model list, write it back as its discovered set,
    * and refresh the catalog.
