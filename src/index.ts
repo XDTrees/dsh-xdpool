@@ -50,6 +50,7 @@ import {
   REGISTERED_CHANNELS,
   type MountedChannelPack,
 } from './channels.ts'
+import { createPackRpcFallback, type PackFallback } from './pack-fallback.ts'
 import {
   POOL_NAME_BY_REGION,
   POOL_PROVIDER_BY_REGION,
@@ -2234,8 +2235,21 @@ function canonicalJson(value: unknown): string {
     recordStartupNote('routes: doubao + channel-usage registered; registering the rest')
     recordStartupNote('routes: status + checkin + models routes registering')
     try {
+      /**
+       * The peer channel pack, when another copy owns this process.
+       *
+       * Held as a local `const` BEFORE the options object rather than as a
+       * property inside it: the object below is a literal, and a declaration
+       * cannot live there. Hoisting it here also means the class of bug this
+       * whole patch is about — a value read before it exists — cannot recur.
+       *
+       * `null` when no port can be discovered, which leaves every consumer on the
+       * pre-fix path: the fallback must never become a new dependency.
+       */
+      const packFallback = createPackRpcFallback(ctx, ctx.logger)
       // `registerPoolStatusRoute` 自己用 ctx.effect 管生命周期，返回 void。
       registerPoolStatusRoute(webCtx, {
+    packFallback,
     pool: core.pool,
     trustedHosts,
     /**
@@ -2477,8 +2491,23 @@ function canonicalJson(value: unknown): string {
     channelModels: async (
       providers: readonly string[],
       hints?: Readonly<Record<string, readonly string[]>>,
+      options?: { readonly packRpc?: PackFallback | null },
     ): Promise<Readonly<Record<string, readonly PoolWebChannelModel[]>>> => {
       const models: Record<string, readonly PoolWebChannelModel[]> = {}
+      /**
+       * The peer pack, when this process does not own it.
+       *
+       * Standing aside for the route race (see `channels.ts`) leaves NO adapter
+       * registered under any channel id, so every `llm.listModels` below throws
+       * and the `catch` turns twenty-four live channels into twenty-four empty
+       * lists. The models exist — the plugin that won the race is serving them on
+       * this same host. Asking it directly is the difference between "no channel
+       * has models" and the truth.
+       *
+       * `null` here (no discoverable port) restores the pre-fix behaviour exactly,
+       * which is why every use below is guarded rather than assumed.
+       */
+      const packRpc = options?.packRpc ?? packFallback
       // Six at a time rather than all at once: some adapters resolve a model by
       // asking their upstream, and a channel publishing thirty models would
       // otherwise open thirty sockets to answer a card nobody is looking at yet.
@@ -2499,10 +2528,24 @@ function canonicalJson(value: unknown): string {
             each one is.
           */
           const hinted = hints?.[provider]
-          const rows: readonly { id: string, name: string, description?: string, inputModalities?: readonly string[] }[] =
+          let rows: readonly { id: string, name: string, description?: string, inputModalities?: readonly string[] }[] =
             hinted !== undefined && hinted.length > 0
               ? hinted.map(id => ({ id, name: id }))
               : await ctx.llm.listModels(provider)
+          /*
+            Empty is the ambiguous answer, so it is the one worth double-checking.
+
+            Two very different situations produce `[]`: the channel has no models,
+            or this process has no adapter for it. The second is normal after a
+            route race, and telling them apart costs one call to the peer that won.
+          */
+          if (rows.length === 0 && packRpc !== null) {
+            rows = (await packRpc.models(provider)).map((model: { id: string, name?: string, inputModalities?: readonly string[] }) => ({
+              id: model.id,
+              name: model.name ?? model.id,
+              ...model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities },
+            }))
+          }
           const resolved = new Map<string, PoolWebChannelModel>()
           let next = 0
           const workers = Array.from({ length: Math.min(resolveConcurrency, rows.length) }, async () => {
