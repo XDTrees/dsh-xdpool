@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { createHash, getRandomValues, randomBytes } from 'node:crypto'
+import { createHash, getRandomValues, randomBytes, randomInt } from 'node:crypto'
 
 const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
 
@@ -37,9 +37,10 @@ function sliceBetween(startMarker: string, endMarker: string): string {
 /** 登录设备生成器：`generateMachineId` / `generateDeviceId`。 */
 const generators = new Function(
   'randomBytesTrae',
+  'randomIntTrae',
   `${sliceBetween('function generateMachineId()', 'function deriveRotatingMachineId(')};
    return { generateMachineId, generateDeviceId };`,
-)(randomBytes) as {
+)(randomBytes, randomInt) as {
   generateMachineId: () => string
   generateDeviceId: () => string
 }
@@ -50,7 +51,7 @@ const traeHeaders = new Function(
   'crypto',
   `${sliceBetween('function traeSOLOHeaders(', 'function traeOAuthHeaders(')}
    ${sliceBetween('function deriveRotatingMachineId(', 'var TRAE_DEFAULT_MAX_COMPLETION_TOKENS')};
-   return { traeSOLOHeaders, traeCheckinHeaders };`,
+   return { traeSOLOHeaders, traeCheckinHeaders, deriveRotatingMachineId };`,
 )(createHash, { getRandomValues }) as {
   traeSOLOHeaders: (
     credential: Record<string, string>,
@@ -63,6 +64,7 @@ const traeHeaders = new Function(
     product: Record<string, string>,
     userId: string,
   ) => Record<string, string>
+  deriveRotatingMachineId: (baseMachineId: string, generation: number) => string
 }
 
 const PRODUCT = {
@@ -121,9 +123,28 @@ describe('请求头原样透传凭证里的设备', () => {
     }
     const rotated = traeHeaders.traeSOLOHeaders(credential, PRODUCT, true, 2)
     expect(rotated['X-Device-Id']).toBe(credential.device_id)
-    // 轮换只用于 DSH_TRAE_ROTATE_MACHINE_ID 实验，形状仍是 32 hex。
-    expect(rotated['X-Machine-Id']).toMatch(/^[0-9a-f]{32}$/u)
+    // 轮换只用于 DSH_TRAE_ROTATE_MACHINE_ID 实验，形状与 machine_id 一样是 64 hex。
+    expect(rotated['X-Machine-Id']).toMatch(/^[0-9a-f]{64}$/u)
     expect(rotated['X-Machine-Id']).not.toBe(credential.machine_id)
+  })
+})
+
+describe('轮换 machine_id 保持输入长度（兼容旧 32 hex 与新 64 hex）', () => {
+  const legacy = 'ab'.repeat(16)
+  const current = 'cd'.repeat(32)
+
+  it('旧账号 32 hex：generation 0 原样，generation 1 仍 32 hex 且不同', () => {
+    expect(traeHeaders.deriveRotatingMachineId(legacy, 0)).toBe(legacy)
+    const rotated = traeHeaders.deriveRotatingMachineId(legacy, 1)
+    expect(rotated).toMatch(/^[0-9a-f]{32}$/u)
+    expect(rotated).not.toBe(legacy)
+  })
+
+  it('新账号 64 hex：generation 0 原样，generation 1 仍 64 hex 且不同', () => {
+    expect(traeHeaders.deriveRotatingMachineId(current, 0)).toBe(current)
+    const rotated = traeHeaders.deriveRotatingMachineId(current, 1)
+    expect(rotated).toMatch(/^[0-9a-f]{64}$/u)
+    expect(rotated).not.toBe(current)
   })
 })
 
@@ -177,6 +198,7 @@ describe('旧凭证不原地改绑', () => {
   it('补丁标记还在（重新 vendor 冲掉时这里先失败）', () => {
     expect(pack).toContain('[xdpool-local] traeCnDeviceShape')
     expect(pack).toContain('randomBytesTrae(32).toString("hex")')
-    expect(pack).toContain('randomBytesTrae(15)')
+    expect(pack).toContain('randomIntTrae(1, 10)')
+    expect(pack).toContain('randomIntTrae(0, 10)')
   })
 })

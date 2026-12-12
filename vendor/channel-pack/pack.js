@@ -39930,7 +39930,7 @@ function canonicalReasoningEffortFor(effort) {
 }
 
 // vendor/channel-pack/src/trae.ts
-import { createHash as createHash3, randomBytes as randomBytesTrae } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytesTrae, randomInt as randomIntTrae } from "node:crypto";
 
 // vendor/channel-pack/src/trae-product.ts
 var TRAE_AGENT_HOST = "https://trae-api-cn.mchost.guru";
@@ -40504,15 +40504,20 @@ function generateMachineId() {
   return randomBytesTrae(32).toString("hex");
 }
 function generateDeviceId() {
-  const bytes = randomBytesTrae(15);
-  let digits = "";
-  for (let i = 0; i < bytes.length; i++) digits += (bytes[i] % 10).toString();
-  // 首位换成 1-9，保持 15 位长度与纯数字形状（客户端从不用 0 开头）。
-  return String(1 + bytes[0] % 9) + digits.slice(1);
+  // crypto.randomInt 按位取 1-9 / 0-9，避免 randomBytes 取模的偏差；
+  // 首位 1-9、后 14 位 0-9，长度严格为 15。
+  const digits = [String(randomIntTrae(1, 10))];
+  for (let i = 0; i < 14; i++) digits.push(String(randomIntTrae(0, 10)));
+  return digits.join("");
 }
 function deriveRotatingMachineId(baseMachineId, generation) {
-  if (!Number.isFinite(generation) || generation <= 0) return baseMachineId;
-  return createHash3("sha256").update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8").digest("hex").slice(0, 32);
+  if (!Number.isFinite(generation) || generation <= 0) {
+    return baseMachineId;
+  }
+  const digest = createHash3("sha256")
+    .update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8")
+    .digest("hex");
+  return digest.slice(0, baseMachineId.length);
 }
 var TRAE_DEFAULT_MAX_COMPLETION_TOKENS = 64e3;
 function resolveTraeMaxCompletionTokens() {

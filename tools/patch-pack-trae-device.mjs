@@ -10,6 +10,10 @@
  * Nothing here reads the client's `storage.json`, and the transport stays
  * `llm_utils_chat` — the device shape alone decides that refusal.
  *
+ * Maintenance: re-run this script after every re-vendor of `channel-pack`.
+ * Once the vendored bundle itself ships the Trae CN device-shape fix, delete
+ * this script and the local patch, keeping the behaviour tests.
+ *
  * Before this patch the pack minted a 32-hex device id and a 32-hex machine id
  * for every channel account; both are now Trae CN's own shape (this pack has no
  * Trae Global product, so there is no 19/32 case to preserve).
@@ -21,29 +25,35 @@
  * account-level risk control (`ABNORMAL_ACCOUNT_LIMIT`); this patch only fixes
  * the device-shape mismatch.
  *
- * Idempotent: guarded by a marker comment.
+ * A rotated machine id (`DSH_TRAE_ROTATE_MACHINE_ID=1`) keeps the same shape:
+ * it used to be truncated to 32 hex, which no longer matches the 64-hex
+ * machine_id every other path sends.
+ *
+ * Idempotent: every replacement first checks whether its patched text is
+ * already present, so re-running on a bundle that has some/all steps applied
+ * only fills in the missing ones.
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const ROOT = join(import.meta.dirname, '..')
 const PACK = join(ROOT, 'vendor', 'channel-pack', 'pack.js')
-const MARKER = '[xdpool-local] traeCnDeviceShape'
 
 const raw = readFileSync(PACK, 'utf8')
 const eol = raw.includes('\r\n') ? '\r\n' : '\n'
 let text = raw.replaceAll('\r\n', '\n')
-
-if (text.includes(MARKER)) {
-  console.log('already patched — nothing to do')
-  process.exit(0)
-}
+let changed = false
 
 function replaceOnce(from, to, label) {
+  if (text.includes(to)) {
+    console.log(`already applied ${label}`)
+    return
+  }
   const first = text.indexOf(from)
   if (first === -1) throw new Error(`${label}: anchor missing — pack layout moved`)
   if (text.indexOf(from, first + 1) !== -1) throw new Error(`${label}: anchor is not unique`)
   text = text.slice(0, first) + to + text.slice(first + from.length)
+  changed = true
   console.log(`patched ${label}`)
 }
 
@@ -52,7 +62,7 @@ function replaceOnce(from, to, label) {
 //    instead of relying on another module's binding surviving re-vendoring.
 replaceOnce(
   'import { createHash as createHash3 } from "node:crypto";',
-  'import { createHash as createHash3, randomBytes as randomBytesTrae } from "node:crypto";',
+  'import { createHash as createHash3, randomBytes as randomBytesTrae, randomInt as randomIntTrae } from "node:crypto";',
   'trae crypto import',
 )
 
@@ -84,11 +94,11 @@ function generateMachineId() {
   return randomBytesTrae(32).toString("hex");
 }
 function generateDeviceId() {
-  const bytes = randomBytesTrae(15);
-  let digits = "";
-  for (let i = 0; i < bytes.length; i++) digits += (bytes[i] % 10).toString();
-  // 首位换成 1-9，保持 15 位长度与纯数字形状（客户端从不用 0 开头）。
-  return String(1 + bytes[0] % 9) + digits.slice(1);
+  // crypto.randomInt 按位取 1-9 / 0-9，避免 randomBytes 取模的偏差；
+  // 首位 1-9、后 14 位 0-9，长度严格为 15。
+  const digits = [String(randomIntTrae(1, 10))];
+  for (let i = 0; i < 14; i++) digits.push(String(randomIntTrae(0, 10)));
+  return digits.join("");
 }`,
   'Trae CN device generators',
 )
@@ -124,5 +134,29 @@ function traeCheckinDeviceId(credential, userId) {
   'check-in device helper',
 )
 
+// 4. A rotated machine id keeps the length it was signed in with: 32 hex for
+//    an old auth, 64 hex for a new one. The old code always sliced to 32 hex,
+//    which shortened a new account's machine id (and mismatched the client).
+replaceOnce(
+  'function deriveRotatingMachineId(baseMachineId, generation) {\n' +
+    '  if (!Number.isFinite(generation) || generation <= 0) return baseMachineId;\n' +
+    '  return createHash3("sha256").update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8").digest("hex").slice(0, 32);\n' +
+    '}',
+  'function deriveRotatingMachineId(baseMachineId, generation) {\n' +
+    '  if (!Number.isFinite(generation) || generation <= 0) {\n' +
+    '    return baseMachineId;\n' +
+    '  }\n' +
+    '  const digest = createHash3("sha256")\n' +
+    '    .update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8")\n' +
+    '    .digest("hex");\n' +
+    '  return digest.slice(0, baseMachineId.length);\n' +
+    '}',
+  'rotated machine_id length',
+)
+
+if (!changed) {
+  console.log('already patched — nothing to do')
+  process.exit(0)
+}
 writeFileSync(PACK, eol === '\r\n' ? text.replaceAll('\n', '\r\n') : text)
 console.log('pack.js patched')
