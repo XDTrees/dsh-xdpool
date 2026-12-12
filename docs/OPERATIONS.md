@@ -81,6 +81,7 @@ free lane ready rows=N live=true
 | 领取显示「今日已签」但连登不涨 | 是否只做了 checkin、没做 report | 连登需要 activity report；自动化 10:00 的 report 必须成功（scheduler 顺序：report 早于 tasks） |
 | 账号表突然空了 | `channel-pack/state.json` 与备份 | 3.0.7 的 pack.js 有空表覆盖保护；若已发生，从 pre-update 备份恢复 |
 | 某一渠道登录失败 | 对应 `/plugins/dsh-xdpool/<channel>/session` POST 的 `reason` | 路由用 `200 {ok:false,reason}` 表业务失败；看 reason 原文 |
+| TRAE CN 模型一直失败，上游 `4011`（界面显示 429） | 这个账号是不是在修复前登录的 | 旧设备形状（16 位 `device_id` / 32 hex `machine_id`）会被 `llm_utils_chat` 拒绝；修复后新登录为 15 位 / 64 hex。旧凭证不会自动登出、也不会原地改绑，**重新登录该账号一次**即可。`4011` 也可能对应账号级风控 `ABNORMAL_ACCOUNT_LIMIT`，与设备形状无关 |
 | 更新面板「连不上插件后台」 | `GET /update` 是否 200 | headless profile 没有 webServer，或路由层 404；看 startup.log |
 
 ## 5. 快速自检命令（本机）
