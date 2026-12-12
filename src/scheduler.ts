@@ -890,7 +890,11 @@ export class WorkBuddyScheduler {
    * per-account delays and interleave two runs into one status document.
    */
   startRun(kind: 'all' | AutomationJobKind, force = false): boolean {
-    if (this.runInFlight) return false
+    // Guard on both locks. `busy` is what the scheduled tick holds; without this
+    // check a manual "run now" could start while the tick is mid-pass and both
+    // would write the shared ledger and clear each other's busy flag. The
+    // single-job entry point (startRunNow) already uses this same pair of locks.
+    if (this.runInFlight || this.busy) return false
     /*
      * A second press inside the same hour used to answer `true` while `runNow`
      * immediately short-circuited: the card flashed "started", the row spun for
@@ -1251,19 +1255,15 @@ export class WorkBuddyScheduler {
     
     // Give benched accounts a chance to come back BEFORE the run, not after.
     //
-    // The cooldown that benches a rejected credential is a guess at how long the
-    // problem lasts, and a wrong guess has a real cost: a token the user already
-    // re-signed-into elsewhere stays out of rotation for the whole window, and an
-    // upstream hiccup benches a healthy account for half an hour. Probing once per
-    // run replaces "wait and hope" with "ask" — one cheap authenticated read per
-    // benched account, and only a successful one clears the bench.
-    //
-    // `fetchCredits` is the probe because it is the cheapest call that proves the
-    // credential itself is accepted: a read, no generation, and it is the same
-    // endpoint the balance refresh already uses, so a passing probe also warms
-    // the number the card shows.
+    // The probe must be a TOKEN REFRESH, not a billing read. The billing endpoint
+    // answers 200 even for a flagged account (observed with code 11140), so a
+    // fetchCredits probe put banned accounts back into rotation several times a
+    // day. A refresh succeeds only while the refresh token is still accepted,
+    // which is the same evidence the pool's own ensureFresh uses to un-bench.
     try {
-      const revived = await this.pool.reviveBenched(credential => this.client.fetchCredits(credential))
+      const revived = await this.pool.reviveBenched(
+        credential => this.client.refreshToken(credential),
+      )
       for (const account of revived) detail.push(`复活 ${account.label}`)
     } catch (error: unknown) {
       // A probe loop must never fail the run it was meant to help.
