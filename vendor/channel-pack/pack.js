@@ -39930,7 +39930,7 @@ function canonicalReasoningEffortFor(effort) {
 }
 
 // vendor/channel-pack/src/trae.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytesTrae } from "node:crypto";
 
 // vendor/channel-pack/src/trae-product.ts
 var TRAE_AGENT_HOST = "https://trae-api-cn.mchost.guru";
@@ -40095,7 +40095,7 @@ function traeSOLOHeaders(credential, product, stream, machineIdGeneration = 0) {
   return headers;
 }
 function traeCheckinHeaders(credential, product, userId) {
-  const deviceId = deriveDeviceId15(userId);
+  const deviceId = traeCheckinDeviceId(credential, userId);
   const marketUserId = deriveMarketUserId(userId);
   const sessionId = deriveSessionId(userId);
   const traceId = `00-${randomHex(16)}-01`;
@@ -40125,7 +40125,18 @@ function traeCheckinHeaders(credential, product, userId) {
   };
 }
 function deriveDeviceId15(userId) {
-  return seededDigits(15, userId, "devid");
+  const digits = seededDigits(15, userId, "devid");
+  // 派生值同样要满足「15 位、首位非 0」，否则签到设备形状又不对。
+  return digits[0] === "0" ? `${1 + Number(digits[1] ?? "0") % 9}${digits.slice(1)}` : digits;
+}
+// [xdpool-local] traeCnDeviceShape — 签到设备 id。
+//
+// 已按新形状登录（15 位、首位非 0）的账号直接复用自己的 device_id；
+// 旧的 16 位 / 32-hex 凭证不原地改绑，仍按 uid 派生一个 15 位 id
+// （与旧行为一致），保证旧账号的签到不断。
+function traeCheckinDeviceId(credential, userId) {
+  const own = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
+  return /^[1-9]\d{14}$/.test(own) ? own : deriveDeviceId15(userId);
 }
 function deriveMarketUserId(userId) {
   const bs = seededStream(userId, "market", 16);
@@ -40477,15 +40488,27 @@ function declaresReasoningOptions(model) {
   if (config.supportThinking === false) return false;
   return config.options.length > 0;
 }
+// [xdpool-local] traeCnDeviceShape — see tools/patch-pack-trae-device.mjs
+//
+// Trae CN 客户端注册的是「15 位、首位非 0 的 device_id + 64 hex（32 字节）
+// machine_id」。同账号同时段、未装官方客户端的对照实测（plugins#2354，
+// 2026-12-11）：新登录的 15/64 调 llm_utils_chat 返回 200，旧的 16/32 在
+// 明文与加密两条路径都返回 4011（前端按 429 展示）。旧实现这里生成的是
+// 两个 32-hex 值，形状与客户端不一致。
+//
+// 旧形状的已存凭证**不原地改绑**：换掉 device_id 会让旧 token 报 1001，
+// 自动登出又会打断本来还能用的凭证 —— 由用户重新登录来换成新形状。
+// 4011 也可能对应账号级风控（ABNORMAL_ACCOUNT_LIMIT），本修复只解决设备
+// 指纹形状不匹配这一类。
 function generateMachineId() {
-  const buf = new Uint8Array(16);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  return randomBytesTrae(32).toString("hex");
 }
 function generateDeviceId() {
-  const buf = new Uint8Array(16);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  const bytes = randomBytesTrae(15);
+  let digits = "";
+  for (let i = 0; i < bytes.length; i++) digits += (bytes[i] % 10).toString();
+  // 首位换成 1-9，保持 15 位长度与纯数字形状（客户端从不用 0 开头）。
+  return String(1 + bytes[0] % 9) + digits.slice(1);
 }
 function deriveRotatingMachineId(baseMachineId, generation) {
   if (!Number.isFinite(generation) || generation <= 0) return baseMachineId;

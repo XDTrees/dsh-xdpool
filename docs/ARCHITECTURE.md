@@ -113,4 +113,4 @@ shim 监听 `127.0.0.1:<随机端口>`（shim.ts:918-929），入口校验 Host/
 
 ## 7. vendored channel-pack
 
-`vendor/channel-pack/pack.js` 由 `scripts/build-channel-pack.mjs` 生成，导出 `name/inject/apply` 供动态 import（channels.ts:41-46、276）。`apply(ctx, {disableOpencode:true})` 提供 13 渠道注册、`/api/channel-pack` RPC、本地 OpenAI 网关、`ctx.provide('accountPool')`、token ledger、dead-model 黑名单、auto-checkin 等。本插件的本地补丁见 pack.js 中的 `[xdpool-local]` 标记（lane 让位、空表保护）。
+`vendor/channel-pack/pack.js` 由 `scripts/build-channel-pack.mjs` 生成，导出 `name/inject/apply` 供动态 import（channels.ts:41-46、276）。`apply(ctx, {disableOpencode:true})` 提供 13 渠道注册、`/api/channel-pack` RPC、本地 OpenAI 网关、`ctx.provide('accountPool')`、token ledger、dead-model 黑名单、auto-checkin 等。本插件的本地补丁见 pack.js 中的 `[xdpool-local]` 标记（lane 让位、空表保护）。其中 Trae CN 的登录设备形状（15 位非 0 `device_id` + 64 hex `machine_id`）由 `tools/patch-pack-trae-device.mjs` 打补丁，`tests/trae-cn-device-shape.test.ts` 钉住；旧形状凭证需用户重新登录，不在刷新时原地改绑。
