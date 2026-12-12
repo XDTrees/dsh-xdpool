@@ -1051,6 +1051,22 @@ describe('running one job on demand', () => {
     expect(scheduler.startRun('checkin')).toBe(false)
     await until(() => scheduler.status().runInProgress === false, 'the full pass to finish')
   })
+
+  it('refuses a manual run while the scheduled tick holds busy', async () => {
+    // The tick sets `busy` before its pass. startRun used to look only at
+    // runInFlight, so a manual press in that window started a second pass that
+    // shared the ledger and cleared the tick's busy flag early.
+    const { pool, upstream } = await harness(1)
+    const manual = build(pool, upstream)
+    // Reach into the private flag the same way the tick does, to model the
+    // exact state a mid-pass tick leaves behind. Leading semicolon: the line
+    // starts with `(` and would otherwise continue the previous statement.
+    ;(manual as unknown as { busy: boolean }).busy = true
+    expect(manual.startRun('all')).toBe(false)
+    expect(manual.startRun('report')).toBe(false)
+    expect(upstream.calls).toHaveLength(0)
+    ;(manual as unknown as { busy: boolean }).busy = false
+  })
 })
 
 describe('event-scored tasks', () => {

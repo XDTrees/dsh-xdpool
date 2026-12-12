@@ -1983,6 +1983,29 @@ function withBareModelId(raw: string, modelId: string): string {
           + `(model ${modelId ?? '(none)'}) — ${requestShape(raw)}; upstream: ${result.message.slice(0, 300)}`,
         )
       }
+      // A flagged account is not a dead credential: refreshing its token changes
+      // nothing, so cool it and spend the remaining attempts on other accounts.
+      // The combo-chain path already does this; keep the ordinary pool path in
+      // step so a risk-blocked account cannot pin the whole request.
+      if (result.kind === 'risk_blocked') {
+        pool.penalize(account.id, 30 * 60_000, modelId)
+        logger?.warn(
+          `dsh-xdpool: ${account.label} is risk-blocked on ${modelId ?? '(no model)'}; rotating `
+            + `(attempt ${attempt + 1}/${maxAttempts})`,
+        )
+        continue
+      }
+      // Transport errors and 5xx are account-independent. One upstream blip used
+      // to fail the whole request while healthy accounts sat idle. Cool briefly
+      // and rotate; the bounded attempt loop keeps this from spinning.
+      if (result.kind === 'server') {
+        pool.penalize(account.id, 60_000, modelId)
+        logger?.warn(
+          `dsh-xdpool: ${account.label} upstream error on ${modelId ?? '(no model)'} `
+            + `(${result.status}); rotating (attempt ${attempt + 1}/${maxAttempts})`,
+        )
+        continue
+      }
       // Other failures are terminal for this request.
       if (result.kind !== 'soft_rate') break
       // Cool only this model on this account; the account's other models stay

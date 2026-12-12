@@ -962,24 +962,23 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    */
   const statusOf = (region: PoolRegion): PoolWebStatus | undefined => statusByRegion[region]
   const toggleAccountDisabled = async (region: PoolRegion, accountId: string, disabled: boolean): Promise<void> => {
-    const write = settingsScope?.set
-    if (write === undefined) {
-      setError(t?.('row.modelsSaveError', { message: 'settings scope is read-only' })
-        ?? 'settings scope is read-only')
-      return
-    }
     setAccountBusyId(accountId)
     setFlash(undefined)
     try {
-      // Derived from the status THIS card holds, so the write is a
-      // read-modify-write of the full list and two clicks cannot clobber.
-      const current = (statusOf(region)?.accounts ?? [])
-        .filter(account => account.disabled === true)
-        .map(account => account.id)
-      const next = disabled
-        ? (current.includes(accountId) ? current : [...current, accountId])
-        : current.filter(id => id !== accountId)
-      await write.call(settingsScope, 'disabledAccountIds', next)
+      // Send ONE account, not the whole list. The server already keeps a
+      // read-modify-write of the disabled ids, so two tabs (or two quick
+      // clicks) toggling different accounts cannot clobber each other. Reading
+      // the list from the card's polling snapshot and writing it back whole
+      // could silently drop a change that had not reached this card yet.
+      const response = await fetch(POOL_ACCOUNT_DISABLE_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, disabled }),
+      })
+      if (!response.ok) {
+        const detail = await response.json().catch(() => ({})) as { error?: string }
+        throw new Error(detail.error ?? `HTTP ${response.status}`)
+      }
       await refresh(region)
     } catch (cause: unknown) {
       const message = cause instanceof Error ? cause.message : String(cause)
