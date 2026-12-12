@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.3.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.1...dsh-xdpool-v3.3.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **trae:** Trae CN 新登录改用 15 位 device_id + 64 hex machine_id ([#278](https://github.com/XDTrees/dsh-xdpool/issues/278)) ([0103205](https://github.com/XDTrees/dsh-xdpool/commit/01032055c1ea546856782cecbad6d20553752d3e))
+
 ## [3.3.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.0...dsh-xdpool-v3.3.1) (2026-12-07)
 
 
