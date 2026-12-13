@@ -139,8 +139,6 @@ const POLL_MS = 45_000
 const RECOVERY_NOTICE_COOLDOWN_MS = 30_000
 /** 账号池页面写的本机快照（见 ChannelPoolSection.tsx 的 writeStoredPool）。 */
 const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
-/** Marvis 每个账号每天的 token 额度。 */
-const MARVIS_DAILY_TOKENS = 10_000_000
 /**
  * 余额不走 pack credits.balances 的渠道：它们有插件自己的钱包路由，
  * 卡片直接用快照里的数，不在聊天框里再发一次请求。
@@ -173,6 +171,18 @@ function withUnit(value: number, unit: string): string {
   if (unit === '%') return `${String(Math.round(value))}%`
   if (unit === '美元') return `$${value.toFixed(2)}`
   return `${grouped(value)} ${unit}`
+}
+
+/**
+ * 已用/剩余百分比。
+ *
+ * 不足 1% 但确实大于 0 时保留一位小数：额度按 token 计时，一条消息就是几十万 token 的
+ * 千分之几，四舍五入成 `0%` 会让人以为额度没动过。
+ */
+function percentText(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  if (value < 1) return value.toFixed(1)
+  return String(Math.round(value))
 }
 
 /**
@@ -554,11 +564,18 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
     const marvis = Array.isArray(parsed.marvis)
       ? (parsed.marvis as { used?: unknown; total?: unknown; available?: unknown; error?: unknown }[])
         .filter(row => row.error === undefined || row.error === null)
-        .map(row => {
+        .flatMap(row => {
+          /**
+           * 没有真实总额就不画。
+           *
+           * 以前这里缺省成 1000 万：钱包接口报错（比如业务码 4100403）时，卡片会显示一个
+           * 看起来完全正常的额度，比显示「—」更误导。现在宁可空着。
+           */
+          if (typeof row.total !== 'number' || row.total <= 0) return []
           const used = typeof row.used === 'number' ? row.used : 0
-          const total = typeof row.total === 'number' && row.total > 0 ? row.total : MARVIS_DAILY_TOKENS
+          const total = row.total
           const available = typeof row.available === 'number' ? row.available : Math.max(0, total - used)
-          return { used, total, available }
+          return [{ used, total, available }]
         })
       : []
     return { lanes, marvis }
@@ -1533,6 +1550,35 @@ export function CreditDot(input: {
       ? (t?.('dot.resetCooldown', { time: formatResetDuration(cooldownUntil - Date.now()) })
         ?? `约 ${formatResetDuration(cooldownUntil - Date.now())} 后恢复`)
       : undefined
+  /**
+   * token 额度型渠道（腾讯 Marvis）。
+   *
+   * 它按 token 计，没有「临期 / 永久」之分，也没有可兑换的积分池 —— 所以这一档只画一条
+   * 进度条，把具体用量放进进度条的上下两行，而不是套用积分的四宫格。
+   */
+  const tokenLane = lane !== undefined && lane.metered && lane.unit === 'token'
+  /** 该渠道的额度总量：Marvis 报 `quotaTotal`，兜底用「余额 + 今日已用」。 */
+  const quotaTotal = lane?.quotaTotal ?? snapshot?.baseline
+  /** 已用：账本给了就用账本，否则由「起始额度 − 剩余」倒推。 */
+  const quotaUsed = lane === undefined
+    ? undefined
+    : lane.spent ?? (snapshot !== undefined && lane.total !== undefined
+      ? Math.max(0, snapshot.baseline - lane.total)
+      : undefined)
+  /** 进度条上方那行：具体用量，跟随顶部「已用 / 剩余」切换。 */
+  const quotaText = lane === undefined || !tokenLane || quotaTotal === undefined
+    ? '—'
+    : viewMode === 'used'
+      ? `已用 ${wan(quotaUsed ?? 0)} / ${wan(quotaTotal)} token`
+      : `剩余 ${wan(lane.total ?? 0)} / ${wan(quotaTotal)} token`
+  /** 进度条下方那行：token 渠道固定是每日重置说明。 */
+  const progressSub = tokenLane
+    ? resetText
+    : lane === undefined
+      ? undefined
+      : lane.nearestExpiryMs !== undefined
+        ? `最近到期 ${formatExpiryShort(lane.nearestExpiryMs)}`
+        : resetText
   const tooltipSummary = (() => {
     const parts: string[] = [toneLabel]
     if (lane !== undefined) {
@@ -1771,18 +1817,22 @@ export function CreditDot(input: {
                 {lane !== undefined && lane.metered ? (
                   <>
                     <div className="dsm-xdpool-dotprog-head">
-                      <span className="dsm-xdpool-dotprog-k">{lane.unit === 'token' ? 'Token 额度' : '积分合计'}</span>
+                      <span className="dsm-xdpool-dotprog-k">{tokenLane ? 'Token 额度' : '积分合计'}</span>
                       <span className="dsm-xdpool-dotprog-v">
+                        {tokenLane ? (
+                          <span className="dsm-xdpool-dotprog-rem">{quotaText}</span>
+                        ) : (
+                          <span className="dsm-xdpool-dotprog-rem">
+                            {metric === undefined ? '—' : `剩余 ${metric.num}${metric.unit === '' ? '' : ` ${metric.unit}`}`}
+                          </span>
+                        )}
                         {fill === undefined ? null : (
                           <span className="dsm-xdpool-dotprog-pct" data-full={fill >= 85 ? 'true' : 'false'}>
                             {viewMode === 'used'
-                              ? `已用 ${String(Math.round(fill))}%`
-                              : `剩余 ${String(Math.max(0, Math.round(100 - fill)))}%`}
+                              ? `已用 ${percentText(fill)}%`
+                              : `剩余 ${percentText(Math.max(0, 100 - fill))}%`}
                           </span>
                         )}
-                        <span className="dsm-xdpool-dotprog-rem">
-                          {metric === undefined ? '—' : `剩余 ${metric.num}${metric.unit === '' ? '' : ` ${metric.unit}`}`}
-                        </span>
                       </span>
                     </div>
                     {fill === undefined ? null : (
@@ -1794,15 +1844,13 @@ export function CreditDot(input: {
                         />
                       </div>
                     )}
-                    {lane.nearestExpiryMs !== undefined ? (
-                      <div className="dsm-xdpool-dotprog-sub">{`最近到期 ${formatExpiryShort(lane.nearestExpiryMs)}`}</div>
-                    ) : resetText !== undefined ? (
-                      <div className="dsm-xdpool-dotprog-sub">{resetText}</div>
-                    ) : null}
+                    {progressSub === undefined ? null : (
+                      <div className="dsm-xdpool-dotprog-sub">{progressSub}</div>
+                    )}
                   </>
                 ) : null}
                 {/* 4 格汇总指标：所有账号总积分 / 临期积分 / 永久积分 / 今日已用 */}
-                {lane !== undefined ? (
+                {lane !== undefined && !tokenLane ? (
                   <div className="dsm-xdpool-dotgrid">
                     <div className="dsm-xdpool-dotstat">
                       <span className="dsm-xdpool-dotstat-k">总剩余</span>
@@ -1848,6 +1896,17 @@ export function CreditDot(input: {
                     const acctRatio = acct.total !== undefined && acct.total > 0 && acct.expiring !== undefined
                       ? Math.min(100, Math.max(0, (acct.expiring / acct.total) * 100))
                       : undefined
+                    /**
+                     * token 渠道没有临期/永久之分：这一行只报该账号的已用或剩余，
+                     * 总量沿用渠道的额度总量（同一渠道的号共用一个额度池）。
+                     */
+                    const acctQuota = !tokenLane
+                      ? undefined
+                      : viewMode === 'used'
+                        ? quotaTotal !== undefined && acct.total !== undefined
+                          ? Math.max(0, quotaTotal - acct.total)
+                          : undefined
+                        : acct.total
                     return (
                       <div className="dsm-xdpool-dotacct" data-active={isActive ? 'true' : 'false'} key={acct.id}>
                         <div className="dsm-xdpool-dotacct-top">
@@ -1876,9 +1935,19 @@ export function CreditDot(input: {
                           </span>
                         </div>
                         <div className="dsm-xdpool-dotacct-nums">
-                          <span>总 <b>{acct.total === undefined ? '—' : withUnit(acct.total, lane.unit || '积分')}</b></span>
-                          <span>临期 <b className={(acct.expiring ?? 0) > 0 ? 'is-exp' : undefined}>{acct.expiring === undefined ? '—' : withUnit(acct.expiring, lane.unit || '积分')}</b></span>
-                          <span>永久 <b>{acct.permanent === undefined ? '—' : withUnit(acct.permanent, lane.unit || '积分')}</b></span>
+                          {tokenLane ? (
+                            <span>
+                              {viewMode === 'used' ? '已用' : '剩余'}{' '}
+                              <b>{acctQuota === undefined ? '—' : wan(acctQuota)}</b>
+                              {quotaTotal === undefined ? '' : ` / ${wan(quotaTotal)} token`}
+                            </span>
+                          ) : (
+                            <>
+                              <span>总 <b>{acct.total === undefined ? '—' : withUnit(acct.total, lane.unit || '积分')}</b></span>
+                              <span>临期 <b className={(acct.expiring ?? 0) > 0 ? 'is-exp' : undefined}>{acct.expiring === undefined ? '—' : withUnit(acct.expiring, lane.unit || '积分')}</b></span>
+                              <span>永久 <b>{acct.permanent === undefined ? '—' : withUnit(acct.permanent, lane.unit || '积分')}</b></span>
+                            </>
+                          )}
                         </div>
                         {acct.nearestExpiryMs !== undefined ? (
                           <div className="dsm-xdpool-dotprog-sub">{`到期 ${formatExpiryShort(acct.nearestExpiryMs)}`}</div>
@@ -2016,7 +2085,13 @@ export function CreditDot(input: {
                   })()}
                 </div>
               )}
-              {/* 底部状态栏：更新时间 + 当前模型简称 */}
+              {/*
+                底部状态栏：只留更新时间。
+
+                右上角模型名曾经也在这里出现一次，与上面「模型」那一行是同一个
+                `snapshot.model`（Marvis 这类槽位渠道就是 `main-auto`），弹窗里因此会
+                连着读两遍同一个名字 —— 重复的那份去掉。
+              */}
               <div className="dsm-xdpool-dotpanel-foot">
                 <span>
                   {updatedAt === undefined
@@ -2025,9 +2100,6 @@ export function CreditDot(input: {
                       const d = new Date(updatedAt)
                       return `更新于 ${String(d.getMonth() + 1)}月${String(d.getDate())}日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
                     })()}
-                </span>
-                <span className="dsm-xdpool-dotpanel-foot-model" title={snapshot.model === '' ? undefined : snapshot.model}>
-                  {snapshot.model === '' ? '' : snapshot.model}
                 </span>
               </div>
             </>

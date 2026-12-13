@@ -16,16 +16,48 @@ import {
   MARVIS_WALLET_PATH,
   businessHeaders,
   chatHeaders,
+  marvisBeaconProblem,
+  marvisContext,
   ualSignature,
   type MarvisAccount,
 } from './marvis-protocol.ts'
 import { failureMessage } from './error-body.ts'
+import { sanitizeToolSchemas } from './tool-schema.ts'
 
-/** One chunk as this lane reports it. */
-export interface MarvisDelta {
-  type: 'text' | 'reasoning'
+/**
+ * One content chunk as this lane reports it.
+ *
+ * Split into two members rather than one interface with a union `type`, because the host's
+ * stream consumer narrows on a single literal discriminant.
+ */
+export interface MarvisTextDelta {
+  type: 'text'
   text: string
 }
+
+export interface MarvisReasoningDelta {
+  type: 'reasoning'
+  text: string
+}
+
+export type MarvisContentDelta = MarvisTextDelta | MarvisReasoningDelta
+
+/**
+ * One streamed tool-call fragment.
+ *
+ * `index` is the WIRE slot the upstream numbers its calls with, not a host block index — the
+ * adapter maps it. `name` only arrives on the first fragment of a call.
+ */
+export interface MarvisToolCallDelta {
+  type: 'tool-call-delta'
+  index: number
+  id?: string
+  name?: string
+  argumentsDelta: string
+}
+
+/** Anything the upstream reports while a turn streams. */
+export type MarvisDelta = MarvisContentDelta | MarvisToolCallDelta
 
 /** What a completed turn produced. */
 export interface MarvisResult {
@@ -37,6 +69,8 @@ export interface MarvisResult {
   usage?: { input: number; output: number; cached: number }
   /** The conversation id, so the next turn can continue it. */
   conversationId?: string
+  /** `stop`, `length`, `tool_calls`, … — the upstream's own word. */
+  finishReason?: string
 }
 
 /** A failure the caller can classify. */
@@ -45,6 +79,32 @@ export class MarvisError extends Error {
     super(message)
     this.name = 'MarvisError'
   }
+}
+
+/**
+ * 上游在 **SSE 正文里**拒绝这一轮时抛的错。
+ *
+ * 与 `MarvisError`（HTTP 层失败）分开，是因为它发生时 HTTP 已经是 200、响应头已经发出去了；
+ * 但两者的归因与用户提示必须是同一套，所以带上 status / code / 原始帧交给 `marvisFailure`。
+ */
+class MarvisStreamError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: number | undefined,
+    /** 原始帧原文，供归因时按文本兜底匹配。 */
+    readonly body: string,
+  ) {
+    super(message)
+    this.name = 'MarvisStreamError'
+  }
+}
+
+/** 业务码：数字直接用，数字字符串转一下，其余当没有。 */
+function codeOf(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
+  return undefined
 }
 
 /** The text of a host content value. */
@@ -61,6 +121,554 @@ function textOf(content: unknown): string {
   return parts.join('\n')
 }
 
+/** The `tool_calls` entries a stored assistant message may carry. */
+function storedToolCalls(message: Record<string, unknown>): Record<string, unknown>[] {
+  const raw = message['tool_calls'] ?? message['toolCalls']
+  return Array.isArray(raw)
+    ? raw.filter((call): call is Record<string, unknown> => call !== null && typeof call === 'object')
+    : []
+}
+
+/**
+ * The ids an assistant turn announced, and the ids something later answered.
+ *
+ * Marvis refuses a `role: "tool"` message whose `tool_call_id` was never announced, and it also
+ * refuses an assistant `tool_calls` entry the conversation never answered — which is exactly what
+ * a cleared tool result or a truncated history leaves behind. Both directions are filtered here
+ * rather than letting the upstream answer `400`.
+ */
+function toolCallIds(messages: readonly unknown[]): { called: Set<string>; answered: Set<string> } {
+  const called = new Set<string>()
+  const answered = new Set<string>()
+  for (const message of messages) {
+    if (message === null || typeof message !== 'object') continue
+    const record = message as Record<string, unknown>
+    const content = record['content']
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (block === null || typeof block !== 'object') continue
+        const b = block as Record<string, unknown>
+        if (b['type'] === 'tool-call' && typeof b['id'] === 'string' && b['id'] !== '') called.add(b['id'])
+        if (b['type'] === 'tool-result' && typeof b['toolCallId'] === 'string' && b['toolCallId'] !== '') {
+          answered.add(b['toolCallId'])
+        }
+      }
+    }
+    for (const call of storedToolCalls(record)) {
+      if (typeof call['id'] === 'string' && call['id'] !== '') called.add(call['id'])
+    }
+    if (record['role'] === 'tool') {
+      const id = typeof record['tool_call_id'] === 'string'
+        ? record['tool_call_id']
+        : typeof record['toolCallId'] === 'string' ? record['toolCallId'] : ''
+      if (id !== '') answered.add(id)
+    }
+  }
+  return { called, answered }
+}
+
+/**
+ * The tool calls one assistant message carries, in the wire shape, answered ones only.
+ *
+ * Blocks are the host's own representation and win when both are present: a streamed turn stores
+ * its calls as blocks, while an imported transcript carries `tool_calls`.
+ */
+function wireToolCalls(
+  message: Record<string, unknown>,
+  answered: ReadonlySet<string>,
+): Record<string, unknown>[] {
+  const blocks = Array.isArray(message['content']) ? message['content'] as unknown[] : []
+  const fromBlocks: Record<string, unknown>[] = []
+  for (const block of blocks) {
+    if (block === null || typeof block !== 'object') continue
+    const b = block as Record<string, unknown>
+    if (b['type'] !== 'tool-call') continue
+    const id = typeof b['id'] === 'string' ? b['id'] : ''
+    const name = typeof b['name'] === 'string' ? b['name'] : ''
+    if (id === '' || name === '') continue
+    const args = typeof b['arguments'] === 'string' ? b['arguments'] : JSON.stringify(b['arguments'] ?? {})
+    fromBlocks.push({ id, type: 'function', function: { name, arguments: args } })
+  }
+  const chosen = fromBlocks.length > 0
+    ? fromBlocks
+    : storedToolCalls(message).map(call => {
+      const fn = call['function'] !== null && typeof call['function'] === 'object'
+        ? call['function'] as Record<string, unknown>
+        : {}
+      return {
+        id: typeof call['id'] === 'string' ? call['id'] : '',
+        type: 'function',
+        function: {
+          name: typeof fn['name'] === 'string' ? fn['name'] : '',
+          arguments: typeof fn['arguments'] === 'string'
+            ? fn['arguments']
+            : JSON.stringify(fn['arguments'] ?? {}),
+        },
+      }
+    })
+  return chosen.filter(call => {
+    const id = call['id']
+    return typeof id === 'string' && id !== '' && answered.has(id)
+  })
+}
+
+/** The parts of a durable attachment reference this lane needs. */
+export interface MarvisImageRef {
+  attachmentId?: string
+  mediaType?: string
+  bytes?: number
+  width?: number
+  height?: number
+}
+
+/**
+ * Turns one durable attachment reference into `data:image/…;base64,…`.
+ *
+ * The bytes live in the host's attachment store, not in the message, so the adapter supplies
+ * this and the serializer never touches the filesystem.
+ */
+export type MarvisImageResolver = (ref: MarvisImageRef) => Promise<string | undefined>
+
+/** Attachment id → data URL for one request. */
+type MarvisImages = ReadonlyMap<string, string>
+
+/** The durable reference behind one `image` content block. */
+function imageRefOf(block: unknown): MarvisImageRef | undefined {
+  if (block === null || typeof block !== 'object') return undefined
+  const b = block as Record<string, unknown>
+  if (b['type'] !== 'image') return undefined
+  const attachment = b['attachment']
+  if (attachment === null || typeof attachment !== 'object') return undefined
+  return attachment as MarvisImageRef
+}
+
+/**
+ * Every distinct image a request touches, resolved exactly once.
+ *
+ * Resolved up front rather than inside the serializer so the whole conversion stays synchronous
+ * and one shared image is read once even when several messages reference it.
+ */
+async function resolveMarvisImages(
+  messages: readonly unknown[],
+  resolve: MarvisImageResolver | undefined,
+  signal: AbortSignal,
+): Promise<MarvisImages> {
+  const resolved = new Map<string, string>()
+  if (resolve === undefined) return resolved
+  const refs = new Map<string, MarvisImageRef>()
+  const collect = (blocks: unknown): void => {
+    if (!Array.isArray(blocks)) return
+    for (const block of blocks) {
+      if (block === null || typeof block !== 'object') continue
+      if ((block as Record<string, unknown>)['type'] === 'tool-result') {
+        collect((block as Record<string, unknown>)['content'])
+        continue
+      }
+      const ref = imageRefOf(block)
+      const id = ref?.attachmentId
+      if (ref !== undefined && typeof id === 'string' && id !== '') refs.set(id, ref)
+    }
+  }
+  for (const message of messages) {
+    if (message === null || typeof message !== 'object') continue
+    collect((message as Record<string, unknown>)['content'])
+  }
+  for (const [id, ref] of refs) {
+    if (signal.aborted) break
+    try {
+      const url = await resolve(ref)
+      if (url !== undefined && url !== '') resolved.set(id, url)
+    } catch { /* 一张读不到不该让整轮请求失败 */ }
+  }
+  return resolved
+}
+
+/** The `image_url` parts for the blocks whose attachment resolved, in block order. */
+function imageParts(blocks: readonly unknown[], images: MarvisImages): Record<string, unknown>[] {
+  const parts: Record<string, unknown>[] = []
+  for (const block of blocks) {
+    const ref = imageRefOf(block)
+    const id = ref?.attachmentId
+    if (ref === undefined || typeof id !== 'string') continue
+    const url = images.get(id)
+    if (url === undefined) continue
+    parts.push({ type: 'image_url', image_url: { url } })
+  }
+  return parts
+}
+
+/** Text of a block list with the image blocks taken out of it. */
+function textWithoutImages(blocks: readonly unknown[]): string {
+  return textOf(blocks.filter(block => imageRefOf(block) === undefined))
+}
+
+/**
+ * What to say when an image block could not be turned into bytes.
+ *
+ * Dropping it silently is what made a vision route answer about a picture it never received, so
+ * an unreadable image leaves a visible trace instead.
+ */
+function unresolvedImageNote(blocks: readonly unknown[], parts: readonly unknown[]): string {
+  const images = blocks.filter(block => imageRefOf(block) !== undefined).length
+  return images > parts.length ? '[image could not be attached]' : ''
+}
+
+/** What a `tool` message says when its only content was a picture. */
+const TOOL_IMAGE_PLACEHOLDER = '(see attached image)'
+
+/** The `user` turn that carries a tool result's pictures, since `tool` content is text-only. */
+const TOOL_IMAGE_NOTE = 'Attached image(s) from tool result:'
+
+/**
+ * One request's messages, in the shape the model gateway validates.
+ *
+ * Hand-built rather than mapped: `reasoning_content`, `tool_calls`, `tool_call_id` and the
+ * `image_url` parts have no host equivalent, and dropping any of them turns a rich turn into one
+ * the model cannot follow.
+ *
+ * Images ride as OpenAI content parts. A `role: "tool"` message cannot carry them — the gateway
+ * validates tool content as text — so a tool result's pictures are hoisted into the `user`
+ * message that follows, which is also how the Marvis client itself reports them.
+ */
+export function serializeMarvisMessages(
+  messages: readonly unknown[],
+  system?: string,
+  images: MarvisImages = new Map(),
+): Record<string, unknown>[] {
+  const { called, answered } = toolCallIds(messages)
+  const wire: Record<string, unknown>[] = []
+  if (system !== undefined && system !== '') wire.push({ role: 'system', content: system })
+
+  for (const message of messages) {
+    if (message === null || typeof message !== 'object') continue
+    const record = message as Record<string, unknown>
+    const role = typeof record['role'] === 'string' ? record['role'] : ''
+    const content = record['content']
+
+    if (role === 'system' || role === 'developer') {
+      const text = textOf(content)
+      if (text.trim() !== '') wire.push({ role: 'system', content: text })
+      continue
+    }
+
+    if (role === 'tool') {
+      const id = typeof record['tool_call_id'] === 'string'
+        ? record['tool_call_id']
+        : typeof record['toolCallId'] === 'string' ? record['toolCallId'] : ''
+      if (id === '' || !called.has(id)) continue
+      const blocks = Array.isArray(content) ? content as unknown[] : []
+      const hoisted = imageParts(blocks, images)
+      const text = typeof content === 'string' ? content : textWithoutImages(blocks)
+      wire.push({
+        role: 'tool',
+        tool_call_id: id,
+        content: text || (hoisted.length > 0 ? TOOL_IMAGE_PLACEHOLDER : '(no output)'),
+      })
+      if (hoisted.length > 0) {
+        wire.push({ role: 'user', content: [{ type: 'text', text: TOOL_IMAGE_NOTE }, ...hoisted] })
+      }
+      continue
+    }
+
+    if (role === 'assistant') {
+      const blocks = Array.isArray(content) ? content as unknown[] : []
+      const text = typeof content === 'string'
+        ? content
+        : blocks.flatMap(block => {
+          if (block === null || typeof block !== 'object') return []
+          const b = block as Record<string, unknown>
+          return b['type'] === 'text' && typeof b['text'] === 'string' ? [b['text']] : []
+        }).join('')
+      const reasoning = blocks.flatMap(block => {
+        if (block === null || typeof block !== 'object') return []
+        const b = block as Record<string, unknown>
+        return b['type'] === 'reasoning' && typeof b['text'] === 'string' ? [b['text']] : []
+      }).join('')
+      const calls = wireToolCalls(record, answered)
+      wire.push({
+        role: 'assistant',
+        content: text,
+        ...(reasoning === '' ? {} : { reasoning_content: reasoning }),
+        ...(calls.length === 0 ? {} : { tool_calls: calls }),
+      })
+      continue
+    }
+
+    /**
+     * A user turn may carry tool results as BLOCKS. They become their own `role: "tool"`
+     * messages in stream order, because the gateway matches them by id, not by position.
+     */
+    const blocks = Array.isArray(content) ? content as unknown[] : []
+    const results = blocks.filter(block => block !== null && typeof block === 'object'
+      && (block as Record<string, unknown>)['type'] === 'tool-result')
+    const regular = textWithoutImages(blocks.filter(block => !(block !== null && typeof block === 'object'
+      && (block as Record<string, unknown>)['type'] === 'tool-result')))
+    const parts = imageParts(blocks, images)
+    const note = unresolvedImageNote(blocks, parts)
+    const spoken = note === '' ? regular : regular === '' ? note : `${regular}\n\n${note}`
+    const speaker = role === '' ? 'user' : role
+    if (parts.length > 0) {
+      // A multimodal turn is an ordered content array; text first keeps the prompt readable.
+      wire.push({
+        role: speaker,
+        content: [...(spoken === '' ? [] : [{ type: 'text', text: spoken }]), ...parts],
+      })
+    } else if (spoken !== '' || results.length === 0) {
+      const payload = spoken !== '' ? spoken : content === undefined ? '' : content
+      wire.push({ role: speaker, content: payload })
+    }
+    const hoisted: Record<string, unknown>[] = []
+    for (const block of results) {
+      const b = block as Record<string, unknown>
+      const id = typeof b['toolCallId'] === 'string' ? b['toolCallId'] : ''
+      if (id === '' || !called.has(id)) continue
+      const inner = Array.isArray(b['content']) ? b['content'] as unknown[] : []
+      const innerImages = imageParts(inner, images)
+      const innerText = typeof b['content'] === 'string' ? b['content'] : textWithoutImages(inner)
+      const innerNote = unresolvedImageNote(inner, innerImages)
+      const noteText = innerNote === '' ? innerText : innerText === '' ? innerNote : `${innerText}\n\n${innerNote}`
+      wire.push({
+        role: 'tool',
+        tool_call_id: id,
+        content: noteText || (innerImages.length > 0 ? TOOL_IMAGE_PLACEHOLDER : '(no output)'),
+      })
+      hoisted.push(...innerImages)
+    }
+    if (hoisted.length > 0) {
+      wire.push({ role: 'user', content: [{ type: 'text', text: TOOL_IMAGE_NOTE }, ...hoisted] })
+    }
+  }
+  return wire
+}
+
+/** Depth ceiling for the schema walk; deep enough for real tools, short enough to stay cheap. */
+const MAX_SCHEMA_DEPTH = 64
+
+/**
+ * Give every object-shaped subschema its `type: "object"`.
+ *
+ * Marvis validates the schema strictly: a `parameters` node with `properties` but no `type`
+ * answers `{"code":3000101,"msg":"invalid parameter"}` before the model ever sees the request
+ * (measured by magpie-marvis against the same gateway with its own 57-tool load). `properties`
+ * elsewhere, `items`, `additionalProperties` and the combinator keywords are walked too, because
+ * the validator descends into them.
+ */
+function withObjectType(node: unknown, depth = 0): unknown {
+  if (depth > MAX_SCHEMA_DEPTH) return node
+  if (node === null || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(entry => withObjectType(entry, depth + 1))
+  const record = node as Record<string, unknown>
+  const out: Record<string, unknown> = { ...record }
+  const properties = out['properties']
+  if (properties !== null && typeof properties === 'object' && !Array.isArray(properties)
+    && out['type'] === undefined) {
+    out['type'] = 'object'
+  }
+  for (const key of ['properties', 'patternProperties', '$defs', 'definitions']) {
+    const map = out[key]
+    if (map === null || typeof map !== 'object' || Array.isArray(map)) continue
+    const next: Record<string, unknown> = {}
+    for (const [name, child] of Object.entries(map as Record<string, unknown>)) {
+      next[name] = withObjectType(child, depth + 1)
+    }
+    out[key] = next
+  }
+  for (const key of ['items', 'additionalProperties', 'not', 'if', 'then', 'else', 'contains', 'propertyNames']) {
+    const child = out[key]
+    if (child !== null && typeof child === 'object') out[key] = withObjectType(child, depth + 1)
+  }
+  for (const key of ['anyOf', 'oneOf', 'allOf', 'prefixItems']) {
+    const list = out[key]
+    if (Array.isArray(list)) out[key] = list.map(entry => withObjectType(entry, depth + 1))
+  }
+  return out
+}
+
+/**
+ * The tool list as the gateway wants it, or `undefined` when there is nothing to send.
+ *
+ * Accepts both shapes in the wild — the host's flat `{ name, description, parameters }` and the
+ * OpenAI `{ type: "function", function: { … } }` — and always answers the OpenAI one, because
+ * that is what `tools` means on this wire.
+ */
+export function normalizeMarvisTools(tools: readonly unknown[] | undefined): Record<string, unknown>[] | undefined {
+  if (tools === undefined || tools.length === 0) return undefined
+  const out: Record<string, unknown>[] = []
+  for (const raw of tools) {
+    if (raw === null || typeof raw !== 'object') continue
+    const record = raw as Record<string, unknown>
+    const inner = record['function']
+    const fn = inner !== null && typeof inner === 'object' ? inner as Record<string, unknown> : record
+    const name = typeof fn['name'] === 'string' ? fn['name'].trim() : ''
+    if (name === '') continue
+    const candidate = fn['parameters'] !== null && typeof fn['parameters'] === 'object'
+      ? fn['parameters']
+      : fn['inputSchema'] !== null && typeof fn['inputSchema'] === 'object' ? fn['inputSchema'] : undefined
+    const parameters = candidate === undefined
+      ? { type: 'object', properties: {} }
+      : withObjectType(candidate)
+    out.push({
+      type: 'function',
+      function: {
+        name,
+        description: typeof fn['description'] === 'string' ? fn['description'] : '',
+        parameters,
+      },
+    })
+  }
+  if (out.length === 0) return undefined
+  // A self-referential `$ref` has no finite encoding and is refused before the model sees it.
+  const safe = sanitizeToolSchemas(out)
+  return Array.isArray(safe) ? safe as Record<string, unknown>[] : out
+}
+
+/* ────────────────────────────── 首行改写 ────────────────────────────── */
+
+/** How the first line of the system prompt is treated. */
+export type MarvisFirstLineMode = 'off' | 'blocked' | 'always'
+
+/** The card's two controls, as one value. */
+export interface MarvisFirstLineOption {
+  /** `off` 一个字节都不改；`blocked` 只在 4100406 之后兜底重发；`always` 每个请求都改。 */
+  mode: MarvisFirstLineMode
+  /** 要写进去的第一行；空串表示用内置兜底句。 */
+  text: string
+}
+
+/**
+ * 内置兜底首行。
+ *
+ * 与 magpie-marvis 当前有效的默认值一致（`You are Marvis, Tencent's AI assistant.`，实测 200）：
+ * 不含任何 agent 产品名，所以不会命中「身份词」过滤。
+ */
+export const MARVIS_FALLBACK_FIRST_LINE = "You are Marvis, Tencent's AI assistant."
+
+/** 缺省配置：off，文本是内置兜底句。 */
+export const MARVIS_DEFAULT_FIRST_LINE: MarvisFirstLineOption = Object.freeze({
+  mode: 'off',
+  text: MARVIS_FALLBACK_FIRST_LINE,
+})
+
+/** 用户的输入 → 真正写进请求的那一行。空串退回内置兜底句；换行折成空格（一行才是一行）。 */
+export function normalizeFirstLineText(raw: string | undefined): string {
+  const text = typeof raw === 'string' ? raw.trim().replace(/\s*\n\s*/gu, ' ') : ''
+  return text === '' ? MARVIS_FALLBACK_FIRST_LINE : text
+}
+
+/** 任意来源的 mode → 三选一，不认识的一律当 off（绝不因为配置写坏而改别人的 prompt）。 */
+export function normalizeFirstLineMode(raw: unknown): MarvisFirstLineMode {
+  return raw === 'always' || raw === 'blocked' || raw === 'off' ? raw : 'off'
+}
+
+/** 一行：到第一个换行符为止。 */
+function firstLineOf(text: string): string {
+  const cut = text.indexOf('\n')
+  return cut < 0 ? text : text.slice(0, cut)
+}
+
+/**
+ * 换掉**第一条** system / developer 消息的第一行，其余内容一个字节不动。
+ *
+ * 两种形态都认：`content` 是字符串，或是多模态的 `[{ type: 'text', text }]` 数组（只改第一个
+ * 文本块，位置保持不动 —— 图片块与后续文本块的顺序不能变）。没有 system 时原样返回，
+ * `changed: false` 让调用方据此决定要不要重发。
+ */
+export function rewriteFirstLineInMessages(
+  messages: readonly Record<string, unknown>[],
+  text: string,
+): { messages: Record<string, unknown>[]; changed: boolean } {
+  const replacement = normalizeFirstLineText(text)
+  let touched = false
+  const out = messages.map((message) => {
+    if (touched || message === null || typeof message !== 'object') return message
+    const role = message['role']
+    if (role !== 'system' && role !== 'developer') return message
+    const content = message['content']
+    if (typeof content === 'string') {
+      touched = true
+      return { ...message, content: replacement + content.slice(firstLineOf(content).length) }
+    }
+    if (!Array.isArray(content)) return message
+    let done = false
+    const blocks = (content as unknown[]).map((block) => {
+      if (done || block === null || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      if (b['type'] !== 'text' || typeof b['text'] !== 'string') return block
+      done = true
+      return { ...b, text: replacement + b['text'].slice(firstLineOf(b['text']).length) }
+    })
+    if (!done) return message
+    touched = true
+    return { ...message, content: blocks }
+  })
+  return { messages: out, changed: touched }
+}
+
+/** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
+function bizCodeOf(text: string): number | undefined {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    const direct = parsed['code']
+    if (typeof direct === 'number') return direct
+    if (typeof direct === 'string' && direct.trim() !== '' && Number.isFinite(Number(direct))) return Number(direct)
+    const nested = parsed['error']
+    if (nested !== null && typeof nested === 'object') {
+      const code = (nested as Record<string, unknown>)['code']
+      if (typeof code === 'number') return code
+      if (typeof code === 'string' && code.trim() !== '' && Number.isFinite(Number(code))) return Number(code)
+    }
+  } catch { /* 非 JSON 就看 HTTP 状态 */ }
+  return undefined
+}
+
+/**
+ * 把一次失败翻译成带归因的中文错误。
+ *
+ * 三个业务码各自有唯一修法，混在一起会把人引向错误的方向：
+ *
+ *   `4100403` 登录态过期 —— 只能重新登录。
+ *   `4100404` uskey 被拒 —— 换首行、换账号都没有用，问题在设备指纹出票。
+ *   `4100406` 非法请求 / 内容过滤 —— 首行改写才是它的修法。
+ */
+function marvisFailure(
+  status: number,
+  text: string,
+  code: number | undefined,
+  mode: MarvisFirstLineMode,
+  retried: boolean,
+): never {
+  if (code === 4100403) {
+    throw new MarvisError('腾讯 Marvis 登录态已过期，请到「账号池」这个渠道下点「重新登录」，用 QQ / 微信重新登录', 401)
+  }
+  if (code === 4100404) {
+    /**
+     * 4100404 只有一个成因：`uskey` 不是 Beacon 按本次请求上下文现签的。
+     *
+     * 换账号、重登录、等一会儿都不会改变结果 —— 请求头里那张票每次都是新随机串，上游一眼
+     * 就认出来。所以这里必须指向真正的修法，而不是让用户去开一个本机根本没有的官方客户端。
+     */
+    const problem = marvisBeaconProblem()
+    throw new MarvisError(
+      problem === ''
+        ? '腾讯 Marvis 风控拦截（4100404）：本次 uskey 未被上游接受。可稍后重试并降低并发；换账号无效。'
+        : `腾讯 Marvis 风控拦截（4100404）：设备指纹出票不可用（${problem}）。`
+          + '请把 Marvis 客户端的 4 个 native 文件放进 native/（或用 MARVIS_NATIVE_DIR 指向已有目录）。',
+      403,
+      '4100404',
+    )
+  }
+  if (code === 4100406) {
+    const hint = mode === 'always'
+      ? '已开启「每个请求都改写首行」，说明当前这句替换文本本身也被上游识别了 —— 请换一句不含任何 agent 产品名的话。'
+      : retried
+        ? '已按兜底句改写首行并重发一次，上游仍然拒绝 —— 请把替换文本换成一句更普通的开场白。'
+        : '这次请求的 system 首行没有可改写的文本，或者设置里仍是「不改写」—— 请到「账号池 → 腾讯 Marvis」'
+          + '确认首行改写已开启，并填写一句替换文本。'
+    throw new MarvisError(`腾讯 Marvis 拒绝了这个请求（4100406 非法请求）：${hint}`, 403, '4100406')
+  }
+  throw new MarvisError(failureMessage(status, text), status)
+}
+
 /**
  * Run one chat turn and collect it.
  *
@@ -72,146 +680,247 @@ export async function marvisChat(input: {
   model: string
   messages: readonly unknown[]
   system?: string
+  /** Tool schemas, in whichever shape the caller holds them. */
+  tools?: readonly unknown[]
+  /** Reads one durable attachment into a data URL; absent means images stay text-only. */
+  resolveImages?: MarvisImageResolver
+  /** 首行改写的当前配置；缺省 = off（一个字节都不改）。 */
+  firstLine?: MarvisFirstLineOption
+  temperature?: number
+  maxTokens?: number
+  stop?: readonly string[]
   reasoningEffort?: string
   signal: AbortSignal
   onDelta?: (delta: MarvisDelta) => void
   /** Continue an earlier exchange, when the caller kept one. */
   conversationId?: string
 }): Promise<MarvisResult> {
-  const { account, model, messages, system, reasoningEffort, signal, onDelta } = input
-  const body: Record<string, unknown> = {
-    model,
-    messages: messages.map(message => {
-      if (typeof message !== 'object' || message === null) return message
-      const record = message as Record<string, unknown>
-      return { role: record['role'], content: textOf(record['content']) || record['content'] }
-    }),
-    stream: true,
+  const { account, model, messages, system, signal, onDelta } = input
+  const images = await resolveMarvisImages(messages, input.resolveImages, signal)
+  const firstLine: MarvisFirstLineOption = {
+    mode: normalizeFirstLineMode(input.firstLine?.mode),
+    text: normalizeFirstLineText(input.firstLine?.text),
   }
-  if (system !== undefined && system !== '') {
-    body['messages'] = [{ role: 'system', content: system }, ...(body['messages'] as unknown[])]
+  const baseMessages = serializeMarvisMessages(messages, system, images)
+  const forced = firstLine.mode === 'always'
+    ? rewriteFirstLineInMessages(baseMessages, firstLine.text)
+    : { messages: baseMessages, changed: false }
+  const body: Record<string, unknown> = { model, stream: true }
+  const wireTools = normalizeMarvisTools(input.tools)
+  if (wireTools !== undefined) body['tools'] = wireTools
+  if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
+    body['temperature'] = input.temperature
   }
-  if (reasoningEffort !== undefined && reasoningEffort !== '') {
-    body['reasoning_effort'] = reasoningEffort
+  if (typeof input.maxTokens === 'number' && Number.isSafeInteger(input.maxTokens) && input.maxTokens > 0) {
+    body['max_tokens'] = input.maxTokens
   }
-
-  const response = await fetch(MARVIS_CHAT_URL, {
-    method: 'POST',
-    headers: chatHeaders(account, input.conversationId === undefined ? {} : { conversationId: input.conversationId }),
-    body: JSON.stringify(body),
-    signal,
-  })
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '')
-    /**
-     * Two statuses mean different things here, and neither means "the account is wrong".
-     *
-     *   `403` — the daily quota is spent, or the account is on a risk-control list. The caller
-     *           should move to another account rather than ask the user to sign in again.
-     *   `401` — the session really is gone (`710012001`), and a re-login is the fix.
-     */
-    /**
-     * 按业务码分类（对照 hub marvis-product.ts）：4100403=登录态过期，
-     * 必须明确提示重登，不能让宿主把它归一成「503 · N 秒后恢复」——
-     * 那会误导用户等待，而实际只能重新登录。
-     */
-    let code: number | undefined
-    try {
-      const parsed = JSON.parse(text) as { code?: unknown }
-      code = typeof parsed.code === 'number' ? parsed.code : Number(parsed.code ?? NaN)
-    } catch { /* 非 JSON 就按 HTTP 状态处理 */ }
-    const msg = failureMessage(response.status, text)
-    if (code === 4100403) {
-      throw new MarvisError('腾讯 Marvis 登录态已过期，请到「账号池」这个渠道下点「重新登录」，用 QQ / 微信重新登录', 401)
-    }
-    if (code === 4100404) {
-      throw new MarvisError('腾讯 Marvis 触发风控校验，请在官方客户端完成验证后重试', 403)
-    }
-    throw new MarvisError(msg, response.status)
-  }
-  if (response.body === null) {
-    throw new MarvisError('上游没有返回内容', response.status)
+  if (input.stop !== undefined && input.stop.length > 0) body['stop'] = [...input.stop]
+  if (input.reasoningEffort !== undefined && input.reasoningEffort !== '') {
+    body['reasoning_effort'] = input.reasoningEffort
   }
 
-  let text = ''
-  let reasoning = ''
-  let servedModel: string | undefined
-  let conversationId: string | undefined
-  const usage = { input: 0, output: 0, cached: 0 }
-  const decoder = new TextDecoder()
-  let buffer = ''
+  /**
+   * 发一次。
+   *
+   * context 每次重建：uskey 是按本次请求的七字段（conv / resp / scene / model / nonce /
+   * openid）现签的，换了首行就等于换了请求，重发必须拿新票 —— 复用上一次的签名原文会被
+   * 上游当成伪造。
+   */
+  const send = async (wire: readonly Record<string, unknown>[]): Promise<Response> => {
+    const context = marvisContext(
+      model,
+      input.conversationId === undefined ? {} : { conversationId: input.conversationId },
+    )
+    return fetch(MARVIS_CHAT_URL, {
+      method: 'POST',
+      headers: chatHeaders(account, context),
+      body: JSON.stringify({ ...body, messages: wire }),
+      signal,
+    })
+  }
 
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    buffer += decoder.decode(chunk, { stream: true })
-    // SSE frames are separated by a blank line; a frame may be split across chunks.
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const frame = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      boundary = buffer.indexOf('\n\n')
-      for (const line of frame.split('\n')) {
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (payload === '' || payload === '[DONE]') continue
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(payload) as Record<string, unknown>
-        } catch {
-          continue
-        }
-        if (typeof parsed['model'] === 'string' && parsed['model'] !== '') servedModel = parsed['model']
-        const conversation = parsed['conversation_id'] ?? parsed['conversationId']
-        if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
+  let response = await send(forced.messages)
+  let retriedFirstLine = false
+  /** 本轮是否已经往外吐过可见 delta —— 有的话就不能再换首行重发，否则用户会看到两遍半截话。 */
+  let emittedAny = false
 
-        const usageIn = parsed['usage']
-        if (usageIn !== null && typeof usageIn === 'object') {
-          const u = usageIn as Record<string, unknown>
-          const details = u['prompt_tokens_details']
-          usage.input = typeof u['prompt_tokens'] === 'number' ? u['prompt_tokens'] : usage.input
-          usage.output = typeof u['completion_tokens'] === 'number' ? u['completion_tokens'] : usage.output
-          usage.cached = details !== null && typeof details === 'object'
-            && typeof (details as Record<string, unknown>)['cached_tokens'] === 'number'
-            ? (details as Record<string, number>)['cached_tokens'] ?? 0
-            : usage.cached
-        }
+  /**
+   * 读完一次响应。
+   *
+   * 抽成函数是因为 HTTP 200 的 SSE 正文里也可能出现错误帧；重发时必须从干净的累加器重新读，
+   * 不能接着上一次的 text / reasoning 往下写。
+   */
+  const runTurn = async (res: Response): Promise<MarvisResult> => {
+    if (res.body === null) throw new MarvisError('上游没有返回内容', res.status)
+    let text = ''
+    let reasoning = ''
+    let servedModel: string | undefined
+    let conversationId: string | undefined
+    let finishReason: string | undefined
+    const usage = { input: 0, output: 0, cached: 0 }
+    const decoder = new TextDecoder()
+    let buffer = ''
 
-        const choices = parsed['choices']
-        if (!Array.isArray(choices)) continue
-        for (const choice of choices) {
-          if (typeof choice !== 'object' || choice === null) continue
-          const delta = (choice as Record<string, unknown>)['delta']
-          if (delta === null || typeof delta !== 'object') continue
-          const d = delta as Record<string, unknown>
-          const piece = typeof d['content'] === 'string' ? d['content'] : ''
-          if (piece !== '') {
-            text += piece
-            onDelta?.({ type: 'text', text: piece })
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true })
+      // SSE frames are separated by a blank line; a frame may be split across chunks.
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        boundary = buffer.indexOf('\n\n')
+        for (const line of frame.split('\n')) {
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trim()
+          if (payload === '' || payload === '[DONE]') continue
+          let parsed: Record<string, unknown>
+          try {
+            parsed = JSON.parse(payload) as Record<string, unknown>
+          } catch {
+            continue
           }
           /**
-           * The thinking channel has its own field.
-           *
-           * `reasoning_content` is what Marvis returns; reporting it as answer text would put the
-           * model's deliberation in front of the user as if it were the reply.
+           * An error can arrive as a FRAME rather than as an HTTP status: the stream is already
+           * `200` by the time the gateway decides to refuse the turn. 它和 HTTP 错误走同一套归因
+           * （`marvisFailure`），否则同一句 4100406 会得到两种不同的用户提示。
            */
-          const thought = typeof d['reasoning_content'] === 'string'
-            ? d['reasoning_content']
-            : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
-          if (thought !== '') {
-            reasoning += thought
-            onDelta?.({ type: 'reasoning', text: thought })
+          const streamError = parsed['error']
+          if (streamError !== null && typeof streamError === 'object') {
+            const e = streamError as Record<string, unknown>
+            const message = typeof e['message'] === 'string' ? e['message'] : JSON.stringify(e)
+            throw new MarvisStreamError(message, res.status, codeOf(e['code']), payload)
+          }
+          if (typeof parsed['code'] === 'number' && parsed['code'] !== 0 && !Array.isArray(parsed['choices'])) {
+            const message = typeof parsed['msg'] === 'string' ? parsed['msg'] : `code=${String(parsed['code'])}`
+            throw new MarvisStreamError(message, res.status, parsed['code'], payload)
+          }
+          if (typeof parsed['model'] === 'string' && parsed['model'] !== '') servedModel = parsed['model']
+          const conversation = parsed['conversation_id'] ?? parsed['conversationId']
+          if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
+
+          const usageIn = parsed['usage']
+          if (usageIn !== null && typeof usageIn === 'object') {
+            const u = usageIn as Record<string, unknown>
+            const details = u['prompt_tokens_details']
+            usage.input = typeof u['prompt_tokens'] === 'number' ? u['prompt_tokens'] : usage.input
+            usage.output = typeof u['completion_tokens'] === 'number' ? u['completion_tokens'] : usage.output
+            usage.cached = details !== null && typeof details === 'object'
+              && typeof (details as Record<string, unknown>)['cached_tokens'] === 'number'
+              ? (details as Record<string, number>)['cached_tokens'] ?? 0
+              : usage.cached
+          }
+
+          const choices = parsed['choices']
+          if (!Array.isArray(choices)) continue
+          for (const choice of choices) {
+            if (typeof choice !== 'object' || choice === null) continue
+            const ended = (choice as Record<string, unknown>)['finish_reason']
+            if (typeof ended === 'string' && ended !== '') finishReason = ended
+            const delta = (choice as Record<string, unknown>)['delta']
+            if (delta === null || typeof delta !== 'object') continue
+            const d = delta as Record<string, unknown>
+            const piece = typeof d['content'] === 'string' ? d['content'] : ''
+            if (piece !== '') {
+              emittedAny = true
+              text += piece
+              onDelta?.({ type: 'text', text: piece })
+            }
+            /**
+             * The thinking channel has its own field.
+             *
+             * `reasoning_content` is what Marvis returns; reporting it as answer text would put the
+             * model's deliberation in front of the user as if it were the reply.
+             */
+            const thought = typeof d['reasoning_content'] === 'string'
+              ? d['reasoning_content']
+              : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
+            if (thought !== '') {
+              emittedAny = true
+              reasoning += thought
+              onDelta?.({ type: 'reasoning', text: thought })
+            }
+            /**
+             * Tool calls arrive as FRAGMENTS: the first names the call, every later one only
+             * appends to its arguments, and the slot index is the only correlation. They are
+             * forwarded verbatim rather than buffered — the adapter owns block numbering.
+             */
+            const calls = d['tool_calls']
+            if (Array.isArray(calls)) {
+              for (const call of calls) {
+                if (call === null || typeof call !== 'object') continue
+                const tc = call as Record<string, unknown>
+                const fn = tc['function'] !== null && typeof tc['function'] === 'object'
+                  ? tc['function'] as Record<string, unknown>
+                  : {}
+                const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
+                  ? tc['index']
+                  : 0
+                emittedAny = true
+                onDelta?.({
+                  type: 'tool-call-delta',
+                  index: slot,
+                  ...(typeof tc['id'] === 'string' && tc['id'] !== '' ? { id: tc['id'] } : {}),
+                  ...(typeof fn['name'] === 'string' && fn['name'] !== '' ? { name: fn['name'] } : {}),
+                  argumentsDelta: typeof fn['arguments'] === 'string' ? fn['arguments'] : '',
+                })
+              }
+            }
           }
         }
       }
     }
+
+    return {
+      text,
+      reasoning,
+      ...(servedModel === undefined ? {} : { servedModel }),
+      ...(conversationId === undefined ? {} : { conversationId }),
+      ...(finishReason === undefined ? {} : { finishReason }),
+      ...(usage.input === 0 && usage.output === 0 ? {} : { usage }),
+    }
   }
 
-  return {
-    text,
-    reasoning,
-    ...(servedModel === undefined ? {} : { servedModel }),
-    ...(conversationId === undefined ? {} : { conversationId }),
-    ...(usage.input === 0 && usage.output === 0 ? {} : { usage }),
+  for (;;) {
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      const code = bizCodeOf(text)
+      /**
+       * 只给 `4100406`（非法请求 / 内容过滤）一次兜底重发，且只在 `blocked` 模式下、还没重发过。
+       *
+       * `4100404` 是 uskey 被拒 —— 换首行对它没有任何作用，所以这个分支绝不能碰它。
+       * `always` 模式首屏已经是替换后的文本，再发一次还是同一句，属于白打一次请求。
+       */
+      if (code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine) {
+        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
+        if (rewritten.changed) {
+          response = await send(rewritten.messages)
+          retriedFirstLine = true
+          continue
+        }
+      }
+      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine)
+    }
+
+    try {
+      return await runTurn(response)
+    } catch (error: unknown) {
+      if (!(error instanceof MarvisStreamError)) throw error
+      /**
+       * 流内错误帧：HTTP 已经是 200，但上游在正文里拒绝了这一轮。
+       *
+       * 4100406 在「还没吐过任何 delta」时也值得换首行重发一次；一旦已经吐出内容，重发会让
+       * 用户看到两遍半截话，所以只归因、不重发。4100404 / 4100403 从不重发。
+       */
+      if (error.code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine && !emittedAny) {
+        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
+        if (rewritten.changed) {
+          response = await send(rewritten.messages)
+          retriedFirstLine = true
+          continue
+        }
+      }
+      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine)
+    }
   }
 }
 
@@ -259,8 +968,32 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
     if (!response.ok) {
       return { total: 0, used: 0, available: 0, frozen: 0, error: `HTTP ${String(response.status)}` }
     }
-    const payload = await response.json() as { data?: Record<string, unknown>; code?: unknown }
-    const data = payload.data ?? {}
+    const payload = await response.json() as {
+      data?: Record<string, unknown>
+      code?: unknown
+      msg?: unknown
+      message?: unknown
+      ok?: unknown
+    }
+    /**
+     * 业务码检查。
+     *
+     * `/v3` 这类接口出错时 HTTP 仍然是 200，只看 `response.ok` 会把「没登录 / 参数错」当成
+     * 「余额 0」显示出来。成功码是 `0`（数字或数字字符串），也可能整个省略；`ok: false`
+     * 一并当失败。失败时把上游给的那句话带出来，卡片才能说清楚为什么读不到。
+     */
+    const bizCode = codeOf(payload.code)
+    if (payload.ok === false || (bizCode !== undefined && bizCode !== 0)) {
+      const detail = typeof payload.msg === 'string'
+        ? payload.msg
+        : typeof payload.message === 'string' ? payload.message : ''
+      const label = bizCode === undefined ? '业务失败' : `code=${String(bizCode)}`
+      return { total: 0, used: 0, available: 0, frozen: 0, error: detail === '' ? label : `${label}：${detail}` }
+    }
+    const data = payload.data
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      return { total: 0, used: 0, available: 0, frozen: 0, error: '返回体没有可用的 data' }
+    }
     const num = (key: string): number => {
       const value = data[key]
       if (typeof value === 'number') return value

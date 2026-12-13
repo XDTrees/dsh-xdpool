@@ -14,6 +14,7 @@
  * @module dsh-xdpool/marvis-host-adapter
  */
 import {
+  ToolCallId,
   LlmAdapter,
   LlmError,
   ReasoningEffortId,
@@ -26,7 +27,13 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { MarvisAccount } from './marvis-protocol.ts'
 import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
-import { marvisChat, type MarvisDelta } from './marvis-upstream.ts'
+import {
+  marvisChat,
+  type MarvisDelta,
+  type MarvisFirstLineOption,
+  type MarvisImageResolver,
+  type MarvisResult,
+} from './marvis-upstream.ts'
 import { refreshMarvisAccount, MarvisRefreshExpiredError } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
 
@@ -50,6 +57,19 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = {
 export interface MarvisHostAdapterOptions {
   /** The stored account, read per call so a sign-in is visible without a restart. */
   account: () => Promise<MarvisAccount | undefined>
+  /**
+   * Reads one durable image attachment into a `data:` URL.
+   *
+   * The bytes live in the host's attachment store, which only the plugin context can reach — so
+   * the wiring supplies this and the adapter stays free of filesystem knowledge.
+   */
+  readImage?: MarvisImageResolver
+  /**
+   * 首行改写的当前配置。
+   *
+   * 以 getter 传入而不是值：设置页改完立刻生效，不必重启宿主 —— 与账号读取同一个理由。
+   */
+  firstLine?: () => MarvisFirstLineOption
 }
 
 /** 到期前 5 分钟就算过期，和上游 refresh 的 lead time 一致。 */
@@ -122,6 +142,10 @@ export class MarvisHostAdapter extends LlmAdapter {
 
     const messages = Array.isArray(options['messages']) ? options['messages'] as unknown[] : []
     const system = typeof options['system'] === 'string' ? options['system'] : ''
+    const tools = Array.isArray(options['tools']) ? options['tools'] as unknown[] : undefined
+    const temperature = typeof options['temperature'] === 'number' ? options['temperature'] : undefined
+    const maxTokens = typeof options['maxTokens'] === 'number' ? options['maxTokens'] : undefined
+    const stop = Array.isArray(options['stop']) ? options['stop'] as string[] : undefined
     const requested = options['reasoningEffort']
     const effort = typeof requested === 'string' && ['low', 'high', 'max'].includes(requested)
       ? requested
@@ -134,32 +158,191 @@ export class MarvisHostAdapter extends LlmAdapter {
     const queue: MarvisDelta[] = []
     let done = false
     let failure: Error | undefined
+    let finished: MarvisResult | undefined
     const turn = marvisChat({
       account: usable,
       model: modelId,
       messages,
       ...(system === '' ? {} : { system }),
+      ...(tools === undefined ? {} : { tools }),
+      ...(this.options.readImage === undefined ? {} : { resolveImages: this.options.readImage }),
+      ...(this.options.firstLine === undefined ? {} : { firstLine: this.options.firstLine() }),
+      ...(temperature === undefined ? {} : { temperature }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(stop === undefined ? {} : { stop }),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       signal,
       onDelta: delta => { queue.push(delta) },
     })
+      .then((result) => { finished = result })
       .catch((error: unknown) => { failure = error instanceof Error ? error : new Error(String(error)) })
       .finally(() => { done = true })
 
+    /**
+     * Block numbering.
+     *
+     * Every block gets its OWN index, because the host fixes a block's type from its first delta
+     * (`BlockAssembler.ensure`) and never revisits it: sharing index 0 between reasoning and text
+     * is what put the answer inside the thinking block.
+     */
+    let nextBlockIdx = 0
+    let reasoningIdx: number | undefined
+    let reasoningBuf = ''
+    let textIdx: number | undefined
+    let textBuf = ''
+    interface ToolBlock {
+      /** The host block index, assigned once. */
+      index: number
+      callId: string
+      name: string
+      args: string
+      /** `block-start` is withheld until the name has arrived. */
+      announced: boolean
+    }
+    const toolBlocks = new Map<number, ToolBlock>()
+
+    function* closeOpenContent(): Generator<StreamChunk> {
+      if (reasoningIdx !== undefined) {
+        yield { type: 'block-end', index: reasoningIdx, block: { type: 'reasoning', text: reasoningBuf } }
+        reasoningIdx = undefined
+        reasoningBuf = ''
+      }
+      if (textIdx !== undefined) {
+        yield { type: 'block-end', index: textIdx, block: { type: 'text', text: textBuf } }
+        textIdx = undefined
+        textBuf = ''
+      }
+    }
+
     while (!done || queue.length > 0) {
       const next = queue.shift()
-      if (next !== undefined) {
-        yield next.type === 'reasoning'
-          // `index` is required by StreamChunk; text lives in block 0, reasoning alongside it.
-          ? { type: 'reasoning-delta', index: 0, text: next.text }
-          : { type: 'text-delta', index: 0, text: next.text }
+      if (next === undefined) {
+        if (done) break
+        await Promise.race([turn, new Promise(resolve => setTimeout(resolve, 20))])
         continue
       }
-      if (done) break
-      await Promise.race([turn, new Promise(resolve => setTimeout(resolve, 20))])
+
+      if (next.type === 'reasoning') {
+        if (textIdx !== undefined) {
+          yield { type: 'block-end', index: textIdx, block: { type: 'text', text: textBuf } }
+          textIdx = undefined
+          textBuf = ''
+        }
+        if (reasoningIdx === undefined) {
+          reasoningIdx = nextBlockIdx++
+          reasoningBuf = ''
+          yield { type: 'block-start', index: reasoningIdx, blockType: 'reasoning' }
+        }
+        reasoningBuf += next.text
+        yield { type: 'reasoning-delta', index: reasoningIdx, text: next.text }
+        continue
+      }
+
+      if (next.type === 'text') {
+        if (reasoningIdx !== undefined) {
+          yield { type: 'block-end', index: reasoningIdx, block: { type: 'reasoning', text: reasoningBuf } }
+          reasoningIdx = undefined
+          reasoningBuf = ''
+        }
+        if (textIdx === undefined) {
+          textIdx = nextBlockIdx++
+          textBuf = ''
+          yield { type: 'block-start', index: textIdx, blockType: 'text' }
+        }
+        textBuf += next.text
+        yield { type: 'text-delta', index: textIdx, text: next.text }
+        continue
+      }
+
+      yield* closeOpenContent()
+      const slot = next.index
+      let block = toolBlocks.get(slot)
+      if (block === undefined) {
+        block = {
+          index: nextBlockIdx++,
+          callId: next.id ?? `call_${String(slot)}`,
+          name: '',
+          args: '',
+          announced: false,
+        }
+        toolBlocks.set(slot, block)
+      }
+      if (next.id !== undefined && next.id !== '') block.callId = next.id
+      if (next.name !== undefined && next.name !== '') block.name = next.name
+      block.args += next.argumentsDelta
+      if (!block.announced) {
+        // The name rides the first fragment; announcing before it would create an uncallable block.
+        if (block.name === '') continue
+        block.announced = true
+        yield { type: 'block-start', index: block.index, blockType: 'tool-call' }
+        yield {
+          type: 'tool-call-delta',
+          index: block.index,
+          id: ToolCallId(block.callId),
+          name: block.name,
+          argumentsDelta: block.args,
+        }
+      } else {
+        yield {
+          type: 'tool-call-delta',
+          index: block.index,
+          id: ToolCallId(block.callId),
+          ...(block.name === '' ? {} : { name: block.name }),
+          argumentsDelta: next.argumentsDelta,
+        }
+      }
     }
     await turn
     if (failure !== undefined) throw failure
+
+    yield* closeOpenContent()
+    /**
+     * Every announced call closes here, and a call whose name never arrived is still announced —
+     * the gateway has already counted it as a call, so dropping it silently would let the loop
+     * re-ask with a transcript that no longer matches.
+     */
+    let calledTools = false
+    for (const block of toolBlocks.values()) {
+      if (!block.announced && block.name !== '') {
+        block.announced = true
+        yield { type: 'block-start', index: block.index, blockType: 'tool-call' }
+        yield {
+          type: 'tool-call-delta',
+          index: block.index,
+          id: ToolCallId(block.callId),
+          name: block.name,
+          argumentsDelta: block.args,
+        }
+      }
+      if (!block.announced) continue
+      calledTools = true
+      yield {
+        type: 'block-end',
+        index: block.index,
+        block: { type: 'tool-call', id: ToolCallId(block.callId), name: block.name, arguments: block.args },
+      }
+    }
+
+    const used = finished?.usage
+    if (used !== undefined) {
+      const cached = used.cached
+      yield {
+        type: 'usage',
+        usage: {
+          // Counts are disjoint: cached input is reported separately, not inside the total.
+          inputTokens: cached > 0 ? Math.max(0, used.input - cached) : used.input,
+          outputTokens: used.output,
+          ...(cached > 0 ? { cacheReadTokens: cached } : {}),
+        },
+      }
+    }
+
+    const ended = finished?.finishReason
+    const kind: 'tool-calls' | 'max-tokens' | 'stop' = calledTools
+      ? 'tool-calls'
+      // `length` is the OpenAI word; `max_tokens` is what some gateways echo back.
+      : ended === 'length' || ended === 'max_tokens' ? 'max-tokens' : 'stop'
+    yield { type: 'finish', reason: { kind } }
   }
 
   /** Everything the picker shows for one model. */

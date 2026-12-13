@@ -5361,6 +5361,31 @@ export interface Config {
    * upstream. One explicit flag says exactly what the user pressed.
    */
   doubaoHideAllModels?: boolean;
+  /**
+   * Marvis 的 system 首行改写策略。
+   *
+   * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`。`blocked`（默认）只在被拦
+   * 之后换兜底句重发一次；`always` 每个请求都改；`off` 一个字节都不动。
+   */
+  marvisFirstLineMode?: 'off' | 'blocked' | 'always';
+  /**
+   * 要写进去的第一行；空串 = 内置兜底句（`You are Marvis, Tencent's AI assistant.`）。
+   *
+   * 与 magpie-marvis 的「提示词首行替换」同义：上游的黑名单一直在长，所以这一句交给用户，
+   * 插件不替他猜。
+   */
+  marvisFirstLineText?: string;
+  /**
+   * Magpie-enhanced mode. When true the plugin deliberately skips the local
+   * Node lane (account pool, shims, local providers, local scheduler) and
+   * serves models only through Magpie's Gateway. The token is not stored in
+   * DSH settings; it lives in `<DSH_HOME>/.xdpool/magpie-pairing.json`.
+   */
+  magpieMode?: boolean;
+  /** The XDPool Bridge control URL; defaults to http://127.0.0.1:3477. */
+  magpieControlUrl?: string;
+  /** Reuse an existing `magpie` provider instead of registering a duplicate. */
+  magpieProviderMode?: 'auto' | 'own' | 'reuse';
 }
 /** One region's saved model selection. */
 export interface ModelSelectionConfig {

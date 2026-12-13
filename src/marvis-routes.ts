@@ -15,16 +15,25 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import {
   POOL_MARVIS_LOGIN_PATH,
+  POOL_MARVIS_NATIVE_PATH,
+  POOL_MARVIS_OPTIONS_PATH,
   POOL_MARVIS_PASTE_PATH,
   POOL_MARVIS_SESSION_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from './status-paths.ts'
+import { ensureMarvisNative, marvisNativeStatus } from './marvis-protocol.ts'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { browserLogin } from './marvis-login.ts'
 import { deviceGuid } from './marvis-device.ts'
 import { exchangeCode, extractCode } from './marvis-session.ts'
 import { readMarvisAccounts, removeAllMarvisAccounts, removeMarvisAccount, saveMarvisAccount } from './marvis-store.ts'
-import { marvisWallet } from './marvis-upstream.ts'
+import {
+  marvisWallet,
+  normalizeFirstLineMode,
+  normalizeFirstLineText,
+  type MarvisFirstLineMode,
+  type MarvisFirstLineOption,
+} from './marvis-upstream.ts'
 import { MARVIS_MODELS } from './marvis-models.ts'
 
 /** The routes' dependencies. */
@@ -33,6 +42,10 @@ export interface MarvisRouteOptions {
   accounts: () => Promise<readonly { openid: string; nickname?: string; loginType: string }[]>
   /** Called after a successful sign-in, so the adapter sees it without a restart. */
   adopted: () => void
+  /** 当前的首行改写配置。 */
+  options: () => Promise<MarvisFirstLineOption>
+  /** 写入首行改写配置；只带了的字段才改。 */
+  saveOptions: (patch: { mode?: MarvisFirstLineMode; text?: string }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }
 
@@ -104,6 +117,11 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
+          /**
+           * 登录前后各静默检测一次：出票组件是客户端自带的二进制，先把它们缓存到本地，
+           * 之后用户卸掉客户端也不影响。失败不阻断登录 —— 只是拿不到真指纹。
+           */
+          ensureMarvisNative()
           const body = await readBody(req)
           const loginType = body['loginType'] === 'WX' ? 'WX' : 'QC'
           const result = await browserLogin({ loginType })
@@ -138,6 +156,8 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
+          /** 粘贴回调这条路同样先静默缓存出票组件。 */
+          ensureMarvisNative()
           const body = await readBody(req)
           const raw = typeof body['callback'] === 'string' ? body['callback'] : ''
           const loginType = body['loginType'] === 'WX' ? 'WX' : 'QC'
@@ -212,7 +232,71 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
       },
     })
 
+    /**
+     * 首行改写设置。
+     *
+     * GET 给卡片回填当前值，POST 写回设置 —— 两条都走同一份 `deps`，所以卡片上看到的就是
+     * 宿主下一次请求真正会用到的值。
+     */
+    const disposeOptions = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_MARVIS_OPTIONS_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        try {
+          if (req.method === 'GET') {
+            const current = await deps.options()
+            return json(res, 200, {
+              ok: true,
+              mode: normalizeFirstLineMode(current.mode),
+              text: current.text,
+              effective: normalizeFirstLineText(current.text),
+            })
+          }
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          const body = await readBody(req)
+          await deps.saveOptions({
+            ...(typeof body['mode'] === 'string' ? { mode: normalizeFirstLineMode(body['mode']) } : {}),
+            ...(typeof body['text'] === 'string' ? { text: body['text'] } : {}),
+          })
+          const next = await deps.options()
+          return json(res, 200, {
+            ok: true,
+            mode: normalizeFirstLineMode(next.mode),
+            text: next.text,
+            effective: normalizeFirstLineText(next.text),
+          })
+        } catch (error: unknown) {
+          return json(res, 500, { error: messageOf(error) })
+        }
+      },
+    })
+
+    /**
+     * 本地签名组件。
+     *
+     * GET 只回答现状（一个字节都不动）；POST 强制重新检测并静默拷贝 —— 卡片上的「重新检测」
+     * 就是它。组件是腾讯 Marvis 客户端自带的二进制，所以插件包里不带任何腾讯二进制文件，
+     * 只从用户机器上的安装目录取。
+     */
+    const disposeNative = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_MARVIS_NATIVE_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        try {
+          if (req.method === 'GET') return json(res, 200, { ok: true, ...marvisNativeStatus() })
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          return json(res, 200, { ok: true, ...ensureMarvisNative({ force: true }) })
+        } catch (error: unknown) {
+          return json(res, 500, { error: messageOf(error) })
+        }
+      },
+    })
+
     return () => {
+      disposeNative()
+      disposeOptions()
       disposeWallet()
       disposePaste()
       disposeLogin()

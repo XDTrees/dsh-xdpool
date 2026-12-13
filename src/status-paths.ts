@@ -88,6 +88,10 @@ export const POOL_MARVIS_PASTE_PATH = '/dsh-xdpool/marvis/paste'
 
 /** The daily token wallet. */
 export const POOL_MARVIS_WALLET_PATH = '/dsh-xdpool/marvis/wallet'
+/** Marvis 的 system 首行改写设置：GET 读当前值，POST 改写。 */
+export const POOL_MARVIS_OPTIONS_PATH = '/dsh-xdpool/marvis/options'
+/** Marvis 的本地签名组件状态：GET 读，POST 强制重新检测并静默拷贝。 */
+export const POOL_MARVIS_NATIVE_PATH = '/dsh-xdpool/marvis/native'
 
 /** AStudio (科大讯飞 Astron Studio): the stored accounts. */
 export const POOL_ASTUDIO_SESSION_PATH = '/dsh-xdpool/astudio/session'
