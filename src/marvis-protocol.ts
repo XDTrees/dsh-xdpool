@@ -419,8 +419,24 @@ function copyVerified(from: string, to: string): void {
 
 /* ── 验签 ── */
 
-/** 官方腾讯签名主体（这四份二进制都是它）。 */
-const TENCENT_SIGNER_SUBJECT = /CN=Tencent Technology \(Shenzhen\) Company Limited/iu
+/**
+ * 签名主体是不是腾讯。
+ *
+ * 实测这四份二进制的主体是 `CN=Tencent Technology (Shenzhen) Company Limited`；另外接受
+ * 中文主体（部分构建用 `CN=深圳市腾讯计算机系统有限公司`）。比较前先把空白压成一个空格，
+ * 避免证书串里多一个空格就被判成「不是腾讯」而误拒官方文件。
+ */
+export function isTencentSigner(subject: string): boolean {
+  const normalized = subject
+    .replace(/\s+/gu, ' ')
+    // `Technology(Shenzhen)` 与 `Technology (Shenzhen)` 都见过，统一成一个空格再比。
+    .replace(/(\w)\(/gu, '$1 (')
+    .trim()
+    .toLowerCase()
+  return normalized.includes('cn=tencent technology (shenzhen) company limited')
+    || normalized.includes('o=tencent technology (shenzhen) company limited')
+    || normalized.includes('cn=深圳市腾讯计算机系统有限公司')
+}
 
 /** 一份文件的验签结果。 */
 export interface SignatureReport {
@@ -471,7 +487,7 @@ export function signatureVerdict(
     if (row.status !== 'Valid') {
       return { ok: false, reason: `${file} 签名状态为 ${row.status === '' ? '空' : row.status}` }
     }
-    if (!TENCENT_SIGNER_SUBJECT.test(row.subject)) {
+    if (!isTencentSigner(row.subject)) {
       return { ok: false, reason: `${file} 的签名主体不是腾讯：${row.subject === '' ? '（空）' : row.subject}` }
     }
   }
@@ -493,6 +509,12 @@ function verifySourceSignatures(dir: string): { ok: boolean; reason: string } {
   const files = MARVIS_BEACON_FILES.map(name => join(dir, name))
   const quoted = files.map(file => `'${file.replace(/'/gu, "''")}'`).join(',')
   const script = [
+    /*
+      固定输出为 UTF-8：Windows PowerShell 5.1 默认按控制台代码页编码，中文系统上会把
+      路径和主体串解成乱码，导致「文件都对得上但验签结论对不上」的假拒绝。
+    */
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$ProgressPreference = "SilentlyContinue"',
     `$rows = foreach ($p in @(${quoted})) {`,
     '  $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue',
     '  [pscustomobject]@{',

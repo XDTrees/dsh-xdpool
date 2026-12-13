@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  isTencentSigner,
   marvisExt,
   marvisContext,
   parseSignatureReport,
@@ -217,6 +218,14 @@ describe('authenticode verdicts', () => {
   it('treats a missing entry as a failure', () => {
     const report = parseSignatureReport(JSON.stringify([{ file: files[0], status: 'Valid', subject: tencent }]))
     expect(signatureVerdict(files, report).reason).toContain('没有验签结果')
+  })
+
+  it('accepts the Chinese subject and tolerates whitespace variants', () => {
+    expect(isTencentSigner('CN=深圳市腾讯计算机系统有限公司, O=深圳市腾讯计算机系统有限公司')).toBe(true)
+    expect(isTencentSigner('CN=Tencent  Technology (Shenzhen)  Company Limited')).toBe(true)
+    expect(isTencentSigner('CN=Tencent Technology(Shenzhen) Company Limited')).toBe(true)
+    // 不能因为串里带 "Tencent" 三个字就放行。
+    expect(isTencentSigner('CN=NotTencent Ltd, O=Evil')).toBe(false)
   })
 })
 
