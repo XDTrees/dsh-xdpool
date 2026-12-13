@@ -173,6 +173,18 @@ function nativeDir(): { dir: string; missing: readonly string[] } {
 /** 加载并初始化 SDK，只做一次。 */
 function loadMarvisBeacon(): MarvisBeacon | null {
   if (marvisBeaconLoader !== undefined) return marvisBeaconLoader()
+  /**
+   * 平台闸门放在最前面，连缓存判断都在它之后。
+   *
+   * 这四个文件是 Windows PE 二进制（`.node` + 三个 DLL），非 Windows 平台上既不存在也没有
+   * 意义：这里**不**去 existsSync 缓存目录、不 require 原生模块、更不调 init —— 一次都不碰。
+   * 这样 Linux / macOS 上失败的原因会直接是「平台不支持」，而不是含糊的「缺少组件」。
+   */
+  if (process.platform !== 'win32') {
+    marvisBeaconError = MARVIS_NATIVE_PLATFORM_REASON
+    marvisBeacon = null
+    return null
+  }
   if (marvisBeacon !== undefined) return marvisBeacon
   const { dir, missing } = nativeDir()
   if (missing.length > 0) {
@@ -679,10 +691,14 @@ function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): v
 export function uskeyForChat(busInfo: string, identity: MarvisDeviceIdentity): string {
   const mod = loadMarvisBeacon()
   if (mod === null) {
-    throw new MarvisSignatureError(
-      `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
-      + '已中止请求，不会用随机票去撞 4100404。',
-    )
+    /**
+     * 平台闸门在 `loadMarvisBeacon()` 里：非 Windows 根本不会去探目录、require 或 init。
+     * 这里的文案要区分两种「不可用」—— 平台本身不支持，和 Windows 上没装/没缓存组件。
+     */
+    const detail = process.platform !== 'win32'
+      ? `${MARVIS_NATIVE_PLATFORM_REASON}：聊天请求需要 Windows 上安装的 Marvis 客户端提供签名组件，当前平台不会扫描或加载它。`
+      : `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
+    throw new MarvisSignatureError(`${detail}已中止请求，不会用随机票去撞 4100404。`)
   }
   if (typeof mod.getUskey !== 'function') {
     throw new MarvisSignatureError('Beacon SDK 未导出 getUskey，无法现签 uskey；已中止请求。')

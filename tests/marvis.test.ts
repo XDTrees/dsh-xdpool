@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import { deviceGuid, resetDeviceCache } from '../src/marvis-device.ts'
 import { extractCode } from '../src/marvis-session.ts'
 import { MARVIS_MODELS, MARVIS_DEFAULT_MODEL, findMarvisModel } from '../src/marvis-models.ts'
-import { chatHeaders, marvisContext, marvisExt, randomUskeyPlaceholder, ualSignature } from '../src/marvis-protocol.ts'
+import {
+  chatHeaders,
+  marvisContext,
+  marvisExt,
+  randomUskeyPlaceholder,
+  setMarvisBeaconLoaderForTesting,
+  ualSignature,
+} from '../src/marvis-protocol.ts'
 
 /**
  * The pieces of the Marvis channel that decide whether the upstream accepts a request.
@@ -63,6 +70,19 @@ describe('the chat headers', () => {
    * 用固定 model 取值即可 —— 这里断言的是头部的存在性，不是上下文怎么生成。
    */
   const ctx = marvisContext('main-auto')
+  /**
+   * 头部里带 uskey，所以 `chatHeaders` 会真的走签名入口。这里注入一个假 SDK：
+   * 这些用例断言的是头部内容，不该依赖本机是否装了 Windows 客户端（Linux CI 必然没有）。
+   */
+  beforeEach(() => {
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      getUskey: () => 'TEST-TICKET',
+      getQimei: () => '',
+    }))
+  })
+  afterAll(() => { setMarvisBeaconLoaderForTesting(null) })
 
   it('identifies as the client, not a browser', () => {
     // A browser UA here is answered 4100404 — risk control, not an auth problem.

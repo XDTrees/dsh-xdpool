@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setMarvisBeaconLoaderForTesting } from '../src/marvis-protocol.ts'
 import {
   MARVIS_FALLBACK_FIRST_LINE,
   normalizeFirstLineMode,
@@ -26,7 +27,21 @@ const INVALID = JSON.stringify({ code: 4100406, msg: '非法请求' })
 const RISK = JSON.stringify({ code: 4100404, msg: '请求被风控拦截' })
 const SSE_OK = 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
 
+/**
+ * 这些用例走的是真实聊天入口，头部里要带 uskey。注入假 SDK，让它们在 Linux CI 上也能跑
+ * ——否则签名入口会因为「没有 Windows 组件」而先抛错，测不到首行改写本身。
+ */
+beforeEach(() => {
+  setMarvisBeaconLoaderForTesting(() => ({
+    init: () => 0,
+    setCommonParams: () => {},
+    getUskey: () => 'TEST-TICKET',
+    getQimei: () => '',
+  }))
+})
+
 afterEach(() => {
+  setMarvisBeaconLoaderForTesting(null)
   vi.unstubAllGlobals()
 })
 
