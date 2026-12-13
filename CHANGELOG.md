@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.0...dsh-xdpool-v3.4.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **marvis:** 修复 4100404 风控拦截并补齐流式、工具、多模态与首行改写 ([#284](https://github.com/XDTrees/dsh-xdpool/issues/284)) ([479046e](https://github.com/XDTrees/dsh-xdpool/commit/479046ee1f343b61dd65806ff1ff8e7dc12e34c2))
+
 ## [3.4.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.2...dsh-xdpool-v3.4.0) (2026-12-13)
 
 
