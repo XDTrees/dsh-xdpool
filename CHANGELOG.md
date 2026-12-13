@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.2...dsh-xdpool-v3.4.0) (2026-12-13)
+
+
+### Features
+
+* **ui:** 信息中心化、响应式外壳与账号池交互收口 ([#282](https://github.com/XDTrees/dsh-xdpool/issues/282)) ([e1e82fb](https://github.com/XDTrees/dsh-xdpool/commit/e1e82fb711360b7c60d2520d718223ec07e8d059))
+
 ## [3.3.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.3.1...dsh-xdpool-v3.3.2) (2026-12-12)
 
 
