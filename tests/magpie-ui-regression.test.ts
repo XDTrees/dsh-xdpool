@@ -7,6 +7,7 @@ const qcSrc = readFileSync(new URL('../src/client/QuotaCenter.tsx', import.meta.
 const hookSrc = readFileSync(new URL('../src/client/useQuotaCenter.ts', import.meta.url), 'utf8')
 const pageSrc = readFileSync(new URL('../src/client/page.tsx', import.meta.url), 'utf8')
 const modeSrc = readFileSync(new URL('../src/backend/magpie-mode.ts', import.meta.url), 'utf8')
+const settingsSrc = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
 
 describe('Magpie × XDPool UI regressions', () => {
   it('renders MagpieModePanel inside PoolShell (wide) instead of bare 3-col .app', () => {
@@ -27,12 +28,14 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(modeSrc).toContain('manageUrl: controlUrl')
   })
 
-  it('keeps MagpieModePanel loading, offline, auto-recovery, and UI toggles intact', () => {
+  it('keeps MagpieModePanel loading/offline intact and moves entry switches to Settings', () => {
     expect(cardSrc).toContain('正在检测运行模式')
     expect(cardSrc).toContain('Magpie 当前离线')
     expect(cardSrc).toContain('?refresh=1')
-    expect(cardSrc).toContain('SIDEBAR_ROW_FIELD')
-    expect(cardSrc).toContain('QUOTA_INDICATOR_FIELD')
+    // 外壳杂项已收进设置页；Magpie 模式不再单独维护第二套开关。
+    expect(cardSrc).not.toContain('SIDEBAR_ROW_FIELD')
+    expect(settingsSrc).toContain('sidebarRowTitle')
+    expect(settingsSrc).toContain('xdpool-quota-indicator-toggle')
     expect(modeSrc).toContain("searchParams.get('refresh') === '1'")
   })
 

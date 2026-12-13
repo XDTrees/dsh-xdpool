@@ -46,8 +46,8 @@ describe('the backup card', () => {
     expect(panel).toContain('历史备份')
     expect(panel).toContain('恢复')
     expect(panel).toContain('删除')
-    // 检查更新已移到左上角版本号旁的小圆圈，备份页不再出现
-    expect(panel).not.toContain('UpdatePanel')
+    // 「检查更新」现在收进设置页的「关于」区块。
+    expect(panel).toContain('UpdatePanel')
   })
 
   it('does the picking and the importing through ONE control until a file exists', () => {
@@ -76,7 +76,8 @@ describe('the backup card', () => {
     // It operates on the whole credential set rather than on one pool card.
     const card = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
     expect(card).toContain("id: 'backup'")
-    expect(card).toContain("<BackupPanel t={t} />")
+    expect(card).toContain('<BackupPanel')
+    expect(card).toContain('version={POOL_VERSION}')
     // Rendered as a page branch, not inline with the pool sections.
     const pageAt = card.indexOf("page === 'backup'")
     expect(pageAt).toBeGreaterThan(-1)

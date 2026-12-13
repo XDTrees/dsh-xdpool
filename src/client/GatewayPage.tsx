@@ -26,6 +26,7 @@
  * @module dsh-xdpool/client/GatewayPage
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { routeNotMountedHint } from './http-hint.ts'
 import { POOL_RELAY_PATH, type PoolWebRelayStatus } from '../status-paths.ts'
 import { copyText } from './clipboard.ts'
 import { isFreeChannelModel } from './channel-rpc.ts'
@@ -109,6 +110,7 @@ const HEALTH_COLS = { gridTemplateColumns: 'minmax(0,1fr) minmax(0,1.4fr) 88px' 
 export function GatewayPage({ t }: GatewayPageProps) {
   const [status, setStatus] = useState<PoolWebRelayStatus | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined)
   const [flash, setFlash] = useState<string | undefined>(undefined)
   /**
    * 哪个字段刚被复制，让那个按钮自己显示「已复制」。
@@ -207,12 +209,16 @@ export function GatewayPage({ t }: GatewayPageProps) {
       const value: unknown = await response.json().catch(() => undefined)
       if (!response.ok) {
         const detail = value as { error?: string } | undefined
-        if (mounted.current) setError(detail?.error ?? `HTTP ${response.status}`)
+        if (mounted.current) {
+          setErrorStatus(response.status)
+          setError(detail?.error ?? `HTTP ${response.status}`)
+        }
         return
       }
       if (mounted.current && signal?.aborted !== true) {
         const next = value as PoolWebRelayStatus
         setStatus(next)
+        setErrorStatus(undefined)
         setError(undefined)
         // 只采纳一次存储的地址。之后字段归用户：轮询不能替换敲了一半的端口。
         if (!seeded.current) {
@@ -223,7 +229,10 @@ export function GatewayPage({ t }: GatewayPageProps) {
       }
     } catch (cause: unknown) {
       if (signal?.aborted === true) return
-      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
+      if (mounted.current) {
+        setErrorStatus(undefined)
+        setError(cause instanceof Error ? cause.message : String(cause))
+      }
     }
   }, [])
   useEffect(() => {
@@ -458,6 +467,14 @@ export function GatewayPage({ t }: GatewayPageProps) {
         {error !== undefined
           ? <div className="hint"><b>读取失败</b><span>{zhError(error)}</span></div>
           : null}
+        {errorStatus === 404 ? (
+          <div className="ic-http-alert" role="status" data-tone="danger">
+            <span className="ic-http-alert-text">{routeNotMountedHint(t)}</span>
+            <button type="button" className="ic-btn" onClick={() => { void load() }}>
+              {t?.('channelpool.retry') ?? '重试'}
+            </button>
+          </div>
+        ) : null}
         {flash !== undefined
           ? <div className="hint"><b>提示</b><span>{flash}</span></div>
           : null}

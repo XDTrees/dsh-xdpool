@@ -27,7 +27,9 @@ describe('check-in badge wiring', () => {
   })
 
   it('derives the counter from the parsed statuses', () => {
-    expect(section).toContain('statusOf(account.id)?.todayCheckedIn === true')
+    // pack credits.status 与 WorkBuddy lane 的合并只在 isAccountCheckedIn 一处。
+    expect(section).toContain('isAccountCheckedIn(account, statusOf(account.id), lane)')
+    expect(section).toContain('isAccountCheckedIn(account, checkin, lane)')
     expect(section).toContain('const claimedToday')
   })
 

@@ -85,6 +85,14 @@ describe('shell class names', () => {
     const shellCss = styles.slice(styles.indexOf('export const SHELL_CSS'))
       + readFileSync(new URL('../src/client/pool-shell-styles.ts', import.meta.url), 'utf8')
       /**
+       * Phase 1 起，外壳的新增部分（顶栏 / 抽屉 / 更多浮层）写在
+       * `responsive-css.ts` 里 —— 它是 installDesignCss() 真正注入的样式表，
+       * 所以类名守卫必须把它算进来，否则新类名会被误报为「没有规则」。
+       */
+      + readFileSync(new URL('../src/client/responsive-css.ts', import.meta.url), 'utf8')
+      /** Phase 2 起，账号池信息中心的样式在 info-center-css.ts。 */
+      + readFileSync(new URL('../src/client/info-center-css.ts', import.meta.url), 'utf8')
+      /**
        * Plus the pool page's own sheet, because a rule the shell renders may be injected there
        * instead — the group popover is, since the pool page is the only place its button exists.
        */
@@ -101,7 +109,8 @@ describe('shell class names', () => {
     expect(styles.slice(styles.indexOf('export const SHELL_CSS'))).toContain('.dsm-xdpool-navtab{')
   })
   it('keeps every shell tab label translated in both locales', () => {
-    for (const key of ['shell.tabPool', 'shell.tabChannels', 'shell.tabAggregate']) {
+    // 「登录通道」一级 Tab 已移除，文案键随之删除；其余页签仍要双语。
+    for (const key of ['shell.tabPool', 'shell.tabAggregate', 'shell.tabSettings']) {
       expect(enHas(locales, key), `${key} missing from en`).toBe(true)
     }
     // zh is typed against the key set of en, so a missing zh key is a build
@@ -119,128 +128,43 @@ describe('shell class names', () => {
  * assertions below are about discoverability and about the code actually being
  * shipped in the bundle, not about styling taste.
  */
-describe('the community-group button', () => {
+describe('the community-group section', () => {
   const qr = readFileSync(new URL('../src/client/community-qr.ts', import.meta.url), 'utf8')
+  const settings = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
 
-  it('sits beside the star, as a button rather than a link', () => {
-    // Next to the star: the brand row is the only place on this card a reader
-    // looks for "about this plugin". An <a> would navigate away, which is the
-    // opposite of the job — the code has to be on screen to be scanned.
-    /*
-      改用设计稿的类名。
-
-      这一屏已按 xdpool-design 的 .rail-foot 重写：Star 与交流群都是
-      `.rail-item`，交流群仍然是 <button>（群里二维码要留在屏幕上才能扫，
-      跳到新页面等于把正在扫它的设备晾在那儿）。
-    */
-    expect(shell).toContain('rail-foot')
-    expect(shell).toContain('交流群')
-    const groupBlock = shell.slice(shell.indexOf('交流群'))
-    expect(groupBlock.slice(0, 400)).not.toContain('href=')
-    // Both controls are pinned to row 1 of the nav grid, on their own columns.
-    // Auto-placement would drop the second one under the tab strip.
-    expect(styles).toMatch(/\.dsm-xdpool-nav\{grid-template-columns:1fr auto auto\}/u)
-    expect(styles).toMatch(/\.dsm-xdpool-group\{grid-column:3;grid-row:1/u)
-  })
-
-  it('opens an in-place panel that Escape and the close button both dismiss', () => {
-    expect(shell).toContain('role="dialog"')
-    // Escape: a panel opened from the keyboard must be closable from it too.
-    expect(shell).toMatch(/event\.key === 'Escape'/u)
-    // And an explicit close control, since there is no backdrop to click any more.
-    expect(shell).toContain('pop-close')
-  })
-
-  it('opens as a small window, not a panel that pushes the page down', () => {
-    /**
-     * Rule 009: this is information, not a decision — nothing to confirm, nothing else to finish
-     * first — so it is a popover rather than a dialog.
-     *
-     * It was a flex child in normal flow, which pushed the whole page down and drew two 220px
-     * codes above the accounts. Fixed positioning beside the rail keeps the page where it was and
-     * reads as an aside.
-     */
-    /**
-     * Absolute, not fixed.
-     *
-     * `fixed` positions against the viewport, so inside a settings dialog it landed outside the
-     * dialog — over the application's own sidebar, at a place unrelated to the button. Anchored to
-     * the pool's frame instead, it stays where the rail is however the panel is shown.
-     */
-    // 浮层改用设计稿的 .pop —— 它的定位规则在 design-css.ts 里
-    expect(styles + readFileSync(new URL('../src/client/design-css.ts', import.meta.url), 'utf8'))
-      .toContain('.pop')
-    // Anchored beside the rail rather than centred over the page.
-    expect(styles + '').toBeTruthy()
-    /*
-      The codes scale to the window instead of forcing it to 220px each.
-
-      180px, not the 160px this used to pin: xdpool-design's group panel draws them at
-      180 (`.qr{width:180px}`), and two of those plus the gap still fit the 420px popover.
-      The upper bound is what matters for this test — a code that ignores the container
-      width is the failure it guards — so the number follows the design, not the reverse.
-    */
-    expect(designCss).toContain('.qr')
-    // Still no full-page mask: an aside does not block what it is beside.
-    expect(shell).not.toContain('groupmask')
-  })
-
-  it('dismisses on Escape and on a click outside', () => {
-    /**
-     * A popover whose only exit is its own × is a window the reader has to hunt out of. The panel
-     * stops its own clicks from reaching the outside handler, so it stays open while being read.
-     */
-    expect(shell).toContain("event.key === 'Escape'")
-    // 外部点击关闭：新实现直接监听 mousedown，不再需要 closest 判断
-    expect(shell).toContain('mousedown')
+  it('lives in Settings → About, not in the shell rail', () => {
+    expect(settings).toContain('交流群')
+    expect(settings).toContain('ic-settings-details')
+    expect(settings).toContain('https://github.com/XDTrees/dsh-xdpool')
+    // 外壳只剩品牌、模式切换和导航。
+    expect(shell).not.toContain('rail-foot')
+    expect(shell).not.toContain('COMMUNITY_QR_WECHAT')
   })
 
   it('carries BOTH codes itself, not a path the bundle could not resolve', () => {
     // The client half is one script the host loads; nothing in it can resolve a
-    // package-relative path, and a broken <img> here fails SILENTLY — the dialog
-    // opens and shows nothing, which reads as "the group does not exist".
+    // package-relative path, and a broken <img> here fails SILENTLY.
     expect(qr.match(/data:image\/png;base64,/gu) ?? []).toHaveLength(2)
-    expect(shell).toContain('COMMUNITY_QR_WECHAT')
-    expect(shell).toContain('COMMUNITY_QR_QQ')
-    // A square, in both the data and the <img>: a squashed QR is unscannable and
-    // looks merely slightly-off in a screenshot.
+    expect(settings).toContain('COMMUNITY_QR_WECHAT')
+    expect(settings).toContain('COMMUNITY_QR_QQ')
     expect(qr).toMatch(/COMMUNITY_QR_WECHAT_SIZE = (\d+)/u)
     expect(qr).toMatch(/COMMUNITY_QR_QQ_SIZE = (\d+)/u)
-    expect(shell).toMatch(/width=\{220\}\s+height=\{220\}/u)
+    expect(settings).toMatch(/width=\{220\}\s+height=\{220\}/u)
   })
 
   it('says what each code is for, and how the bot one differs from the group one', () => {
-    // The two codes are joined DIFFERENTLY and that difference is the whole
-    // reason both are shown:
-    //   - the WeChat one only adds a bot, so "send XD" is part of the code;
-    //   - the QQ one is a group code, so scanning IS joining.
-    // A reader who scans the bot code and waits sees nothing happen and reports
-    // a broken button, which is why the step is asserted rather than trusted.
     for (const key of ['shell.groupNote', 'shell.groupWechatAlt', 'shell.groupQqAlt',
       'shell.groupWechatStep', 'shell.groupQqStep']) {
       expect(enHas(locales, key), `${key} missing from en`).toBe(true)
     }
-    // The WeChat step must name the message to send.
     expect(locales).toMatch(/'shell\.groupWechatStep': '[^']*XD/u)
-    // The QQ step must say there is nothing to send, or the reader waits anyway.
     expect(locales).toMatch(/'shell\.groupQqStep': '[^']*直接扫码/u)
-    // Both alts carry an instruction, because a screen reader cannot scan.
     expect(locales).toMatch(/'shell\.groupWechatAlt': '[^']*XD[^']*'/u)
     expect(locales).toMatch(/'shell\.groupQqAlt': '[^']*扫码[^']*'/u)
-    // And the expiry escape hatch, now that neither code claims a fixed window.
     expect(locales).toMatch(/'shell\.groupNote': '[^']*issue[^']*'/u)
   })
 })
 
-/**
- * The account row's three controls.
- *
- * Structurally asserted rather than rendered: the point is that "prefer this",
- * "stop using this" and "throw this away" stay three separate buttons with three
- * separate meanings. The alternative — folding them into one three-state switch
- * — is how a user ends up ignoring an account permanently by mis-clicking, and
- * no amount of styling saves that.
- */
 describe('the account row controls', () => {
   const prefer = styles.slice(styles.indexOf('export const POOL_CARD_CSS'), styles.indexOf('export const AGGREGATE_CARD_CSS'))
 

@@ -27,19 +27,26 @@
  * @module dsh-xdpool/client/ChannelPoolSection
  */
 
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactElement,
+  type ReactNode,
+} from 'react'
 import { BrandTile } from './brand-tile.tsx'
 import { channelIcon, channelInitials } from './channel-icons.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
 import { modelFactsFor, formatModelCapacity, type ModelFacts, baseName, multiplierOf, multiplierTone } from './model-facts.ts'
 import { recommendUse } from './recommend-use.ts'
 import { REGION_CHANNEL_BY_REGION } from './region-card.tsx'
-import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES, canStartLoginInPlace, loginKindOf } from './login-routes.ts'
+import { ChannelsPage } from './ChannelsPage.tsx'
 import {
   accountsFrom,
   autoCheckinFrom,
   balancesFrom,
-  balancesTotal,
   balanceAmount,
   balancePackages,
   callPack,
@@ -49,7 +56,6 @@ import {
   fetchChannelModels,
   fetchChannels,
   modelsFrom,
-  packageFigures,
   pollFrom,
   providerStatusesFrom,
   setChannelModelContextBudget,
@@ -62,6 +68,16 @@ import {
 } from './channel-rpc.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
+import {
+  accountCreditGauge,
+  channelHealth,
+  claimState,
+  isAccountCheckedIn,
+  relativeAge,
+  summarizePoolCredits,
+} from './pool-health.ts'
+import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
+import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
@@ -337,7 +353,7 @@ function writeStoredCounts(entries: readonly ChannelEntry[]): void {
     const channels: StoredCounts['channels'] = {}
     for (const entry of entries) {
       const enabled = entry.accounts.filter(account => account.enabled !== false).length
-      const total = balancesTotal(entry.balances)
+      const total = entryCreditTotal(entry)
       channels[entry.channel.id] = {
         accounts: entry.accounts.length === 0 ? enabled : entry.accounts.length,
         models: entry.models.length,
@@ -431,14 +447,6 @@ const RETRY_INTERVAL_MS = 2_000
  * in the renderer, so an account added on the login page shows up in exactly
  * one place no matter which path created it.
  */
-/**
- * The catalogue length at which a model search box earns its place.
- *
- * Below this the reader scrolls faster than they type, and the field would be
- * one more control to look past on every card.
- */
-const MODEL_SEARCH_THRESHOLD = 8
-
 /** 设计稿 policies 分段按钮的顺序：优先 · 轮换 · 均衡 · 粘住 · 按到期。 */
 const MODE_ORDER: readonly PoolDistribution[] = ['priority', 'round-robin', 'balanced', 'sticky', 'expiry']
 /** 五种策略的中文名。 */
@@ -1048,6 +1056,60 @@ function creditUnitLabel(channel: PoolWebChannel, t: Translate | undefined): str
   return t?.('channelpool.creditsUnit') ?? 'credits'
 }
 
+/** `01/02` — local calendar, matching the expiry-card wording. */
+function creditMonthDay(at: number): string {
+  const day = new Date(at)
+  return `${String(day.getMonth() + 1).padStart(2, '0')}/${String(day.getDate()).padStart(2, '0')}`
+}
+
+/** `01/02 · 4,656`; no dated credits is a plain dash. */
+function creditNearestText(nearest: { at: number; amount: number } | null): string {
+  return nearest === null ? '—' : `${creditMonthDay(nearest.at)} · ${amount(nearest.amount)}`
+}
+
+/** Amber within a week, red within three days; otherwise no emphasis. */
+function creditExpiryTone(daysLeft: number | undefined): 'warn' | 'err' | undefined {
+  if (daysLeft === undefined) return undefined
+  if (daysLeft <= 3) return 'err'
+  if (daysLeft <= 7) return 'warn'
+  return undefined
+}
+
+/**
+ * One account's spendable credit total — the exact expression the `.acct`
+ * card prints, and therefore the only total the asset summary may use.
+ *
+ * Pack channels have a `credits.balances` row; WorkBuddy lanes do not and
+ * report the same number as `account.credits.total` instead. Keeping this in
+ * one function is what prevents the card and the asset summary from splitting.
+ */
+function accountCreditTotal(
+  account: ChannelAccount,
+  balance: ChannelBalance | undefined,
+): number | undefined {
+  return balance === undefined ? account.credits?.total : balanceAmount(balance.balance)
+}
+
+/**
+ * A channel's total with the same fallback the account cards use.
+ *
+ * Apply {@link accountCreditTotal} per account and add it up. That is exactly
+ * what the `.acct` cards and the asset table show — including the WorkBuddy
+ * fallback to `credits.total` when `credits.balances` has no row.
+ */
+function entryCreditTotal(entry: ChannelEntry): number | undefined {
+  let sum = 0
+  let any = false
+  for (const account of entry.accounts) {
+    const balance = entry.balances.find(row => row.accountId === account.id)
+    const total = accountCreditTotal(account, balance)
+    if (total === undefined) continue
+    sum += total
+    any = true
+  }
+  return any ? sum : undefined
+}
+
 /** Trim a decimal to something a card can print without lying about it. */
 
 /**
@@ -1194,7 +1256,7 @@ function packagePercent(entry: ChannelCreditPackage | undefined): number | undef
 }
 
 /**
- * 「积分明细」里的一行：`剩余 / 总量`。
+ * 一个积分包的展示：`剩余 / 总量`。
  *
  * 旧实现两种量纲都按 `total * remaining / 100` 算，于是 qoder 的 `1748 / 1900` 显示成
  * `33212 / 1900`（1900 * 1748 / 100）。这个系数只对百分比包成立。
@@ -1378,6 +1440,47 @@ async function fetchOwnSession(channel: string): Promise<
   }
 }
 
+/** 中栏行 / 选择器里的一行：20px 的品牌标（图标或首字母）。 */
+function channelMark(entry: ChannelEntry): ReactElement {
+  const icon = channelIcon(entry.channel.id)
+  const initials = channelInitials(entry.channel.name)
+  if (icon === undefined) {
+    return <span className="ch-mark" data-letters={initials} aria-hidden="true">{initials}</span>
+  }
+  /* css:--icon-xxx 是「用设计稿的 CSS 变量」，不能包进 url() */
+  return (
+    <span
+      className="ch-mark"
+      aria-hidden="true"
+      style={{ backgroundImage: icon.startsWith('css:') ? `var(${icon.slice(4)})` : `url("${icon}")` }}
+    />
+  )
+}
+
+/** 渠道行上的余额：五位以内原样，上万折成「X.X万」，保持一行放得下。 */
+function compactAmount(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  if (Math.abs(value) >= 10_000) {
+    const wan = value / 10_000
+    return `${wan >= 100 ? String(Math.round(wan)) : wan.toFixed(1)}万`
+  }
+  return String(Math.round(value * 10) / 10)
+}
+
+/** 健康状态的中文标签。null 表示这家还没登录（而不是坏了）。 */
+function healthLabel(health: ReturnType<typeof channelHealth>): string {
+  if (health.tone === 'none') return '未登录'
+  if (health.tone === 'err') return '已失效'
+  if (health.tone === 'warn') return '部分异常'
+  return '正常'
+}
+
+/** 把 `pill[data-tone]` 的三档映射到健康状态。 */
+function healthToneAttr(health: ReturnType<typeof channelHealth>): 'ok' | 'warn' | 'err' | undefined {
+  if (health.tone === 'none') return undefined
+  return health.tone
+}
+
 /**
  * 渠道详情。
  *
@@ -1391,12 +1494,10 @@ async function fetchOwnSession(channel: string): Promise<
  * `active` 为空时（首次进入、或选中的渠道被移除）退回第一家，这样右栏
  * 永远不会是空的。
  */
-export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoClaimBusy, onAutoClaim, autoClaimRunning, onAutoClaimRun, automation, automationJob, onRunAutomationJob, banner, regionCards }: {
+export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAutoClaim, autoClaimRunning, onAutoClaimRun, automation, automationJob, onRunAutomationJob, banner, laneInfo, regionCards }: {
   readonly t?: Translate | undefined
   /** 中栏选中的渠道 id；空则显示第一家。 */
   readonly active?: string | undefined
-  /** 「添加账号」/ 点未登录渠道：去登录通道。 */
-  readonly onAddAccount?: (() => void) | undefined
   /** 积分自动化（全局调度器）当前是否开着。 */
   readonly autoClaim?: boolean | undefined
   readonly autoClaimBusy?: boolean | undefined
@@ -1424,6 +1525,18 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   /** 外层的提示条，放进详情列 mbody 顶部（不能落在 .app 网格里）。 */
   readonly banner?: ReactNode | undefined
   /**
+   * WorkBuddy 两条 lane 的实时信息：谁在用、每个账号今天签没签到。
+   *
+   * 这两样只存在于插件自己的 status 文档里（`accounts[].checkin.todayCheckedIn`）。
+   * pack 对这两条 lane stand down，`credits.status` 没有对应行；专属管理卡读的是
+   * 它，顶部「今日领取」也必须读同一份，否则会出现专属卡写「今日已签到」、
+   * KPI 却写「待领 0/1」的打架。
+   */
+  readonly laneInfo?: ((channelId: string) => {
+    readonly activeAccountId?: string | undefined
+    readonly checkin: ReadonlyMap<string, boolean>
+  } | undefined) | undefined
+  /**
    * 外层的插件池账号卡，和 banner 一样进详情列 mbody。
    *
    * 这一页是 .app 的三列网格（rail | 渠道列表 | 详情），detail 列之外没有第四格。
@@ -1438,19 +1551,31 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   */
   const [ownActive, setOwnActive] = useState<string>('')
   /*
-    「添加账号」直接在账号池里发起登录的状态。
+    内嵌登录：非空时，详情列换成 `<ChannelsPage embeddedChannel=…>`。
 
-    原来这个按钮只是 `setPage('channels')` —— 把读者扔到另一页，还要再找一次渠道、再点一次。
-    现在点它就地开始登录：开窗／粘贴／pack 登录页三种，各自走各自的路。
-      · working  正在等（窗口开着，或轮询中）
-      · paste    需要用户贴一段凭据
-      · failed   失败，附原因
+    这一块复用登录通道页原有的那一整套状态机（浏览器登录页 / 3 步进度 /
+    2 秒轮询 / 我已完成登录 / 粘贴凭据 / Marvis QQ·微信），账号池只负责
+    在用户点「添加账号 / 暂未添加账号 / 重新登录」时把它挂出来。
   */
-  const [loginState, setLoginState] = useState<
-    { channelId: string; phase: 'working' | 'paste' | 'failed'; message?: string } | undefined
-  >(undefined)
-  /** 页面卸载或换渠道时让在跑的轮询停下来。 */
-  const loginAbort = useRef<{ cancelled: boolean } | undefined>(undefined)
+  const [loginChannelId, setLoginChannelId] = useState<string | undefined>(undefined)
+  /*
+    两段式删除确认：`armedDelete` 是当前上膛的 `<provider>:<accountId>`。
+
+    原生 window.confirm 在 DSH Tauri 里会弹系统对话框并卡住整个窗口，这里
+    改成同一颗按钮的第二次点击才真正删除；4 秒后、ESC、点外面、失焦、收起
+    明细、切渠道都会复位。`deletingKey` 只用于「删除中…」，避免把别的刷新
+    也画成删除中。
+  */
+  const [armedDelete, setArmedDelete] = useState<string | null>(null)
+  const [deletingKey, setDeletingKey] = useState<string | null>(null)
+  const armedDeleteTimer = useRef<number | undefined>(undefined)
+  const clearArmedDelete = useCallback((): void => {
+    if (armedDeleteTimer.current !== undefined) {
+      window.clearTimeout(armedDeleteTimer.current)
+      armedDeleteTimer.current = undefined
+    }
+    setArmedDelete(null)
+  }, [])
   /*
     外部没传（或传了空串）时用自己那份。
 
@@ -1487,7 +1612,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     右栏一进来就该是「某一家渠道的详情」，而不是一个标题加一片空白 ——
     读者看不出这个页面是干什么的。
   */
-  const chosen = wanted !== '' ? wanted : (entries[0]?.channel.id ?? '')
+  /* 默认选中第一家「已登录」渠道；一家都没有时才退回名册第一家（空态仍会接管）。 */
+  const firstBoundId = entries.find(entry => entry.accounts.length > 0)?.channel.id
+  const chosen = wanted !== '' ? wanted : (firstBoundId ?? entries[0]?.channel.id ?? '')
 
   const [error, setError] = useState<string | undefined>(() => poolSnapshot?.error)
   /**
@@ -1520,14 +1647,34 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   /** Channels whose model catalogue is being re-read. */
   const [catalogBusy, setCatalogBusy] = useState<ReadonlySet<string>>(new Set())
   /**
-   * Whether channels without an account are listed.
+   * 信息中心的前台/后台开关（Phase 2）。
    *
-   * They are hidden by default: a card for a channel nobody signed into says "– accounts, – 
-   * models, – credit" and takes a full row to say it, so an account pool with one signed-in
-   * channel scrolled past a dozen empty ones to reach it (#166). The switch brings them back for
-   * the one case where they are wanted — adding another.
+   * 前台只读：健康状态、余额、今日领取、已开模型、账号明细。管理项默认收起，
+   * 分别挂在三颗入口后面：
+   *   manageOpen    ⚙ 管理 —— 渠道介绍 / 账号使用方式 / 积分自动化
+   *   actionsOpen   ⋯ 操作 —— 刷新余额 / 一键全部领取 / 添加账号
+   *   addOpen       + 添加渠道 —— 未登录渠道的选择器
+   *   modelsEditing  编辑模型 —— 全量模型勾选、搜索、重新获取
    */
-  const [showAll, setShowAll] = useState(false)
+  const [manageOpen, setManageOpen] = useState(false)
+  /** 资产卡展开到账号级；切渠道时收起。 */
+  const [creditsOpen, setCreditsOpen] = useState(false)
+  const [actionsOpen, setActionsOpen] = useState(false)
+  /**
+   * 操作菜单的展开方向。
+   *
+   * 中窄档 `.mhead` 换行后，按钮会被挤到左半区；菜单固定 right:0 会向左
+   * 越出 `.app` 左边界。打开时量一次按钮右边缘到 `.app` 左边缘的距离，
+   * 小于 200px 就改成左对齐，其余保持右对齐。
+   */
+  const [actionsAlign, setActionsAlign] = useState<'left' | 'right'>('right')
+  const actionsButtonRef = useRef<HTMLButtonElement | null>(null)
+  /** 单号操作菜单：同一时间只开一张卡的菜单。 */
+  const [accountMenuKey, setAccountMenuKey] = useState<string | null>(null)
+  const [accountMenuAlign, setAccountMenuAlign] = useState<'left' | 'right'>('right')
+  const [addOpen, setAddOpen] = useState(false)
+  const [addQuery, setAddQuery] = useState('')
+  const [modelsEditing, setModelsEditing] = useState(false)
   /** provider → what the reader typed into that card's model search box. */
   const [queries, setQueries] = useState<ReadonlyMap<string, string>>(new Map())
   const entriesRef = useRef(entries)
@@ -1546,6 +1693,144 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+  /**
+   * 换渠道就回到「前台状态视图」：管理面板 / 操作菜单 / 模型编辑态都收起。
+   *
+   * 这是信息中心的第一条纪律 —— 切到另一家时，读者首先要看的是它的状态，
+   * 不是上一条渠道留下的半开抽屉。
+   */
+  useEffect(() => {
+    setManageOpen(false)
+    setCreditsOpen(false)
+    setActionsOpen(false)
+    setAccountMenuKey(null)
+    setModelsEditing(false)
+    clearArmedDelete()
+  }, [chosen, clearArmedDelete])
+  /**
+   * ⋯ 操作菜单与 + 添加渠道：ESC 关闭；点菜单外面关闭。
+   *
+   * 选择器的遮罩自己处理点击关闭，这里只管操作菜单。
+   */
+  useEffect(() => {
+    if (!actionsOpen && !addOpen) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      setActionsOpen(false)
+      setAddOpen(false)
+    }
+    const onDown = (event: MouseEvent): void => {
+      const target = event.target as Node | null
+      if (target instanceof Element && target.closest('.ic-actions') !== null) return
+      setActionsOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown)
+    }
+  }, [actionsOpen, addOpen])
+  /**
+   * 打开 `[⋯ 操作]` 前量一次可用空间。
+   *
+   * 不是按窗口宽度猜：`.mhead` 在设置弹窗里可能只有 500px，且标题换行后
+   * 按钮会落到左侧。以 `.app` 自身为容器量，才能与真实裁切边界一致。
+   */
+  const toggleActions = (): void => {
+    if (actionsOpen) {
+      setActionsOpen(false)
+      return
+    }
+    const button = actionsButtonRef.current
+    const app = button === null ? null : button.closest('.app')
+    if (button !== null && app !== null) {
+      const buttonBox = button.getBoundingClientRect()
+      const appBox = app.getBoundingClientRect()
+      setActionsAlign(buttonBox.right - appBox.left < 200 ? 'left' : 'right')
+    }
+    setActionsOpen(true)
+  }
+  /**
+   * 单号菜单：点同一张卡关掉；点另一张卡先复位删除武装态再开新卡。
+   * 菜单本身用 `data-align` 选左右展开，避免窄屏裁切。
+   */
+  const toggleAccountMenu = (event: ReactMouseEvent<HTMLButtonElement>, key: string): void => {
+    if (accountMenuKey === key) {
+      setAccountMenuKey(null)
+      clearArmedDelete()
+      return
+    }
+    const button = event.currentTarget
+    const app = button.closest('.app')
+    if (app !== null) {
+      const buttonBox = button.getBoundingClientRect()
+      const appBox = app.getBoundingClientRect()
+      setAccountMenuAlign(buttonBox.right - appBox.left < 200 ? 'left' : 'right')
+    }
+    clearArmedDelete()
+    setAccountMenuKey(key)
+  }
+  useEffect(() => {
+    if (accountMenuKey === null) return undefined
+    const close = (): void => {
+      setAccountMenuKey(null)
+      clearArmedDelete()
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') close()
+    }
+    const onDown = (event: globalThis.MouseEvent): void => {
+      const target = event.target as Element | null
+      if (target?.closest('.ic-acct-menu-wrap') !== null && target !== null) return
+      close()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('blur', close)
+    }
+  }, [accountMenuKey, clearArmedDelete])
+  /** 换渠道就退出登录流程：登录面板只服务于「刚点的这一家」。 */
+  useEffect(() => {
+    if (loginChannelId !== undefined && loginChannelId !== chosen) setLoginChannelId(undefined)
+  }, [chosen, loginChannelId])
+  /** 内嵌登录也是详情列子视图：一开就退出管理态，两个子视图不叠加。 */
+  useEffect(() => {
+    if (loginChannelId !== undefined) setManageOpen(false)
+  }, [loginChannelId])
+  /** 卸载时别把定时器留下。 */
+  useEffect(() => () => {
+    if (armedDeleteTimer.current !== undefined) window.clearTimeout(armedDeleteTimer.current)
+  }, [])
+  /**
+   * 待确认态的安全复位：4 秒由点击处安排；这里管 ESC、点按钮外、窗口失焦。
+   * mousedown 用捕获阶段，且忽略「同一颗按钮」——否则第二次点击会被自己清掉。
+   */
+  useEffect(() => {
+    if (armedDelete === null) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') clearArmedDelete()
+    }
+    const onDown = (event: MouseEvent): void => {
+      const target = event.target as Element | null
+      const hit = target?.closest('[data-delete-key]')
+      if (hit !== null && hit !== undefined && hit.getAttribute('data-delete-key') === armedDelete) return
+      clearArmedDelete()
+    }
+    const onBlur = (): void => { clearArmedDelete() }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [armedDelete, clearArmedDelete])
 
   /**
    * 每个渠道自己的「账号使用方式」，读写 channels/usage 路由。
@@ -1982,7 +2267,7 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   useEffect(() => {
     if (!persistReady.current) return undefined
     const timer = window.setTimeout(() => { writeStoredPool(entries, marvisQuotas) }, 500)
-    return () => { window.clearTimeout(timer) }
+  return () => { window.clearTimeout(timer) }
   }, [entries, marvisQuotas])
 
   const foldFor = (provider: string): Fold | undefined => folds.get(provider)
@@ -2482,138 +2767,6 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     }
   }
 
-  /**
-   * 就地发起登录 —— 不再把读者扔到登录通道。
-   *
-   * 三条路，判据在 `login-routes.ts`：
-   *   · window  后端开一个独立浏览器窗口，等用户登完才返回（可能几分钟）
-   *   · paste   需要用户贴一段凭据，弹一个小框
-   *   · pack    pack 自带登录页：拿 loginUrl 开新标签，再轮询 login.poll
-   */
-  const startLogin = async (channelId: string, channelName: string): Promise<void> => {
-    /* 上一次还没跑完就取消它 —— 换渠道连着点时不能两条轮询同时在跑 */
-    if (loginAbort.current !== undefined) loginAbort.current.cancelled = true
-    const token = { cancelled: false }
-    loginAbort.current = token
-
-    const kind = loginKindOf(channelId)
-    if (kind === 'paste') {
-      setLoginState({ channelId, phase: 'paste' })
-      return
-    }
-
-    setLoginState({
-      channelId,
-      phase: 'working',
-      message: kind === 'window'
-        ? '已打开登录窗口，在里面登完之后会自动接入。'
-        : '正在打开登录页…',
-    })
-
-    if (kind === 'window') {
-      const route = WINDOW_LOGIN_ROUTES[channelId]
-      if (route === undefined) {
-        setLoginState({ channelId, phase: 'failed', message: '这个渠道没有配置登录路由' })
-        return
-      }
-      try {
-        const response = await fetch(route, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          /* Marvis 要选 QQ / 微信，这里默认 QQ；要选就回登录通道 */
-          body: JSON.stringify({}),
-        })
-        const body = await response.json().catch((): undefined => undefined) as
-          { ok?: boolean; signedIn?: boolean; reason?: string; message?: string } | undefined
-        if (token.cancelled) return
-        if (body?.signedIn === true || body?.ok === true) {
-          setLoginState(undefined)
-          invalidateProviderStatusCache()
-          await load()
-          setNotice(`${channelName} 已接入`)
-          return
-        }
-        setLoginState({
-          channelId,
-          phase: 'failed',
-          message: body?.reason ?? body?.message ?? '没有等到登录完成，可以再试一次。',
-        })
-      } catch (cause: unknown) {
-        if (token.cancelled) return
-        setLoginState({
-          channelId,
-          phase: 'failed',
-          message: cause instanceof Error ? cause.message : String(cause),
-        })
-      }
-      return
-    }
-
-    /* pack：拿登录页 → 开标签 → 轮询 */
-    let accountId = ''
-    try {
-      const envelope = await callPack('account.create', { provider: channelId })
-      if (token.cancelled) return
-      if (!envelope.ok) {
-        setLoginState({ channelId, phase: 'failed', message: envelope.error?.message ?? '登录失败' })
-        return
-      }
-      const created = createdFrom(envelope)
-      if (created === undefined) {
-        setLoginState({ channelId, phase: 'failed', message: '没有拿到登录页' })
-        return
-      }
-      accountId = created.accountId
-      window.open(created.loginUrl, '_blank', 'noopener')
-      setLoginState({
-        channelId,
-        phase: 'working',
-        message: '已打开登录页，登完之后这里会自动接入。',
-      })
-    } catch (cause: unknown) {
-      if (token.cancelled) return
-      setLoginState({
-        channelId,
-        phase: 'failed',
-        message: cause instanceof Error ? cause.message : String(cause),
-      })
-      return
-    }
-
-    /*
-      轮询。10 分钟和登录通道那边一致：手机验证码、看条款、输错一次密码都够用，
-      再久几乎肯定是人走了 —— 一直挂着会把一个待登录账号留在那儿。
-    */
-    for (let tick = 0; tick < 300; tick += 1) {
-      await new Promise<void>((resolve) => { setTimeout(resolve, 2_000) })
-      if (token.cancelled) return
-      try {
-        const envelope = await callPack('login.poll', { provider: channelId, accountId })
-        if (token.cancelled) return
-        if (!envelope.ok) continue
-        const answer = pollFrom(envelope)
-        if (!answer.done) continue
-        if (answer.success === false) {
-          setLoginState({
-            channelId,
-            phase: 'failed',
-            message: answer.error ?? '登录失败，可以再试一次。',
-          })
-          return
-        }
-        setLoginState(undefined)
-        invalidateProviderStatusCache()
-        await load()
-        setNotice(`${channelName} 已接入`)
-        return
-      } catch {
-        /* 单次查询失败不算结束，继续等 */
-      }
-    }
-    setLoginState({ channelId, phase: 'failed', message: '等了 10 分钟还没完成，可以再试一次。' })
-  }
-
   const accountAction = async (
     provider: string,
     accountId: string,
@@ -2621,10 +2774,6 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     // actions know nothing about.
     action: 'refresh' | 'test' | 'toggle' | 'delete' | 'claim',
   ): Promise<void> => {
-    if (action === 'delete' && typeof window !== 'undefined') {
-      const prompt = t?.('channelpool.deleteConfirm') ?? 'Remove this account?'
-      if (!window.confirm(prompt)) return
-    }
     markBusy(provider, true)
     try {
       /**
@@ -2719,6 +2868,32 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     }
   }
 
+  /**
+   * 两段式删除：第一次只上膛，第二次才走原 `accountAction(..., 'delete')`。
+   *
+   * 删除中禁用按钮并显示「删除中…」；4 秒 / ESC / 点外面 / 失焦 / 切渠道
+   * 复位。第一次点击不触发任何 RPC，也没有原生对话框。
+   */
+  const handleDeleteClick = (provider: string, accountId: string): void => {
+    const key = `${provider}:${accountId}`
+    if (deletingKey === key) return
+    const transition = toggleArmedDelete(armedDelete, key)
+    if (transition.fire) {
+      clearArmedDelete()
+      setDeletingKey(key)
+      void accountAction(provider, accountId, 'delete').finally(() => {
+        if (mountedRef.current) setDeletingKey(null)
+      })
+      return
+    }
+    if (armedDeleteTimer.current !== undefined) window.clearTimeout(armedDeleteTimer.current)
+    setArmedDelete(transition.armed)
+    armedDeleteTimer.current = window.setTimeout(() => {
+      armedDeleteTimer.current = undefined
+      setArmedDelete(null)
+    }, ARMED_DELETE_TIMEOUT_MS)
+  }
+
   // An empty result is NOT worth a block of its own once it is known: the page
   // above already explains what this pool is, and an empty grid that says "add
   // an account on the login page" only repeats the nav row the reader just
@@ -2767,7 +2942,9 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     hook 数量变化直接报错，整页白掉。
     ---------------------------------------------------------------
   */
-  const chosenEntry = entries.find(entry => entry.channel.id === chosen) ?? entries[0]
+  const bound = entries.filter(entry => entry.accounts.length > 0)
+  const unbound = entries.filter(entry => entry.accounts.length === 0)
+  const chosenEntry = entries.find(entry => entry.channel.id === chosen) ?? bound[0]
 
   /* 中栏三格：账号总数 / 已连（启用中的账号）/ 积分（只加「积分」单位的渠道，美元、token、百分比不混进来） */
   const totalAccounts = entries.reduce((sum, entry) => sum + entry.accounts.length, 0)
@@ -2776,46 +2953,46 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
   const totalCredits = entries.reduce((sum, entry) => {
     const credits = entry.channel.credits
     if (credits === undefined || credits.unit !== undefined || credits.quota === true) return sum
-    const value = balancesTotal(entry.balances)
+    const value = entryCreditTotal(entry)
     return value === undefined ? sum : sum + value
   }, 0)
   const anyCredits = entries.some(entry => entry.channel.credits !== undefined
     && entry.channel.credits.unit === undefined && entry.channel.credits.quota !== true
-    && balancesTotal(entry.balances) !== undefined)
-  const bound = entries.filter(entry => entry.accounts.length > 0)
-  const unbound = entries.filter(entry => entry.accounts.length === 0)
+    && entryCreditTotal(entry) !== undefined)
 
-  /** 中栏一行。未登录的那组去色，点了直接去登录通道（设计稿 href="login.html"）。 */
-  const channelRow = (entry: ChannelEntry, isBound: boolean): ReactElement => {
-    const icon = channelIcon(entry.channel.id)
+  /**
+   * 中栏只列已登录渠道，行上带状态点与余额。
+   *
+   * 未登录的二十来家不再挤在这里 —— 它们收进 `+ 添加渠道 (N)` 的选择器。
+   * 一个渠道"有没有登录"在看行的颜色里已经说清楚了，再占一行只会把真正
+   * 有东西的几家推下去。
+   */
+  const channelRow = (entry: ChannelEntry): ReactElement => {
     const isOn = chosenEntry !== undefined && entry.channel.id === chosenEntry.channel.id
+    const health = channelHealth(entry.accounts)
+    const total = entryCreditTotal(entry)
     return (
       <button
         key={entry.channel.id}
         type="button"
-        className="ch"
+        className="ch ic-ch"
         title={entry.channel.name}
-        data-bound={isBound ? undefined : 'false'}
+        data-tone={health.tone}
         aria-current={isOn ? 'true' : undefined}
-        onClick={() => {
-          if (!isBound && onAddAccount !== undefined) { onAddAccount(); return }
-          setOwnActive(entry.channel.id)
-        }}
+        onClick={() => { setOwnActive(entry.channel.id) }}
       >
-        {icon === undefined
-          ? <span className="ch-mark" data-letters={channelInitials(entry.channel.name)}>{channelInitials(entry.channel.name)}</span>
-          /* css:--icon-xxx 是「用设计稿的 CSS 变量」，不能包进 url() */
-          : <span className="ch-mark" style={{
-              backgroundImage: icon.startsWith('css:') ? `var(${icon.slice(4)})` : `url("${icon}")`,
-            }} />}
+        {channelMark(entry)}
         <span className="ch-name">{entry.channel.name}</span>
-        {isBound ? <span className="ch-n num">{String(entry.accounts.length)}</span> : null}
+        <span className="ic-ch-dot" data-tone={health.tone} aria-hidden="true" />
+        {total !== undefined && health.tone !== 'none'
+          ? <span className="ic-ch-balance num">{compactAmount(total)}</span>
+          : <span className="ch-n num">{String(entry.accounts.length)}</span>}
       </button>
     )
   }
 
   const list = (
-    <nav className="list" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+    <nav className="list ic-list" aria-label={t?.('channelpool.title') ?? 'Channels'}>
       <div className="list-head">
         <div className="list-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           {t?.('shell.tabPool') ?? '账号池'}
@@ -2840,71 +3017,213 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
         </div>
       </div>
       <div className="list-scroll">
-        {bound.length === 0 ? null : (
-          <>
-            <div className="list-group">已登录<span className="list-group-n num">{String(bound.length)}</span></div>
-            {bound.map(entry => channelRow(entry, true))}
-          </>
-        )}
-        {unbound.length === 0 ? null : (
-          <>
-            <div className="list-group" data-empty="true">未登录<span className="list-group-n num">{String(unbound.length)}</span></div>
-            {unbound.map(entry => channelRow(entry, false))}
-          </>
-        )}
+        {bound.length === 0
+          ? <p className="ic-list-empty">还没有已登录的渠道。点下面的「添加渠道」开始。</p>
+          : bound.map(entry => channelRow(entry))}
+        <button
+          type="button"
+          className="ic-add-channel"
+          title={`添加渠道（${String(unbound.length)} 家未登录）`}
+          onClick={() => { setAddQuery(''); setAddOpen(true) }}
+        >
+          <span className="ic-add-plus" aria-hidden="true">+</span>
+          <span className="ic-add-label">{`添加渠道 (${String(unbound.length)})`}</span>
+        </button>
       </div>
     </nav>
   )
 
-  if (chosenEntry === undefined) {
+  /** 未登录渠道的选择器：搜索 + 一键进入该渠道的详情（再点「添加账号」）。 */
+  const addCandidates = unbound.filter(entry => {
+    const needle = addQuery.trim().toLowerCase()
+    if (needle === '') return true
+    return `${entry.channel.name} ${entry.channel.org} ${entry.channel.id}`.toLowerCase().includes(needle)
+  })
+  const picker = !addOpen ? null : (
+    <div
+      className="ic-picker-mask"
+      onMouseDown={event => { if (event.target === event.currentTarget) setAddOpen(false) }}
+    >
+      <div className="ic-picker" role="dialog" aria-modal="true" aria-label="添加渠道">
+        <div className="ic-picker-head">
+          <span className="ic-picker-title">添加渠道</span>
+          <button type="button" className="ic-icon-btn" aria-label="关闭" onClick={() => setAddOpen(false)}>×</button>
+        </div>
+        <input
+          className="ic-picker-search"
+          type="search"
+          placeholder="搜索渠道"
+          aria-label="搜索渠道"
+          value={addQuery}
+          onChange={event => setAddQuery(event.target.value)}
+        />
+        <div className="ic-picker-list">
+          {addCandidates.length === 0
+            ? <p className="ic-picker-empty">{unbound.length === 0 ? '所有渠道都已登录。' : '没有匹配的渠道。'}</p>
+            : addCandidates.map(entry => (
+              <button
+                key={entry.channel.id}
+                type="button"
+                className="ic-picker-item"
+                onClick={() => { setOwnActive(entry.channel.id); setAddOpen(false) }}
+              >
+                {channelMark(entry)}
+                <span className="ic-picker-name">{entry.channel.name}</span>
+                <span className="ic-picker-org">{entry.channel.org}</span>
+              </button>
+            ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  /** 一家都没登录时：不留白，直接给引导 + 全部渠道的登录入口。 */
+  const emptyMain = (
+    <main className="main dsm-xdpool-cpool dsm-xdpool-regions ic-main" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+      <div className="mbody ic-body">
+        {banner}
+        {regionCards?.(chosen)}
+        {error === undefined ? null : (
+          <p className="hint">
+            {withRouteNotMountedHintFromText(
+              t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`,
+              t,
+            )}
+            <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
+              onClick={() => { setEnabled(new Map()); void load() }}>
+              {t?.('channelpool.retry') ?? '重试'}
+            </button>
+          </p>
+        )}
+        {notice === undefined ? null : <p className="hint" role="status"><b>提示</b><span>{notice}</span></p>}
+        <div className="ic-empty">
+          <h2 className="ic-empty-title">还没有已登录的渠道</h2>
+          <p className="ic-empty-hint">从下面挑一家登录，账号会出现在这个页面。扫码、开窗或粘贴凭据都可以，登录完成后自动回来。</p>
+          <div className="ic-empty-grid">
+            {entries.map(entry => (
+              <button
+                key={entry.channel.id}
+                type="button"
+                className="ic-empty-item"
+                onClick={() => { setOwnActive(entry.channel.id) }}
+              >
+                {channelMark(entry)}
+                <span className="ic-empty-name">{entry.channel.name}</span>
+                <span className="ic-empty-org">{entry.channel.org}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </main>
+  )
+
+  /*
+    内嵌登录：复用登录通道页原有的整套状态机（浏览器登录页 / 3 步进度 /
+    2 秒轮询 / 我已完成登录 / 粘贴凭据 / Marvis 双登录路），详情列换成它。
+    取消、失败后返回、登录成功都会走 onExit，退回这个渠道的详情。
+  */
+  const loginEntry = loginChannelId === undefined
+    ? undefined
+    : entries.find(entry => entry.channel.id === loginChannelId)
+  if (loginEntry !== undefined) {
     return (
       <>
         {list}
-        <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
-          <div className="mbody" style={{ paddingTop: 'var(--s5)' }}>
-            {banner}
-            {regionCards?.(chosen)}
-            {error === undefined ? null : (
-              <p className="hint">
-                {t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`}
-                <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
-                  onClick={() => { setEnabled(new Map()); void load() }}>
-                  {t?.('channelpool.retry') ?? '重试'}
-                </button>
-              </p>
-            )}
-          </div>
-        </main>
+        <ChannelsPage
+          t={t}
+          embeddedChannel={loginEntry.channel}
+          onExit={() => { setLoginChannelId(undefined) }}
+          onSignedIn={() => {
+            invalidateProviderStatusCache()
+            void load()
+            setNotice(`${loginEntry.channel.name} 已接入`)
+          }}
+        />
+        {picker}
       </>
     )
+  }
+
+  if (bound.length === 0 && wanted === '') {
+    return <>{list}{emptyMain}{picker}</>
+  }
+  if (chosenEntry === undefined) {
+    return <>{list}{emptyMain}{picker}</>
   }
 
   const { channel, accounts, models, facts, balances, statuses, status } = chosenEntry
   const enabledIds = enabledFor(channel.id, models)
   const isBusy = busy.has(channel.id)
   const unit = creditUnitLabel(channel, t)
-  const chosenBalanceTotal = channel.credits === undefined ? undefined : balancesTotal(balances)
-  const chosenCredit = chosenEntry.balancePending && chosenBalanceTotal === undefined
-    ? (t?.('channelpool.balanceLoading') ?? '…')
-    : chosenBalanceTotal === undefined
-      ? '0'
-      : amount(chosenBalanceTotal)
   const modelsEnabled = models.filter(model => enabledIds.has(model.id)).length
   const statusOf = (accountId: string): ChannelCreditStatus | undefined =>
     statuses.find(row => row.accountId === accountId)
+  /*
+    两条 WorkBuddy lane 的「今天签没签」只在插件自己的 status 文档里
+    （`accounts[].checkin.todayCheckedIn`）。专属管理卡读的是它；KPI 也必须
+    合并这一份，否则同一时刻会一边写「今日已签到」、一边写「待领 0/1」。
+  */
+  const lane = laneInfo?.(chosen)
+  const servingAccountId = lane?.activeAccountId
   const balanceOf = (accountId: string): ChannelBalance | undefined =>
     balances.find(row => row.accountId === accountId)
+  /*
+    资产卡口径：账号总积分只认 `balanceAmount(balance.balance)`（与
+    `balancesTotal` 同一条可用余额规则）；包只用来拆永久/临期。
+    读不到余额的账号计入 0，不臆造数字。
+  */
+  const creditNow = Date.now()
+  const creditEntries = accounts.map((account, index) => {
+    const balance = balanceOf(account.id)
+    return {
+      id: account.id,
+      name: accountDisplay(account, channel.name, index).name,
+      /* 与下方 .acct 卡逐字同源：同一个 accountCreditTotal */
+      total: accountCreditTotal(account, balance),
+      packages: balance === undefined ? [] : balancePackages(balance.balance),
+      expiresAt: account.expiresAt,
+    }
+  })
+  const creditSummary = summarizePoolCredits(creditEntries, creditNow)
+  /** 余额还在读、且一行都还没回来时才显示「…」；有一行就按已有数字画。 */
+  const creditPending = chosenEntry.balancePending && balances.length === 0
   const enabledAccounts = accounts.filter(account => account.enabled !== false)
-  // An unknown status is treated as "not yet" so the button stays claimable
-  // until the first refresh lands; a zero-account channel never reads as
-  // "all claimed", because there is nothing to have claimed.
-  const allClaimedToday = enabledAccounts.length > 0
-    && enabledAccounts.every(account => statusOf(account.id)?.todayCheckedIn === true)
-  const claimedToday = enabledAccounts.filter(account => statusOf(account.id)?.todayCheckedIn === true).length
+  /*
+    两路来源合并：pack 的 credits.status（普通渠道）与插件 status 文档的
+    accounts[].checkin（WorkBuddy 两条 lane）。少一路就会让专属卡与 KPI 打架。
+  */
+  const claimedToday = enabledAccounts.filter(account =>
+    isAccountCheckedIn(account, statusOf(account.id), lane)).length
   /* 有签到路径的渠道才画「全部领取」：pack 的 credits.claimAll，或插件自己的签到路由 */
   const canClaim = channel.credits?.claim === true || OWN_CHECKIN_CHANNELS[channel.id] !== undefined
+  /* 健康 / 领取 / 刷新时间：信息中心首屏三件套，纯函数保证规则可测 */
+  const health = channelHealth(accounts)
+  const healthText = healthLabel(health)
+  const healthTone = healthToneAttr(health)
+  const claimInfo = claimState({ claimed: claimedToday, enabled: enabledAccounts.length, canClaim })
+  const lastReadAt = providerStatusCache?.at ?? storedPoolOnce()?.at
+  const updatedText = relativeAge(lastReadAt)
   const query = queryFor(channel.id)
   const visibleModels = modelsMatching(chosenEntry, query)
+  /** 一个模型在「已启用胶囊」与「编辑行」里共用的展示口径。 */
+  const modelView = (model: ChannelModel) => {
+    const fact = facts.get(model.id)
+    const modalities = model.inputModalities ?? fact?.inputModalities
+    const vision = modalities?.includes('image') === true || modalities?.includes('images') === true
+    const mult = multiplierOf(model.name)
+    const free = model.isFree === true || (mult !== undefined && multiplierTone(mult) === 'free')
+    const description = model.description ?? fact?.description
+    /*
+      上下文窗口选择：设计稿是每行右侧一个小下拉。
+      只有原生窗口比默认上限大时才有得选（原生 / 默认上限）；
+      否则就是一个只读的窗口大小。
+    */
+    const native = model.nativeContextWindow ?? model.contextWindow ?? fact?.contextWindow
+    const capped = native !== undefined && native > CONTEXT_BUDGET_DEFAULT
+    const budget = model.contextBudget ?? native
+    return { fact, vision, mult, free, description, native, capped, budget }
+  }
   const mode = modeOf(channel.id)
   /*
     积分自动化：后台调度器（pack 的 autoCheckin）遍历**所有有账号的渠道**，
@@ -2958,19 +3277,6 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     }
   }
 
-  /** 「全部领取」：自有签到路由的几家走插件路由，其余走 pack。 */
-  const claimAllFor = async (provider: string): Promise<void> => {
-    if (OWN_CHECKIN_CHANNELS[provider] === undefined) { await claim(provider); return }
-    markBusy(provider, true)
-    try {
-      const said = await ownCheckin(provider)
-      if (!mountedRef.current) return
-      if (said !== undefined) setNotice(said.message)
-      await refreshBalances(provider, true)
-    } finally {
-      if (mountedRef.current) markBusy(provider, false)
-    }
-  }
   /*
     一键全部领取：所有有账号、且有领取路径的渠道跑一遍。
 
@@ -3138,207 +3444,21 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
     await refreshBalances(provider, true)
   }
 
-  return (
-    <>
-    {list}
-    <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
-      <header className="mhead">
-        <div className="mhead-title">
-          <span className="mhead-name">{channel.name}</span>
-          <span className="mhead-org">
-            {channel.domain === undefined || channel.domain === '' ? channel.org : `${channel.org} · ${channel.domain}`}
-          </span>
-          {accounts.length > 0
-            ? <span className="pill" data-tone="ok">{t?.('channelpool.stateReady') ?? '已连接'}</span>
-            : <span className="pill">{t?.('channelpool.stateNone') ?? '未登录'}</span>}
-        </div>
-        {claimTargets.length === 0 && onAddAccount === undefined && !canStartLoginInPlace(channel.id) ? null : (
-          <div className="mhead-actions">
-            {claimTargets.length === 0 ? null : (
-              <button
-                type="button"
-                className="btn"
-                disabled={claimAllProgress !== undefined}
-                onClick={() => { void claimEverything() }}
-              >
-                {claimAllProgress === undefined
-                  ? (t?.('channelpool.claimAllNow') ?? '一键全部领取')
-                  : (t?.('channelpool.claimAllRunning', {
-                      done: claimAllProgress.done,
-                      total: claimAllProgress.total,
-                    }) ?? `正在领取 ${String(claimAllProgress.done)}/${String(claimAllProgress.total)}…`)}
-              </button>
-            )}
-            {/*
-              就地登录：能自己发起的渠道直接在这里开始，不再跳去登录通道。
-              剩下真正做不了的（既没有开窗路由也没有粘贴路由）才回退到跳转。
-            */}
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={loginState?.channelId === channel.id && loginState.phase === 'working'}
-              onClick={() => {
-                if (canStartLoginInPlace(channel.id)) {
-                  void startLogin(channel.id, channel.name)
-                  return
-                }
-                onAddAccount?.()
-              }}
-            >
-              {loginState?.channelId === channel.id && loginState.phase === 'working'
-                ? '等待登录…'
-                : '添加账号'}
-            </button>
-          </div>
-        )}
-      </header>
-
-      <div className="mbody">
-        {banner}
-        {regionCards?.(chosen)}
-        {/*
-          就地登录的状态条。
-          因为不再跳页，读者需要在这一页看到「窗口已经开了 / 还在等 / 失败了为什么」。
-        */}
-        {loginState !== undefined && loginState.channelId === channel.id && (
-          loginState.phase === 'paste' ? (
-            <div className="banner">
-              <span className="banner-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                  <rect x="8" y="3" width="12" height="14" rx="2" />
-                  <path d="M16 17v2a2 2 0 01-2 2H6a2 2 0 01-2-2V9a2 2 0 012-2h2" />
-                </svg>
-              </span>
-              <span className="banner-body">
-                <span className="banner-t">这个渠道要粘贴凭据</span>
-                <span className="banner-d">
-                  它的登录要过验证码或桌面流程，这里接不住。去「登录通道」里点这一家的登录即可。
-                </span>
-              </span>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => { setLoginState(undefined); onAddAccount?.() }}
-              >
-                去登录通道
-              </button>
-            </div>
-          ) : (
-            <div className="banner">
-              <span className="banner-icon">
-                {loginState.phase === 'working'
-                  ? <span className="spinner" />
-                  : <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16v.01" /></svg>}
-              </span>
-              <span className="banner-body">
-                <span className="banner-t">
-                  {loginState.phase === 'working' ? '正在等登录完成' : '这一步没成'}
-                </span>
-                <span className="banner-d">{loginState.message ?? ''}</span>
-              </span>
-              {loginState.phase === 'failed' && (
-                <button type="button" className="btn" onClick={() => { setLoginState(undefined) }}>
-                  知道了
-                </button>
-              )}
-            </div>
-          )
-        )}
-        {error === undefined ? null : (
-          <p className="hint">
-            {t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`}
-            <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
-              onClick={() => { setEnabled(new Map()); void load() }}>
-              {t?.('channelpool.retry') ?? '重试'}
-            </button>
-          </p>
-        )}
-        {notice === undefined ? null : <p className="hint" role="status"><b>提示</b><span>{notice}</span></p>}
-
-        {isMarvis ? (
-          <div className="banner">
-            <span className="banner-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 3v12M8 11l4 4 4-4" /><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" /></svg>
-            </span>
-            <span className="banner-body">
-              <span className="banner-t">这个渠道按 token 计，不是积分</span>
-              <span className="banner-d">
-                {`每个账号每天 1,000 万 token，${marvisResetText(marvisReset)}。所以卡片上画的是 token 用量条，不是积分数字。`}
-              </span>
-            </span>
-          </div>
-        ) : channel.note === '' ? null : <p className="note">{channel.note}</p>}
-
-        {/* kpis：账号 / 模型 / 剩余积分。没有积分的渠道只有两格，列数跟着格数走，不留空格子 */}
-        {isMarvis ? (
-          <div className="kpis">
-            <div className="kpi">
-              <span className="kpi-k">账号</span>
-              <span className="kpi-v num">{String(accounts.length)}</span>
-            </div>
-            <div className="kpi">
-              <span className="kpi-k">今日用量</span>
-              <span className="kpi-v num">
-                {marvisPending ? '…' : groupDigits(marvisUsed)}
-                <span className="kpi-u">token</span>
-              </span>
-              {marvisPending ? null : (
-                <span className="kpi-sub">
-                  {marvisRows.length === 0
-                    ? '用量还没读到'
-                    : marvisUsedCount === 0
-                      ? `${String(marvisRows.length)} 个账号都还没用`
-                      : `${String(marvisUsedCount)}/${String(marvisRows.length)} 个账号已用`}
-                </span>
-              )}
-            </div>
-            <div className="kpi">
-              <span className="kpi-k">今日可用</span>
-              <span className="kpi-v num">
-                {marvisPending ? '…' : marvisRows.length === 0 ? '—' : wanDigits(marvisAvailable)}
-                <span className="kpi-u">{`/ ${wanDigits(marvisTotal)} 万`}</span>
-              </span>
-              {marvisPending ? null : (
-                <span className="kpi-sub" title={marvisResetTitle(marvisReset)}>{marvisResetText(marvisReset)}</span>
-              )}
-            </div>
-          </div>
-        ) : (
-        <div className="kpis" style={{
-          gridTemplateColumns: `repeat(${channel.credits === undefined ? '2' : '3'},minmax(0,1fr))`,
-        }}>
-          <div className="kpi">
-            <span className="kpi-k">{t?.('channelpool.statAccounts') ?? '账号'}</span>
-            <span className="kpi-v num">{String(enabledAccounts.length)}</span>
-          </div>
-          <div className="kpi">
-            <span className="kpi-k">{t?.('channelpool.statModels') ?? '模型'}</span>
-            <span className="kpi-v num">
-              {String(modelsEnabled)}
-              <span className="kpi-u">/{String(models.length)}</span>
-            </span>
-          </div>
-          {channel.credits === undefined ? null : (
-            <div className="kpi">
-              <span className="kpi-k">{t?.('channelpool.statCredit') ?? '剩余积分'}</span>
-              <span className="kpi-v num">
-                {chosenCredit}
-                <span className="kpi-u">{unit}</span>
-              </span>
-            </div>
-          )}
-        </div>
-        )}
-
-        {/* policies：账号使用方式（真的写进后端 channels/usage）+ 积分自动化 */}
-        {isMarvis ? null : (
-        <div className="policies">
+  const managementView = (
+<section className="ic-manage ic-manage-page">
+          {channel.note === '' ? null : <p className="note ic-note">{channel.note}</p>}
+          {/*
+            WorkBuddy 两条 lane 的专属管理卡（重新检测账号 / 优先 / 停用 / 移出池子）
+            收进 ⚙ 管理：前台只留通用的账号信息卡，避免同一账号出现两份。
+          */}
+          {regionCards?.(chosen)}
+          <div className="ic-policies">
           <div className="policy">
             <span className="policy-k">
               {t?.('channelpool.usageMode') ?? '账号使用方式'}
               {modeIsOwn(channel.id) ? '' : '（跟随全局）'}
             </span>
-            <div className="seg">
+            <div className="seg ic-seg">
               {MODE_ORDER.map(option => (
                 <button
                   key={option}
@@ -3370,10 +3490,6 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                   disabled={autoClaimBusy === true}
                   onClick={() => { onAutoClaim?.(autoClaim !== true) }}
                 />
-                <span title={t?.('channelpool.claimedTodayHint')
-                  ?? '今日已签到的账号数 / 启用的账号数（来自上游签到状态）'}>
-                  {`${t?.('channelpool.claimedToday') ?? '今日已领'} ${String(claimedToday)}/${String(enabledAccounts.length)}`}
-                </span>
               </div>
               <span className="policy-hint">
                 {t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。'}
@@ -3462,35 +3578,318 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
               </div>
             </div>
           )}
+          </div>
+        </section>
+  )
+  /** 管理子视图：详情列整体切换，不与资产卡/账号/模型同屏。 */
+  if (manageOpen && !isMarvis) {
+    return (
+      <>
+        {list}
+        <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+          <header className="mhead ic-mhead">
+            <div className="mhead-title ic-mhead-title">
+              <span className="mhead-name">{channel.name}</span>
+              <span className="pill" data-tone="warn">渠道管理</span>
+            </div>
+            <div className="mhead-actions ic-mhead-actions">
+              <button type="button" className="btn" onClick={() => { setManageOpen(false) }}>
+                {'← 返回'}
+              </button>
+            </div>
+          </header>
+          <div className="mbody">{managementView}</div>
+        </main>
+      </>
+    )
+  }
+
+  return (
+    <>
+    {list}
+    <main className="main dsm-xdpool-cpool dsm-xdpool-regions" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+      {/*
+        信息中心头部：只回答「这家还行不行」。健康状态按账号的真实过期/停用判定，
+        不再用「有账号 = 绿色已连接」那种会把过期渠道画成健康的假前提。
+        管理项收进 ⚙ / ⋯，首屏只留名字、归属、状态与一次轻量的更新时间。
+      */}
+      <header className="mhead ic-mhead">
+        <div className="mhead-title ic-mhead-title">
+          <span className="mhead-name">{channel.name}</span>
+          <span className="mhead-org">
+            {channel.domain === undefined || channel.domain === '' ? channel.org : `${channel.org} · ${channel.domain}`}
+          </span>
+          <span className="pill" data-tone={healthTone}>{healthText}</span>
+          {updatedText === undefined ? null : (
+            <span className="ic-updated" title="上次成功读取渠道状态的时间（本机）">{`更新于 ${updatedText}`}</span>
+          )}
         </div>
+        <div className="mhead-actions ic-mhead-actions">
+          {isMarvis ? null : (
+            <button
+              type="button"
+              className="ic-btn"
+              aria-expanded={manageOpen}
+              onClick={() => {
+                setActionsOpen(false)
+                setManageOpen(open => !open)
+              }}
+            >
+              <span aria-hidden="true">⚙</span>{manageOpen ? '收起管理' : '管理'}
+            </button>
+          )}
+          <div className="ic-actions">
+            <button
+              ref={actionsButtonRef}
+              type="button"
+              className="ic-btn"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              onClick={toggleActions}
+            >
+              <span aria-hidden="true">⋯</span>操作
+            </button>
+            {!actionsOpen ? null : (
+              <div className="ic-menu" role="menu" data-align={actionsAlign}>
+                {/* 这行保持 `onClick={() => { void recheck(channel.id) }}` 原样：
+                    account-rescan-wiring 用这段源码确认「刷新余额」仍然接在本地重读上。 */}
+                <button
+                  type="button"
+                  className="ic-menu-item"
+                  role="menuitem"
+                  onClick={() => { void recheck(channel.id) }}
+                >
+                  刷新余额
+                </button>
+                <button
+                  type="button"
+                  className="ic-menu-item"
+                  role="menuitem"
+                  disabled={claimTargets.length === 0 || claimAllProgress !== undefined}
+                  onClick={() => { setActionsOpen(false); void claimEverything() }}
+                >
+                  {claimAllProgress === undefined
+                    ? (t?.('channelpool.claimAllNow') ?? '一键全部领取')
+                    : (t?.('channelpool.claimAllRunning', {
+                        done: claimAllProgress.done,
+                        total: claimAllProgress.total,
+                      }) ?? `正在领取 ${String(claimAllProgress.done)}/${String(claimAllProgress.total)}…`)}
+                </button>
+                {isMarvis ? (
+                  <button
+                    type="button"
+                    className="ic-menu-item"
+                    role="menuitem"
+                    disabled={isBusy}
+                    onClick={() => { setActionsOpen(false); void refreshMarvis() }}
+                  >
+                    刷新用量
+                  </button>
+                ) : null}
+                {ONBOARDING_CHANNELS.has(channel.id) ? (
+                  <button
+                    type="button"
+                    className="ic-menu-item"
+                    role="menuitem"
+                    disabled={isBusy}
+                    onClick={() => { setActionsOpen(false); void claimOnboarding(channel.id, enabledAccounts) }}
+                  >
+                    {t?.('channelpool.onboarding') ?? '领取一次性奖励'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="ic-menu-item"
+                  role="menuitem"
+                  onClick={() => { setActionsOpen(false); setLoginChannelId(channel.id) }}
+                >
+                  {t?.('chan.login') ?? '添加账号'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="mbody">
+        {banner}
+        {error === undefined ? null : (
+          <p className="hint">
+            {withRouteNotMountedHintFromText(
+              t?.('channelpool.loadError', { message: error }) ?? `Could not load channels: ${error}`,
+              t,
+            )}
+            <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
+              onClick={() => { setEnabled(new Map()); void load() }}>
+              {t?.('channelpool.retry') ?? '重试'}
+            </button>
+          </p>
+        )}
+        {notice === undefined ? null : <p className="hint" role="status"><b>提示</b><span>{notice}</span></p>}
+
+        {isMarvis ? (
+          <div className="banner">
+            <span className="banner-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 3v12M8 11l4 4 4-4" /><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" /></svg>
+            </span>
+            <span className="banner-body">
+              <span className="banner-t">这个渠道按 token 计，不是积分</span>
+              <span className="banner-d">
+                {`每个账号每天 1,000 万 token，${marvisResetText(marvisReset)}。所以卡片上画的是 token 用量条，不是积分数字。`}
+              </span>
+            </span>
+          </div>
+        ) : null}
+
+        {/*
+          信息中心状态条：强制单行三列（Marvis 沿用同一骨架）。
+          积分是最大数字；今日领取靠语义色一眼判断"要不要点"；模型只报已开/总数。
+        */}
+        {isMarvis ? (
+          <div className="ic-metrics">
+            <div className="ic-metric">
+              <span className="ic-metric-k">账号</span>
+              <span className="ic-metric-v num">{String(accounts.length)}</span>
+            </div>
+            <div className="ic-metric">
+              <span className="ic-metric-k">今日用量</span>
+              <span className="ic-metric-v num">
+                {marvisPending ? '…' : groupDigits(marvisUsed)}
+                <span className="ic-metric-u">token</span>
+              </span>
+              {marvisPending ? null : (
+                <span className="ic-metric-sub">
+                  {marvisRows.length === 0
+                    ? '用量还没读到'
+                    : marvisUsedCount === 0
+                      ? `${String(marvisRows.length)} 个账号都还没用`
+                      : `${String(marvisUsedCount)}/${String(marvisRows.length)} 个账号已用`}
+                </span>
+              )}
+            </div>
+            <div className="ic-metric">
+              <span className="ic-metric-k">今日可用</span>
+              <span className="ic-metric-v num">
+                {marvisPending ? '…' : marvisRows.length === 0 ? '—' : wanDigits(marvisAvailable)}
+                <span className="ic-metric-u">{`/ ${wanDigits(marvisTotal)} 万`}</span>
+              </span>
+              {marvisPending ? null : (
+                <span className="ic-metric-sub" title={marvisResetTitle(marvisReset)}>{marvisResetText(marvisReset)}</span>
+              )}
+            </div>
+          </div>
+        ) : (
+          /*
+            唯一一张通栏资产卡。总积分是主数字；永久/临期/最近过期是
+            纯数字指标。点整卡展开逐账号对账，不在这里放操作按钮。
+          */
+          <section className="ic-asset" data-open={creditsOpen ? 'true' : undefined}>
+            <button type="button" className="ic-asset-head"
+              aria-expanded={creditsOpen}
+              disabled={accounts.length === 0}
+              onClick={() => { if (accounts.length > 0) setCreditsOpen(open => !open) }}>
+              <span className="ic-asset-main">
+                <span className="ic-asset-k">渠道积分资产</span>
+                <span className="ic-asset-total num">
+                  {creditPending
+                    ? (t?.('channelpool.balanceLoading') ?? '…')
+                    : amount(creditSummary.total)}
+                </span>
+                <span className="ic-asset-unit">{unit}</span>
+              </span>
+              <span className="ic-asset-metrics">
+                <span className="ic-asset-metric">
+                  <span className="ic-asset-mk">永久</span>
+                  <b className="ic-asset-mv num">
+                    {creditPending ? '…' : amount(creditSummary.permanent)}
+                  </b>
+                </span>
+                <span className="ic-asset-metric">
+                  <span className="ic-asset-mk">临期</span>
+                  <b className="ic-asset-mv num">
+                    {creditPending ? '…' : amount(creditSummary.expiring)}
+                  </b>
+                </span>
+                <span className="ic-asset-metric"
+                  data-tone={creditExpiryTone(creditSummary.nearestExpiry?.daysLeft)}>
+                  <span className="ic-asset-mk">最近过期</span>
+                  <b className="ic-asset-mv num">
+                    {creditPending ? '…' : creditNearestText(creditSummary.nearestExpiry)}
+                  </b>
+                </span>
+              </span>
+              {accounts.length === 0 ? null : (
+                <span className="ic-asset-caret" aria-hidden="true">{creditsOpen ? '▴' : '▾'}</span>
+              )}
+            </button>
+            {creditsOpen && accounts.length > 0 ? (
+              <div className="ic-asset-table">
+                <div className="ic-asset-row ic-asset-th">
+                  <span>账号</span><span>总积分</span><span>永久</span><span>临期</span><span>最近过期</span>
+                </div>
+                {creditSummary.accounts.map(row => (
+                  <div className="ic-asset-row" key={row.id}>
+                    <span className="ic-asset-acct" title={row.name}>{row.name}</span>
+                    <span className="num ic-asset-total-cell" data-label="总积分">{amount(row.total)}</span>
+                    <span className="num ic-asset-perm" data-label="永久">{amount(row.permanent)}</span>
+                    <span className="num ic-asset-exp" data-label="临期">{amount(row.expiring)}</span>
+                    <span className="num ic-asset-near" data-label="最近过期"
+                      data-tone={creditExpiryTone(row.nearestExpiry?.daysLeft)}>
+                      {creditNearestText(row.nearestExpiry)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        )}
+
+        {/* 只读策略标签：点任意一枚直接展开 ⚙ 管理，平时不占版面 */}
+        {isMarvis ? null : (
+          <div className="ic-chips">
+            <span className="ic-chip">
+              {`策略：${MODE_LABEL[mode](t)}${modeIsOwn(channel.id) ? '' : '（跟随全局）'}`}
+            </span>
+            {showAutomation ? (
+              <span className="ic-chip">
+                {`自动签：${autoClaim === true ? '开' : '关'}`}
+              </span>
+            ) : null}
+            {canClaim && enabledAccounts.length > 0 && claimInfo.tone !== 'none' ? (
+              claimInfo.tone === 'done' ? (
+                <span className="ic-chip" data-tone="ok" title="所有启用账号今日都已签到">
+                  {`今日已签 ${String(claimInfo.claimed)}/${String(claimInfo.total)}`}
+                </span>
+              ) : (
+                <span className="ic-chip" data-tone="warn"
+                  title={`还有 ${String(claimInfo.left)} 个账号今日未签到`}
+                >
+                  {`今日签到 ${String(claimInfo.claimed)}/${String(claimInfo.total)}`}
+                </span>
+              )
+            ) : null}
+          </div>
         )}
 
         {/* ---------- 账号（Marvis：每个账号自己的 token 用量） ---------- */}
         {isMarvis ? (
-          <section className="sec">
+          <section className="sec ic-sec" aria-label={t?.('channelpool.statAccounts') ?? '账号'}>
             <div className="sec-head">
               <span className="sec-title">账号</span>
               <span className="sec-n num">{String(accounts.length)}</span>
-              <span className="sec-actions">
-                <button type="button" className="btn" disabled={isBusy}
-                  title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
-                  onClick={() => { void recheck(channel.id) }}>
-                  刷新余额
-                </button>
-                <button type="button" className="btn" disabled={isBusy}
-                  onClick={() => { void refreshMarvis() }}>
-                  {isBusy ? '刷新中…' : '刷新用量'}
-                </button>
-              </span>
             </div>
             {accounts.length === 0 ? (
-              <p className="hint">这个渠道还没有登录的账号。</p>
+              <button type="button" className="ic-models-empty"
+                onClick={() => { setLoginChannelId(channel.id) }}>
+                暂未添加账号 · 点击添加账号
+              </button>
             ) : (
-              <div className="accts">
+              <div className="accts ic-accts">
                 {accounts.map((account, index) => {
                   const quota = quotaOf(account.id)
                   const shown = accountDisplay(account, channel.name, index)
                   const name = shown.name
+                  const deleteKey = `${channel.id}:${account.id}`
                   /* 总量：后端读到就用后端的；没读到按每天 1,000 万，用量条照样画出刻度 */
                   const total = quota !== undefined && quota.error === undefined && quota.total > 0 ? quota.total : MARVIS_DAILY_TOKENS
                   const usedPct = total > 0 && quota !== undefined
@@ -3540,10 +3939,15 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                           onClick={() => { void accountAction(channel.id, account.id, 'refresh') }}>
                           刷新用量
                         </button>
-                        <button type="button" className="tiny" disabled={isBusy}
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => { void accountAction(channel.id, account.id, 'delete') }}>
-                          删除
+                        <button type="button" className="tiny ic-delete-btn"
+                          data-delete-key={deleteKey}
+                          data-armed={armedDelete === deleteKey ? 'true' : undefined}
+                          disabled={isBusy || deletingKey === deleteKey}
+                          onBlur={() => { if (armedDelete === deleteKey) clearArmedDelete() }}
+                          onClick={() => { handleDeleteClick(channel.id, account.id) }}>
+                          {deletingKey === deleteKey
+                            ? '删除中…'
+                            : armedDelete === deleteKey ? '确认删除' : '删除'}
                         </button>
                       </div>
                     </article>
@@ -3553,225 +3957,205 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
             )}
           </section>
         ) : (
-        <section className="sec">
+        <section className="sec ic-sec" aria-label={t?.('channelpool.statAccounts') ?? '账号'}>
           <div className="sec-head">
             <span className="sec-title">{t?.('channelpool.accountsTitle') ?? '账号'}</span>
             <span className="sec-n num">{String(accounts.length)}</span>
-            <span className="sec-actions">
-              <button type="button" className="btn" disabled={isBusy}
-                title="只刷新本页的账号与余额；要重新扫描账号文件，请到「设置 → XD Pool」点「重新检测账号」"
-                onClick={() => { void recheck(channel.id) }}>
-                刷新余额
-              </button>
-              {/* 一次性奖励（Raccoon 登录奖励 / Loomy 新手任务）有自己的端点，不并进每日签到 */}
-              {ONBOARDING_CHANNELS.has(channel.id) && (
-                <button type="button" className="btn" disabled={isBusy}
-                  title={t?.('channelpool.onboardingHint') ?? '一次性奖励（登录奖励 / 新手任务），每号只能领一次'}
-                  onClick={() => { void claimOnboarding(channel.id, enabledAccounts) }}>
-                  {t?.('channelpool.onboarding') ?? '领取一次性奖励'}
-                </button>
-              )}
-              {canClaim && (
-                <button type="button" className="btn" disabled={isBusy || allClaimedToday}
-                  onClick={() => { void claimAllFor(channel.id) }}>
-                  {isBusy
-                    ? (t?.('channelpool.claiming') ?? '领取中…')
-                    : allClaimedToday
-                      ? (t?.('channelpool.claimClaimed') ?? '今日已领取')
-                      : '全部领取'}
-                </button>
-              )}
-            </span>
           </div>
           {chosenEntry.balanceError === undefined ? null : (
             <p className="hint" role="status">{chosenEntry.balanceError}</p>
           )}
           {accounts.length === 0 ? (
-            <p className="hint">
-              {t?.('channelpool.accountsEmpty') ?? '这个渠道还没有登录的账号。'}
-            </p>
+            <button type="button" className="ic-models-empty"
+              onClick={() => { setLoginChannelId(channel.id) }}>
+              暂未添加账号 · 点击添加账号
+            </button>
           ) : (
-            <div className="accts">
-              {accounts.map((account, index) => {
+            <div className="accts ic-accts">
+                            {accounts.map((account, index) => {
                 const shown = accountDisplay(account, channel.name, index)
                 const balance = balanceOf(account.id)
-                const value = balance === undefined ? account.credits?.total : balanceAmount(balance.balance)
+                const value = accountCreditTotal(account, balance)
+                const creditEntry = creditEntries[index] ?? { id: account.id, name: shown.name, packages: [] }
+                const gauge = accountCreditGauge(creditEntry, creditNow)
                 const checkin = statusOf(account.id)
-                const buckets = balance === undefined ? [] : balancePackages(balance.balance)
-                /* 已用完（remaining = 0）的批次不进明细：一次几十行，全是没有的数字 */
-                const visibleBuckets = buckets.filter(b => typeof b.remaining !== 'number' || b.remaining > 0)
-                /* 每包的展示口径：有绝对值就用绝对值，百分比只在生产者真的给百分比时才算 */
-                const figures = buckets.map(packageFigures)
+                const checkedIn = isAccountCheckedIn(account, checkin, lane)
                 const disabled = account.enabled === false
+                const expired = typeof account.expiresAt === 'number' && Number.isFinite(account.expiresAt)
+                  && account.expiresAt <= creditNow
+                const dead = (account as { credentialDead?: boolean }).credentialDead === true
+                const deleteKey = `${channel.id}:${account.id}`
                 const soon = expiryText(account.expiresAt, t)
-                /* 进度条：百分比直接用；绝对值则按 剩余/总量 折算；都没有就不画（不编一个数） */
-                const first = figures[0]
-                const pct = first === undefined
-                  ? undefined
-                  : first.percent !== undefined
-                    ? first.percent
-                    : first.amount !== undefined && first.total !== undefined && first.total > 0
-                      ? (first.amount / first.total) * 100
-                      : undefined
+                const menuKey = deleteKey
+                const deleteArmed = armedDelete === deleteKey
+                const deleting = deletingKey === deleteKey
+                const pending = chosenEntry.balancePending && value === undefined
+                const warning = expired ? '凭据已过期' : dead ? '登录已失效' : undefined
                 return (
-                  <article key={account.id} className="acct" data-off={disabled}>
-                    <div className="acct-head">
-                      <span className="acct-dot" aria-hidden="true"
-                        style={disabled ? { background: 'var(--line-3)' } : undefined} />
-                      <span className="acct-name" title={shown.full}>{shown.name}</span>
-                      {shown.tail === undefined ? null : (
-                        <span className="num" style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', flex: '0 0 auto' }}>
-                          {`…${shown.tail}`}
+                  <article key={account.id} className="acct ic-acct" data-off={disabled}
+                    data-expired={expired ? 'true' : undefined}
+                    data-menu={accountMenuKey === menuKey ? 'true' : undefined}>
+                    {/*
+                      液位条画在卡片最底层：绿色永久 + 琥珀临期，已用部分留白。
+                      前景整体 z-index:1，保证任何宿主主题下文字都压得住淡色。
+                    */}
+                    <span className="ic-acct-gauge" aria-hidden="true">
+                      {gauge.permanentPct > 0 ? (
+                        <span className="ic-acct-gauge-perm"
+                          style={{ width: `${String(gauge.permanentPct)}%` }} />
+                      ) : null}
+                      {gauge.expiringPct > 0 ? (
+                        <span className="ic-acct-gauge-exp"
+                          style={{ width: `${String(gauge.expiringPct)}%` }} />
+                      ) : null}
+                    </span>
+                    <div className="ic-acct-body">
+                      <div className="acct-head ic-acct-head">
+                        <span className="acct-dot" aria-hidden="true"
+                          style={disabled ? { background: 'var(--line-3)' } : undefined} />
+                        <span className="acct-name" title={shown.full}>{shown.name}</span>
+                        {servingAccountId === account.id ? (
+                          <span className="ic-acct-serving">当前使用</span>
+                        ) : null}
+                        <span className="ic-acct-state"
+                          data-tone={expired || dead ? 'err' : disabled ? 'off' : 'ok'}>
+                          {expired ? '已过期' : dead ? '登录失效' : disabled ? '已停用' : '正常'}
                         </span>
-                      )}
-                      <button
-                        type="button"
-                        role="switch"
-                        className="sw"
-                        aria-checked={!disabled}
-                        aria-label={shown.name}
-                        disabled={isBusy}
-                        onClick={() => { void accountAction(channel.id, account.id, 'toggle') }}
-                      />
-                    </div>
-                    <div className="acct-total" style={balance?.error !== undefined ? { flexWrap: 'wrap', alignItems: 'flex-start' } : undefined}>
-                      {balance?.error !== undefined
-                        ? <span className="acct-k" data-tone="err" title={balance.error}
-                            style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
-                              overflow: 'hidden', color: 'var(--warn)', lineHeight: 1.5, minWidth: 0, flex: '1 1 auto' }}>
-                            {balanceErrorText(balance.error)}
-                          </span>
-                        : value !== undefined
-                          ? <>
-                              <span className="acct-total-v num">{amount(value)}</span>
-                              <span className="acct-total-u">{unit}</span>
-                            </>
-                          : <span className="acct-total-v">{chosenEntry.balancePending ? '…' : '0'}</span>}
-                      {soon === undefined ? null : <span className="acct-soon">{soon}</span>}
-                    </div>
-                    {pct === undefined ? null : (
-                      <div className="acct-bar" title={buckets.map((b, i) => {
-                        const f = figures[i]
-                        if (f?.percent !== undefined) return `${b.name} ${String(Math.round(f.percent))}%`
-                        if (f?.amount !== undefined) return `${b.name} ${amount(f.amount)}${typeof f.total === 'number' ? ` / ${amount(f.total)}` : ''}`
-                        return b.name
-                      }).join(' · ')}>
-                        <span style={{ width: `${String(Math.max(0, Math.min(100, Math.round(pct))))}%` }} />
-                      </div>
-                    )}
-                    <details className="acct-detail">
-                      <summary>{t?.('channelpool.accountDetail') ?? '积分明细'}</summary>
-                      <dl className="facts">
-                        {visibleBuckets.map((b, i) => (
-                          <div className="fact" key={`${b.name}-${String(i)}`}>
-                            <dt>{b.name}</dt>
-                            {/* 设计稿写的是「398 / 500」—— 剩余 / 总量 */}
-                            <dd>
-                              {(() => {
-                                const f = packageFigures(b)
-                                if (f.amount !== undefined) {
-                                  return f.total === undefined
-                                    ? amount(f.amount)
-                                    : <>{amount(f.amount)}{' / '}{amount(f.total)}</>
-                                }
-                                if (f.percent !== undefined) {
-                                  return f.total === undefined
-                                    ? `剩余 ${String(Math.round(f.percent))}%`
-                                    : <>{amount(Math.round(f.total * f.percent / 100))}{' / '}{amount(f.total)}</>
-                                }
-                                return f.total === undefined ? '—' : <>—{' / '}{amount(f.total)}</>
-                              })()}
-                            </dd>
-                          </div>
-                        ))}
-                        {channel.credits?.status !== true && checkin === undefined ? null : (
-                          <div className="fact">
-                            <dt>{t?.('channelpool.todayClaimed') ?? '今日签到'}</dt>
-                            {checkin?.todayCheckedIn === true
-                              ? <dd style={{ color: 'var(--accent)' }}>
-                                  已领{typeof checkin.todayCredit === 'number' ? ` +${amount(checkin.todayCredit)}` : ''}
-                                </dd>
-                              : <dd>{t?.('channelpool.notClaimed') ?? '未领'}</dd>}
-                          </div>
-                        )}
-                      </dl>
-                      {/* 单号操作放在「积分明细」展开之后，不摊在卡面上 */}
-                      <div className="acct-more">
-                        {channel.id === 'doubao' && (
-                          <button type="button" className="tiny" disabled={isBusy}
-                            onClick={() => { void accountAction(channel.id, account.id, 'claim') }}>
-                            {t?.('channelpool.claimCredits') ?? '领取积分'}
+                        <button
+                          type="button"
+                          role="switch"
+                          className="sw"
+                          aria-checked={!disabled}
+                          aria-label={shown.name}
+                          disabled={isBusy}
+                          onClick={() => { void accountAction(channel.id, account.id, 'toggle') }}
+                        />
+                        <div className="ic-acct-menu-wrap">
+                          <button type="button" className="ic-acct-menu-btn"
+                            aria-haspopup="menu"
+                            aria-expanded={accountMenuKey === menuKey}
+                            aria-label={`${shown.name} 的操作`}
+                            title="账号操作"
+                            onClick={event => { toggleAccountMenu(event, menuKey) }}>
+                            ⋯
                           </button>
-                        )}
-                        <button type="button" className="tiny" disabled={isBusy}
-                          onClick={() => { void accountAction(channel.id, account.id, 'test') }}>
-                          {t?.('channelpool.testAccount') ?? '测试'}
-                        </button>
-                        <button type="button" className="tiny"
-                          disabled={isBusy || account.preferred === true}
-                          title={t?.('channelpool.preferHint') ?? '优先用这个账号接下一次请求'}
-                          onClick={() => { void preferAccount(channel.id, account.id) }}>
-                          {account.preferred === true
-                            ? (t?.('channelpool.preferred') ?? '首选')
-                            : (t?.('channelpool.prefer') ?? '设为首选')}
-                        </button>
-                        <button type="button" className="tiny" disabled={isBusy}
-                          onClick={() => { void accountAction(channel.id, account.id, 'refresh') }}>
-                          {t?.('channelpool.refreshAccount') ?? '刷新凭据'}
-                        </button>
-                        <button type="button" className="tiny" disabled={isBusy}
-                          style={{ color: 'var(--danger)' }}
-                          onClick={() => { void accountAction(channel.id, account.id, 'delete') }}>
-                          {t?.('channelpool.deleteAccount') ?? '删除'}
-                        </button>
+                          {accountMenuKey !== menuKey ? null : (
+                            <div className="ic-acct-menu" role="menu" data-align={accountMenuAlign}>
+                              {channel.id === 'doubao' ? (
+                                <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setAccountMenuKey(null)
+                                    void accountAction(channel.id, account.id, 'claim')
+                                  }}>
+                                  {t?.('channelpool.claimCredits') ?? '领取积分'}
+                                </button>
+                              ) : null}
+                              <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setAccountMenuKey(null)
+                                  void accountAction(channel.id, account.id, 'test')
+                                }}>
+                                {t?.('channelpool.testAccount') ?? '测试'}
+                              </button>
+                              <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                disabled={isBusy || account.preferred === true}
+                                title={t?.('channelpool.preferHint') ?? '优先用这个账号接下一次请求'}
+                                onClick={() => {
+                                  setAccountMenuKey(null)
+                                  void preferAccount(channel.id, account.id)
+                                }}>
+                                {account.preferred === true
+                                  ? (t?.('channelpool.preferred') ?? '首选')
+                                  : (t?.('channelpool.prefer') ?? '设为首选')}
+                              </button>
+                              <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setAccountMenuKey(null)
+                                  void accountAction(channel.id, account.id, 'refresh')
+                                }}>
+                                {t?.('channelpool.refreshAccount') ?? '刷新凭据'}
+                              </button>
+                              <button type="button" role="menuitem"
+                                className="ic-acct-menu-item ic-acct-menu-danger"
+                                data-delete-key={deleteKey}
+                                data-armed={deleteArmed ? 'true' : undefined}
+                                disabled={isBusy || deleting}
+                                onBlur={() => { if (deleteArmed) clearArmedDelete() }}
+                                onClick={() => {
+                                  const confirming = deleteArmed
+                                  handleDeleteClick(channel.id, account.id)
+                                  if (confirming) setAccountMenuKey(null)
+                                }}>
+                                {deleting
+                                  ? '删除中…'
+                                  : deleteArmed
+                                    ? '确认删除'
+                                    : (t?.('channelpool.deleteAccount') ?? '删除')}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </details>
+                      {balance?.error !== undefined ? (
+                        <div className="ic-acct-warn" title={balance.error}>
+                          {balanceErrorText(balance.error)}
+                        </div>
+                      ) : warning !== undefined ? (
+                        <div className="ic-acct-alert">
+                          <span>{warning}</span>
+                          <button type="button" className="ic-acct-relogin"
+                            onClick={() => { setLoginChannelId(channel.id) }}>
+                            重新登录
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="ic-acct-line2">
+                          <span className="ic-acct-balance num">{pending ? '…' : amount(value ?? 0)}</span>
+                          <span className="ic-acct-unit">{unit}</span>
+                          <span className="ic-acct-sep" aria-hidden="true">·</span>
+                          <span className="ic-acct-expiry">{soon ?? '长期有效'}</span>
+                          {canClaim ? (
+                            <>
+                              <span className="ic-acct-sep" aria-hidden="true">·</span>
+                              <span className="ic-acct-checkin" data-tone={checkedIn ? 'ok' : 'warn'}>
+                                {checkedIn ? '今日已签' : '今日未签'}
+                              </span>
+                            </>
+                          ) : null}
+                          {gauge.permanent > 0 && gauge.expiring > 0 ? (
+                            <span className="ic-acct-split"
+                              title={`永久 ${amount(gauge.permanent)} · 临期 ${amount(gauge.expiring)}`}>
+                              {`永久 ${amount(gauge.permanent)} · 临期 ${amount(gauge.expiring)}`}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
                   </article>
                 )
               })}
+
             </div>
           )}
         </section>
         )}
 
-        {/* ---------- 模型 ---------- */}
-        <section className="sec">
+        {/* ---------- 模型：前台只列已启用；编辑态才展开全量 ---------- */}
+        <section className="sec ic-sec">
           <div className="sec-head">
             <span className="sec-title">{t?.('channelpool.modelsTitle') ?? '模型'}</span>
             <span className="sec-n num">{`${String(modelsEnabled)}/${String(models.length)}`}</span>
-            <span className="sec-actions">
-              <button type="button" className="btn"
-                disabled={catalogBusy.has(channel.id)}
-                title={t?.('channelpool.reloadModelsHint') ?? '从上游重新读取这个渠道的模型列表（含倍率）'}
-                onClick={() => { void refreshChannelModels(channel.id) }}>
-                {catalogBusy.has(channel.id)
-                  ? (t?.('channelpool.reloadModelsBusy') ?? '正在读取…')
-                  : '重新获取模型'}
-              </button>
-              {!isMarvis && models.length < MODEL_SEARCH_THRESHOLD ? null : (
-                <input
-                  type="search"
-                  className="search"
-                  value={query}
-                  placeholder={t?.('channelpool.searchModels') ?? '搜索模型'}
-                  aria-label={t?.('channelpool.searchModels') ?? '搜索模型'}
-                  onChange={event => { setQuery(channel.id, event.target.value) }}
-                />
-              )}
-              {/* Marvis 的模型由插件适配器直接发布，没有黑名单可写，「全开 / 全关」画了也不生效 */}
-              {isMarvis ? null : (
-              <>
-              <button type="button" className="btn" disabled={isBusy || models.length === 0}
-                onClick={() => { void setAllModels(channel.id, true) }}>
-                {t?.('channelpool.allOn') ?? '全开'}
-              </button>
-              <button type="button" className="btn" disabled={isBusy || models.length === 0}
-                onClick={() => { void setAllModels(channel.id, false) }}>
-                {t?.('channelpool.allOff') ?? '全关'}
-              </button>
-              </>
-              )}
-            </span>
+            {isMarvis ? null : (
+              <span className="sec-actions">
+                <button type="button" className="ic-btn" aria-expanded={modelsEditing}
+                  onClick={() => { setModelsEditing(editing => !editing) }}>
+                  {modelsEditing ? '完成' : '编辑模型'}
+                </button>
+              </span>
+            )}
           </div>
           {models.length === 0 ? (
             <p className="hint">
@@ -3782,98 +4166,145 @@ export function ChannelPoolSection({ t, active, onAddAccount, autoClaim, autoCla
                 : (t?.('channelpool.modelError', { message: chosenEntry.modelError })
                   ?? `Could not list models: ${chosenEntry.modelError}`)}
             </p>
-          ) : visibleModels.length === 0 ? (
-            <p className="hint">
-              {t?.('channelpool.searchNone', { query: query.trim() }) ?? `没有匹配「${query.trim()}」的模型。`}
-            </p>
-          ) : (
-            <div className="models">
-              {visibleModels.map(model => {
-                const fact = facts.get(model.id)
-                const on = enabledIds.has(model.id)
-                const modalities = model.inputModalities ?? fact?.inputModalities
-                const vision = modalities?.includes('image') === true || modalities?.includes('images') === true
-                const mult = multiplierOf(model.name)
-                const free = model.isFree === true || (mult !== undefined && multiplierTone(mult) === 'free')
-                const description = model.description ?? fact?.description
-                /*
-                  上下文窗口选择：设计稿是每行右侧一个小下拉。
-                  只有原生窗口比默认上限大时才有得选（原生 / 默认上限）；
-                  否则就是一个只读的窗口大小。
-                */
-                const native = model.nativeContextWindow ?? model.contextWindow ?? fact?.contextWindow
-                const capped = native !== undefined && native > CONTEXT_BUDGET_DEFAULT
-                const budget = model.contextBudget ?? native
-                return (
-                  <div key={model.id} className="model" data-off={on ? undefined : 'true'}>
-                    <button
-                      type="button"
-                      role="switch"
-                      className="sw"
-                      aria-checked={isMarvis ? true : on}
-                      aria-label={baseName(model.name ?? model.id)}
-                      title={isMarvis ? 'Marvis 的模型都由服务端提供，不能单独关闭' : undefined}
-                      disabled={isBusy || isMarvis}
-                      onClick={() => { if (!isMarvis) void toggleModel(channel.id, model.id, !on) }}
-                    />
-                    <div className="model-main">
-                      <div className="model-top">
-                        <span className="model-name"
-                          title={description === undefined || description === '' ? model.id : `${model.id}\n${description}`}>
-                          {baseName(model.name ?? model.id)}
-                        </span>
-                        {free ? <span className="badge" data-kind="free">{t?.('channelpool.badgeFree') ?? '免费'}</span> : null}
-                        {vision ? <span className="badge" data-kind="vision">{t?.('channelpool.badgeVision') ?? '图像'}</span> : null}
-                        {model.dead === true ? <span className="badge">{t?.('channelpool.modelDead') ?? '不可用'}</span> : null}
-                      </div>
-                      {mult === undefined || /免费/u.test(mult) ? null : (
-                        <div className="model-sub">
-                          <span className="model-mult num" data-free={free ? 'true' : undefined}>
-                            {mult.replace(/x\s*/giu, '×')}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                    <div className="model-side">
-                      {native === undefined ? null : capped ? (
-                        <select
-                          className="ctx-select"
-                          aria-label={`${baseName(model.name ?? model.id)} ${t?.('channelpool.modelBudget') ?? '上下文大小'}`}
-                          value={String(budget === CONTEXT_BUDGET_DEFAULT ? CONTEXT_BUDGET_DEFAULT : native)}
-                          disabled={isBusy || !on}
-                          onChange={event => {
-                            const next = Number(event.target.value)
-                            void setContextBudget(channel.id, model.id, next === native ? undefined : CONTEXT_BUDGET_DEFAULT)
-                          }}
-                        >
-                          <option value={String(native)}>{formatModelCapacity(native)}</option>
-                          <option value={String(CONTEXT_BUDGET_DEFAULT)}>{formatModelCapacity(CONTEXT_BUDGET_DEFAULT)}</option>
-                        </select>
-                      ) : (
-                        <span className="model-mult num">{formatModelCapacity(native)}</span>
-                      )}
-                    </div>
-                  </div>
+          ) : !modelsEditing || isMarvis ? (
+            modelsEnabled === 0 ? (
+              isMarvis
+                ? <p className="hint">这个渠道还没有启用模型。</p>
+                : (
+                  <button type="button" className="ic-models-empty" onClick={() => { setModelsEditing(true) }}>
+                    暂未启用模型 · 点击选择
+                  </button>
                 )
-              })}
-            </div>
+            ) : (
+              <div className="ic-model-chips">
+                {models.filter(model => enabledIds.has(model.id)).map(model => {
+                  const view = modelView(model)
+                  return (
+                    <span key={model.id} className="ic-model-chip">
+                      <span className="ic-model-chip-name">{baseName(model.name ?? model.id)}</span>
+                      {view.free ? <span className="ic-model-chip-tag">{t?.('channelpool.badgeFree') ?? '免费'}</span> : null}
+                      {view.vision ? <span className="ic-model-chip-tag">{t?.('channelpool.badgeVision') ?? '图像'}</span> : null}
+                      {view.mult === undefined || /免费/u.test(view.mult) ? null : (
+                        <span className="ic-model-chip-mult">{view.mult.replace(/x\s*/giu, '×')}</span>
+                      )}
+                    </span>
+                  )
+                })}
+              </div>
+            )
+          ) : (
+            <>
+              <div className="ic-model-tools">
+                <input
+                  type="search"
+                  className="ic-model-search"
+                  value={query}
+                  placeholder={t?.('channelpool.searchModels') ?? '搜索模型'}
+                  aria-label={t?.('channelpool.searchModels') ?? '搜索模型'}
+                  onChange={event => { setQuery(channel.id, event.target.value) }}
+                />
+                <button type="button" className="ic-btn"
+                  disabled={catalogBusy.has(channel.id)}
+                  title={t?.('channelpool.reloadModelsHint') ?? '从上游重新读取这个渠道的模型列表（含倍率）'}
+                  onClick={() => { void refreshChannelModels(channel.id) }}>
+                  {catalogBusy.has(channel.id)
+                    ? (t?.('channelpool.reloadModelsBusy') ?? '正在读取…')
+                    : (t?.('channelpool.reloadModels') ?? '重新获取模型')}
+                </button>
+                <button type="button" className="ic-btn" disabled={isBusy || models.length === 0}
+                  onClick={() => { void setAllModels(channel.id, true) }}>
+                  {t?.('channelpool.allOn') ?? '全开'}
+                </button>
+                <button type="button" className="ic-btn" disabled={isBusy || models.length === 0}
+                  onClick={() => { void setAllModels(channel.id, false) }}>
+                  {t?.('channelpool.allOff') ?? '全关'}
+                </button>
+              </div>
+              {visibleModels.length === 0 ? (
+                <p className="hint">
+                  {t?.('channelpool.searchNone', { query: query.trim() }) ?? `没有匹配「${query.trim()}」的模型。`}
+                </p>
+              ) : (
+                <div className="models">
+                  {visibleModels.map(model => {
+                    const view = modelView(model)
+                    const on = enabledIds.has(model.id)
+                    return (
+                      <div key={model.id} className="model" data-off={on ? undefined : 'true'}>
+                        <button
+                          type="button"
+                          role="switch"
+                          className="sw"
+                          aria-checked={on}
+                          aria-label={baseName(model.name ?? model.id)}
+                          disabled={isBusy}
+                          onClick={() => { void toggleModel(channel.id, model.id, !on) }}
+                        />
+                        <div className="model-main">
+                          <div className="model-top">
+                            <span className="model-name"
+                              title={view.description === undefined || view.description === ''
+                                ? model.id
+                                : `${model.id}\n${view.description}`}>
+                              {baseName(model.name ?? model.id)}
+                            </span>
+                            {view.free ? <span className="badge" data-kind="free">{t?.('channelpool.badgeFree') ?? '免费'}</span> : null}
+                            {view.vision ? <span className="badge" data-kind="vision">{t?.('channelpool.badgeVision') ?? '图像'}</span> : null}
+                            {model.dead === true ? <span className="badge">{t?.('channelpool.modelDead') ?? '不可用'}</span> : null}
+                          </div>
+                          {view.mult === undefined || /免费/u.test(view.mult) ? null : (
+                            <div className="model-sub">
+                              <span className="model-mult num" data-free={view.free ? 'true' : undefined}>
+                                {view.mult.replace(/x\s*/giu, '×')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="model-side">
+                          {view.native === undefined ? null : view.capped ? (
+                            <select
+                              className="ctx-select"
+                              aria-label={`${baseName(model.name ?? model.id)} ${t?.('channelpool.modelBudget') ?? '上下文大小'}`}
+                              value={String(view.budget === CONTEXT_BUDGET_DEFAULT ? CONTEXT_BUDGET_DEFAULT : view.native)}
+                              disabled={isBusy || !on}
+                              onChange={event => {
+                                const next = Number(event.target.value)
+                                void setContextBudget(channel.id, model.id,
+                                  next === view.native ? undefined : CONTEXT_BUDGET_DEFAULT)
+                              }}
+                            >
+                              <option value={String(view.native)}>{formatModelCapacity(view.native)}</option>
+                              <option value={String(CONTEXT_BUDGET_DEFAULT)}>{formatModelCapacity(CONTEXT_BUDGET_DEFAULT)}</option>
+                            </select>
+                          ) : (
+                            <span className="model-mult num">{formatModelCapacity(view.native)}</span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </>
           )}
           {/*
             `closed` is the pack's own word for "this channel has models but
             every one of them is in the blacklist".
           */}
-          {status?.closed === true && (
+          {/* 只读态已经有「暂未启用模型 · 点击选择」虚线框，不再叠一段旧文案 */}
+          {modelsEditing && status?.closed === true && (
             <p className="note">
               {t?.('channelpool.everyModelOff', { total: status.modelsTotal })
                 ?? `All ${status.modelsTotal} models are switched off.`}
             </p>
           )}
-          {isMarvis ? null : (
+          {isMarvis || !modelsEditing ? null : (
             <div className="hint"><b>提示</b><span>只勾选要用的模型即可。倍率是相对积分消耗，越小越省。</span></div>
           )}
         </section>
       </div>
     </main>
+    {picker}
     </>
   )
 }

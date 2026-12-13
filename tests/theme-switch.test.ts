@@ -36,6 +36,8 @@ const hasDesign = existsSync(designUrl)
 const designTokens = hasDesign ? readFileSync(designUrl, 'utf8') : ''
 const styleInstaller = readFileSync(new URL('../src/client/design-style.ts', import.meta.url), 'utf8')
 const shell = readFileSync(new URL('../src/client/shell.tsx', import.meta.url), 'utf8')
+const settings = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
+const poolCard = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
 const responsive = readFileSync(new URL('../src/client/responsive-css.ts', import.meta.url), 'utf8')
 const locales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
 
@@ -143,6 +145,60 @@ describe('样式表把它接进去了', () => {
     // 排在最后：将来任何一份样式表也写了同名变量时，仍然是亮色档说话。
     expect(styleInstaller).toContain('${LIGHT_THEME_CSS}`')
   })
+
+  it('跟随宿主也接进去了，且排在护眼绿之前（主题层最后说话）', () => {
+    expect(styleInstaller).toContain('HOST_THEME_CSS')
+    expect(styleInstaller.indexOf('${HOST_THEME_CSS}')).toBeLessThan(styleInstaller.indexOf('${LIGHT_THEME_CSS}'))
+  })
+})
+
+describe('跟随宿主（host）', () => {
+  const hostBody = () => ruleBody(themeModule, '.app[data-theme="host"]') ?? ''
+  const HOST_VARS = [
+    '--bg', '--surface', '--surface-2', '--surface-3',
+    '--text', '--muted', '--faint',
+    '--line', '--line-2', '--line-3', '--line-strong',
+    '--accent', '--accent-ink', '--accent-soft',
+    '--ok', '--warn', '--danger',
+  ] as const
+
+  it('插件侧有 .app[data-theme="host"]', () => {
+    expect(ruleBody(themeModule, '.app[data-theme="host"]')).toBeDefined()
+  })
+
+  it('关键变量全部映射到宿主主题变量，且带 fallback', () => {
+    const body = hostBody()
+    for (const name of HOST_VARS) expect(body, `${name} 必须在 host 档里声明`).toContain(`${name}:`)
+    // 背景/文字/主色必须真正读宿主的 --dsw-alias-*，不是写死一套暗色
+    for (const hostVar of [
+      '--dsw-alias-bg-base',
+      '--dsw-alias-bg-layer-1',
+      '--dsw-alias-bg-layer-2',
+      '--dsw-alias-border-l1',
+      '--dsw-alias-border-l2',
+      '--dsw-alias-label-primary',
+      '--dsw-alias-label-secondary',
+      '--dsw-alias-brand-primary',
+    ]) {
+      expect(body, `${hostVar} 未被桥接`).toContain(`var(${hostVar},`)
+    }
+  })
+
+  it('不挂 :root，也不跟 prefers-color-scheme 走', () => {
+    expect(themeModule).not.toContain(':root[data-theme')
+    expect(themeModule).not.toMatch(/^\s*@media\s*\(prefers-color-scheme/mu)
+  })
+
+  it('主色上的字固定高对比白', () => {
+    expect(valueOf(hostBody(), '--accent-ink')).toBe('#ffffff')
+  })
+
+  it('状态色走宿主的 state 变量，和品牌色解耦', () => {
+    const body = hostBody()
+    expect(valueOf(body, '--ok')).toContain('--dsw-alias-state-success-primary')
+    expect(valueOf(body, '--warn')).toContain('--dsw-alias-state-warn-primary')
+    expect(valueOf(body, '--danger')).toContain('--dsw-alias-state-error-primary')
+  })
 })
 
 describe('开关接到 .app 上', () => {
@@ -150,16 +206,20 @@ describe('开关接到 .app 上', () => {
     expect(shell).toContain('data-theme={theme}')
   })
 
-  it('左下角有这一格，标签说清楚按了会变成什么', () => {
-    expect(shell).toContain('rail-theme')
-    expect(shell).toContain("'shell.themeToLight'")
-    expect(shell).toContain("'shell.themeToDark'")
+  it('主题三选一收进设置页，外壳不再有切换按钮', () => {
+    expect(shell).not.toContain('rail-theme')
+    expect(shell).not.toContain('xdpool-theme-toggle')
+    expect(settings).toContain('ic-theme-pick')
+    expect(settings).toContain("'shell.themeHost'")
+    expect(settings).toContain("'shell.themeDark'")
+    expect(settings).toContain("'shell.themeLight'")
+    expect(poolCard).toContain('theme={theme}')
     expect(locales).toContain("'shell.themeLight': '护眼绿'")
   })
 
-  it('手机档把它单独放回 dock（.rail-foot 整体是收起的）', () => {
-    expect(responsive).toContain('.rail-foot > .rail-theme')
-    expect(responsive).toContain('.rail-foot > *{display:none}')
+  it('手机顶栏只剩菜单、标题和模式胶囊', () => {
+    expect(shell).not.toContain('xdpool-theme-toggle')
+    expect(responsive).not.toContain('.app[data-w="phone"] .rail{position:absolute')
   })
 })
 
@@ -173,8 +233,9 @@ describe('没有 window 时也要能算出一个主题', () => {
     expect(storedTheme()).toBeUndefined()
   })
 
-  it('两个方向互反，不会切了没反应', () => {
-    expect(otherTheme('light')).toBe('dark')
+  it('三档循环：host → dark → light → host，不会卡住', () => {
+    expect(otherTheme('host')).toBe('dark')
     expect(otherTheme('dark')).toBe('light')
+    expect(otherTheme('light')).toBe('host')
   })
 })

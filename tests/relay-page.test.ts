@@ -21,6 +21,8 @@ const shell = read('src/client/shell.tsx')
 const styles = read('src/client/styles.ts')
 /** 设计稿的 CSS —— 网关页已按它重写，类名不再带 dsm-xdpool- 前缀。 */
 const DESIGN_CSS = read('src/client/design-css.ts')
+/** Phase 2 起，页面共用的 404 提示/信息中心类在 info-center-css.ts。 */
+const INFO_CENTER_CSS = read('src/client/info-center-css.ts')
 const server = read('src/relay.ts')
 const index = read('src/index.ts')
 const paths = read('src/status-paths.ts')
@@ -141,7 +143,7 @@ describe('gateway panel', () => {
       规则在 design-css.ts 里，不在 styles.ts 里 —— 所以查设计稿那份。
     */
     for (const name of new Set(owned)) {
-      expect(DESIGN_CSS, `设计稿 CSS 里没有 .${name}`).toContain(`.${name}`)
+      expect(DESIGN_CSS + INFO_CENTER_CSS, `样式表里没有 .${name}`).toContain(`.${name}`)
     }
     expect(styles).toContain('export const GATEWAY_CARD_CSS')
   })

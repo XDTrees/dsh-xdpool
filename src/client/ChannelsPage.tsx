@@ -59,14 +59,25 @@ import { laneRegionOf } from './lane-helpers.ts'
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
 /* magpie 式回调粘贴引导：纯前端校验 + 可操作文案（阶段 A3） */
 import { callbackReasonText, checkManualCallback } from '../manual-callback.ts'
-/** 登录成功后要作废账号数缓存，否则账号池还显示旧的计数。 */
-import { invalidateProviderStatusCache } from './ChannelPoolSection.tsx'
 import type { XdPoolSettingsKey } from './locales.ts'
 import { channelIcon, channelInitials } from './channel-icons.ts'
+import { withRouteNotMountedHint } from './http-hint.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 export interface ChannelsPageProps {
   t?: Translate | undefined
+  /**
+   * 内嵌单渠道登录（一级「登录通道」Tab 已移除）。
+   *
+   * 传了这个 channel，页面跳过列表、直接启动这一家的登录流程，并把
+   * 登录中/失败/取消/完成回调交给宿主（账号池详情区）。状态机、轮询、
+   * 打开登录页与粘贴凭据的代码都是本页原有那一份，没有复制。
+   */
+  embeddedChannel?: PoolWebChannel | undefined
+  /** 取消 / 完成 / 失败后点「返回」：宿主收回内嵌面板。 */
+  onExit?: (() => void) | undefined
+  /** 登录成功并自动接入账号池之后：宿主刷新账号数据（含作废账号数缓存）。 */
+  onSignedIn?: ((channelId: string) => void) | undefined
 }
 /** How often a login in flight is checked, in milliseconds. */
 const POLL_INTERVAL_MS = 2_000
@@ -201,7 +212,7 @@ function signInHint(channel: PoolWebChannel): string {
   return '用手机号或已有的登录方式都行。'
 }
 
-export function ChannelsPage(_props: ChannelsPageProps) {
+export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: ChannelsPageProps) {
   const [status, setStatus] = useState<PoolWebChannelsStatus | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
   const [ui, setUi] = useState<Record<string, ChannelUiState>>({})
@@ -221,7 +232,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   /** 插件自己渠道的账号数，按渠道 id。 */
   const [ownCounts, setOwnCounts] = useState<Readonly<Record<string, number>>>({})
   /** 正在看登录引导的渠道；undefined 时显示渠道列表。 */
-  const [active, setActive] = useState<string | undefined>(undefined)
+  const [active, setActive] = useState<string | undefined>(embeddedChannel?.id)
   const mounted = useRef(true)
   /** Timers for in-flight logins, keyed by channel id. */
   const timers = useRef(new Map<string, number>())
@@ -258,7 +269,13 @@ export function ChannelsPage(_props: ChannelsPageProps) {
       const value: unknown = await response.json().catch(() => undefined)
       if (!response.ok) {
         const detail = value as { error?: string } | undefined
-        if (mounted.current) setError(zh(detail?.error, `读取登录通道失败（HTTP ${String(response.status)}）`))
+        if (mounted.current) {
+          setError(withRouteNotMountedHint(
+            zh(detail?.error, `读取登录通道失败（HTTP ${String(response.status)}）`),
+            response.status,
+            t,
+          ))
+        }
         return
       }
       if (mounted.current && signal?.aborted !== true) {
@@ -269,7 +286,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
       if (signal?.aborted === true) return
       if (mounted.current) setError(zh(cause instanceof Error ? cause.message : undefined, '读取登录通道失败'))
     }
-  }, [])
+  }, [t])
   /**
    * Re-read which pack channels are connected.
    *
@@ -379,7 +396,11 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     setAddedAt(prev => rememberChannelAddedAt(prev, channelId, Date.now()))
     setUi(prev => ({ ...prev, [channelId]: { phase: 'done', message } }))
     setActive(prev => (prev === channelId ? undefined : prev))
-  }, [])
+    // 登录成功：宿主要刷新账号数据（账号池那 30 秒的计数缓存也必须作废）。
+    onSignedIn?.(channelId)
+    // 内嵌面板用完即收；列表模式下 onExit 为空，不影响原行为。
+    onExit?.()
+  }, [onExit, onSignedIn])
   const fail = useCallback((channelId: string, message: string, via?: ChannelUiState['via']): void => {
     setUi(prev => ({ ...prev, [channelId]: { phase: 'failed', message, via } }))
   }, [])
@@ -422,7 +443,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           账号池那边若还拿着 30 秒前的计数，会显示旧的数字，
           看起来就像「登上了但池子没同步」。
         */
-        invalidateProviderStatusCache()
         refresh()
       }
       timers.current.set(channel.id, window.setInterval(() => { void tick() }, POLL_INTERVAL_MS))
@@ -467,7 +487,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
               原来只调了 load() 刷新登录通道自己的数据 —— 账号池那份 30 秒的
               账号数缓存没作废，切过去还是旧数字，看起来像「登上了但池子没同步」。
             */
-            invalidateProviderStatusCache()
             void load()
             return
           }
@@ -554,12 +573,29 @@ export function ChannelsPage(_props: ChannelsPageProps) {
     }
     void signIn(channel, countFor(channel))
   }, [countFor, signIn, startPaste])
+  /**
+   * 内嵌模式：宿主打开这块面板就等于点了这一家的「登录」。
+   *
+   * 只启动一次。`start` 的依赖里有 countFor，账号数一刷新它就会换身份；
+   * 没有这道 guard，登录中会被重启、div 里的轮询也会跟着重来。
+   */
+  const embeddedStarted = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (embeddedChannel === undefined) {
+      embeddedStarted.current = undefined
+      return
+    }
+    if (embeddedStarted.current === embeddedChannel.id) return
+    embeddedStarted.current = embeddedChannel.id
+    start(embeddedChannel)
+  }, [embeddedChannel, start])
   const cancel = useCallback((channelId: string): void => {
     stopPolling(channelId)
     bump(channelId)
     setUi(prev => ({ ...prev, [channelId]: IDLE }))
     setActive(undefined)
-  }, [bump, stopPolling])
+    onExit?.()
+  }, [bump, onExit, stopPolling])
   /**
    * 「我已完成登录」：立刻查一次，不等下一轮。
    *
@@ -576,7 +612,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
           if (answer.done && answer.success !== false) {
             stopPolling(channel.id)
             finishDone(channel.id)
-            invalidateProviderStatusCache()
             refresh()
             return
           }
@@ -600,7 +635,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
         bump(channel.id)
         finishDone(channel.id)
         /* 自家适配器的登录（astudio / accio / magicrew）也走这条，同样要作废账号数缓存 */
-        invalidateProviderStatusCache()
         return
       }
     }
@@ -653,7 +687,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
         return
       }
       finishDone(channelId)
-      invalidateProviderStatusCache()
       refresh()
       void load()
     } catch (cause: unknown) {
@@ -703,8 +736,8 @@ export function ChannelsPage(_props: ChannelsPageProps) {
   }, [channels, query])
 
   const ownedElsewhere = status?.reason === ROUTE_OWNED_ELSEWHERE
-  const activeChannel = active === undefined ? undefined : channels.find(c => c.id === active)
-  const activeUi = active === undefined ? IDLE : (ui[active] ?? IDLE)
+  const activeChannel = embeddedChannel ?? (active === undefined ? undefined : channels.find(c => c.id === active))
+  const activeUi = activeChannel === undefined ? IDLE : (ui[activeChannel.id] ?? IDLE)
 
   /* ---------- 登录中引导（login-start.html） ---------- */
   if (activeChannel !== undefined && activeUi.phase !== 'idle' && activeUi.phase !== 'done') {
@@ -772,7 +805,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 >
                   微信登录
                 </button>
-                <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>
             </>
           )}
@@ -818,7 +850,7 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                   <span className="step-n" data-wait="true">3</span>
                   <span className="step-b">
                     <span className="step-t" data-wait="true">自动读取凭据并接入账号池</span>
-                    <span className="step-d">读到后这里会自动回到登录通道，新账号出现在账号池里。</span>
+                    <span className="step-d">读到后这里会自动回到账号池，新账号直接出现在这个渠道下面。</span>
                   </span>
                 </div>
               </div>
@@ -827,7 +859,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 {activeUi.loginUrl !== undefined && (
                   <a className="btn" href={activeUi.loginUrl} target="_blank" rel="noopener noreferrer">{activeUi.manualOpen ? '打开登录页' : '重新打开登录页'}</a>
                 )}
-                <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>
               {activeUi.message !== undefined && <p className="hint">{activeUi.message}</p>}
             </>
@@ -840,9 +871,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                   <span className="banner-t">正在验证凭据…</span>
                   <span className="banner-d">验证通过后会自动接入账号池。凭据只留在这台机器上。</span>
                 </span>
-              </div>
-              <div className="row">
-                <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>
             </>
           )}
@@ -903,7 +931,6 @@ export function ChannelsPage(_props: ChannelsPageProps) {
                 >
                   提交
                 </button>
-                <button type="button" className="btn" onClick={() => { cancel(channel.id) }}>取消</button>
               </div>
             </>
           )}
@@ -935,6 +962,28 @@ export function ChannelsPage(_props: ChannelsPageProps) {
             </>
           )}
         </div>
+      </main>
+    )
+  }
+
+  /*
+    内嵌模式：自动启动前 / 刚完成时不要闪一下整张渠道列表。
+    给一个同款头部 + 取消，布局和登录页一致，父组件随后会卸载它。
+  */
+  if (embeddedChannel !== undefined && (activeUi.phase === 'idle' || activeUi.phase === 'done')) {
+    return (
+      <main className="main">
+        <header className="mhead">
+          <div className="mhead-title">
+            <span className="mhead-name">{embeddedChannel.name}</span>
+            <span className="mhead-org">{embeddedChannel.org}</span>
+            <span className="pill" data-tone="warn">登录中</span>
+          </div>
+          <div className="mhead-actions">
+            <button type="button" className="btn" onClick={() => { cancel(embeddedChannel.id) }}>取消</button>
+          </div>
+        </header>
+        <div className="mbody"><p className="hint">正在准备登录…</p></div>
       </main>
     )
   }
