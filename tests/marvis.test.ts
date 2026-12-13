@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { deviceGuid, resetDeviceCache } from '../src/marvis-device.ts'
 import { extractCode } from '../src/marvis-session.ts'
 import { MARVIS_MODELS, MARVIS_DEFAULT_MODEL, findMarvisModel } from '../src/marvis-models.ts'
-import { chatHeaders, marvisExt, ualSignature, uskeyOf } from '../src/marvis-protocol.ts'
+import { chatHeaders, marvisContext, marvisExt, ualSignature, uskeyOf } from '../src/marvis-protocol.ts'
 
 /**
  * The pieces of the Marvis channel that decide whether the upstream accepts a request.
@@ -41,22 +41,36 @@ describe('the fingerprint', () => {
   })
 
   it('omits qimei36 rather than inventing one', () => {
-    // The field must match the device; a made-up value is worse than an absent one.
+    /*
+      字段必须与设备一致，编一个比缺席更糟。
+
+      装了 Beacon SDK 时这里是设备真值；没有 SDK 时字段整个缺席。两种都对，不允许的是
+      填一个占位串 —— 所以「有值」必须长得像真的 qimei36（36–40 位小写 hex）。
+    */
     const parsed = JSON.parse(marvisExt({ guid: 'b'.repeat(32) })) as Record<string, unknown>
-    expect(parsed['qimei36']).toBeUndefined()
+    const value = parsed['qimei36']
+    if (value !== undefined) {
+      expect(typeof value).toBe('string')
+      expect(value as string).toMatch(/^[0-9a-f]{36,40}$/u)
+    }
   })
 })
 
 describe('the chat headers', () => {
   const account = { openid: 'o', accessToken: 't', loginType: '1', guid: 'c'.repeat(32), expiresAt: 0 }
+  /**
+   * 请求上下文是 uskey 的签名原文，头部与它必须同源，所以 `chatHeaders` 收它而不是自己造。
+   * 用固定 model 取值即可 —— 这里断言的是头部的存在性，不是上下文怎么生成。
+   */
+  const ctx = marvisContext('main-auto')
 
   it('identifies as the client, not a browser', () => {
     // A browser UA here is answered 4100404 — risk control, not an auth problem.
-    expect(chatHeaders(account)['User-Agent']).toBe('AsyncOpenAI/Python 2.32.0')
+    expect(chatHeaders(account, ctx)['User-Agent']).toBe('AsyncOpenAI/Python 2.32.0')
   })
 
   it('carries every Ual-Access header the gateway checks', () => {
-    const headers = chatHeaders(account)
+    const headers = chatHeaders(account, ctx)
     for (const name of ['Ual-Access-Openid', 'Ual-Access-Access-Token', 'Ual-Access-Login-Type', 'Ual-Access-Guid', 'Ual-Access-MarvisExt']) {
       expect(headers[name], name).toBeTruthy()
     }
@@ -65,7 +79,7 @@ describe('the chat headers', () => {
   it('does not carry a business signature', () => {
     // `Ual-Access-Signature` belongs to `/v3/*`. Sending it to the gateway turns a 403 into a
     // 401 and sends the reader looking for an expired session.
-    expect(chatHeaders(account)['Ual-Access-Signature']).toBeUndefined()
+    expect(chatHeaders(account, ctx)['Ual-Access-Signature']).toBeUndefined()
   })
 })
 

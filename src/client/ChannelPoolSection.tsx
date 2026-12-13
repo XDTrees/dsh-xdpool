@@ -112,6 +112,8 @@ import {
   POOL_DOUBAO_QUOTA_PATH,
   POOL_DOUBAO_SESSION_PATH,
   POOL_MARVIS_SESSION_PATH,
+  POOL_MARVIS_OPTIONS_PATH,
+  POOL_MARVIS_NATIVE_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from '../status-paths.ts'
 // The DATA module, not `doubao-llm.ts`: the latter reaches `node:fs`/`node:child_process`
@@ -802,6 +804,103 @@ function writeStoredPool(entries: readonly ChannelEntry[], marvis: readonly Marv
     globalThis.localStorage?.setItem(POOL_STORE_KEY, JSON.stringify(blob))
   } catch {
     // 写不进去就算了，下次照常从后端读
+  }
+}
+
+/**
+ * Marvis 本地签名组件的状态。
+ *
+ * 这四个文件是腾讯客户端自带的二进制，插件不随包分发：用户装一次客户端，插件静默拷到
+ * `~/.dsh/marvis-native/`，拷完就能卸载。非 Windows 端目前只回一句平台说明。
+ */
+interface MarvisNativeState {
+  ready: boolean
+  dir: string
+  missing: readonly string[]
+  reason?: string
+  /** 从哪个安装目录拷来的；本机自备时没有。 */
+  source?: string
+  platform: string
+}
+
+function marvisNativeOf(body: Record<string, unknown>): MarvisNativeState {
+  const missing = Array.isArray(body['missing'])
+    ? body['missing'].filter((entry): entry is string => typeof entry === 'string')
+    : []
+  return {
+    ready: body['ready'] === true,
+    dir: typeof body['dir'] === 'string' ? body['dir'] : '',
+    missing,
+    ...(typeof body['reason'] === 'string' && body['reason'] !== '' ? { reason: body['reason'] } : {}),
+    ...(typeof body['source'] === 'string' && body['source'] !== '' ? { source: body['source'] } : {}),
+    platform: typeof body['platform'] === 'string' ? body['platform'] : '',
+  }
+}
+
+/** GET = 只看现状；force = POST 强制重新检测并静默拷贝。 */
+async function readMarvisNative(force = false): Promise<MarvisNativeState | undefined> {
+  try {
+    const response = await fetch(POOL_MARVIS_NATIVE_PATH, {
+      method: force ? 'POST' : 'GET',
+      credentials: 'same-origin',
+    })
+    if (!response.ok) return undefined
+    return marvisNativeOf(await response.json() as Record<string, unknown>)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Marvis 的 system 首行改写设置 —— 卡片上那两个控件。
+ *
+ * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
+ * `always` 每个请求都换首行，`off` 一个字节都不改。
+ */
+interface MarvisFirstLineSettings {
+  mode: 'off' | 'blocked' | 'always'
+  /** 用户填的原文；空串表示用内置兜底句。 */
+  text: string
+  /** 真正会写进请求的那一行（后端算好的；留空时就是内置句）。 */
+  effective: string
+}
+
+/** 把一个未校验的响应体收成设置；形状不认识就当不存在。 */
+function marvisFirstLineOf(body: Record<string, unknown>): MarvisFirstLineSettings {
+  const mode = body['mode']
+  return {
+    mode: mode === 'always' || mode === 'off' || mode === 'blocked' ? mode : 'blocked',
+    text: typeof body['text'] === 'string' ? body['text'] : '',
+    effective: typeof body['effective'] === 'string' ? body['effective'] : '',
+  }
+}
+
+/** 读一次首行改写设置；读不到就答 undefined，卡片据此不画控件。 */
+async function readMarvisFirstLine(): Promise<MarvisFirstLineSettings | undefined> {
+  try {
+    const response = await fetch(POOL_MARVIS_OPTIONS_PATH, { credentials: 'same-origin' })
+    if (!response.ok) return undefined
+    return marvisFirstLineOf(await response.json() as Record<string, unknown>)
+  } catch {
+    return undefined
+  }
+}
+
+/** 写回一次；答后端算好的新值，失败答 undefined（卡片保留旧值）。 */
+async function saveMarvisFirstLine(
+  patch: { mode?: MarvisFirstLineSettings['mode']; text?: string },
+): Promise<MarvisFirstLineSettings | undefined> {
+  try {
+    const response = await fetch(POOL_MARVIS_OPTIONS_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify(patch),
+    })
+    if (!response.ok) return undefined
+    return marvisFirstLineOf(await response.json() as Record<string, unknown>)
+  } catch {
+    return undefined
   }
 }
 
@@ -1843,6 +1942,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /** Marvis 每个账号自己的 token 用量（marvis.html 的 .quota）。 */
   const [marvisQuotas, setMarvisQuotas] = useState<readonly MarvisQuota[] | undefined>(
     () => marvisQuotaSnapshot ?? storedPoolOnce()?.marvis)
+  /** Marvis 的首行改写设置；`undefined` = 还没读到，卡片不画控件。 */
+  const [marvisFirstLine, setMarvisFirstLine] = useState<MarvisFirstLineSettings | undefined>(undefined)
+  /** Marvis 本地签名组件的状态；`undefined` = 还没读到。 */
+  const [marvisNative, setMarvisNative] = useState<MarvisNativeState | undefined>(undefined)
+  const [marvisNativeChecking, setMarvisNativeChecking] = useState(false)
   const [usageBusy, setUsageBusy] = useState(false)
   useEffect(() => {
     let live = true
@@ -1931,12 +2035,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const rosterIds = REGISTERED_CHANNELS
         .filter(channel => !REGION_OWNED_CHANNELS.has(channel.id))
         .map(channel => channel.id)
-      const [channelsRaw, firstStatus, doubaoAccount, marvisSession] = await Promise.all([
+      const [channelsRaw, firstStatus, doubaoAccount, marvisSession, marvisFirstLineOptions, marvisNativeState] = await Promise.all([
         fetchChannels(),
         cachedProviderStatus(rosterIds),
         readDoubaoAccount(),
         readMarvisSession(),
+        readMarvisFirstLine(),
+        readMarvisNative(),
       ])
+      if (mountedRef.current) setMarvisFirstLine(marvisFirstLineOptions)
+      if (mountedRef.current) setMarvisNative(marvisNativeState)
       const channels = channelsRaw.filter(channel => !REGION_OWNED_CHANNELS.has(channel.id))
       // `account.list` filters by provider on its very first line
       // (pool.listAccounts), so an empty payload matches nothing and answers
@@ -3736,6 +3844,126 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               <span className="banner-t">这个渠道按 token 计，不是积分</span>
               <span className="banner-d">
                 {`每个账号每天 1,000 万 token，${marvisResetText(marvisReset)}。所以卡片上画的是 token 用量条，不是积分数字。`}
+              </span>
+            </span>
+          </div>
+        ) : null}
+
+        {/*
+          本地签名组件：四个文件是腾讯客户端自带的二进制，插件包里不带它们。
+          没装过客户端就给出安装指引；缓存完成后明确告诉用户可以卸载。
+        */}
+        {isMarvis && marvisNative !== undefined ? (
+          <div className="banner">
+            <span className="banner-body">
+              <span className="banner-t">
+                {marvisNative.ready
+                  ? (marvisNative.source === undefined
+                      ? '签名组件已就绪'
+                      : (t?.('channelpool.marvisNativeReady')
+                        ?? '签名组件已缓存到本地，现在可以卸载 Marvis 客户端。'))
+                  : marvisNative.platform !== 'win32'
+                    ? (marvisNative.reason ?? '腾讯 Marvis 本地签名组件目前仅支持 Windows 端')
+                    : '本地签名组件未就绪'}
+              </span>
+              {marvisNative.ready ? null : (
+                <span className="banner-d">
+                  {marvisNative.platform !== 'win32'
+                    ? '非 Windows 端暂不适配：这个渠道会用随机指纹，可能被上游以 4100404 拒绝。'
+                    : (t?.('channelpool.marvisNativeMissing')
+                      ?? '请先安装一次腾讯 Marvis 客户端（无需打开）。本插件登录并缓存组件后，即可把它卸载。')}
+                </span>
+              )}
+              {marvisNative.ready || marvisNative.platform !== 'win32' ? null : (
+                <span
+                  className="banner-d"
+                  style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}
+                >
+                  <span>
+                    {marvisNative.missing.length === 0 ? '' : `缺少：${marvisNative.missing.join(' / ')}`}
+                  </span>
+                  <button
+                    type="button"
+                    className="tiny"
+                    disabled={marvisNativeChecking}
+                    onClick={() => {
+                      setMarvisNativeChecking(true)
+                      void readMarvisNative(true).then((next) => {
+                        if (!mountedRef.current) return
+                        setMarvisNative(next)
+                        setMarvisNativeChecking(false)
+                      })
+                    }}
+                  >
+                    {marvisNativeChecking
+                      ? (t?.('channelpool.marvisNativeChecking') ?? '检测中…')
+                      : (t?.('channelpool.marvisNativeRecheck') ?? '重新检测')}
+                  </button>
+                </span>
+              )}
+              {marvisNative.ready && marvisNative.dir !== '' ? (
+                <span className="banner-d">{`缓存目录：${marvisNative.dir}`}</span>
+              ) : null}
+            </span>
+          </div>
+        ) : null}
+
+        {/*
+          Marvis 首行改写：上游按「身份词」过滤 system 首行，被拦时答 4100406。
+          两个开关与 magpie-marvis 一一对应；文本留空就用内置兜底句。
+        */}
+        {isMarvis && marvisFirstLine !== undefined ? (
+          <div className="banner">
+            <span className="banner-body">
+              <span className="banner-t">
+                {t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+              </span>
+              <span
+                className="banner-d"
+                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+              >
+                <select
+                  className="tiny"
+                  aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+                  value={marvisFirstLine.mode}
+                  disabled={isBusy}
+                  onChange={(event) => {
+                    const mode = event.target.value
+                    if (mode !== 'off' && mode !== 'blocked' && mode !== 'always') return
+                    setMarvisFirstLine({ ...marvisFirstLine, mode })
+                    void saveMarvisFirstLine({ mode }).then((next) => {
+                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                    })
+                  }}
+                >
+                  <option value="off">{t?.('channelpool.marvisFirstLineOff') ?? '不改写'}</option>
+                  <option value="blocked">
+                    {t?.('channelpool.marvisFirstLineBlocked') ?? '被上游拒绝时兜底重发（4100406）'}
+                  </option>
+                  <option value="always">
+                    {t?.('channelpool.marvisFirstLineAlways') ?? '每个请求都改写'}
+                  </option>
+                </select>
+                <input
+                  className="tiny"
+                  type="text"
+                  value={marvisFirstLine.text}
+                  placeholder={marvisFirstLine.effective}
+                  aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+                  style={{ minWidth: 280, flex: '1 1 280px' }}
+                  disabled={isBusy}
+                  onChange={(event) => { setMarvisFirstLine({ ...marvisFirstLine, text: event.target.value }) }}
+                  onBlur={(event) => {
+                    const text = event.target.value
+                    void saveMarvisFirstLine({ text }).then((next) => {
+                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                    })
+                  }}
+                />
+              </span>
+              <span className="banner-d">
+                {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
+                  ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
               </span>
             </span>
           </div>

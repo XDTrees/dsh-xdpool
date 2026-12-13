@@ -553,6 +553,20 @@ export interface Config {
    */
   doubaoHideAllModels?: boolean
   /**
+   * Marvis 的 system 首行改写策略。
+   *
+   * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`。`blocked`（默认）只在被拦
+   * 之后换兜底句重发一次；`always` 每个请求都改；`off` 一个字节都不动。
+   */
+  marvisFirstLineMode?: 'off' | 'blocked' | 'always'
+  /**
+   * 要写进去的第一行；空串 = 内置兜底句（`You are Marvis, Tencent's AI assistant.`）。
+   *
+   * 与 magpie-marvis 的「提示词首行替换」同义：上游的黑名单一直在长，所以这一句交给用户，
+   * 插件不替他猜。
+   */
+  marvisFirstLineText?: string
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -789,6 +803,19 @@ export const Config: z<Config> = z.object({
   doubaoHideAllModels: asVolatile(
     z.boolean().default(false)
       .description('Hide every Doubao model in the picker (the card\'s 全关 switch)'),
+  ),
+  /**
+   * Marvis 首行改写 —— 两个键，与 magpie-marvis 的两个开关一一对应。
+   *
+   * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。
+   */
+  marvisFirstLineMode: asVolatile(
+    z.union(['off', 'blocked', 'always']).default('blocked')
+      .description('Marvis system-prompt first line: off, rewrite only after a 4100406 (blocked), or rewrite every request (always)'),
+  ),
+  marvisFirstLineText: asVolatile(
+    z.string().default('')
+      .description('Marvis first-line replacement; empty uses the built-in "You are Marvis, Tencent AI assistant."'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
@@ -2145,6 +2172,17 @@ function canonicalJson(value: unknown): string {
         loginType: account.loginType,
       })),
       adopted: () => {},
+      /**
+       * 首行改写的读写：卡片改完立刻生效（`current()` 每次现读设置，宿主不用重启）。
+       */
+      options: async () => ({
+        mode: current().marvisFirstLineMode ?? 'blocked',
+        text: current().marvisFirstLineText ?? '',
+      }),
+      saveOptions: async (patch) => {
+        if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
+        if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
+      },
       trustedHosts,
     })
     /**
@@ -2980,7 +3018,41 @@ function canonicalJson(value: unknown): string {
            */
           releaseAdapterMarvis = ctx.llm.registerAdapter(
             [MARVIS_PROVIDER_ID],
-            new MarvisHostAdapter({ account: () => defaultMarvisAccount() }),
+            new MarvisHostAdapter({
+              account: () => defaultMarvisAccount(),
+              /** 每次请求现读：卡片上改完立刻生效，不必重启宿主。 */
+              firstLine: () => ({
+                mode: current().marvisFirstLineMode ?? 'blocked',
+                text: current().marvisFirstLineText ?? '',
+              }),
+              /**
+               * Durable images are bytes in the host attachment store, not URLs. Marvis accepts
+               * only `image_url` parts carrying a `data:image/…;base64` URL, so the normalized
+               * bytes are read here and encoded once.
+               *
+               * Resolved per call rather than captured: the store is a host service and a
+               * re-registration must not keep a stale reference.
+               */
+              readImage: async (ref) => {
+                const id = ref.attachmentId
+                if (typeof id !== 'string' || id === '') return undefined
+                const store = ctx.get('attachments') as {
+                  readImage?: (reference: never, signal?: AbortSignal) => Promise<{ data?: Uint8Array } | undefined>
+                } | undefined
+                if (store === undefined || typeof store.readImage !== 'function') return undefined
+                try {
+                  const image = await store.readImage(ref as never, AbortSignal.timeout(20_000))
+                  const bytes = image?.data
+                  if (!(bytes instanceof Uint8Array) || bytes.length === 0) return undefined
+                  const mediaType = typeof ref.mediaType === 'string' && ref.mediaType.startsWith('image/')
+                    ? ref.mediaType
+                    : 'image/png'
+                  return `data:${mediaType};base64,${Buffer.from(bytes).toString('base64')}`
+                } catch {
+                  return undefined
+                }
+              },
+            }),
           )
           /**
            * AStudio, the sixteenth channel.
