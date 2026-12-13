@@ -1,148 +1,436 @@
 /**
- * 窄屏 / 手机适配样式。
+ * 外壳响应式样式（Phase 1）。
  *
- * 设计稿 mobile.css 用 @media (max-width) 按屏幕宽度切换，但这个插件多数时候开在
- * DSH 的设置对话框里：屏幕 1920 宽，插件只有 600 像素，媒体查询永远不触发，
- * 三列硬挤在一起，详情列只剩不到 100 像素，文字一个字一行。
+ * 分档只认 `.app` 自己的宽度，由 shell.tsx 的 ResizeObserver 写到 `data-w` 上：
  *
- * 所以改成按 .app 自己的宽度分档（shell.tsx 量出来写到 data-w 上）：
- *   mid     功能页栏收成图标，三列仍在
- *   narrow  功能页栏图标 + 渠道列表变成顶部横滑条 + 详情占满
- *   phone   功能页栏变底部 dock（由设计稿 mobile.css 的 640px 段转写）
+ *   wide    >= 1040px  经典三栏：左 .rail + 中 .list + 右 .main
+ *   mid     820–1039px 中窄：无左竖栏，顶部双行（工具栏 + 功能页 Tab）
+ *   narrow  600–819px  与 mid 同一套「中窄」布局（保留枚举只为兼容 data-w 历史值）
+ *   phone   < 600px    单顶栏 + 左侧滑出抽屉；底栏彻底废除
  *
- * 改设计稿 mobile.css 时这里要跟着改。
+ * design-css.ts 是设计稿的生成产物（不能手改），里面还留着按「浏览器窗口宽度」
+ * 判断的 @media（1180 的 60/224 列宽、640 的 .rail position:fixed 与 .dock）。
+ * 本文件末尾用 `.app[data-w]` 的更高特异性把它们压掉，布局 100% 由插件自身
+ * 宽度决定，不受宿主窗口外框影响。
+ *
+ * 所有选择器都以 `.app` 开头，不会漏到宿主页面。
  */
 export const RESPONSIVE_CSS = `
-/* 按插件自己的宽度（不是屏幕宽度）分四档：wide >=1100 / mid >=820 / narrow >=560 / phone。
-   宽度由 shell.tsx 的 ResizeObserver 写到 .app[data-w] 上。所有选择器都以 .app 开头，不漏到宿主。 */
-.app[data-w="mid"]{grid-template-columns:64px 232px minmax(0,1fr)}
-.app-wide.app[data-w="mid"]{grid-template-columns:64px minmax(0,1fr)}
-.app[data-w="mid"] .rail,.app[data-w="narrow"] .rail{padding:var(--s3) 6px;align-items:stretch}
-.app[data-w="mid"] .rail-brand,.app[data-w="narrow"] .rail-brand{flex-direction:column;align-items:center;gap:4px;padding:0 0 var(--s4)}
-.app[data-w="mid"] .rail-brand>span,.app[data-w="narrow"] .rail-brand>span{display:flex;flex-direction:column;align-items:center}
-.app[data-w="mid"] .rail-name,.app[data-w="narrow"] .rail-name{display:none}
-.app[data-w="mid"] .rail-ver,.app[data-w="narrow"] .rail-ver{font-size:10px;justify-content:center;white-space:nowrap}
-.app[data-w="mid"] .rail-ver svg,.app[data-w="narrow"] .rail-ver svg{width:8px;height:8px}
-.app[data-w="mid"] .rail-item,.app[data-w="narrow"] .rail-item{justify-content:center;padding:0;min-height:36px;width:100%}
-.app[data-w="mid"] .rail-item>span,.app[data-w="narrow"] .rail-item>span{display:none}
-.app[data-w="mid"] .rail-item svg,.app[data-w="narrow"] .rail-item svg{flex:0 0 17px;width:17px;height:17px}
-.app[data-w="mid"] .rail-item[aria-current="page"]::before,.app[data-w="narrow"] .rail-item[aria-current="page"]::before{left:-6px}
-.app[data-w="mid"] .rail-foot .rail-item,.app[data-w="narrow"] .rail-foot .rail-item{padding:0}
-.app[data-w="narrow"]{grid-template-columns:56px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
-.app-wide.app[data-w="narrow"]{grid-template-columns:56px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
-.app[data-w="narrow"] .rail{grid-row:1 / -1;grid-column:1}
-.app[data-w="narrow"] .list{grid-row:1;grid-column:2;border-right:0;border-bottom:1px solid var(--line);min-width:0}
-.app[data-w="narrow"] .main{grid-row:2;grid-column:2}
-.app-wide.app[data-w="narrow"] .main{grid-row:1}
-.app[data-w="narrow"] .list-head{flex-direction:row;align-items:center;gap:var(--s3);padding:var(--s2) var(--s3)}
-.app[data-w="narrow"] .list-title{white-space:nowrap;flex:0 0 auto}
-.app[data-w="narrow"] .list-stats{flex:1 1 auto;max-width:300px}
-.app[data-w="narrow"] .ls{padding:3px var(--s2)}
-.app[data-w="narrow"] .ls-v{font-size:13px}
-.app[data-w="narrow"] .list-scroll{display:flex;flex-direction:row;align-items:center;gap:6px;padding:0 var(--s3) var(--s2);overflow-x:auto;overflow-y:hidden;scrollbar-width:thin}
-.app[data-w="narrow"] .list-scroll>div{display:contents}
-.app[data-w="narrow"] .list-group{display:none}
-.app[data-w="narrow"] .ch{flex:0 0 auto;width:auto;max-width:180px;padding:4px 10px;min-height:28px;border:1px solid var(--line-2);border-radius:var(--r-pill);display:inline-flex;align-items:center;gap:6px}
-.app[data-w="narrow"] .ch[aria-current="true"]{border-color:transparent;background:var(--accent);color:var(--accent-ink)}
-.app[data-w="narrow"] .ch[aria-current="true"] .ch-n{color:var(--accent-ink)}
-.app[data-w="narrow"] .ch-mark{width:16px;height:16px;flex-basis:16px}
-.app[data-w="narrow"] .ch-name{font-size:var(--fs-xs)}
-.app[data-w="narrow"] .mhead{padding:var(--s4) var(--s4) var(--s3);margin-bottom:var(--s2)}
-.app[data-w="narrow"] .mhead-name{font-size:var(--fs-lg)}
-.app[data-w="narrow"] .mbody{padding:0 var(--s4) var(--s5);gap:var(--s4)}
-.app[data-w="narrow"] .seg{flex-wrap:wrap}
-.app[data-w="narrow"] .sec-actions{margin-left:0;width:100%}
-.app[data-w="narrow"] .vendors{grid-template-columns:minmax(0,1fr)}
-.app[data-w="phone"]{grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr);  padding-bottom:calc(52px + env(safe-area-inset-bottom,0px)); box-sizing:border-box;}
-.app-wide[data-w="phone"]{grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);  padding-bottom:calc(52px + env(safe-area-inset-bottom,0px)); box-sizing:border-box;}
-.app[data-w="phone"] .rail{position:absolute;left:0;right:0;bottom:0; z-index:50; flex-direction:row; align-items:center; justify-content:space-around; gap:0; padding:0 4px calc(env(safe-area-inset-bottom,0px)); height:calc(52px + env(safe-area-inset-bottom,0px)); border-right:0; border-top:1px solid var(--line); background:color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter:blur(12px);}
-.app[data-w="phone"] .rail-brand{flex-direction:column;align-items:center;justify-content:center; gap:0;padding:4px 0;min-width:0; flex:0 0 54px; padding-bottom:calc(4px + env(safe-area-inset-bottom,0px));}
-.app[data-w="phone"] .rail-brand .rail-name{display:none}
-.app[data-w="phone"] .rail-logo{width:20px;height:20px;border-radius:var(--r-sm)}
-.app[data-w="phone"] .rail-ver{font-size:var(--fs-xs);min-height:24px;line-height:1; color:var(--muted);gap:1px;margin-top:0; padding:0 3px;white-space:nowrap; display:inline-flex;align-items:center;}
-.app[data-w="phone"] .rail-ver svg{width:8px;height:8px}
-.app[data-w="phone"] .rail-item{flex:1 1 0;min-width:0; flex-direction:column;gap:2px; padding:6px 2px; justify-content:center; border-radius:var(--r-md);}
-.app[data-w="phone"] .rail-item svg{width:17px;height:17px}
-.app[data-w="phone"] .rail-item span{font-size:10px;line-height:1.2;text-align:center}
-.app[data-w="phone"] .rail-foot{display:flex;flex:0 0 46px;flex-direction:row;align-items:center;justify-content:center;padding:0;margin:0;gap:0}
-/*
-  手机档只放回主题开关。
+/* ============================================================
+   0. 宽档：锁死经典三栏
+   ============================================================ */
+.app[data-w="wide"]{
+  display:grid;
+  grid-template-columns:var(--rail-w) var(--list-w) minmax(0,1fr);
+  grid-template-rows:minmax(0,1fr);
+  height:100%;
+  padding-bottom:0;
+}
+.app-wide.app[data-w="wide"]{grid-template-columns:var(--rail-w) minmax(0,1fr)}
+/* 把 @media(max-width:1180px) 对侧栏的「图标条」化改回完整侧栏 */
+.app[data-w="wide"] .rail{padding:var(--s3) var(--s2);align-items:stretch;position:static}
+.app[data-w="wide"] .rail-brand{
+  flex-direction:row;align-items:center;width:auto;gap:var(--s2);
+  padding:var(--s1) var(--s2) var(--s5);
+}
+.app[data-w="wide"] .rail-logo{width:26px;height:26px;border-radius:var(--r-md)}
+.app[data-w="wide"] .rail-name{display:block}
+.app[data-w="wide"] .rail-ver{
+  display:inline-flex;justify-content:flex-start;min-height:24px;gap:3px;color:var(--faint);
+}
+.app[data-w="wide"] .rail-ver svg{width:10px;height:10px}
+.app[data-w="wide"] .rail-item{
+  justify-content:flex-start;width:100%;height:auto;min-height:0;margin:0;padding:7px var(--s2);
+}
+.app[data-w="wide"] .rail-item > span:not(.sw){display:inline}
+.app[data-w="wide"] .rail-item > span.sw{display:grid}
+.app[data-w="wide"] .rail-item .badge{display:inline-flex}
+.app[data-w="wide"] .rail-item svg{width:15px;height:15px}
+.app[data-w="wide"] .rail-item[aria-current="page"]::before{left:-8px}
 
-  .rail-foot 整条在手机上被收起（Star、交流群、侧栏入口都塞不进 dock），
-  但主题开关不一样：它是「外观」，跟窗口大小无关，而且手机上恰恰是用户
-  最可能要切亮色的时候（亮处看暗色屏）。所以这一格单独留出来，
-  其余成员继续隐藏。
-*/
-.app[data-w="phone"] .rail-foot > *{display:none}
-.app[data-w="phone"] .rail-foot > .rail-theme{display:flex;flex:0 0 46px;width:46px;padding-bottom:calc(4px + env(safe-area-inset-bottom,0px))}
-.app[data-w="phone"] .list{border-right:0; border-bottom:1px solid var(--line); background:var(--surface);}
-.app[data-w="phone"] .list-head{flex-direction:row;align-items:center;gap:var(--s2); padding:var(--s2) var(--s3); overflow-x:auto;}
+/* ============================================================
+   1. 中窄（mid / narrow）：顶栏双行，无左竖栏
+   ============================================================ */
+.app[data-w="mid"],.app[data-w="narrow"]{
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  grid-template-columns:none;grid-template-rows:none;
+  height:100%;min-height:0;padding-bottom:0;
+}
+.app[data-w="mid"] .rail,.app[data-w="narrow"] .rail{display:none;position:static}
+/* 渠道列表变成顶栏下方的一条横滑胶囊条 */
+.app[data-w="mid"] .list,.app[data-w="narrow"] .list{
+  flex:0 0 auto;border-right:0;border-bottom:1px solid var(--line);
+  background:var(--surface);min-width:0;overflow:hidden;
+}
+.app[data-w="mid"] .list-head,.app[data-w="narrow"] .list-head{
+  flex-direction:row;align-items:center;gap:var(--s3);
+  padding:var(--s2) var(--s3);min-width:0;
+}
+.app[data-w="mid"] .list-title,.app[data-w="narrow"] .list-title{white-space:nowrap;flex:0 0 auto}
+.app[data-w="mid"] .list-stats,.app[data-w="narrow"] .list-stats{
+  flex:1 1 auto;max-width:none;min-width:0;
+}
+.app[data-w="mid"] .ls,.app[data-w="narrow"] .ls{padding:2px var(--s2)}
+.app[data-w="mid"] .ls-v,.app[data-w="narrow"] .ls-v{font-size:13px}
+.app[data-w="mid"] .list-scroll,.app[data-w="narrow"] .list-scroll{
+  display:flex;flex-direction:row;align-items:center;gap:6px;
+  padding:0 var(--s3) var(--s2);
+  overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;overscroll-behavior-x:contain;
+}
+.app[data-w="mid"] .list-scroll::-webkit-scrollbar,
+.app[data-w="narrow"] .list-scroll::-webkit-scrollbar{display:none}
+.app[data-w="mid"] .list-group,.app[data-w="narrow"] .list-group{display:none}
+.app[data-w="mid"] .ch,.app[data-w="narrow"] .ch{
+  flex:0 0 auto;width:auto;max-width:220px;padding:5px 10px;min-height:30px;
+  border:1px solid var(--line-2);border-radius:var(--r-pill);
+  background:var(--surface);display:inline-flex;align-items:center;gap:6px;
+}
+.app[data-w="mid"] .ch-mark,.app[data-w="narrow"] .ch-mark{width:16px;height:16px;flex-basis:16px;flex-shrink:0}
+.app[data-w="mid"] .ch-name,.app[data-w="narrow"] .ch-name{
+  font-size:var(--fs-xs);flex:1 1 auto;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.app[data-w="mid"] .ch-n,.app[data-w="narrow"] .ch-n{font-size:var(--fs-xs);flex:0 0 auto;margin-left:2px}
+/* 主内容拿回整宽，自己滚自己的 */
+.app[data-w="mid"] .main,.app[data-w="narrow"] .main{
+  flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+}
+.app[data-w="mid"] .mhead,.app[data-w="narrow"] .mhead{padding:var(--s4) var(--s4) var(--s3);margin-bottom:var(--s2)}
+.app[data-w="mid"] .mbody,.app[data-w="narrow"] .mbody{padding:0 var(--s4) var(--s5);gap:var(--s4)}
+.app[data-w="mid"] .kpis,.app[data-w="narrow"] .kpis,
+.app[data-w="mid"] .summary,.app[data-w="narrow"] .summary{grid-template-columns:repeat(2,minmax(0,1fr)) !important}
+.app[data-w="mid"] .accts,.app[data-w="narrow"] .accts{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+.app[data-w="mid"] .policies,.app[data-w="narrow"] .policies{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.app[data-w="mid"] .seg,.app[data-w="narrow"] .seg{flex-wrap:wrap}
+.app[data-w="mid"] .sec-actions,.app[data-w="narrow"] .sec-actions{margin-left:0;width:100%}
+.app[data-w="mid"] .vendors,.app[data-w="narrow"] .vendors{grid-template-columns:minmax(0,1fr)}
+
+/* ============================================================
+   2. 手机（<600）：单顶栏 + 左侧抽屉；没有底栏
+   ============================================================ */
+.app[data-w="phone"]{
+  display:flex;flex-direction:column;
+  overflow:hidden;
+  grid-template-columns:none;grid-template-rows:none;
+  height:100%;min-height:0;padding-bottom:0;
+}
+.app[data-w="phone"] .rail{display:none;position:static}
+.app[data-w="phone"] .list{
+  flex:0 0 auto;border-right:0;border-bottom:1px solid var(--line);
+  background:var(--surface);min-width:0;overflow:hidden;
+}
+.app[data-w="phone"] .list-head{
+  flex-direction:row;align-items:center;gap:var(--s2);
+  padding:var(--s2) var(--s3);min-width:0;overflow-x:auto;
+}
 .app[data-w="phone"] .list-title{font-size:var(--fs-md);white-space:nowrap}
-.app[data-w="phone"] .list-sum{font-size:var(--fs-xs);white-space:nowrap}
-.app[data-w="phone"] .list-credit{padding:0;border-top:0;margin-left:auto}
-.app[data-w="phone"] .list-credit-k,.app[data-w="phone"] .list-credit-note{display:none}
-.app[data-w="phone"] .list-credit-v{font-size:var(--fs-md)}
-.app[data-w="phone"] .list-scroll{display:flex;flex-direction:row;align-items:center;gap:6px; padding:var(--s2) var(--s3); overflow-x:auto;overflow-y:hidden; scrollbar-width:none;}
+.app[data-w="phone"] .list-stats{flex:0 0 auto;min-width:0}
+.app[data-w="phone"] .ls{padding:2px var(--s2)}
+.app[data-w="phone"] .ls-v{font-size:12px}
+.app[data-w="phone"] .list-scroll{
+  display:flex;flex-direction:row;align-items:center;gap:6px;
+  padding:0 var(--s3) var(--s2);
+  overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;overscroll-behavior-x:contain;
+}
 .app[data-w="phone"] .list-scroll::-webkit-scrollbar{display:none}
-.app[data-w="phone"] .list-group{display:none;}
-.app[data-w="phone"] .ch{flex:0 0 auto;width:auto; max-width:176px; padding:5px 10px;min-height:30px; border:1px solid var(--line-2); border-radius:var(--r-pill); background:var(--surface); display:inline-flex;align-items:center;gap:6px;}
-.app[data-w="phone"] .ch[aria-current="true"]{border-color:transparent; background:var(--accent); color:var(--accent-ink);}
-.app[data-w="phone"] .ch[aria-current="true"] .ch-n{color:var(--accent-ink)}
+.app[data-w="phone"] .list-group{display:none}
+.app[data-w="phone"] .ch{
+  flex:0 0 auto;width:auto;max-width:180px;padding:5px 10px;min-height:30px;
+  border:1px solid var(--line-2);border-radius:var(--r-pill);
+  background:var(--surface);display:inline-flex;align-items:center;gap:6px;
+}
 .app[data-w="phone"] .ch-mark{width:16px;height:16px;flex-basis:16px;flex-shrink:0}
-.app[data-w="phone"] .ch-name{font-size:var(--fs-xs); flex:1 1 auto;min-width:0; overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.app[data-w="phone"] .ch-name{
+  font-size:var(--fs-xs);flex:1 1 auto;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
 .app[data-w="phone"] .ch-n{font-size:var(--fs-xs);flex:0 0 auto;margin-left:2px}
-.app[data-w="phone"] .main{min-height:0}
-.app[data-w="phone"] .mhead{padding:var(--s3); gap:var(--s2); flex-wrap:wrap; flex-direction:column; align-items:stretch;}
-.app[data-w="phone"] .mhead-title{flex-direction:column; align-items:flex-start; gap:2px;}
+/* 主滚动区：底部留安全区，所有内容滑到底都能完整露出 */
+.app[data-w="phone"] .main{
+  flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+  padding-bottom:max(16px, env(safe-area-inset-bottom,0px));
+}
+.app[data-w="phone"] .mhead{
+  padding:var(--s3);gap:var(--s2);
+  flex-wrap:wrap;flex-direction:column;align-items:stretch;
+}
+.app[data-w="phone"] .mhead-title{flex-direction:column;align-items:flex-start;gap:2px}
 .app[data-w="phone"] .mhead-name{font-size:var(--fs-lg);line-height:1.25}
 .app[data-w="phone"] .mhead-org{font-size:var(--fs-xs);line-height:1.3}
-.app[data-w="phone"] .mhead-title .pill{align-self:flex-start;margin-top:2px}
 .app[data-w="phone"] .mhead-actions{width:100%;flex-wrap:wrap}
 .app[data-w="phone"] .mhead-actions .btn{flex:1 1 auto;justify-content:center;min-width:0}
 .app[data-w="phone"] .mbody{padding:var(--s3) var(--s3) var(--s5);gap:var(--s4)}
 .app[data-w="phone"] .kpis,.app[data-w="phone"] .summary{grid-template-columns:repeat(2,minmax(0,1fr)) !important}
-.app[data-w="phone"] .sum-cell{padding:var(--s2) var(--s3)}
-.app[data-w="phone"] .sum-k{font-size:10px}
-.app[data-w="phone"] .sum-v{font-size:var(--fs-lg)}
-.app[data-w="phone"] .sum-sub{white-space:normal;overflow:visible;text-overflow:clip;font-size:10px}
-.app[data-w="phone"] .kpi{padding:var(--s2) var(--s3)}
-.app[data-w="phone"] .kpi-v{font-size:var(--fs-lg)}
-.app[data-w="phone"] .kpi-sub{font-size:10px}
-.app[data-w="phone"] .accts,.app[data-w="phone"] .acctcards{grid-template-columns:minmax(0,1fr) !important}
+.app[data-w="phone"] .accts{grid-template-columns:minmax(0,1fr)}
 .app[data-w="phone"] .policies{grid-template-columns:minmax(0,1fr)}
-.app[data-w="phone"] .policy{padding:var(--s2) var(--s3)}
 .app[data-w="phone"] .seg{flex-wrap:wrap}
-.app[data-w="phone"] .model{padding:var(--s2)}
-.app[data-w="phone"] .model-side{gap:4px}
-.app[data-w="phone"] .ctx-select{padding:0 18px 0 6px;font-size:10px}
-.app[data-w="phone"] .badge{font-size:10px;line-height:14px}
-.app[data-w="phone"] .table{border:0;background:transparent}
-.app[data-w="phone"] .table-scroll{overflow:visible}
-.app[data-w="phone"] .table-scroll .tr{min-width:0}
-.app[data-w="phone"] .tr{display:flex !important; flex-wrap:wrap !important; align-items:baseline !important; grid-template-columns:none !important; gap:2px var(--s3); padding:var(--s2) var(--s3); border:1px solid var(--line); border-radius:var(--r-sm); background:var(--surface); min-height:0;}
-.app[data-w="phone"] .tr-head{display:none}
-.app[data-w="phone"] .td,.app[data-w="phone"] .td-num,.app[data-w="phone"] .td-dim{text-align:left !important;font-size:var(--fs-xs)}
-.app[data-w="phone"] .tr>.td:first-child{flex:1 1 100%; display:flex !important;align-items:center;gap:6px; padding-bottom:2px; white-space:nowrap;}
-.app[data-w="phone"] .td-mono{font-size:var(--fs-xs);white-space:normal;word-break:break-all}
-.app[data-w="phone"] .ranks{grid-template-columns:minmax(0,1fr)}
-.app[data-w="phone"] .rank-row{grid-template-columns:20px minmax(0,1fr) 64px 52px}
-.app[data-w="phone"] .chart{height:100px;gap:2px}
-.app[data-w="phone"] .axis{overflow-x:auto;scrollbar-width:none}
-.app[data-w="phone"] .axis::-webkit-scrollbar{display:none}
-.app[data-w="phone"] .axis span{font-size:var(--fs-xs);white-space:nowrap; min-width:36px;}
-.app[data-w="phone"] .axis span:nth-child(even){display:none}
-.app[data-w="phone"] .filters{flex-wrap:nowrap;overflow-x:auto;gap:6px; padding-bottom:2px;scrollbar-width:none;}
-.app[data-w="phone"] .filters::-webkit-scrollbar{display:none}
-.app[data-w="phone"] .chip{flex:0 0 auto}
-.app[data-w="phone"] .btn{padding:8px 12px;min-height:36px}
-.app[data-w="phone"] .tiny,.app[data-w="phone"] a.tiny{min-height:30px;padding:0 12px}
-.app[data-w="phone"] .list{grid-row:1;grid-column:1;min-width:0}
-.app[data-w="phone"] .main{grid-row:2;grid-column:1}
-.app-wide[data-w="phone"] .main{grid-row:1}
-.app[data-w="phone"] .list-scroll>div{display:contents}
-.app[data-w="phone"] .list-stats{flex:0 0 auto;min-width:180px}
-.app[data-w="phone"] .rail-item>span.sw{display:none}
 .app[data-w="phone"] .sec-actions{margin-left:0;width:100%}
 .app[data-w="phone"] .vendors{grid-template-columns:minmax(0,1fr)}
-.app[data-w="phone"] .kpis .kpi:last-child:nth-child(odd){grid-column:1 / -1}
+
+/* ============================================================
+   3. 顶栏（中窄 + 手机共用）
+   ============================================================ */
+.app .dsm-xdpool-topbar{
+  flex:0 0 auto;display:flex;flex-direction:column;
+  min-width:0;position:relative;z-index:40;
+  background:var(--surface);border-bottom:1px solid var(--line);
+  /* 顶栏自身作为尺寸容器：<440px 时把模式文案换成 Local / Magpie 短版 */
+  container-type:inline-size;container-name:xdpool-topbar;
+}
+.app .dsm-xdpool-topbar-row{
+  display:flex;align-items:center;gap:8px;
+  height:44px;min-height:44px;padding:0 10px;min-width:0;
+}
+.app .dsm-xdpool-topbrand{display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;min-width:0}
+.app .dsm-xdpool-toplogo{
+  width:20px;height:20px;flex:0 0 20px;border-radius:6px;
+  background-color:var(--accent);
+  -webkit-mask-size:contain;mask-size:contain;
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+  -webkit-mask-position:center;mask-position:center;
+}
+.app .dsm-xdpool-topver{
+  display:inline-flex;align-items:center;gap:4px;
+  border:0;background:transparent;padding:0 2px;min-height:24px;
+  color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.app .dsm-xdpool-topver:hover{color:var(--accent)}
+.app .dsm-xdpool-topdot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:0 0 auto}
+.app .dsm-xdpool-topmode{display:flex;align-items:center;min-width:0;flex:0 1 auto}
+.app .dsm-xdpool-topbar-actions{
+  margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;
+}
+.app .dsm-xdpool-topbtn{
+  display:inline-grid;place-items:center;
+  width:32px;height:32px;padding:0;
+  border:0;border-radius:8px;background:transparent;
+  color:var(--muted);font-size:16px;line-height:1;
+}
+.app .dsm-xdpool-topbtn:hover{background:var(--surface-2);color:var(--text)}
+.app .dsm-xdpool-topbtn svg{width:16px;height:16px}
+
+/* 模式切换胶囊：把 MagpieAwareCard 传来的 .mp-rail-mode 压成单行，绝不裁字 */
+.app .dsm-xdpool-topbar .mp-rail-mode{
+  margin:0;padding:0;border:0;background:transparent;
+  flex-direction:row;gap:0;min-width:0;
+}
+.app .dsm-xdpool-topbar .mp-rail-mode-label{display:none}
+.app .dsm-xdpool-topbar .mp-rail-mode .mp-mode-seg{
+  width:auto;display:inline-flex;padding:2px;gap:2px;
+}
+.app .dsm-xdpool-topbar .mp-mode-seg{
+  width:auto;display:inline-flex;padding:2px;gap:2px;flex:0 0 auto;
+}
+.app .dsm-xdpool-topbar .mp-rail-mode .mp-mode-btn{
+  padding:3px 8px;font-size:11px;white-space:nowrap;
+}
+.app .dsm-xdpool-topbar .mp-mode-btn{
+  padding:3px 8px;font-size:11px;white-space:nowrap;
+}
+.app .mp-mode-name{display:inline-flex;align-items:baseline;min-width:0}
+.app .mp-mode-name-short{display:none}
+@container xdpool-topbar (max-width: 439px){
+  .mp-mode-name-full{display:none}
+  .mp-mode-name-short{display:inline}
+}
+.app .dsm-xdpool-topbar .mp-rail-mode-err{
+  position:absolute;top:44px;left:10px;right:10px;z-index:70;
+  font-size:10.5px;padding:4px 7px;
+}
+
+/* 第二行：7 个功能页，横向单行、可滑、无原生粗滚动条 */
+.app .dsm-xdpool-topnav{
+  display:flex;align-items:stretch;gap:2px;
+  height:40px;min-height:40px;padding:0 8px;
+  overflow-x:auto;overflow-y:hidden;
+  scrollbar-width:none;overscroll-behavior-x:contain;scroll-behavior:smooth;
+  border-top:1px solid var(--line);
+}
+.app .dsm-xdpool-topnav::-webkit-scrollbar{display:none}
+.app .dsm-xdpool-topnav-item{
+  position:relative;flex:0 0 auto;
+  display:inline-flex;align-items:center;justify-content:center;
+  padding:0 10px;border:0;border-radius:6px 6px 0 0;
+  background:transparent;color:var(--muted);
+  font-size:12px;white-space:nowrap;
+}
+.app .dsm-xdpool-topnav-item:hover{color:var(--text)}
+.app .dsm-xdpool-topnav-item[aria-current="page"]{
+  background:var(--surface-2);color:var(--text);font-weight:600;
+}
+.app .dsm-xdpool-topnav-item[aria-current="page"]::after{
+  content:'';position:absolute;left:8px;right:8px;bottom:0;
+  height:2px;border-radius:2px;background:var(--accent);
+}
+
+/* 手机顶栏：☰ + 当前页标题 */
+.app[data-w="phone"] .dsm-xdpool-topbar-row{height:44px;min-height:44px;padding:0 6px;gap:4px}
+.app[data-w="phone"] .dsm-xdpool-topbar-phone{flex-direction:row;align-items:center}
+.app[data-w="phone"] .dsm-xdpool-topbar-row{padding-right:4px}
+.app[data-w="phone"] .dsm-xdpool-topbar-actions{gap:2px}
+.app[data-w="phone"] .dsm-xdpool-topbar .mp-mode-btn{padding:3px 6px;font-size:10.5px}
+.app .dsm-xdpool-menubtn{
+  display:inline-flex;align-items:center;gap:6px;
+  min-width:0;flex:1 1 auto;height:36px;padding:0 4px;
+  border:0;border-radius:8px;background:transparent;
+  color:var(--text);font-size:14px;font-weight:600;text-align:left;
+}
+.app .dsm-xdpool-menubtn:hover{background:var(--surface-2)}
+.app .dsm-xdpool-menubtn-glyph{font-size:16px;line-height:1;color:var(--muted);flex:0 0 auto}
+.app .dsm-xdpool-phone-title{
+  min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+
+/* ============================================================
+   4. 手机抽屉（Overlay Drawer）
+   ============================================================ */
+.app .dsm-xdpool-drawer-mask{
+  position:absolute;inset:0;z-index:120;
+  background:rgba(0,0,0,.48);
+  animation:dsm-xdpool-mask-in .16s ease-out both;
+}
+.app .dsm-xdpool-drawer{
+  position:absolute;top:0;left:0;bottom:0;z-index:121;
+  width:min(84vw,300px);
+  display:flex;flex-direction:column;
+  background:var(--bg);border-right:1px solid var(--line-2);
+  box-shadow:var(--sh-lg);
+  animation:dsm-xdpool-drawer-in .18s ease-out both;
+}
+@keyframes dsm-xdpool-mask-in{from{opacity:0}to{opacity:1}}
+@keyframes dsm-xdpool-drawer-in{from{transform:translateX(-100%)}to{transform:none}}
+.app .dsm-xdpool-drawer-head{
+  flex:0 0 auto;display:flex;align-items:center;gap:8px;
+  padding:14px 12px;border-bottom:1px solid var(--line);
+}
+.app .dsm-xdpool-drawer-title{display:flex;flex-direction:column;min-width:0;flex:1 1 auto}
+.app .dsm-xdpool-drawer-name{
+  font-size:14px;font-weight:600;color:var(--text);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.app .dsm-xdpool-drawer-ver{font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.app .dsm-xdpool-drawer-nav{
+  flex:1 1 auto;min-height:0;overflow-y:auto;
+  display:flex;flex-direction:column;gap:2px;padding:8px;
+}
+.app .dsm-xdpool-drawer-item{
+  display:flex;align-items:center;gap:10px;width:100%;min-height:42px;
+  padding:0 10px;border:0;border-radius:8px;background:transparent;
+  color:var(--muted);font-size:13px;text-align:left;
+}
+.app .dsm-xdpool-drawer-item:hover{background:var(--surface-2);color:var(--text)}
+.app .dsm-xdpool-drawer-item[aria-current="page"]{
+  background:var(--surface-2);color:var(--text);font-weight:600;
+}
+.app .dsm-xdpool-drawer-item svg{width:16px;height:16px;flex:0 0 16px}
+.app .dsm-xdpool-drawer-foot{
+  flex:0 0 auto;display:flex;flex-direction:column;gap:1px;
+  padding:8px 8px max(8px, env(safe-area-inset-bottom,0px));
+  border-top:1px solid var(--line);
+}
+/*
+  抽屉 / 更多浮层里的 rail-item 是竖排列表。
+  必须把 @media(max-width:1180px) 里「只留图标」的那几条压回来：那个媒体查询
+  按窗口宽度生效，手机/设置弹窗的窗口几乎永远小于 1180，会把开关和文字全藏掉。
+*/
+.app .dsm-xdpool-drawer-foot .rail-item,
+.app .dsm-xdpool-more-switches .rail-item{
+  width:100%;font-size:var(--fs-xs);padding:8px 10px;
+  justify-content:flex-start;height:auto;min-height:0;margin:0;
+}
+.app .dsm-xdpool-drawer-foot .rail-item > span:not(.sw),
+.app .dsm-xdpool-more-switches .rail-item > span:not(.sw){display:inline}
+.app .dsm-xdpool-drawer-foot .rail-item > span.sw,
+.app .dsm-xdpool-more-switches .rail-item > span.sw{display:grid}
+
+/* ============================================================
+   5. 「更多」浮层（中窄档）
+   ============================================================ */
+.app .dsm-xdpool-more{padding:8px;gap:2px;min-width:200px}
+.app .dsm-xdpool-more-item{
+  display:flex;align-items:center;gap:8px;width:100%;min-height:34px;
+  padding:0 10px;border:0;border-radius:6px;background:transparent;
+  color:var(--text);font-size:12px;text-align:left;text-decoration:none;
+}
+.app .dsm-xdpool-more-item:hover{background:var(--surface-3)}
+.app .dsm-xdpool-more-note{margin-left:auto;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.app .dsm-xdpool-more-sep{height:1px;background:var(--line);margin:6px 4px;flex:0 0 auto}
+.app .dsm-xdpool-more-switches{display:flex;flex-direction:column;gap:1px}
+
+/* ============================================================
+   6. 渠道选中态：任何档位都不许出现灰字压底
+   ------------------------------------------------------------
+   design-css.ts:484 的 .ch[data-bound="false"] .ch-name 会给子元素
+   直接上 --faint；这里用更高特异性（.app + aria-current + 子元素）
+   把选中态的前景色锁死，窄档/手机档的 --accent 底配 --accent-ink。
+   ============================================================ */
+.app .ch[aria-current="true"]{color:var(--text)}
+.app .ch[aria-current="true"] .ch-name,
+.app .ch[aria-current="true"] .ch-n,
+.app .ch[aria-current="true"] .ch-mark{color:var(--text);opacity:1}
+.app .ch[aria-current="true"] .ch-mark{filter:none}
+.app[data-w="mid"] .ch[aria-current="true"],
+.app[data-w="narrow"] .ch[aria-current="true"],
+.app[data-w="phone"] .ch[aria-current="true"]{
+  border-color:transparent;background:var(--accent);color:var(--accent-ink);
+}
+.app[data-w="mid"] .ch[aria-current="true"] .ch-name,
+.app[data-w="narrow"] .ch[aria-current="true"] .ch-name,
+.app[data-w="phone"] .ch[aria-current="true"] .ch-name,
+.app[data-w="mid"] .ch[aria-current="true"] .ch-n,
+.app[data-w="narrow"] .ch[aria-current="true"] .ch-n,
+.app[data-w="phone"] .ch[aria-current="true"] .ch-n{
+  color:var(--accent-ink);opacity:1;
+}
+.app[data-w="mid"] .ch[aria-current="true"] .ch-mark,
+.app[data-w="narrow"] .ch[aria-current="true"] .ch-mark,
+.app[data-w="phone"] .ch[aria-current="true"] .ch-mark{opacity:1}
+
+/* ============================================================
+   7. 分组标题：任何情况下都不许逐字竖排
+   ============================================================ */
+.app .list-group{white-space:nowrap;flex-shrink:0;flex-wrap:nowrap}
+.app .list-group .list-group-n{flex:0 0 auto;white-space:nowrap}
+
+/* 横滑条统一藏原生滚动条（中窄与手机已在上面各自声明，这里再兜底一次） */
+.app[data-w="mid"] .list-scroll,.app[data-w="narrow"] .list-scroll,.app[data-w="phone"] .list-scroll{
+  scrollbar-width:none;
+}
+.app[data-w="mid"] .list-scroll::-webkit-scrollbar,
+.app[data-w="narrow"] .list-scroll::-webkit-scrollbar,
+.app[data-w="phone"] .list-scroll::-webkit-scrollbar{display:none}
+
+/* ============================================================
+   8. 显式压掉 design-css.ts 遗留的 viewport @media
+   ------------------------------------------------------------
+   同一断点、更高特异性。以后就算 design-css.ts 重新抽取，这几条仍然说话。
+   ============================================================ */
+@media (max-width:1180px){
+  .app[data-w="wide"]{grid-template-columns:var(--rail-w) var(--list-w) minmax(0,1fr)}
+  .app-wide.app[data-w="wide"]{grid-template-columns:var(--rail-w) minmax(0,1fr)}
+  .app[data-w="mid"],.app[data-w="narrow"],.app[data-w="phone"]{
+    grid-template-columns:none;grid-template-rows:none;
+  }
+}
+@media (max-width:640px){
+  .app[data-w="wide"],
+  .app[data-w="mid"],
+  .app[data-w="narrow"],
+  .app[data-w="phone"]{height:100%;padding-bottom:0}
+  .app[data-w="mid"],.app[data-w="narrow"],.app[data-w="phone"]{
+    grid-template-columns:none;grid-template-rows:none;
+  }
+  /* 遗留的 .rail{position:fixed} 与 .dock 底栏在这里被中和：新外壳不渲染它们 */
+  .app[data-w="wide"] .rail{position:static;padding:var(--s3) var(--s2);align-items:stretch}
+  .app[data-w="mid"] .rail,.app[data-w="narrow"] .rail,.app[data-w="phone"] .rail{
+    display:none;position:static;
+  }
+  .app[data-w="mid"] .dock,.app[data-w="narrow"] .dock,
+  .app[data-w="phone"] .dock,.app[data-w="wide"] .dock{display:none}
+}
 `

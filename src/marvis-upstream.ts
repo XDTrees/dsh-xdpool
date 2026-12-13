@@ -123,7 +123,7 @@ export async function marvisChat(input: {
     } catch { /* 非 JSON 就按 HTTP 状态处理 */ }
     const msg = failureMessage(response.status, text)
     if (code === 4100403) {
-      throw new MarvisError('腾讯 Marvis 登录态已过期，请到「登录通道」用 QQ / 微信重新登录', 401)
+      throw new MarvisError('腾讯 Marvis 登录态已过期，请到「账号池」这个渠道下点「重新登录」，用 QQ / 微信重新登录', 401)
     }
     if (code === 4100404) {
       throw new MarvisError('腾讯 Marvis 触发风控校验，请在官方客户端完成验证后重试', 403)

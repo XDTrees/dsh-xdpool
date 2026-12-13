@@ -172,3 +172,75 @@ export const LIGHT_THEME_CSS = `
   background: oklch(64% .13 152);
 }
 `
+
+/**
+ * 跟随宿主：把插件自己的变量桥接到 DSH 的主题变量上。
+ *
+ * 变量名不是猜的 —— 它们来自运行中主题注册表的实测清单
+ *（Client `Theme.listTokens`，DSH 0.2.3-alpha.4）：
+ *
+ *   --dsw-alias-bg-base           应用底色
+ *   --dsw-alias-bg-layer-1        一级抬升面（卡片）
+ *   --dsw-alias-bg-layer-2        二级嵌套面
+ *   --dsw-alias-border-l1 / -l2   细 / 强边框
+ *   --dsw-alias-label-primary     主文字
+ *   --dsw-alias-label-secondary   次文字
+ *   --dsw-alias-brand-primary     品牌主色（Claude Style 暖橙 / DeepSeek 蓝）
+ *   --dsw-alias-state-success-primary / -warn-primary / -error-primary
+ *
+ * 有一条不在注册表里、但 credit-dot 与 theme.ts 一直在用：`bg-layer-0`。
+ * 这里不依赖它，只在宿主缺变量时用 fallback 保证仍然可读。
+ *
+ * 语义色保持独立：`--ok / --warn / --danger` 只映射宿主的 state 系列，
+ * 不跟随品牌色 —— 否则 Claude Style 的暖橙会和"待领琥珀黄"撞在一起。
+ */
+export const HOST_THEME_CSS = `
+.app[data-theme="host"]{
+  --bg: var(--dsw-alias-bg-base, #101216);
+  --surface: var(--dsw-alias-bg-layer-1, #171a20);
+  --surface-2: var(--dsw-alias-bg-layer-2, #1e222a);
+  --surface-3: color-mix(in oklab, var(--dsw-alias-bg-layer-2, #1e222a) 88%, var(--dsw-alias-label-primary, #f2f3f5) 12%);
+
+  --text: var(--dsw-alias-label-primary, #f2f3f5);
+  --muted: var(--dsw-alias-label-secondary, #aeb5c2);
+  --faint: color-mix(in oklab, var(--dsw-alias-label-secondary, #aeb5c2) 74%, var(--dsw-alias-bg-base, #101216) 26%);
+
+  --line: var(--dsw-alias-border-l1, rgba(255,255,255,.10));
+  --line-2: var(--dsw-alias-border-l2, rgba(255,255,255,.18));
+  --line-3: color-mix(in oklab, var(--dsw-alias-border-l2, rgba(255,255,255,.18)) 72%, var(--dsw-alias-label-primary, #f2f3f5) 28%);
+  --line-strong: var(--line-3);
+
+  --accent: var(--dsw-alias-brand-primary, #4d6bfe);
+  --accent-strong: color-mix(in oklab, var(--dsw-alias-brand-primary, #4d6bfe) 78%, var(--dsw-alias-label-primary, #f2f3f5) 22%);
+  --accent-dim: color-mix(in oklab, var(--dsw-alias-brand-primary, #4d6bfe) 14%, transparent);
+  --accent-line: color-mix(in oklab, var(--dsw-alias-brand-primary, #4d6bfe) 38%, transparent);
+  --accent-soft: var(--accent-dim);
+  /* 主色块上的字：固定高对比白，宁可与暖橙品牌色对比 3:1，也不让它变成深色糊字 */
+  --accent-ink: #ffffff;
+
+  /* 状态色只跟宿主的 state 系列走，和品牌色解耦 */
+  --ok: var(--dsw-alias-state-success-primary, #2ea86b);
+  --warn: var(--dsw-alias-state-warn-primary, #d9a11a);
+  --danger: var(--dsw-alias-state-error-primary, #e5484d);
+  --err: var(--danger);
+  --info: var(--dsw-alias-brand-primary, #4d6bfe);
+
+  --sh-sm: 0 1px 2px rgba(0,0,0,.18);
+  --sh-md: 0 6px 18px rgba(0,0,0,.24), 0 1px 3px rgba(0,0,0,.16);
+  --sh-lg: 0 18px 44px rgba(0,0,0,.36), 0 2px 8px rgba(0,0,0,.22);
+
+  /* 原生控件（滚动条、输入框、下拉）的明暗交给宿主：宿主在 :root 上设的
+     color-scheme 会被 .app 继承。这里不写死 light dark，否则系统偏好与
+     宿主主题不一致时会出现"浅底 + 深色滚动条"的混搭。 */
+  background: var(--bg);
+  color: var(--text);
+  border: 0;
+  box-shadow: none;
+}
+/* 设置弹窗里宿主自己画了外框；插件这层不再叠一圈，避免"方框里套方框" */
+.app[data-theme="host"] .main,
+.app[data-theme="host"] .list,
+.app[data-theme="host"] .rail{
+  border-color: var(--line);
+}
+`

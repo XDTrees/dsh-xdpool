@@ -31,16 +31,12 @@
  * @module dsh-xdpool/client/shell
  */
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
-import { UpdatePanel, type UpdateStatus } from './UpdatePanel.tsx'
-import { POOL_UPDATE_CHECK_PATH } from '../status-paths.ts'
-import { compareVersions } from '../update-check.ts'
 import type { ReactElement } from 'react'
 import { RAIL_ICONS, type RailIconName } from './rail-icons.ts'
-import { initialTheme, otherTheme, rememberTheme, storedTheme, type PoolTheme } from './theme.ts'
+import { usePoolTheme, type PoolTheme } from './theme.ts'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { XdPoolSettingsKey } from './locales.ts'
-import { COMMUNITY_QR_QQ, COMMUNITY_QR_WECHAT } from './community-qr.ts'
 /** The translator the settings section injects. */
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 /** One page in the tab strip. `num` renders the OFM-style corner count. */
@@ -55,6 +51,8 @@ export interface PoolShellProps {
   version?: string | undefined
   /** The user's avatar, as a data URI. */
   avatar: string
+  /** Controlled theme; omitted consumers get the card-local default. */
+  theme?: PoolTheme | undefined
   /**
    * 两列还是三列。
    *
@@ -74,8 +72,6 @@ export interface PoolShellProps {
   hero?: ReactNode | undefined
   /** 顶部附加的运行模式选择器（挂在 .rail-brand 下方）。 */
   modeControl?: ReactNode | undefined
-  /** 底部附加的行（侧栏入口开关等），挂在 .rail-foot 里。 */
-  links?: ReactNode | undefined
   /** 页面脚注。 */
   footer?: ReactNode | undefined
   children: ReactNode
@@ -187,12 +183,6 @@ export function PageHero({
  * after that the parent is the only thing allowed to move the selection, so a
  * `storage` event from another window cannot fight a click in this one.
  */
-/** 浮层在 .app 里的位置（相对 .app 左上角）。 */
-interface PopAnchor {
-  left: number
-  top?: number
-  bottom?: number
-}
 export function PoolShell({
   t,
   version,
@@ -203,78 +193,29 @@ export function PoolShell({
   onSelect,
   hero,
   modeControl,
-  links,
   footer,
+  theme: themeProp,
   children,
 }: PoolShellProps) {
   /**
-   * 当前打开的浮层：检查更新 / 交流群，同一时间只开一个。
+   * 手机档的左侧抽屉。
    *
-   * 两个浮层都用 position:absolute 钉在 .app 里、贴着触发按钮弹出（设计稿
-   * group.html / update.html 的写法是「贴着侧栏弹出，点外面关闭」）。
-   *
-   * 之前的坑：设计稿页面里的 .pop 是 position:relative（那是为了在示例页里居中），
-   * 提取进插件后覆盖了 app.css 的 absolute —— 交流群浮层作为 .app 的直接子元素
-   * 就占了一个网格格子，三列被挤成四块。现在位置写在 inline style 上，任何 CSS 都盖不掉。
+   * 只在 `data-w="phone"` 下存在；切回更宽的档位时由 effect 收起，避免
+   * 抽屉在桌面布局里留一个 `position:absolute` 的残留。
    */
-  const [pop, setPop] = useState<'update' | 'group' | undefined>(undefined)
-  const [popAt, setPopAt] = useState<PopAnchor | undefined>(undefined)
-  /**
-   * 亮 / 暗。
-   *
-   * 初值同步读出来（localStorage → prefers-color-scheme），所以第一帧就是
-   * 正确的那一档，不会先画一帧暗色再跳成亮色。切换只写本地：这是插件自己的
-   * 外观偏好，不该占用宿主或插件设置文档里的一个字段。
-   */
-  const [theme, setTheme] = useState<PoolTheme>(initialTheme)
-  const toggleTheme = useCallback((): void => {
-    setTheme(current => {
-      const next = otherTheme(current)
-      rememberTheme(next)
-      return next
-    })
-  }, [])
-  /**
-   * 没按过按钮时跟随系统。
-   *
-   * 只在「用户还没表达过偏好」时生效：按过一次之后，系统再变也不动它 ——
-   * 那是用户明确选的，不该被系统的日落切换悄悄改回去。
-   */
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  /** Shell only paints the theme; Settings owns the three-way choice. */
+  const [fallbackTheme] = usePoolTheme()
+  const theme = themeProp ?? fallbackTheme
+  /** 抽屉：ESC 关闭；切到非 phone 档时自动收起。 */
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined
-    const media = window.matchMedia('(prefers-color-scheme: light)')
-    const onChange = (): void => {
-      if (storedTheme() !== undefined) return
-      // 没存过选择就重新按「宿主 → 系统」算一遍：宿主可能跟着系统一起换了。
-      setTheme(initialTheme())
+    if (!drawerOpen) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setDrawerOpen(false)
     }
-    media.addEventListener?.('change', onChange)
-    return () => { media.removeEventListener?.('change', onChange) }
-  }, [])
-
-  /**
-   * 后台悄悄查一次有没有新版（后端缓存 10 分钟，打开设置不会反复请求 npm）。
-   * 有新版就在版本号旁边亮一个绿点 —— 不弹窗、不打断，读者想更新时点一下就能一键更新。
-   */
-  const [latest, setLatest] = useState<string | undefined>(undefined)
-  useEffect(() => {
-    let live = true
-    void (async () => {
-      try {
-        const response = await fetch(POOL_UPDATE_CHECK_PATH, { credentials: 'same-origin' })
-        const body = await response.json().catch(() => undefined) as UpdateStatus | undefined
-        if (live && body?.error === undefined && typeof body?.latest === 'string') setLatest(body.latest)
-      } catch {
-        // 查不到就不亮点；点开小窗会再查一次并说清楚原因
-      }
-    })()
-    return () => { live = false }
-  }, [])
-  const hasUpdate = latest !== undefined && version !== undefined && version !== ''
-    && compareVersions(latest, version) > 0
-  const onUpdateStatus = useCallback((status: UpdateStatus): void => {
-    if (status.error === undefined && typeof status.latest === 'string') setLatest(status.latest)
-  }, [])
+    window.addEventListener('keydown', onKey)
+    return () => { window.removeEventListener('keydown', onKey) }
+  }, [drawerOpen])
   const appRef = useRef<HTMLDivElement | null>(null)
   /**
    * 插件自己的宽度档位（wide / mid / narrow / phone），写到 .app[data-w] 上。
@@ -287,6 +228,9 @@ export function PoolShell({
    * 交流群）被裁掉，外面还多出一条滚动条。
    */
   const [tier, setTier] = useState<'wide' | 'mid' | 'narrow' | 'phone'>('wide')
+  useEffect(() => {
+    if (tier !== 'phone' && drawerOpen) setDrawerOpen(false)
+  }, [tier, drawerOpen])
   useLayoutEffect(() => {
     const el = appRef.current
     if (el === null || typeof window === 'undefined') return undefined
@@ -294,20 +238,43 @@ export function PoolShell({
       const box = el.getBoundingClientRect()
       const width = box.width
       if (width <= 0) return
-      setTier(width >= 1100 ? 'wide' : width >= 820 ? 'mid' : width >= 560 ? 'narrow' : 'phone')
-      // 往上找第一个会裁切 / 滚动的祖先，.app 的底边贴到它的可见底边
-      let parent = el.parentElement
-      for (let hops = 0; parent !== null && hops < 12; hops += 1) {
-        const overflow = window.getComputedStyle(parent).overflowY
-        if (overflow === 'auto' || overflow === 'scroll' || overflow === 'hidden') break
-        parent = parent.parentElement
-      }
-      const limit = parent === null
+      /*
+        三档（mid / narrow 共用同一套「中窄」布局，保留四值枚举是为了不破坏
+        既有测试与 data-w 的历史取值）：
+          wide   >= 1040 经典三栏
+          mid    820–1039 / narrow 600–819：顶栏双行、无左竖栏
+          phone  < 600：单顶栏 + 抽屉
+        一切布局只认 .app 自己的宽度，不认浏览器窗口宽度。
+      */
+      setTier(width >= 1040 ? 'wide' : width >= 820 ? 'mid' : width >= 600 ? 'narrow' : 'phone')
+      /*
+        高度：可见下边界取「视口」与所有祖先盒子底边的最小值。设置弹窗的高度
+        往往小于视口，只看 window.innerHeight 会让 .app 超出对话框被裁掉；反过
+        来只看最近滚动祖先，在祖先没有高度约束时会拿到内容高度（循环）。
+        遇到第一个滚动 / 裁切祖先就停：再往上已经是它的裁切外壳，底边不会更紧。
+      */
+      // visualViewport 的 height 是「可视高度」，offsetTop 是它在布局视口里的偏移；
+      // getBoundingClientRect 用的是布局视口坐标，所以可见底边是两者之和。
+      const visual = window.visualViewport
+      const viewportBottom = visual === null || visual === undefined
         ? window.innerHeight
-        : Math.min(window.innerHeight,
-          parent.getBoundingClientRect().bottom - (Number.parseFloat(window.getComputedStyle(parent).paddingBottom) || 0))
+        : visual.offsetTop + visual.height
+      let limit = viewportBottom
+      let node: HTMLElement | null = el.parentElement
+      for (let hops = 0; node !== null && hops < 10; hops += 1) {
+        const style = window.getComputedStyle(node)
+        const rect = node.getBoundingClientRect()
+        if (rect.height > 0 && style.display !== 'contents') {
+          const bottom = rect.bottom - (Number.parseFloat(style.paddingBottom) || 0)
+          if (bottom > 0) limit = Math.min(limit, bottom)
+        }
+        if (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'hidden') break
+        node = node.parentElement
+      }
       const height = Math.floor(limit - box.top)
-      const next = height >= 360 ? `${String(height)}px` : ''
+      // 240 而不是 360：横屏手机的可视高度可能只有 300 出头，低于阈值就完全
+      // 不设高度会让 .app 退回 100vh，反而超出可视区。
+      const next = height >= 240 ? `${String(height)}px` : ''
       if (el.style.height !== next) el.style.height = next
     }
     measure()
@@ -315,72 +282,13 @@ export function PoolShell({
     observer?.observe(el)
     if (el.parentElement !== null) observer?.observe(el.parentElement)
     window.addEventListener('resize', measure)
+    window.visualViewport?.addEventListener('resize', measure)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', measure)
+      window.visualViewport?.removeEventListener('resize', measure)
     }
   }, [])
-  const popRef = useRef<HTMLDivElement | null>(null)
-  /** 按钮在 .app 坐标系里的位置 → 浮层放哪。 */
-  const anchorFrom = (target: HTMLElement, side: 'below' | 'beside'): PopAnchor => {
-    const box = appRef.current?.getBoundingClientRect()
-    const r = target.getBoundingClientRect()
-    const ox = box?.left ?? 0
-    const oy = box?.top ?? 0
-    const height = box?.height ?? window.innerHeight
-    const width = box?.width ?? window.innerWidth
-    // 小窗最宽 420，左边不许超出插件右边缘
-    const clampLeft = (left: number): number => Math.max(8, Math.min(left, width - 428))
-    // 版本号在下半屏（手机档的底部 dock）时往上弹，否则在它下面
-    if (side === 'below') {
-      return r.top - oy > height / 2
-        ? { left: clampLeft(r.left - ox), bottom: Math.max(8, height - (r.top - oy) + 6) }
-        : { left: clampLeft(r.left - ox), top: r.bottom - oy + 6 }
-    }
-    // 交流群：贴在功能页栏右边、底边对齐；手机档按钮在 dock 里时同样往上弹
-    if (r.right - ox > width - 40) return { left: clampLeft(r.left - ox), bottom: Math.max(8, height - (r.top - oy) + 6) }
-    return { left: clampLeft(r.right - ox + 8), bottom: Math.max(8, height - (r.bottom - oy)) }
-  }
-  const openPop = (which: 'update' | 'group', target: HTMLElement): void => {
-    if (pop === which) { setPop(undefined); return }
-    setPopAt(anchorFrom(target, which === 'update' ? 'below' : 'beside'))
-    setPop(which)
-  }
-  /**
-   * Close the dialog on Escape, or on a press outside it.
-   *
-   * The press must be OUTSIDE: the old listener closed on every mousedown,
-   * so clicking inside the dialog (selecting the invite text, pressing the
-   * update button) dismissed it before the click could land.
-   */
-  useEffect(() => {
-    if (pop === undefined) return undefined
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setPop(undefined)
-    }
-    const onDown = (event: MouseEvent): void => {
-      const target = event.target as Node | null
-      if (target !== null && popRef.current?.contains(target) === true) return
-      // 触发按钮自己会切换开关，这里不抢
-      if (target instanceof Element && target.closest('[data-pop-trigger]') !== null) return
-      setPop(undefined)
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('mousedown', onDown)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('mousedown', onDown)
-    }
-  }, [pop])
-  const popStyle = (width: number): CSSProperties => ({
-    position: 'absolute',
-    zIndex: 60,
-    width: `min(${String(width)}px, calc(100% - 32px))`,
-    left: popAt?.left ?? 16,
-    ...(popAt?.top === undefined ? {} : { top: popAt.top }),
-    ...(popAt?.bottom === undefined ? {} : { bottom: popAt.bottom }),
-    ...(popAt?.top === undefined && popAt?.bottom === undefined ? { top: 16 } : {}),
-  })
   /** 品牌区，结构照设计稿的 .rail-brand。 */
   const brand = (
     <div className="rail-brand">
@@ -397,23 +305,7 @@ export function PoolShell({
       <span>
         <div className="rail-name">{t?.('shell.brand') ?? 'XD Pool'}</div>
         {version === undefined || version === '' ? null : (
-          /* 设计稿：版本号 + 一个刷新小圆圈，点开是「检查更新」小窗 */
-          <button type="button" className="rail-ver" data-pop-trigger="update"
-            title={hasUpdate ? `发现新版本 v${latest ?? ''}，点击更新` : '检查更新'}
-            aria-haspopup="dialog"
-            style={hasUpdate ? { color: 'var(--accent)', position: 'relative' } : { position: 'relative' }}
-            onClick={event => { openPop('update', event.currentTarget) }}>
-            v{version}
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 11-3-6.7M21 4v5h-5" />
-            </svg>
-            {hasUpdate ? (
-              <span aria-label="有新版本" style={{
-                width: 6, height: 6, borderRadius: '50%', background: 'var(--accent)',
-                boxShadow: '0 0 0 2px var(--bg)', marginLeft: 1,
-              }} />
-            ) : null}
-          </button>
+          <span className="rail-ver">{`v${version}`}</span>
         )}
       </span>
     </div>
@@ -432,10 +324,35 @@ export function PoolShell({
     if (next !== undefined) select(next.id)
   }, [active, select, tabs])
 
-
+  /** mid / narrow 共用「中窄」布局：没有左竖栏，导航在顶栏。 */
+  const compactTier = tier === 'mid' || tier === 'narrow'
+  const activeLabel = tabs.find(tab => tab.id === active)?.label ?? ''
+  /** 顶栏里的品牌块：图标 + 版本号（版本号是检查更新的入口）。 */
+  const topBrand = (
+    <span className="dsm-xdpool-topbrand">
+      <span
+        className="dsm-xdpool-toplogo"
+        aria-hidden="true"
+        style={{
+          maskImage: `url("${POOL_NAV_ICON_MASK_URL}")`,
+          WebkitMaskImage: `url("${POOL_NAV_ICON_MASK_URL}")`,
+        }}
+      />
+      {version === undefined || version === '' ? null : (
+        <span className="dsm-xdpool-topver">{`v${version}`}</span>
+      )}
+    </span>
+  )
+  /**
+   * 三态主题：当前名 / 下一档名 / 下一档动作 / 图标。
+   *
+   * 循环是 `host → dark → light → host`；图标画的是「按下去会变成什么」，
+   * 标题同时说出当前档，读者不用自己推。
+   */
   return (
     <div ref={appRef} className={wide ? 'app app-wide' : 'app'} data-w={tier} data-theme={theme}
       style={{ position: 'relative' }}>
+      {tier !== 'wide' ? null : (
       <nav className="rail" aria-label={'Pages'} ref={railRef} onKeyDown={onKeyDown}>
         {brand}
         {modeControl}
@@ -458,102 +375,105 @@ export function PoolShell({
             <span>{tab.label}</span>
           </button>
         ))}
-        <div className="rail-foot">
-          {/*
-            主题开关：左侧底部。
-
-            放在 rail-foot 的最上面，而不是塞进品牌行 —— 品牌行是「这是什么插件」，
-            rail-foot 是「界面自己的事」（Star / 群 / 外观），主题属于后者。
-            手机上 .rail-foot 整条被收进 dock，这一格在 responsive-css 里单独放回来，
-            所以手机也有得切。
-
-            图标画的是「按下去会变成什么」：现在是亮的，给月亮（切暗）；现在是暗的，
-            给太阳（切亮）。标题和 aria-label 把这句话说全，不靠图标猜。
-          */}
-          <button type="button" className="rail-item rail-theme"
-            data-testid="xdpool-theme-toggle"
-            title={theme === 'light'
-              ? (t?.('shell.themeToDark') ?? '切换到暗色')
-              : (t?.('shell.themeToLight') ?? '切换到亮色')}
-            aria-label={theme === 'light'
-              ? (t?.('shell.themeToDark') ?? '切换到暗色')
-              : (t?.('shell.themeToLight') ?? '切换到亮色')}
-            aria-pressed={theme === 'light'}
-            onClick={toggleTheme}>
-            <RailIcon name={theme === 'light' ? 'moon' : 'sun'} />
-            <span>{theme === 'light'
-              ? (t?.('shell.themeDark') ?? '暗色')
-              : (t?.('shell.themeLight') ?? '亮色')}</span>
-          </button>
-          <a className="rail-item" href="https://github.com/XDTrees/dsh-xdpool" target="_blank" rel="noreferrer"
-            title={t?.('shell.starHint') ?? 'Open this plugin on GitHub'}>
-            <RailIcon name="star" />
-            <span>{t?.('shell.star') ?? '点 Star'}</span>
-          </a>
-          <button type="button" className="rail-item" data-pop-trigger="group"
-            title={t?.('shell.groupHint') ?? '扫码加入 XD 交流群'}
-            aria-haspopup="dialog"
-            aria-expanded={pop === 'group'}
-            onClick={event => { openPop('group', event.currentTarget) }}>
-            <RailIcon name="group" />
-            <span>{t?.('shell.group') ?? '交流群'}</span>
-          </button>
-          {links}
-        </div>
       </nav>
-
-      {pop !== 'update' ? null : (
-        <div ref={popRef} className="pop" role="dialog" aria-label={t?.('update.title') ?? '检查更新'}
-          style={popStyle(360)}>
-          <div className="pop-head">
-            <span className="pop-name">{t?.('update.title') ?? '检查更新'}</span>
-            <button type="button" className="pop-close"
-              aria-label={t?.('shell.groupClose') ?? '关闭'}
-              onClick={() => { setPop(undefined) }}>×</button>
-          </div>
-          <UpdatePanel t={t} clientVersion={version} onStatus={onUpdateStatus}
-            onClose={() => { setPop(undefined) }} />
-        </div>
-      )}
-
-      {pop !== 'group' ? null : (
-        <div ref={popRef} className="pop" role="dialog" aria-modal="false"
-          aria-label={t?.('shell.groupTitle') ?? 'XD 交流群'}
-          style={popStyle(420)}>
-          <div className="pop-head">
-            <span className="pop-name">{t?.('shell.groupTitle') ?? 'XD 交流群'}</span>
-            <button type="button" className="pop-close"
-              aria-label={t?.('shell.groupClose') ?? '关闭'}
-              onClick={() => { setPop(undefined) }}>×</button>
-          </div>
-          <div className="qr-grid">
-            <div className="qr-item">
-              <img className="qr" src={COMMUNITY_QR_WECHAT}
-                alt="微信机器人二维码：扫码添加后发送 XD，即可被拉进群"
-                width={220} height={220} />
-              <span className="qr-label">微信（机器人）</span>
-              <span className="qr-step">扫码添加机器人后，发送「XD」拉你进群</span>
-            </div>
-            <div className="qr-item">
-              <img className="qr" src={COMMUNITY_QR_QQ}
-                alt="QQ 群二维码：直接扫码加入 XD 交流群"
-                width={220} height={220} />
-              <span className="qr-label">QQ 群</span>
-              <span className="qr-step">直接扫码即可加入</span>
-            </div>
-          </div>
-          <p className="note">
-            {t?.('shell.groupNote') ?? '两个群都在；哪个方便用哪个。'}
-          </p>
-        </div>
       )}
 
       {/*
-        .app 的直接子元素必须正好是 rail / list / main（浮层是 absolute，不占格子）。
-        这一层 display:contents 不参与布局，只承载 dsm-xdpool-body 这个测试锚点。
-        hero 与 children 都放进这一层：任何一个留在 .app 的直接子层，
-        就会自己占掉一整列 —— 三列网格会因此多出格子，整页塌成一片。
+        中窄（mid / narrow）：顶部两行 — 工具栏（44px）+ 功能页 Tab（40px）。
+        工具栏里放完整单行模式切换胶囊；右侧是主题与「更多」。
       */}
+      {!compactTier ? null : (
+        <header className="dsm-xdpool-topbar">
+          <div className="dsm-xdpool-topbar-row">
+            {topBrand}
+            {modeControl === undefined ? null : (
+              <div className="dsm-xdpool-topmode">{modeControl}</div>
+            )}
+          </div>
+          <nav className="dsm-xdpool-topnav" aria-label={'Pages'} onKeyDown={onKeyDown}>
+            {tabs.map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                className="dsm-xdpool-topnav-item"
+                title={tab.label}
+                aria-current={tab.id === active ? 'page' : undefined}
+                onClick={() => { select(tab.id) }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+        </header>
+      )}
+
+      {/*
+        手机（<600）：顶部只有一条 44px —— ☰ + 当前页标题；右侧模式胶囊 + 主题。
+        导航本身收进左侧抽屉（Overlay Drawer），底栏彻底废除。
+      */}
+      {tier !== 'phone' ? null : (
+        <header className="dsm-xdpool-topbar dsm-xdpool-topbar-phone">
+          <div className="dsm-xdpool-topbar-row">
+            <button type="button" className="dsm-xdpool-menubtn"
+              aria-label={t?.('shell.menuOpen') ?? '打开导航'}
+              aria-expanded={drawerOpen}
+              onClick={() => { setDrawerOpen(true) }}>
+              <span className="dsm-xdpool-menubtn-glyph" aria-hidden="true">☰</span>
+              <span className="dsm-xdpool-phone-title">{activeLabel}</span>
+            </button>
+            <div className="dsm-xdpool-topbar-actions">
+              {modeControl === undefined ? null : (
+                <div className="dsm-xdpool-topmode">{modeControl}</div>
+              )}
+            </div>
+          </div>
+        </header>
+      )}
+
+      {!drawerOpen || tier !== 'phone' ? null : (
+        <>
+          <div className="dsm-xdpool-drawer-mask" onMouseDown={() => { setDrawerOpen(false) }} />
+          <aside className="dsm-xdpool-drawer" role="dialog" aria-modal="true"
+            aria-label={t?.('shell.menuTitle') ?? '导航'}>
+            <div className="dsm-xdpool-drawer-head">
+              <span
+                className="dsm-xdpool-toplogo"
+                aria-hidden="true"
+                style={{
+                  maskImage: `url("${POOL_NAV_ICON_MASK_URL}")`,
+                  WebkitMaskImage: `url("${POOL_NAV_ICON_MASK_URL}")`,
+                }}
+              />
+              <span className="dsm-xdpool-drawer-title">
+                <span className="dsm-xdpool-drawer-name">{t?.('shell.brand') ?? 'XD Pool'}</span>
+                {version === undefined || version === '' ? null : (
+                  <span className="dsm-xdpool-drawer-ver">{`v${version}`}</span>
+                )}
+              </span>
+              <button type="button" className="dsm-xdpool-topbtn"
+                aria-label={t?.('shell.groupClose') ?? '关闭'}
+                onClick={() => { setDrawerOpen(false) }}>×</button>
+            </div>
+            <nav className="dsm-xdpool-drawer-nav" aria-label={'Pages'} onKeyDown={onKeyDown}>
+              {tabs.map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className="dsm-xdpool-drawer-item"
+                  aria-current={tab.id === active ? 'page' : undefined}
+                  onClick={() => { select(tab.id); setDrawerOpen(false) }}
+                >
+                  {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                    <RailIcon name={tab.id as RailIconName} />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </nav>
+          </aside>
+        </>
+      )}
+
       <div className="dsm-xdpool-body" style={{ display: 'contents' }}>
         {hero}
         {children}

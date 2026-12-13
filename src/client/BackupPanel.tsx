@@ -36,6 +36,9 @@ import {
   type BackupEntry,
 } from './backup-history.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
+import type { PoolTheme } from './theme.ts'
+import { UpdatePanel } from './UpdatePanel.tsx'
+import { COMMUNITY_QR_QQ, COMMUNITY_QR_WECHAT } from './community-qr.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 
@@ -101,7 +104,40 @@ interface DoneState {
   warnings: number
 }
 
-export function BackupPanel({ t: _t }: { readonly t?: Translate | undefined }): ReactElement {
+export interface SettingsPageProps {
+  readonly t?: Translate | undefined
+  readonly version?: string | undefined
+  readonly theme?: PoolTheme | undefined
+  readonly onTheme?: ((next: PoolTheme) => void) | undefined
+  readonly sidebarRow?: boolean | undefined
+  readonly sidebarRowBusy?: boolean | undefined
+  readonly settingsWritable?: boolean | undefined
+  readonly onSidebarRow?: ((next: boolean) => void) | undefined
+  readonly quotaIndicator?: boolean | undefined
+  readonly quotaIndicatorBusy?: boolean | undefined
+  readonly onQuotaIndicator?: ((next: boolean) => void) | undefined
+}
+
+/**
+ * 设置页：外观与入口 / 数据备份与恢复 / 关于。
+ *
+ * 备份逻辑一行没动 —— 这一页只是把它从一级「备份」升为设置里的第二区块，
+ * 并把原来散落在左栏、顶栏和手机抽屉里的开关、主题、Star、交流群、检查更新
+ * 收进来。全局壳因此只剩品牌、模式切换和导航。
+ */
+export function BackupPanel({
+  t: _t,
+  version,
+  theme,
+  onTheme,
+  sidebarRow = false,
+  sidebarRowBusy = false,
+  settingsWritable = true,
+  onSidebarRow,
+  quotaIndicator = false,
+  quotaIndicatorBusy = false,
+  onQuotaIndicator,
+}: SettingsPageProps): ReactElement {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   /** 恢复用的密码，和生成备份的密码分开 —— 要恢复的那份可能是用别的密码加密的。 */
@@ -329,7 +365,7 @@ export function BackupPanel({ t: _t }: { readonly t?: Translate | undefined }): 
             <span className="pill" data-tone="ok">已生成</span>
           </div>
           <div className="mhead-actions">
-            <button type="button" className="btn" onClick={() => { setDone(undefined) }}>返回备份</button>
+            <button type="button" className="btn" onClick={() => { setDone(undefined) }}>返回设置</button>
           </div>
         </header>
         <div className="mbody">
@@ -367,8 +403,8 @@ export function BackupPanel({ t: _t }: { readonly t?: Translate | undefined }): 
     <main className="main">
       <header className="mhead">
         <div className="mhead-title">
-          <span className="mhead-name">备份</span>
-          <span className="mhead-org">账号池、设置、路由规则</span>
+          <span className="mhead-name">设置</span>
+          <span className="mhead-org">外观与入口、数据备份、关于</span>
         </div>
         <div className="mhead-actions">
           <button
@@ -394,6 +430,72 @@ export function BackupPanel({ t: _t }: { readonly t?: Translate | undefined }): 
         </div>
       </header>
       <div className="mbody">
+        <section className="sec ic-settings-sec">
+          <div className="sec-head">
+            <span className="sec-title">外观与入口</span>
+            <span className="sec-n">1</span>
+          </div>
+          <div className="card stack ic-settings-card">
+            <div className="ic-settings-row">
+              <span className="ic-settings-copy">
+                <span className="ic-settings-k">{_t?.('row.sidebarRowTitle') ?? '侧栏入口'}</span>
+                <span className="ic-settings-d">
+                  {sidebarRow
+                    ? '左侧栏显示 XD Pool 入口；关闭后仍可从宿主的设置里打开。'
+                    : '左侧栏入口已隐藏；从宿主设置进入 XD Pool 不受影响。'}
+                </span>
+              </span>
+              <button type="button" role="switch" className="sw"
+                aria-checked={sidebarRow}
+                aria-label={_t?.('row.sidebarRowTitle') ?? '侧栏入口'}
+                disabled={!settingsWritable || sidebarRowBusy}
+                onClick={() => { onSidebarRow?.(!sidebarRow) }} />
+            </div>
+            <div className="ic-settings-row">
+              <span className="ic-settings-copy">
+                <span className="ic-settings-k">{_t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}</span>
+                <span className="ic-settings-d">
+                  {quotaIndicator
+                    ? '模型选择器附近显示额度状态和悬浮信息。'
+                    : '额度指示器已隐藏；模型路由与共用额度服务不受影响。'}
+                </span>
+              </span>
+              <button type="button" role="switch" className="sw"
+                aria-checked={quotaIndicator}
+                data-testid="xdpool-quota-indicator-toggle"
+                aria-label={_t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}
+                disabled={!settingsWritable || quotaIndicatorBusy}
+                onClick={() => { onQuotaIndicator?.(!quotaIndicator) }} />
+            </div>
+            {theme === undefined || onTheme === undefined ? null : (
+              <div className="ic-settings-row">
+                <span className="ic-settings-copy">
+                  <span className="ic-settings-k">主题配色</span>
+                  <span className="ic-settings-d">默认跟随 DSH 宿主；也可以固定为暗色或护眼绿。</span>
+                </span>
+                <div className="ic-theme-pick" role="radiogroup" aria-label="主题配色">
+                  {(['host', 'dark', 'light'] as const).map(value => (
+                    <button key={value} type="button" role="radio"
+                      className="ic-theme-opt"
+                      data-active={theme === value ? 'true' : undefined}
+                      aria-checked={theme === value}
+                      onClick={() => { onTheme(value) }}>
+                      {value === 'host'
+                        ? (_t?.('shell.themeHost') ?? '跟随宿主')
+                        : value === 'dark'
+                          ? (_t?.('shell.themeDark') ?? '暗色')
+                          : (_t?.('shell.themeLight') ?? '护眼绿')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+
+        <div className="ic-settings-block-title">
+          <span>数据备份与恢复</span><span className="sec-n">2</span>
+        </div>
         <div className="banner">
           <span className="banner-icon" aria-hidden="true" style={{ background: 'var(--surface-3)' }}>
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 3v12M8 11l4 4 4-4" /><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" /></svg>
@@ -543,6 +645,48 @@ export function BackupPanel({ t: _t }: { readonly t?: Translate | undefined }): 
                 </span>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section className="sec ic-settings-sec">
+          <div className="sec-head">
+            <span className="sec-title">关于</span>
+            <span className="sec-n">3</span>
+          </div>
+          <div className="card stack ic-settings-about">
+            <div className="ic-settings-row">
+              <span className="ic-settings-copy">
+                <span className="ic-settings-k">当前版本</span>
+                <span className="ic-settings-d">{`v${version ?? '—'} · 更新检查与安装仍走原来那套流程。`}</span>
+              </span>
+              <a className="btn" href="https://github.com/XDTrees/dsh-xdpool"
+                target="_blank" rel="noreferrer">
+                {_t?.('shell.star') ?? '点 Star'}
+              </a>
+            </div>
+            <UpdatePanel t={_t} clientVersion={version} />
+            <details className="ic-settings-details">
+              <summary>{_t?.('shell.group') ?? '交流群'}</summary>
+              <div className="qr-grid">
+                <div className="qr-item">
+                  <img className="qr" src={COMMUNITY_QR_WECHAT}
+                    alt="微信机器人二维码：扫码添加后发送 XD，即可被拉进群"
+                    width={220} height={220} />
+                  <span className="qr-label">微信（机器人）</span>
+                  <span className="qr-step">扫码添加机器人后，发送「XD」拉你进群</span>
+                </div>
+                <div className="qr-item">
+                  <img className="qr" src={COMMUNITY_QR_QQ}
+                    alt="QQ 群二维码：直接扫码加入 XD 交流群"
+                    width={220} height={220} />
+                  <span className="qr-label">QQ 群</span>
+                  <span className="qr-step">直接扫码即可加入</span>
+                </div>
+              </div>
+              <p className="note">
+                {_t?.('shell.groupNote') ?? '两个群都在；哪个方便用哪个。'}
+              </p>
+            </details>
           </div>
         </section>
 

@@ -48,11 +48,9 @@ import {
 import { DEFAULT_AUTOMATION_HOURS } from '../status-paths.ts'
 import { POOL_AUTOMATION_JOB_KINDS } from '../status-paths.ts'
 import { POOL_CARD_AVATAR } from './avatar.ts'
-import { AccountCard } from './account-card.tsx'
-import { PoolShell, PageHero, RailIcon, initialShellTab, rememberedShellTab } from './shell.tsx'
+import { PoolShell, PageHero, initialShellTab, rememberedShellTab } from './shell.tsx'
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
-import { ChannelsPage } from './ChannelsPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
 import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
@@ -69,7 +67,9 @@ import { ChannelRail, ChannelRailHead, type RailEntry } from './AccountPoolShell
 import { ChannelPoolSection } from './ChannelPoolSection.tsx'
 import { BackupPanel } from './BackupPanel.tsx'
 import { POOL_VERSION } from '../version.ts'
+import { usePoolTheme } from './theme.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
+import { withRouteNotMountedHintFromText } from './http-hint.ts'
 /** Localized copy injected by the browser-plugin registration. */
 export interface PoolCardInjected {
   t: (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -469,6 +469,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   const [sidebarRowBusy, setSidebarRowBusy] = useState(false)
   const [quotaIndicator, setQuotaIndicatorState] = useState(() => readQuotaIndicator(settingsScope))
   const [quotaIndicatorBusy, setQuotaIndicatorBusy] = useState(false)
+  const [theme, setTheme] = usePoolTheme()
   useEffect(() => {
     const unsubscribe = settingsScope?.subscribe?.(() => {
       setSidebarRowState(readSidebarRow(settingsScope))
@@ -565,12 +566,11 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    */
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
-    { id: 'channels', label: t?.('shell.tabChannels') ?? 'Login channels' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
     { id: 'routing', label: t?.('shell.tabRouting') ?? 'Routing' },
     { id: 'gateway', label: t?.('shell.tabGateway') ?? 'Gateway' },
-    { id: 'backup', label: t?.('shell.tabBackup') ?? 'Backup' },
+    { id: 'backup', label: t?.('shell.tabSettings') ?? 'Settings' },
   ] as const
   /** 中栏选中的渠道 id；空则由 ChannelPoolSection 退回第一家。 */
   const [selectedChannel, setSelectedChannel] = useState<string>('')
@@ -1592,57 +1592,30 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       active={page}
       onSelect={setPage}
       modeControl={modeControl}
+      theme={theme}
       /* 账号池是三列（有中栏），其余六页是两列 */
       wide={page !== 'pool'}
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */
-      /*
-        侧栏入口开关 —— 设计稿把它放在左下角 .rail-foot（点 Star / 交流群 下面）。
-        之前它是一张 position:absolute 的卡片，钉在详情列右下角，压在账号卡和模型列表上面。
-      */
-      links={
-        <>
-          <button
-            type="button"
-            className="rail-item"
-            role="switch"
-            aria-checked={sidebarRow}
-            disabled={!settingsWritable || sidebarRowBusy}
-            title={sidebarRow
-              ? (t?.('row.sidebarRowOn') ?? 'XD Pool has its own row in the left sidebar. Turn it off to open the pool from Settings instead.')
-              : (t?.('row.sidebarRowOff') ?? 'The sidebar row is hidden; the pool still opens from Settings → XD Pool, and models are unaffected.')}
-            onClick={() => { void setSidebarRow(!sidebarRow) }}
-          >
-            <RailIcon name="sidebar" />
-            <span>{t?.('row.sidebarRowTitle') ?? '侧栏入口'}</span>
-            <span className="sw" role="presentation" aria-checked={sidebarRow}
-              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
-          </button>
-          <button
-            type="button"
-            className="rail-item"
-            role="switch"
-            data-testid="xdpool-quota-indicator-toggle"
-            aria-checked={quotaIndicator}
-            disabled={!settingsWritable || quotaIndicatorBusy}
-            title={quotaIndicator
-              ? (t?.('row.quotaIndicatorOn') ?? '在模型选择器附近显示额度状态和悬浮信息。')
-              : (t?.('row.quotaIndicatorOff') ?? '模型选择器附近的额度指示器已隐藏；模型路由与共用额度服务不受影响。')}
-            onClick={() => { void setQuotaIndicator(!quotaIndicator) }}
-          >
-            <RailIcon name="quota" />
-            <span>{t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}</span>
-            <span className="sw" role="presentation" aria-checked={quotaIndicator}
-              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
-          </button>
-        </>
-      }
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
-        : page === 'channels' ? <ChannelsPage t={t} />
-          : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
+        : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />
-                  : page === 'backup' ? <BackupPanel t={t} />
+                  : page === 'backup' ? (
+                    <BackupPanel
+                      t={t}
+                      version={POOL_VERSION}
+                      theme={theme}
+                      onTheme={setTheme}
+                      sidebarRow={sidebarRow}
+                      sidebarRowBusy={sidebarRowBusy}
+                      settingsWritable={settingsWritable}
+                      onSidebarRow={next => { void setSidebarRow(next) }}
+                      quotaIndicator={quotaIndicator}
+                      quotaIndicatorBusy={quotaIndicatorBusy}
+                      onQuotaIndicator={next => { void setQuotaIndicator(next) }}
+                    />
+                  )
                   : <>
               
               {/* Issue #70: a switch over the sidebar entry, and only over it.
@@ -1689,6 +1662,27 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
                   插件池账号就是 WorkBuddy 的；选中 CodeArts / TRAE 时把 WorkBuddy 的
                   账号卡堆在它的详情上面，用户看到的是两块互不相干的内容挤在一列。
                 */
+                                /*
+                                  WorkBuddy 两条 lane 的「谁在用 / 今天签没签」：
+                                  来源与专属管理卡完全相同（status 文档的
+                                  accounts[].checkin.todayCheckedIn），顶部 KPI 与
+                                  账号卡因此不会再一边「待领」一边「今日已签到」。
+                                */
+                                laneInfo={channelId => {
+                                  const region = channelId === REGION_CHANNEL_BY_REGION.cn
+                                    ? 'cn'
+                                    : channelId === REGION_CHANNEL_BY_REGION.global ? 'global' : undefined
+                                  if (region === undefined) return undefined
+                                  const here = statusOf(region)
+                                  if (here === undefined) return undefined
+                                  return {
+                                    ...(here.activeAccountId === undefined
+                                      ? {}
+                                      : { activeAccountId: here.activeAccountId }),
+                                    checkin: new Map(here.accounts.map(account =>
+                                      [account.id, account.checkin?.todayCheckedIn === true] as const)),
+                                  }
+                                }}
                                 regionCards={channelId => {
                   const region = channelId === REGION_CHANNEL_BY_REGION.cn
                     ? 'cn'
@@ -1728,30 +1722,33 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
                         </span>
                       </div>
                       {/*
-                        自包含的小卡片（account-card.tsx），不是 2.x 的 AccountBlock：
-                        后者用渠道行的类名，挂进 3.0 的页面会把布局挤坏。
+                        账号的启用/停用、优先、签到、移出池子已经由主视图的
+                        液位账号卡与 ⋯ 菜单覆盖；这里只保留 WorkBuddy 独有的
+                        令牌到期/签到不可用信息，避免同一账号再画一张「4,556」卡。
                       */}
-                      <div className="accts">
+                      <div className="ic-region-tokens">
                         {rows.map(account => (
-                          <AccountCard
-                            key={account.id}
-                            account={account}
-                            t={t as never}
-                            serving={here?.activeAccountId === account.id}
-                            {...checkinBusyId === account.id ? { claiming: true } : {}}
-                            {...accountBusyId === account.id ? { busy: true } : {}}
-                            onClaim={() => { void claimCheckin(region, account.id) }}
-                            onToggle={disabled => { void toggleAccountDisabled(region, account.id, disabled) }}
-                            onPrefer={id => { void setPreferredAccount(region, id) }}
-                            onIgnore={() => { void setAccountIgnored(region, account.id, true) }}
-                          />
+                          <span key={account.id} className="ic-region-token"
+                            title={account.nickname ?? account.label}>
+                            <b>{account.nickname ?? account.label}</b>
+                            <span>
+                              {account.expiresAt === undefined
+                                ? '令牌有效期未知'
+                                : `令牌到期 ${new Date(account.expiresAt).toLocaleString(undefined, {
+                                    month: '2-digit', day: '2-digit',
+                                    hour: '2-digit', minute: '2-digit', hour12: false,
+                                  })}`}
+                            </span>
+                            {account.checkinError === undefined ? null : (
+                              <span data-tone="warn" title={account.checkinError}>签到不可用</span>
+                            )}
+                          </span>
                         ))}
                       </div>
                     </section>
                   )
                 }}
                 active={selectedChannel}
-                onAddAccount={() => { setPage('channels') }}
                 autoClaim={statusOf('cn')?.automation?.enabled === true}
                 autoClaimBusy={automationBusyRegion !== undefined}
                 onAutoClaim={on => { void setAutomationEnabled('cn', on) }}
@@ -1771,10 +1768,15 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
                 */
                 banner={flash === undefined && error === undefined ? undefined : (
                   <>
-                    {flash === undefined ? null : <p className="note">{flash}</p>}
+                    {flash === undefined ? null : (
+                      <p className="note">{withRouteNotMountedHintFromText(flash, t)}</p>
+                    )}
                     {error === undefined ? null
                       : <p className="hint">
-                          {t?.('row.error', { message: error }) ?? `Pool status unavailable: ${error}`}
+                          {withRouteNotMountedHintFromText(
+                            t?.('row.error', { message: error }) ?? `Pool status unavailable: ${error}`,
+                            t,
+                          )}
                         </p>}
                   </>
                 )}

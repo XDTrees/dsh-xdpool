@@ -50,6 +50,7 @@ import { ModelFactsRow } from './model-facts-row.tsx'
 import { modelFactsFor, type ModelFacts, type ModelProbeReading } from './model-facts.ts'
 import { knownCapabilities, isFreeLane } from '../free-catalog.ts'
 import { recommendUse } from './recommend-use.ts'
+import { withRouteNotMountedHint } from './http-hint.ts'
 /** The translator the settings section injects. */
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 /** Props delivered by the slot wrapper in {@link ./PoolCard}. */
@@ -105,10 +106,15 @@ function zhOnly(text: string | undefined): string {
   return text !== undefined && HAN.test(text) ? text.trim() : ''
 }
 /** 「连接失败（HTTP 401）：……」—— 只带状态码和中文原因。 */
-function failLine(head: string, status: number | undefined, message: string | undefined): string {
+function failLine(
+  head: string,
+  status: number | undefined,
+  message: string | undefined,
+  t: Translate | undefined,
+): string {
   const code = status === undefined || status === 0 ? '' : `（HTTP ${String(status)}）`
   const why = zhOnly(message)
-  return `${head}${code}${why === '' ? '' : `：${why}`}`
+  return withRouteNotMountedHint(`${head}${code}${why === '' ? '' : `：${why}`}`, status, t)
 }
 /** 一个抛出来的异常 → 中文说明。网络层的英文报错一律说成「请求没有发出去」。 */
 function causeLine(cause: unknown): string {
@@ -214,6 +220,8 @@ function modelNameOf(provider: PoolWebAggregateProvider, modelRows: readonly Mod
 export function AggregatePage({ t }: AggregatePageProps) {
   const [status, setStatus] = useState<PoolWebAggregateStatus | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
+  /** Kept beside the text so a 404 can get the restart-DSH callout and tone. */
+  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined)
   /** Provider ids with an in-flight action, so only that row shows a spinner. */
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(new Set())
   /** providerId -> the status line shown on that card. Always Chinese. */
@@ -312,19 +320,26 @@ export function AggregatePage({ t }: AggregatePageProps) {
       const value: unknown = await response.json().catch(() => undefined)
       if (!response.ok) {
         const detail = value as { error?: string } | undefined
-        if (mounted.current) setError(failLine('读取厂商列表失败', response.status, detail?.error))
+        if (mounted.current) {
+          setErrorStatus(response.status)
+          setError(failLine('读取厂商列表失败', response.status, detail?.error, t))
+        }
         return
       }
       if (mounted.current && signal?.aborted !== true) {
         setStatus(value as PoolWebAggregateStatus)
+        setErrorStatus(undefined)
         setError(undefined)
       }
     } catch (cause: unknown) {
       if (signal?.aborted === true) return
       // A dead panel is an absence of information, not a broken pool.
-      if (mounted.current) setError(`读取厂商列表失败：${causeLine(cause)}`)
+      if (mounted.current) {
+        setErrorStatus(undefined)
+        setError(`读取厂商列表失败：${causeLine(cause)}`)
+      }
     }
-  }, [])
+  }, [t])
   useEffect(() => {
     const controller = new AbortController()
     void load(controller.signal)
@@ -343,7 +358,7 @@ export function AggregatePage({ t }: AggregatePageProps) {
       })
       if (!response.ok) {
         const detail = await response.json().catch(() => ({})) as { error?: string }
-        if (mounted.current) setFlash(prev => ({ ...prev, [key]: failLine('操作失败', response.status, detail.error) }))
+        if (mounted.current) setFlash(prev => ({ ...prev, [key]: failLine('操作失败', response.status, detail.error, t) }))
         return false
       }
       await load()
@@ -354,7 +369,7 @@ export function AggregatePage({ t }: AggregatePageProps) {
     } finally {
       if (mounted.current) markBusy(key, false)
     }
-  }, [load, markBusy])
+  }, [load, markBusy, t])
   const test = useCallback(async (providerId: string): Promise<void> => {
     markBusy(providerId, true)
     try {
@@ -368,14 +383,14 @@ export function AggregatePage({ t }: AggregatePageProps) {
       if (!mounted.current) return
       const line = probe !== undefined && response.ok && probe.ok
         ? `连接正常（HTTP ${String(probe.status)}）`
-        : failLine('连接失败', probe?.status ?? response.status, probe?.message)
+        : failLine('连接失败', probe?.status ?? response.status, probe?.message, t)
       setFlash(prev => ({ ...prev, [providerId]: line }))
     } catch (cause: unknown) {
       if (mounted.current) setFlash(prev => ({ ...prev, [providerId]: `连接失败：${causeLine(cause)}` }))
     } finally {
       if (mounted.current) markBusy(providerId, false)
     }
-  }, [markBusy])
+  }, [markBusy, t])
   const discover = useCallback(async (providerId: string): Promise<void> => {
     markBusy(providerId, true)
     try {
@@ -391,7 +406,7 @@ export function AggregatePage({ t }: AggregatePageProps) {
       const committed = probe?.committed ?? 0
       const line = ok
         ? committed > 0 ? `已拉到 ${String(committed)} 个模型` : '这家没有返回模型列表'
-        : failLine('拉取模型失败', probe?.status ?? response.status, probe?.message)
+        : failLine('拉取模型失败', probe?.status ?? response.status, probe?.message, t)
       setFlash(prev => ({ ...prev, [providerId]: line }))
       if (ok) await load()
     } catch (cause: unknown) {
@@ -399,7 +414,7 @@ export function AggregatePage({ t }: AggregatePageProps) {
     } finally {
       if (mounted.current) markBusy(providerId, false)
     }
-  }, [load, markBusy])
+  }, [load, markBusy, t])
   /**
    * The ticked ids for one vendor: the unsaved buffer if there is one, else the
    * server's own `models`.
@@ -586,7 +601,15 @@ export function AggregatePage({ t }: AggregatePageProps) {
           ))}
         </div>
 
-        {error === undefined ? null : <p className="hint">{error}</p>}
+        {error === undefined ? null : (
+          <div className="ic-http-alert" role="alert"
+            data-tone={errorStatus === 404 ? 'danger' : 'warn'}>
+            <span className="ic-http-alert-text">{error}</span>
+            <button type="button" className="ic-btn" onClick={() => { void load() }}>
+              {t?.('channelpool.retry') ?? '重试'}
+            </button>
+          </div>
+        )}
         {status === undefined && error === undefined
           ? <p className="hint">正在读取厂商列表…</p>
           : visible.length === 0

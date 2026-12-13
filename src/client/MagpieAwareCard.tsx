@@ -15,16 +15,15 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PoolCard, type PoolCardProps } from './PoolCard.tsx'
-import { PoolShell, RailIcon } from './shell.tsx'
+import { PoolShell } from './shell.tsx'
 import { POOL_CARD_AVATAR } from './avatar.ts'
 import { POOL_VERSION } from '../version.ts'
-import { SIDEBAR_ROW_FIELD, readSidebarRow } from './sidebar-row.ts'
-import { QUOTA_INDICATOR_FIELD, readQuotaIndicator } from './quota-indicator.ts'
 import { copyText } from './clipboard.ts'
 import { switchRunMode, XDPOOL_MODE_CHANGED_EVENT } from './mode-switch.ts'
 import { displayAuthSummary } from './privacy-mask.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
+import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import {
   POOL_MAGPIE_ACTION_PATH,
   POOL_MAGPIE_CATALOG_PATH,
@@ -307,7 +306,10 @@ export function MagpieAwareCard(props: PoolCardProps) {
             disabled={localSwitchBusy}
           >
             <span className="mp-mode-dot" aria-hidden="true" />
-            Local 模式
+            <span className="mp-mode-name">
+              <span className="mp-mode-name-full">Local 模式</span>
+              <span className="mp-mode-name-short">Local</span>
+            </span>
           </button>
           <button
             type="button"
@@ -319,7 +321,10 @@ export function MagpieAwareCard(props: PoolCardProps) {
             title="先校验 Magpie 网关与配对状态，可用后切换至 Magpie 模式"
             onClick={() => { void handleSwitchToMagpie() }}
           >
-            {localSwitchBusy ? '检测中…' : 'Magpie 模式'}
+            <span className="mp-mode-name">
+              <span className="mp-mode-name-full">{localSwitchBusy ? '检测中…' : 'Magpie 模式'}</span>
+              <span className="mp-mode-name-short">{localSwitchBusy ? '…' : 'Magpie'}</span>
+            </span>
           </button>
         </div>
         {localSwitchError !== undefined && (
@@ -378,10 +383,6 @@ function MagpieModePanel({
   const [busyKey, setBusyKey] = useState<string | undefined>(undefined)
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | undefined>(undefined)
   const [copiedUrl, setCopiedUrl] = useState(false)
-  const [sidebarRow, setSidebarRowState] = useState(() => readSidebarRow(settingsScope))
-  const [quotaIndicator, setQuotaIndicatorState] = useState(() => readQuotaIndicator(settingsScope))
-  const [toggleBusy, setToggleBusy] = useState(false)
-  const settingsWritable = settingsScope?.set !== undefined
 
   // Providers & model-level test state
   const [providerQuery, setProviderQuery] = useState('')
@@ -405,28 +406,6 @@ function MagpieModePanel({
   const [migrationDoc, setMigrationDoc] = useState<MigrationPlanDoc | undefined>(undefined)
   const [tabLoading, setTabLoading] = useState(false)
   const [groupsLoading, setGroupsLoading] = useState(false)
-
-  useEffect(() => {
-    const unsubscribe = settingsScope?.subscribe?.(() => {
-      setSidebarRowState(readSidebarRow(settingsScope))
-      setQuotaIndicatorState(readQuotaIndicator(settingsScope))
-    })
-    return () => { unsubscribe?.() }
-  }, [settingsScope])
-
-  const writeToggle = async (field: string, next: boolean, update: (v: boolean) => void) => {
-    const write = settingsScope?.set
-    if (write === undefined) return
-    setToggleBusy(true)
-    try {
-      const accepted = await write.call(settingsScope, field, next)
-      if (accepted !== false) update(next)
-    } catch (error) {
-      setFeedback({ tone: 'err', text: error instanceof Error ? error.message : String(error) })
-    } finally {
-      setToggleBusy(false)
-    }
-  }
 
   const gateway = status.health?.gateway
   const online = gateway?.online === true
@@ -720,12 +699,53 @@ function MagpieModePanel({
     }
   }
 
+  /**
+   * 运行模式切换：交给 PoolShell 统一放在外壳里。
+   *
+   * 宽档在 .rail-brand 下方，中窄 / 手机在顶栏第一行 —— 同一个控件不再按档位
+   * 出现在两个不同的位置（以前在 .mhead 里，手机档会被挤到正文顶部）。
+   */
+  const modeControl = (
+    <div className="mp-mode-seg" role="group" aria-label="运行模式切换" data-testid="xdpool-run-mode-switcher">
+      <button
+        type="button"
+        className="mp-mode-btn"
+        data-mode="magpie"
+        data-active="true"
+        aria-pressed={true}
+        disabled={modeSwitching}
+      >
+        <span className="mp-mode-dot" aria-hidden="true" />
+        <span className="mp-mode-name">
+          <span className="mp-mode-name-full">Magpie 模式</span>
+          <span className="mp-mode-name-short">Magpie</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="mp-mode-btn"
+        data-mode="local"
+        data-active="false"
+        aria-pressed={false}
+        disabled={modeSwitching}
+        title="关闭 Magpie 模式并切回本地 XDPool（不会关闭 Magpie 程序，保留配对与本地配置）"
+        onClick={() => { setConfirmSwitchLocal(true) }}
+      >
+        <span className="mp-mode-name">
+          <span className="mp-mode-name-full">Local 模式</span>
+          <span className="mp-mode-name-short">Local</span>
+        </span>
+      </button>
+    </div>
+  )
+
   return (
     <PoolShell
       t={t}
       version={POOL_VERSION}
       avatar={POOL_CARD_AVATAR}
       wide
+      modeControl={modeControl}
       tabs={MAGPIE_TABS}
       active={activeTab}
       onSelect={(id) => {
@@ -734,73 +754,11 @@ function MagpieModePanel({
         setPrivacyRevealed(false)
         setActiveTab(id as MagpieTabId)
       }}
-      links={
-        <>
-          <button
-            type="button"
-            className="rail-item"
-            role="switch"
-            aria-checked={sidebarRow}
-            disabled={!settingsWritable || toggleBusy}
-            title={sidebarRow
-              ? (t?.('row.sidebarRowOn') ?? '左侧栏会给 XD Pool 留一行入口。')
-              : (t?.('row.sidebarRowOff') ?? '侧栏入口已隐藏；仍可从「设置 → XD Pool」进入。')}
-            onClick={() => { void writeToggle(SIDEBAR_ROW_FIELD, !sidebarRow, setSidebarRowState) }}
-          >
-            <RailIcon name="sidebar" />
-            <span>{t?.('row.sidebarRowTitle') ?? '侧栏入口'}</span>
-            <span className="sw" role="presentation" aria-checked={sidebarRow}
-              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
-          </button>
-          <button
-            type="button"
-            className="rail-item"
-            role="switch"
-            data-testid="xdpool-quota-indicator-toggle"
-            aria-checked={quotaIndicator}
-            disabled={!settingsWritable || toggleBusy}
-            title={quotaIndicator
-              ? (t?.('row.quotaIndicatorOn') ?? '在模型选择器附近显示额度状态和悬浮信息。')
-              : (t?.('row.quotaIndicatorOff') ?? '额度指示器已隐藏。')}
-            onClick={() => { void writeToggle(QUOTA_INDICATOR_FIELD, !quotaIndicator, setQuotaIndicatorState) }}
-          >
-            <RailIcon name="quota" />
-            <span>{t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}</span>
-            <span className="sw" role="presentation" aria-checked={quotaIndicator}
-              style={{ marginLeft: 'auto', pointerEvents: 'none' }} />
-          </button>
-        </>
-      }
     >
       <main className="main">
         <header className="mhead">
           <div className="mhead-title">
             <h2 className="mhead-name">XDPool × Magpie mode</h2>
-            <div className="mp-mode-seg" role="group" aria-label="运行模式切换" data-testid="xdpool-run-mode-switcher">
-              <button
-                type="button"
-                className="mp-mode-btn"
-                data-mode="magpie"
-                data-active="true"
-                aria-pressed={true}
-                disabled={modeSwitching}
-              >
-                <span className="mp-mode-dot" aria-hidden="true" />
-                Magpie 模式
-              </button>
-              <button
-                type="button"
-                className="mp-mode-btn"
-                data-mode="local"
-                data-active="false"
-                aria-pressed={false}
-                disabled={modeSwitching}
-                title="关闭 Magpie 模式并切回本地 XDPool（不会关闭 Magpie 程序，保留配对与本地配置）"
-                onClick={() => { setConfirmSwitchLocal(true) }}
-              >
-                Local 模式
-              </button>
-            </div>
             <span className="mhead-org">
               更新于 {fmtClock(lastSyncedAt)}
             </span>
@@ -899,7 +857,7 @@ function MagpieModePanel({
 
           {feedback !== undefined && (
             <div className="mp-callout mp-toast" data-tone={feedback.tone === 'err' ? 'danger' : 'ok'}>
-              <span>{feedback.text}</span>
+            <span>{withRouteNotMountedHintFromText(feedback.text, t)}</span>
               <button
                 type="button"
                 className="btn"

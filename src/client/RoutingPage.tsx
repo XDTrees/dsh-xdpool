@@ -35,6 +35,7 @@ import {
   type PoolWebCombosStatus,
 } from '../status-paths.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
+import { withRouteNotMountedHint } from './http-hint.ts'
 import { channelIcon } from './channel-icons.ts'
 /** The translator the settings section injects; the page renders every string through it. */
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -243,7 +244,13 @@ export function RoutingPage({ t }: RoutingPageProps) {
       })
       const value: unknown = await response.json().catch(() => undefined)
       if (!response.ok) {
-        if (mounted.current) setError(`${failed}（HTTP ${String(response.status)}）`)
+        if (mounted.current) {
+          setError(withRouteNotMountedHint(
+            `${failed}（HTTP ${String(response.status)}）`,
+            response.status,
+            tRef.current,
+          ))
+        }
         return
       }
       if (mounted.current && signal?.aborted !== true) {

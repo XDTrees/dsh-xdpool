@@ -15,8 +15,9 @@
  *
  * @module dsh-xdpool/client/account-card
  */
-import type { ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { PoolWebAccount } from '../status-paths.ts'
+import { ARMED_DELETE_TIMEOUT_MS } from './armed-delete.ts'
 
 /** The translator the settings section injects, narrowed to what this card uses. */
 type Translate = (key: never, params?: Record<string, unknown>) => string
@@ -64,6 +65,55 @@ export function AccountCard({
   const expiry = formatExpiry(account.expiresAt)
   const checkin = account.checkin
   const claimed = checkin?.todayCheckedIn === true
+  /*
+    两段式「移出池子」：第一次只上膛，第二次才调用 onIgnore。
+    WorkBuddy 卡的删除入口和通用卡的「删除」用同一套规则：4 秒 / ESC /
+    点卡外 / 失焦 / 卸载复位，不弹原生 confirm。
+  */
+  const [armedRemove, setArmedRemove] = useState(false)
+  const removeTimer = useRef<number | undefined>(undefined)
+  const removeButton = useRef<HTMLButtonElement | null>(null)
+  const disarm = (): void => {
+    if (removeTimer.current !== undefined) {
+      window.clearTimeout(removeTimer.current)
+      removeTimer.current = undefined
+    }
+    setArmedRemove(false)
+  }
+  useEffect(() => () => {
+    if (removeTimer.current !== undefined) window.clearTimeout(removeTimer.current)
+  }, [])
+  useEffect(() => {
+    if (!armedRemove) return undefined
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') disarm()
+    }
+    const onDown = (event: MouseEvent): void => {
+      if (removeButton.current?.contains(event.target as Node) === true) return
+      disarm()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('blur', disarm)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('blur', disarm)
+    }
+  }, [armedRemove])
+  const onRemoveClick = (): void => {
+    if (busy) return
+    if (!armedRemove) {
+      setArmedRemove(true)
+      removeTimer.current = window.setTimeout(() => {
+        removeTimer.current = undefined
+        setArmedRemove(false)
+      }, ARMED_DELETE_TIMEOUT_MS)
+      return
+    }
+    disarm()
+    onIgnore()
+  }
   return (
     <article className="xdp-acct" data-serving={serving ? 'true' : undefined}>
       {/*
@@ -139,13 +189,18 @@ export function AccountCard({
             </button>
           )}
         <button
+          ref={removeButton}
           type="button"
-          className="tiny"
+          className="tiny ic-delete-btn"
+          data-armed={armedRemove ? 'true' : undefined}
           disabled={busy}
-          title={'把这个账号从池子里永久移除（可在「已忽略」里恢复）'}
-          onClick={onIgnore}
+          title={armedRemove
+            ? '再点一次即移出池子；4 秒内没有第二次点击会自动取消'
+            : '把这个账号从池子里永久移除（可在「已忽略」里恢复）'}
+          onBlur={() => { if (armedRemove) disarm() }}
+          onClick={onRemoveClick}
         >
-          移出池子
+          {busy ? '移出中…' : armedRemove ? '确认移出' : '移出池子'}
         </button>
       </footer>
     </article>

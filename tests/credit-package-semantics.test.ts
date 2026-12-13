@@ -105,11 +105,15 @@ describe('percentage packages stay percentages', () => {
   })
 })
 
-describe('the detail row no longer multiplies an absolute figure', () => {
+describe('the card gauge no longer multiplies an absolute figure', () => {
   it('does not contain the percentage arithmetic over a pack figure', () => {
     const source = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
     /* The exact expression that turned 1748 / 1900 into 33212 / 1900. */
     expect(source).not.toContain('b.total * b.remaining / 100')
-    expect(source).toContain('packageFigures(b)')
+    // 旧的「积分明细」行已移除；液位卡直接读 amount/total 的绝对值。
+    expect(source).not.toContain('packageFigures(b)')
+    expect(source).toContain('accountCreditGauge')
+    expect(source).toContain('gauge.permanentPct')
+    expect(source).toContain('gauge.expiringPct')
   })
 })

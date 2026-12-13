@@ -107,7 +107,7 @@ function Banner({ tone, icon, title, children }: {
   title: ReactNode
   children?: ReactNode
 }): ReactElement {
-  const color = tone === 'ok' ? 'var(--accent)' : tone === 'warn' ? 'var(--warn)' : 'var(--danger)'
+  const color = tone === 'ok' ? 'var(--ok)' : tone === 'warn' ? 'var(--warn)' : 'var(--danger)'
   return (
     <div className="banner" style={{
       borderColor: `color-mix(in oklch, ${color} 35%, transparent)`,
@@ -245,7 +245,7 @@ export function UpdatePanel({ t, clientVersion, onStatus, onClose }: {
               <span className="step-n"
                 data-done={state === 'done' ? 'true' : undefined}
                 data-wait={state === 'wait' ? 'true' : undefined}
-                style={state === 'fail' ? { background: 'var(--danger)', color: 'var(--accent-ink)' } : undefined}>
+        style={state === 'fail' ? { background: 'var(--danger)', color: '#ffffff' } : undefined}>
                 {state === 'done' ? <Icon d={ICON_CHECK} size={12} /> : state === 'fail' ? '!' : String(index + 1)}
               </span>
               <span className="step-b">
@@ -337,7 +337,7 @@ export function UpdatePanel({ t, clientVersion, onStatus, onClose }: {
       </button>
       <div className="row" style={{ gap: 6, fontSize: 'var(--fs-xs)', color: 'var(--muted)', lineHeight: 1.5,
         flexWrap: 'nowrap', alignItems: 'flex-start' }}>
-        <span style={{ color: 'var(--accent)', flex: '0 0 auto', marginTop: 1 }}><Icon d={ICON_SHIELD} size={13} /></span>
+        <span style={{ color: 'var(--muted)', flex: '0 0 auto', marginTop: 1 }}><Icon d={ICON_SHIELD} size={13} /></span>
         <span>更新前会自动备份账号、设置和路由；装好后重启 DSH 生效，已登录的账号不用重新登录。</span>
       </div>
       <div className="row" style={{ justifyContent: 'space-between' }}>

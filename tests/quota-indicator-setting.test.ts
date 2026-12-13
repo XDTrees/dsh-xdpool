@@ -17,6 +17,7 @@ import { apply, type WorkBuddyClientContext } from '../src/client/index.tsx'
 
 const indexSrc = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
 const poolCardSrc = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
+const settingsSrc = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
 const dotSrc = readFileSync(new URL('../src/client/CreditDot.tsx', import.meta.url), 'utf8')
 const dotCssSrc = readFileSync(new URL('../src/client/credit-dot-css.ts', import.meta.url), 'utf8')
 const localesSrc = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
@@ -250,11 +251,12 @@ describe('schema, UI switch, locales, and styling guardrails', () => {
     expect(indexSrc).toContain('quotaIndicator: asVolatile(z.boolean().default(true)')
   })
 
-  it('wires the switch into PoolCard rail-foot using existing switch classes', () => {
+  it('moves the switch into Settings and feeds it from PoolCard', () => {
     expect(poolCardSrc).toContain('QUOTA_INDICATOR_FIELD')
-    expect(poolCardSrc).toContain('xdpool-quota-indicator-toggle')
-    expect(poolCardSrc).toContain("'row.quotaIndicatorTitle'")
-    expect(poolCardSrc).toContain('aria-checked={quotaIndicator}')
+    expect(poolCardSrc).toContain('quotaIndicator={quotaIndicator}')
+    expect(settingsSrc).toContain('xdpool-quota-indicator-toggle')
+    expect(settingsSrc).toContain("'row.quotaIndicatorTitle'")
+    expect(settingsSrc).toContain('aria-checked={quotaIndicator}')
   })
 
   it('provides paired en and zh copy for all new setting and status keys', () => {
