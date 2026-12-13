@@ -139,8 +139,6 @@ const POLL_MS = 45_000
 const RECOVERY_NOTICE_COOLDOWN_MS = 30_000
 /** 账号池页面写的本机快照（见 ChannelPoolSection.tsx 的 writeStoredPool）。 */
 const POOL_STORE_KEY = 'dsh-xdpool.pool-snapshot.v2'
-/** Marvis 每个账号每天的 token 额度。 */
-const MARVIS_DAILY_TOKENS = 10_000_000
 /**
  * 余额不走 pack credits.balances 的渠道：它们有插件自己的钱包路由，
  * 卡片直接用快照里的数，不在聊天框里再发一次请求。
@@ -566,11 +564,18 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
     const marvis = Array.isArray(parsed.marvis)
       ? (parsed.marvis as { used?: unknown; total?: unknown; available?: unknown; error?: unknown }[])
         .filter(row => row.error === undefined || row.error === null)
-        .map(row => {
+        .flatMap(row => {
+          /**
+           * 没有真实总额就不画。
+           *
+           * 以前这里缺省成 1000 万：钱包接口报错（比如业务码 4100403）时，卡片会显示一个
+           * 看起来完全正常的额度，比显示「—」更误导。现在宁可空着。
+           */
+          if (typeof row.total !== 'number' || row.total <= 0) return []
           const used = typeof row.used === 'number' ? row.used : 0
-          const total = typeof row.total === 'number' && row.total > 0 ? row.total : MARVIS_DAILY_TOKENS
+          const total = row.total
           const available = typeof row.available === 'number' ? row.available : Math.max(0, total - used)
-          return { used, total, available }
+          return [{ used, total, available }]
         })
       : []
     return { lanes, marvis }

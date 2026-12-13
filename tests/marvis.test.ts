@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { deviceGuid, resetDeviceCache } from '../src/marvis-device.ts'
 import { extractCode } from '../src/marvis-session.ts'
 import { MARVIS_MODELS, MARVIS_DEFAULT_MODEL, findMarvisModel } from '../src/marvis-models.ts'
-import { chatHeaders, marvisContext, marvisExt, ualSignature, uskeyOf } from '../src/marvis-protocol.ts'
+import { chatHeaders, marvisContext, marvisExt, randomUskeyPlaceholder, ualSignature } from '../src/marvis-protocol.ts'
 
 /**
  * The pieces of the Marvis channel that decide whether the upstream accepts a request.
@@ -26,7 +26,7 @@ describe('the fingerprint', () => {
   it('mints a fresh uskey each time', () => {
     // The upstream allows two requests per uskey and answers 403 from the third, so one is made
     // per request rather than cached.
-    expect(uskeyOf()).not.toBe(uskeyOf())
+    expect(randomUskeyPlaceholder()).not.toBe(randomUskeyPlaceholder())
   })
 
   it('is a compact JSON object with no spaces', () => {

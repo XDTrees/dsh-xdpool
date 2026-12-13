@@ -81,6 +81,32 @@ export class MarvisError extends Error {
   }
 }
 
+/**
+ * 上游在 **SSE 正文里**拒绝这一轮时抛的错。
+ *
+ * 与 `MarvisError`（HTTP 层失败）分开，是因为它发生时 HTTP 已经是 200、响应头已经发出去了；
+ * 但两者的归因与用户提示必须是同一套，所以带上 status / code / 原始帧交给 `marvisFailure`。
+ */
+class MarvisStreamError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: number | undefined,
+    /** 原始帧原文，供归因时按文本兜底匹配。 */
+    readonly body: string,
+  ) {
+    super(message)
+    this.name = 'MarvisStreamError'
+  }
+}
+
+/** 业务码：数字直接用，数字字符串转一下，其余当没有。 */
+function codeOf(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value)
+  return undefined
+}
+
 /** The text of a host content value. */
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content
@@ -715,151 +741,186 @@ export async function marvisChat(input: {
 
   let response = await send(forced.messages)
   let retriedFirstLine = false
-  if (!response.ok) {
-    let text = await response.text().catch(() => '')
-    /**
-     * 只给 `4100406`（非法请求 / 内容过滤）一次兜底重发，且只在 `blocked` 模式下。
-     *
-     * `4100404` 是 uskey 被拒 —— 换首行对它没有任何作用，所以这个分支绝不能碰它。
-     * `always` 模式首屏已经是替换后的文本，再发一次还是同一句，属于白打一次请求。
-     */
-    const code = bizCodeOf(text)
-    if (code === 4100406 && firstLine.mode === 'blocked') {
-      const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
-      if (rewritten.changed) {
-        response = await send(rewritten.messages)
-        retriedFirstLine = true
-        text = response.ok ? '' : await response.text().catch(() => '')
-      }
-    }
-    if (!response.ok) marvisFailure(response.status, text, bizCodeOf(text) ?? code, firstLine.mode, retriedFirstLine)
-  }
-  if (response.body === null) {
-    throw new MarvisError('上游没有返回内容', response.status)
-  }
+  /** 本轮是否已经往外吐过可见 delta —— 有的话就不能再换首行重发，否则用户会看到两遍半截话。 */
+  let emittedAny = false
 
-  let text = ''
-  let reasoning = ''
-  let servedModel: string | undefined
-  let conversationId: string | undefined
-  let finishReason: string | undefined
-  const usage = { input: 0, output: 0, cached: 0 }
-  const decoder = new TextDecoder()
-  let buffer = ''
+  /**
+   * 读完一次响应。
+   *
+   * 抽成函数是因为 HTTP 200 的 SSE 正文里也可能出现错误帧；重发时必须从干净的累加器重新读，
+   * 不能接着上一次的 text / reasoning 往下写。
+   */
+  const runTurn = async (res: Response): Promise<MarvisResult> => {
+    if (res.body === null) throw new MarvisError('上游没有返回内容', res.status)
+    let text = ''
+    let reasoning = ''
+    let servedModel: string | undefined
+    let conversationId: string | undefined
+    let finishReason: string | undefined
+    const usage = { input: 0, output: 0, cached: 0 }
+    const decoder = new TextDecoder()
+    let buffer = ''
 
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    buffer += decoder.decode(chunk, { stream: true })
-    // SSE frames are separated by a blank line; a frame may be split across chunks.
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const frame = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      boundary = buffer.indexOf('\n\n')
-      for (const line of frame.split('\n')) {
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (payload === '' || payload === '[DONE]') continue
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(payload) as Record<string, unknown>
-        } catch {
-          continue
-        }
-        /**
-         * An error can arrive as a FRAME rather than as an HTTP status: the stream is already
-         * `200` by the time the gateway decides to refuse the turn.
-         */
-        const streamError = parsed['error']
-        if (streamError !== null && typeof streamError === 'object') {
-          const e = streamError as Record<string, unknown>
-          const message = typeof e['message'] === 'string' ? e['message'] : JSON.stringify(e)
-          const bizCode = typeof e['code'] === 'number' ? e['code'] : undefined
-          throw new MarvisError(message, response.status, bizCode === undefined ? undefined : String(bizCode))
-        }
-        if (typeof parsed['code'] === 'number' && parsed['code'] !== 0 && !Array.isArray(parsed['choices'])) {
-          const message = typeof parsed['msg'] === 'string' ? parsed['msg'] : `code=${String(parsed['code'])}`
-          throw new MarvisError(message, response.status, String(parsed['code']))
-        }
-        if (typeof parsed['model'] === 'string' && parsed['model'] !== '') servedModel = parsed['model']
-        const conversation = parsed['conversation_id'] ?? parsed['conversationId']
-        if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
-
-        const usageIn = parsed['usage']
-        if (usageIn !== null && typeof usageIn === 'object') {
-          const u = usageIn as Record<string, unknown>
-          const details = u['prompt_tokens_details']
-          usage.input = typeof u['prompt_tokens'] === 'number' ? u['prompt_tokens'] : usage.input
-          usage.output = typeof u['completion_tokens'] === 'number' ? u['completion_tokens'] : usage.output
-          usage.cached = details !== null && typeof details === 'object'
-            && typeof (details as Record<string, unknown>)['cached_tokens'] === 'number'
-            ? (details as Record<string, number>)['cached_tokens'] ?? 0
-            : usage.cached
-        }
-
-        const choices = parsed['choices']
-        if (!Array.isArray(choices)) continue
-        for (const choice of choices) {
-          if (typeof choice !== 'object' || choice === null) continue
-          const ended = (choice as Record<string, unknown>)['finish_reason']
-          if (typeof ended === 'string' && ended !== '') finishReason = ended
-          const delta = (choice as Record<string, unknown>)['delta']
-          if (delta === null || typeof delta !== 'object') continue
-          const d = delta as Record<string, unknown>
-          const piece = typeof d['content'] === 'string' ? d['content'] : ''
-          if (piece !== '') {
-            text += piece
-            onDelta?.({ type: 'text', text: piece })
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true })
+      // SSE frames are separated by a blank line; a frame may be split across chunks.
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        boundary = buffer.indexOf('\n\n')
+        for (const line of frame.split('\n')) {
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trim()
+          if (payload === '' || payload === '[DONE]') continue
+          let parsed: Record<string, unknown>
+          try {
+            parsed = JSON.parse(payload) as Record<string, unknown>
+          } catch {
+            continue
           }
           /**
-           * The thinking channel has its own field.
-           *
-           * `reasoning_content` is what Marvis returns; reporting it as answer text would put the
-           * model's deliberation in front of the user as if it were the reply.
+           * An error can arrive as a FRAME rather than as an HTTP status: the stream is already
+           * `200` by the time the gateway decides to refuse the turn. 它和 HTTP 错误走同一套归因
+           * （`marvisFailure`），否则同一句 4100406 会得到两种不同的用户提示。
            */
-          const thought = typeof d['reasoning_content'] === 'string'
-            ? d['reasoning_content']
-            : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
-          if (thought !== '') {
-            reasoning += thought
-            onDelta?.({ type: 'reasoning', text: thought })
+          const streamError = parsed['error']
+          if (streamError !== null && typeof streamError === 'object') {
+            const e = streamError as Record<string, unknown>
+            const message = typeof e['message'] === 'string' ? e['message'] : JSON.stringify(e)
+            throw new MarvisStreamError(message, res.status, codeOf(e['code']), payload)
           }
-          /**
-           * Tool calls arrive as FRAGMENTS: the first names the call, every later one only
-           * appends to its arguments, and the slot index is the only correlation. They are
-           * forwarded verbatim rather than buffered — the adapter owns block numbering.
-           */
-          const calls = d['tool_calls']
-          if (Array.isArray(calls)) {
-            for (const call of calls) {
-              if (call === null || typeof call !== 'object') continue
-              const tc = call as Record<string, unknown>
-              const fn = tc['function'] !== null && typeof tc['function'] === 'object'
-                ? tc['function'] as Record<string, unknown>
-                : {}
-              const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
-                ? tc['index']
-                : 0
-              onDelta?.({
-                type: 'tool-call-delta',
-                index: slot,
-                ...(typeof tc['id'] === 'string' && tc['id'] !== '' ? { id: tc['id'] } : {}),
-                ...(typeof fn['name'] === 'string' && fn['name'] !== '' ? { name: fn['name'] } : {}),
-                argumentsDelta: typeof fn['arguments'] === 'string' ? fn['arguments'] : '',
-              })
+          if (typeof parsed['code'] === 'number' && parsed['code'] !== 0 && !Array.isArray(parsed['choices'])) {
+            const message = typeof parsed['msg'] === 'string' ? parsed['msg'] : `code=${String(parsed['code'])}`
+            throw new MarvisStreamError(message, res.status, parsed['code'], payload)
+          }
+          if (typeof parsed['model'] === 'string' && parsed['model'] !== '') servedModel = parsed['model']
+          const conversation = parsed['conversation_id'] ?? parsed['conversationId']
+          if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
+
+          const usageIn = parsed['usage']
+          if (usageIn !== null && typeof usageIn === 'object') {
+            const u = usageIn as Record<string, unknown>
+            const details = u['prompt_tokens_details']
+            usage.input = typeof u['prompt_tokens'] === 'number' ? u['prompt_tokens'] : usage.input
+            usage.output = typeof u['completion_tokens'] === 'number' ? u['completion_tokens'] : usage.output
+            usage.cached = details !== null && typeof details === 'object'
+              && typeof (details as Record<string, unknown>)['cached_tokens'] === 'number'
+              ? (details as Record<string, number>)['cached_tokens'] ?? 0
+              : usage.cached
+          }
+
+          const choices = parsed['choices']
+          if (!Array.isArray(choices)) continue
+          for (const choice of choices) {
+            if (typeof choice !== 'object' || choice === null) continue
+            const ended = (choice as Record<string, unknown>)['finish_reason']
+            if (typeof ended === 'string' && ended !== '') finishReason = ended
+            const delta = (choice as Record<string, unknown>)['delta']
+            if (delta === null || typeof delta !== 'object') continue
+            const d = delta as Record<string, unknown>
+            const piece = typeof d['content'] === 'string' ? d['content'] : ''
+            if (piece !== '') {
+              emittedAny = true
+              text += piece
+              onDelta?.({ type: 'text', text: piece })
+            }
+            /**
+             * The thinking channel has its own field.
+             *
+             * `reasoning_content` is what Marvis returns; reporting it as answer text would put the
+             * model's deliberation in front of the user as if it were the reply.
+             */
+            const thought = typeof d['reasoning_content'] === 'string'
+              ? d['reasoning_content']
+              : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
+            if (thought !== '') {
+              emittedAny = true
+              reasoning += thought
+              onDelta?.({ type: 'reasoning', text: thought })
+            }
+            /**
+             * Tool calls arrive as FRAGMENTS: the first names the call, every later one only
+             * appends to its arguments, and the slot index is the only correlation. They are
+             * forwarded verbatim rather than buffered — the adapter owns block numbering.
+             */
+            const calls = d['tool_calls']
+            if (Array.isArray(calls)) {
+              for (const call of calls) {
+                if (call === null || typeof call !== 'object') continue
+                const tc = call as Record<string, unknown>
+                const fn = tc['function'] !== null && typeof tc['function'] === 'object'
+                  ? tc['function'] as Record<string, unknown>
+                  : {}
+                const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
+                  ? tc['index']
+                  : 0
+                emittedAny = true
+                onDelta?.({
+                  type: 'tool-call-delta',
+                  index: slot,
+                  ...(typeof tc['id'] === 'string' && tc['id'] !== '' ? { id: tc['id'] } : {}),
+                  ...(typeof fn['name'] === 'string' && fn['name'] !== '' ? { name: fn['name'] } : {}),
+                  argumentsDelta: typeof fn['arguments'] === 'string' ? fn['arguments'] : '',
+                })
+              }
             }
           }
         }
       }
     }
+
+    return {
+      text,
+      reasoning,
+      ...(servedModel === undefined ? {} : { servedModel }),
+      ...(conversationId === undefined ? {} : { conversationId }),
+      ...(finishReason === undefined ? {} : { finishReason }),
+      ...(usage.input === 0 && usage.output === 0 ? {} : { usage }),
+    }
   }
 
-  return {
-    text,
-    reasoning,
-    ...(servedModel === undefined ? {} : { servedModel }),
-    ...(conversationId === undefined ? {} : { conversationId }),
-    ...(finishReason === undefined ? {} : { finishReason }),
-    ...(usage.input === 0 && usage.output === 0 ? {} : { usage }),
+  for (;;) {
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      const code = bizCodeOf(text)
+      /**
+       * 只给 `4100406`（非法请求 / 内容过滤）一次兜底重发，且只在 `blocked` 模式下、还没重发过。
+       *
+       * `4100404` 是 uskey 被拒 —— 换首行对它没有任何作用，所以这个分支绝不能碰它。
+       * `always` 模式首屏已经是替换后的文本，再发一次还是同一句，属于白打一次请求。
+       */
+      if (code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine) {
+        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
+        if (rewritten.changed) {
+          response = await send(rewritten.messages)
+          retriedFirstLine = true
+          continue
+        }
+      }
+      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine)
+    }
+
+    try {
+      return await runTurn(response)
+    } catch (error: unknown) {
+      if (!(error instanceof MarvisStreamError)) throw error
+      /**
+       * 流内错误帧：HTTP 已经是 200，但上游在正文里拒绝了这一轮。
+       *
+       * 4100406 在「还没吐过任何 delta」时也值得换首行重发一次；一旦已经吐出内容，重发会让
+       * 用户看到两遍半截话，所以只归因、不重发。4100404 / 4100403 从不重发。
+       */
+      if (error.code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine && !emittedAny) {
+        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
+        if (rewritten.changed) {
+          response = await send(rewritten.messages)
+          retriedFirstLine = true
+          continue
+        }
+      }
+      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine)
+    }
   }
 }
 
@@ -907,8 +968,32 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
     if (!response.ok) {
       return { total: 0, used: 0, available: 0, frozen: 0, error: `HTTP ${String(response.status)}` }
     }
-    const payload = await response.json() as { data?: Record<string, unknown>; code?: unknown }
-    const data = payload.data ?? {}
+    const payload = await response.json() as {
+      data?: Record<string, unknown>
+      code?: unknown
+      msg?: unknown
+      message?: unknown
+      ok?: unknown
+    }
+    /**
+     * 业务码检查。
+     *
+     * `/v3` 这类接口出错时 HTTP 仍然是 200，只看 `response.ok` 会把「没登录 / 参数错」当成
+     * 「余额 0」显示出来。成功码是 `0`（数字或数字字符串），也可能整个省略；`ok: false`
+     * 一并当失败。失败时把上游给的那句话带出来，卡片才能说清楚为什么读不到。
+     */
+    const bizCode = codeOf(payload.code)
+    if (payload.ok === false || (bizCode !== undefined && bizCode !== 0)) {
+      const detail = typeof payload.msg === 'string'
+        ? payload.msg
+        : typeof payload.message === 'string' ? payload.message : ''
+      const label = bizCode === undefined ? '业务失败' : `code=${String(bizCode)}`
+      return { total: 0, used: 0, available: 0, frozen: 0, error: detail === '' ? label : `${label}：${detail}` }
+    }
+    const data = payload.data
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      return { total: 0, used: 0, available: 0, frozen: 0, error: '返回体没有可用的 data' }
+    }
     const num = (key: string): number => {
       const value = data[key]
       if (typeof value === 'number') return value

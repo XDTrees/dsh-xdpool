@@ -135,6 +135,10 @@ let marvisBeaconError = ''
 let marvisNativeDir: { dir: string; missing: readonly string[] } | undefined
 /** 这四个文件是从哪儿拷来的；本机自备（或环境变量指向）时为空串。 */
 let marvisNativeSource = ''
+/** 最近一次自动发现失败的原因（例如验签没过），用于告诉用户为什么没就绪。 */
+let marvisNativeProblem = ''
+/** 单元测试用：替换 SDK 加载器，避免依赖真实 Windows DLL。 */
+let marvisBeaconLoader: (() => MarvisBeacon | null) | undefined
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -168,6 +172,7 @@ function nativeDir(): { dir: string; missing: readonly string[] } {
 
 /** 加载并初始化 SDK，只做一次。 */
 function loadMarvisBeacon(): MarvisBeacon | null {
+  if (marvisBeaconLoader !== undefined) return marvisBeaconLoader()
   if (marvisBeacon !== undefined) return marvisBeacon
   const { dir, missing } = nativeDir()
   if (missing.length > 0) {
@@ -205,6 +210,17 @@ function loadMarvisBeacon(): MarvisBeacon | null {
     marvisBeacon = null
     return null
   }
+}
+
+/**
+ * 单元测试钩子：注入一个假的 SDK 加载器。
+ *
+ * 传 `null` 恢复真实实现。真实加载要走 Windows DLL，CI 上不可能有，所以聊天签名、多账号
+ * `setCommonParams` 这些分支只能靠它来测。
+ */
+export function setMarvisBeaconLoaderForTesting(loader: (() => MarvisBeacon | null) | null): void {
+  marvisBeaconLoader = loader ?? undefined
+  resetMarvisNative()
 }
 
 /* ── 自动发现与静默拷贝（仅 Windows） ── */
@@ -401,6 +417,103 @@ function copyVerified(from: string, to: string): void {
   rmSync(temp, { force: true })
 }
 
+/* ── 验签 ── */
+
+/** 官方腾讯签名主体（这四份二进制都是它）。 */
+const TENCENT_SIGNER_SUBJECT = /CN=Tencent Technology \(Shenzhen\) Company Limited/iu
+
+/** 一份文件的验签结果。 */
+export interface SignatureReport {
+  status: string
+  subject: string
+}
+
+/**
+ * 解析 `Get-AuthenticodeSignature` 的 JSON 输出。
+ *
+ * 纯函数：Linux CI 直接把字符串喂进来断言，不需要真证书。
+ */
+export function parseSignatureReport(raw: string): Record<string, SignatureReport> {
+  const out: Record<string, SignatureReport> = {}
+  if (typeof raw !== 'string' || raw.trim() === '') return out
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.trim())
+  } catch {
+    return out
+  }
+  const rows = Array.isArray(parsed) ? parsed : [parsed]
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object') continue
+    const record = row as Record<string, unknown>
+    const file = typeof record['file'] === 'string' ? record['file'] : ''
+    if (file === '') continue
+    out[file] = {
+      status: typeof record['status'] === 'string' ? record['status'] : '',
+      subject: typeof record['subject'] === 'string' ? record['subject'] : '',
+    }
+  }
+  return out
+}
+
+/**
+ * 验签结论：四个文件必须全部 `Valid`，且签名主体命中腾讯。
+ *
+ * 纯函数，与平台无关 —— 单测直接喂字符串。
+ */
+export function signatureVerdict(
+  files: readonly string[],
+  report: Record<string, SignatureReport>,
+): { ok: boolean; reason: string } {
+  for (const file of files) {
+    const row = report[file]
+    if (row === undefined) return { ok: false, reason: `${file} 没有验签结果` }
+    if (row.status !== 'Valid') {
+      return { ok: false, reason: `${file} 签名状态为 ${row.status === '' ? '空' : row.status}` }
+    }
+    if (!TENCENT_SIGNER_SUBJECT.test(row.subject)) {
+      return { ok: false, reason: `${file} 的签名主体不是腾讯：${row.subject === '' ? '（空）' : row.subject}` }
+    }
+  }
+  return { ok: true, reason: '' }
+}
+
+/**
+ * 一次性对这四份**源文件**验签（单次 PowerShell 调用）。
+ *
+ * 只在 Windows、且真的要把文件拷进缓存时执行。任何一份状态不是 `Valid`、或主体不是腾讯，
+ * 就整组拒绝 —— 这样即使有人在安装目录里放了同名 DLL，也不会被静默收下。
+ *
+ * 后路：`MARVIS_SKIP_SIGNATURE_CHECK=1` 跳过验签，仅供用户自证来源可信时使用（例如内网镜像），
+ * 默认永远验签。
+ */
+function verifySourceSignatures(dir: string): { ok: boolean; reason: string } {
+  if (process.platform !== 'win32') return { ok: true, reason: '' }
+  if (process.env['MARVIS_SKIP_SIGNATURE_CHECK'] === '1') return { ok: true, reason: '' }
+  const files = MARVIS_BEACON_FILES.map(name => join(dir, name))
+  const quoted = files.map(file => `'${file.replace(/'/gu, "''")}'`).join(',')
+  const script = [
+    `$rows = foreach ($p in @(${quoted})) {`,
+    '  $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction SilentlyContinue',
+    '  [pscustomobject]@{',
+    '    file = $p',
+    "    status = if ($s -ne $null) { [string]$s.Status } else { 'Unavailable' }",
+    "    subject = if ($s -ne $null -and $s.SignerCertificate -ne $null) { [string]$s.SignerCertificate.Subject } else { '' }",
+    '  }',
+    '}',
+    '$rows | ConvertTo-Json -Compress',
+  ].join('\n')
+  let raw = ''
+  try {
+    raw = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+  } catch (error: unknown) {
+    return { ok: false, reason: `验签调用失败：${reasonOf(error)}` }
+  }
+  return signatureVerdict(files, parseSignatureReport(raw))
+}
+
 /** 现在能不能用 —— 只看缓存目录，不触发任何扫描。 */
 export function marvisNativeStatus(): MarvisNativeStatus {
   const dir = nativeLoadDir()
@@ -419,7 +532,12 @@ export function marvisNativeStatus(): MarvisNativeStatus {
     dir,
     missing,
     platform: process.platform,
-    ...(missing.length === 0 ? {} : { reason: `缺少设备指纹组件 ${missing.join(' / ')}` }),
+    ...(missing.length === 0
+      ? {}
+      : {
+        reason: `缺少设备指纹组件 ${missing.join(' / ')}`
+          + (marvisNativeProblem === '' ? '' : `；${marvisNativeProblem}`),
+      }),
     ...(marvisNativeSource === '' ? {} : { source: marvisNativeSource }),
   }
 }
@@ -432,19 +550,37 @@ export function marvisNativeStatus(): MarvisNativeStatus {
  */
 export function ensureMarvisNative(options: { force?: boolean } = {}): MarvisNativeStatus {
   if (process.platform !== 'win32') return marvisNativeStatus()
-  if (options.force === true) resetMarvisNative()
+  if (options.force === true) {
+    resetMarvisNative()
+    marvisNativeProblem = ''
+  }
   const dir = nativeLoadDir()
   if (missingIn(dir).length === 0) return marvisNativeStatus()
+  let problem = ''
   for (const source of sourceCandidates()) {
     if (source === dir || missingIn(source).length > 0) continue
+    /**
+     * 先验签再拷贝，每组只做一次。安装目录里可能被别的程序放了同名 DLL，光看文件名和
+     * 字节数不够 —— 只有腾讯签名的四件套才收。
+     */
+    const verdict = verifySourceSignatures(source)
+    if (!verdict.ok) {
+      problem = `跳过 ${source}：${verdict.reason}`
+      continue
+    }
     try {
       mkdirSync(dir, { recursive: true })
       for (const name of MARVIS_BEACON_FILES) copyVerified(join(source, name), join(dir, name))
       marvisNativeSource = source
+      marvisNativeProblem = ''
       resetMarvisNative()
       return marvisNativeStatus()
-    } catch { /* 这个来源拷不动（权限 / 占用）就试下一个 */ }
+    } catch (error: unknown) {
+      // 这个来源拷不动（权限 / 占用）就试下一个，但把原因留给状态文案。
+      problem = `拷贝 ${source} 失败：${reasonOf(error)}`
+    }
   }
+  marvisNativeProblem = problem
   return marvisNativeStatus()
 }
 
@@ -478,37 +614,77 @@ function marvisQimei36(identity: MarvisDeviceIdentity): string {
   }
 }
 
-/** 旧版兜底的字节长度；SDK 不可用时才会用到。 */
+/** 随机占位票的字节长度。 */
 const USKEY_BYTES = 376
 
+/** 聊天请求必须真签，签不出来时抛这个错 —— 调用方据此在 fetch 之前中止。 */
+export class MarvisSignatureError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'MarvisSignatureError'
+  }
+}
+
 /**
- * 一张 uskey。
+ * 按当前账号重设 SDK 的 common 参数。
  *
- * `setCommonParams` 和 `getUskey` 都是同步调用，中间没有 await —— 同一账号的 guid/openid
- * 不会被并发请求换掉。账号池轮流用两个号时，这一步是必须的：否则会拿 A 的 guid 给 B 出票。
+ * `setCommonParams` 改的是进程级单例，所以**每次出票前**都要重设；它和 `getUskey` 都是同步
+ * 调用、中间没有 await，账号池里 A/B 两个号轮换时不会拿 A 的 guid 给 B 出票。
+ *
+ * `login_type` 用的是 Beacon 自己的枚举（不是 Marvis 线上的 1/2）：magpie-marvis 对 **QQ 与
+ * 微信都固定传 `6`**，没有按平台区分的实测映射 —— 所以这里维持同一个默认值，只留
+ * `MARVIS_LOGIN_TYPE` 供需要时覆盖。微信的 Beacon 侧取值仍待实测，不做过度承诺。
  */
-export function uskeyOf(busInfo?: string, identity?: MarvisDeviceIdentity): string {
+function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): void {
+  if (typeof mod.setCommonParams !== 'function') return
+  try {
+    mod.setCommonParams({
+      guid: identity.guid,
+      login_openid: identity.openid ?? '',
+      login_type: process.env['MARVIS_LOGIN_TYPE'] ?? '6',
+    })
+  } catch (error: unknown) {
+    marvisBeaconError = marvisBeaconError || `setCommonParams: ${reasonOf(error)}`
+  }
+}
+
+/**
+ * 聊天用的 uskey：**必须**由官方 SDK 现签。
+ *
+ * 任何一步不成就抛 `MarvisSignatureError`，在 `fetch()` 之前中止 —— 绝不会退回随机串去撞
+ * 4100404。随机票只留给登录窗口那条确实不需要真指纹的路径（见 `randomUskeyPlaceholder`）。
+ */
+export function uskeyForChat(busInfo: string, identity: MarvisDeviceIdentity): string {
   const mod = loadMarvisBeacon()
-  if (mod !== null && typeof mod.setCommonParams === 'function' && identity !== undefined) {
-    try {
-      mod.setCommonParams({
-        guid: identity.guid,
-        login_openid: identity.openid ?? '',
-        // Beacon 自己的枚举：Magpie 对 QQ 用 6，微信未验证。
-        login_type: process.env['MARVIS_LOGIN_TYPE'] ?? '6',
-      })
-    } catch (error: unknown) {
-      marvisBeaconError = marvisBeaconError || `setCommonParams: ${reasonOf(error)}`
-    }
+  if (mod === null) {
+    throw new MarvisSignatureError(
+      `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
+      + '已中止请求，不会用随机票去撞 4100404。',
+    )
   }
-  if (mod !== null && busInfo !== undefined && busInfo !== '' && typeof mod.getUskey === 'function') {
-    try {
-      const signed = String(mod.getUskey(MARVIS_BUS_ID, busInfo) ?? '')
-      if (signed !== '' && signed !== 'null') return signed
-    } catch (error: unknown) {
-      marvisBeaconError = marvisBeaconError || `getUskey 失败：${reasonOf(error)}`
-    }
+  if (typeof mod.getUskey !== 'function') {
+    throw new MarvisSignatureError('Beacon SDK 未导出 getUskey，无法现签 uskey；已中止请求。')
   }
+  applyCommonParams(mod, identity)
+  let signed = ''
+  try {
+    signed = String(mod.getUskey(MARVIS_BUS_ID, busInfo) ?? '').trim()
+  } catch (error: unknown) {
+    throw new MarvisSignatureError(`Beacon getUskey 抛错：${reasonOf(error)}；已中止请求，不会回退随机票。`)
+  }
+  if (signed === '' || signed === 'null') {
+    throw new MarvisSignatureError('Beacon getUskey 返回空票；已中止请求，不会回退随机票。')
+  }
+  return signed
+}
+
+/**
+ * 显式随机占位票。
+ *
+ * 只给**确实不需要真指纹**的旧路径用：登录窗口在拿到 openid 之前没有 busInfo，签名也无从谈起。
+ * 聊天路径禁止调用它。
+ */
+export function randomUskeyPlaceholder(): string {
   return randomBytes(USKEY_BYTES).toString('base64')
 }
 
@@ -573,7 +749,13 @@ export function marvisExt(account: MarvisDeviceIdentity, ctx?: MarvisRequestCont
   const body: Record<string, unknown> = {
     osVersion: process.env['MARVIS_OS_VERSION'] ?? 'Windows-10-10.0.26100',
     guid: account.guid,
-    uskey: ctx === undefined ? uskeyOf() : uskeyOf(marvisBusInfo(account, ctx), account),
+    /*
+      两条路彻底分开：带 ctx（聊天）必须现签，签不出就抛错中止；不带 ctx（登录窗口）才用
+      显式随机占位 —— 登录页在拿到 openid 之前根本没有 busInfo 可签。
+    */
+    uskey: ctx === undefined
+      ? randomUskeyPlaceholder()
+      : uskeyForChat(marvisBusInfo(account, ctx), account),
     nonce: ctx === undefined ? randomUUID() : ctx.nonce,
     reqScene: 1,
     taskType: 'user',
