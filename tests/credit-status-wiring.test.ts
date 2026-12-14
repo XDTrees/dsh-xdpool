@@ -18,7 +18,9 @@ describe('check-in badge wiring', () => {
   it('asks the pack for every provider that declares credits.status', () => {
     const calls = section.match(/callPack\('credits\.status', \{ provider \}\)/gu) ?? []
     expect(calls.length).toBeGreaterThanOrEqual(2)
-    expect(section).toContain('credits?.status === true')
+    // The decision moved into one shared predicate: `status` OR `claim` means a
+    // check-in state exists to read (an older host document may only say claim).
+    expect(section).toContain('supportsCreditStatus(')
   })
 
   it('parses the answer instead of leaving creditStatusesFrom unused', () => {

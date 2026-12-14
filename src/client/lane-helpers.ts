@@ -84,6 +84,12 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
   const status = await readLaneStatus(region)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
+  /*
+   * 首选标记：status 文档本来就有 `preferredAccountId`，只是这里从来没读，
+   * 于是账号卡的 ⋯ 菜单永远显示「设为首选」，也就永远看不出当前是哪个号 ——
+   * 明明后端已经把它写在文档里了。
+   */
+  const preferredId = (status.value as PoolWebStatus | undefined)?.preferredAccountId
   const provider = region === 'cn' ? 'buddy' : 'workbuddy'
   const accounts: ChannelAccount[] = rows.map(row => ({
     id: row.id,
@@ -93,6 +99,7 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
     ...typeof row.expiresAt === 'string' ? { expiresAt: Date.parse(row.expiresAt) } : {},
     enabled: !row.disabled,
     ...row.credits !== undefined ? { credits: row.credits } : {},
+    ...row.id === preferredId ? { preferred: true } : {},
   }))
   // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
   // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。

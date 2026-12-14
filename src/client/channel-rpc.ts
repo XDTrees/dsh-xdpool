@@ -637,6 +637,13 @@ export interface ChannelCreditStatus {
   nickname?: string
   todayCheckedIn?: boolean
   todayCredit?: number
+  /**
+   * The pack could not read this account (its `status` row was `null`).
+   *
+   * Distinct from "answered `checked_in: false`": an unreadable row must not
+   * overwrite a known 已签 with 未签 (see `mergeCreditStatuses`).
+   */
+  unknown?: true
 }
 
 export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly ChannelCreditStatus[] {
@@ -656,6 +663,7 @@ export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly Chann
     rows.push({
       accountId,
       ...typeof nickname === 'string' && nickname !== '' ? { nickname } : {},
+      ...statusRow === undefined ? { unknown: true as const } : {},
       ...statusRow?.['todayCheckedIn'] === true ? { todayCheckedIn: true } : {},
       ...typeof todayCredit === 'number' && Number.isFinite(todayCredit) ? { todayCredit } : {},
     })
@@ -880,6 +888,61 @@ export function claimResultFrom(envelope: ChannelRpcEnvelope): ChannelClaimResul
     // since that is the only vendor whose currency is not "credits".
     unit: typeof token === 'number' && Number.isFinite(token) && token > 0 ? 'token' : 'credit',
   }
+}
+
+/** One account's outcome from a `credits.claimAll` run (the pack's `results[]` row). */
+export interface ChannelClaimOutcome {
+  accountId: string
+  kind: 'claimed' | 'already-claimed' | 'inactive' | 'failed' | 'unknown'
+  /** Why it failed, in the pack's own words (only for `failed`). */
+  message?: string
+  /** Credits gained, when the pack reported them. */
+  credit?: number
+}
+
+/**
+ * Read ONE account's claim outcome, so a per-account 签到 button can report on
+ * its own row instead of borrowing the run's aggregate.
+ *
+ * The pack answers `{ results: [{ accountId, nickname, outcome }], summary }`
+ * for a run (one row when the request named an `accountId`). A refusal
+ * (`ok: false`) carries no rows at all — the caller has to keep that apart from
+ * "claimed nothing", which is why both cases return differently.
+ */
+export function claimOutcomeFrom(
+  envelope: ChannelRpcEnvelope,
+  accountId?: string,
+): ChannelClaimOutcome | undefined {
+  if (!envelope.ok) return undefined
+  const value = envelope.value
+  if (value === null || typeof value !== 'object') return undefined
+  const rows = (value as { results?: unknown }).results
+  if (!Array.isArray(rows)) return undefined
+  for (const entry of rows) {
+    if (entry === null || typeof entry !== 'object') continue
+    const row = entry as Record<string, unknown>
+    const id = typeof row['accountId'] === 'string' ? row['accountId'] : undefined
+    if (id === undefined || id === '') continue
+    if (accountId !== undefined && accountId !== '' && id !== accountId) continue
+    const outcome = row['outcome']
+    const detail = outcome !== null && typeof outcome === 'object' ? outcome as Record<string, unknown> : undefined
+    const rawKind = typeof detail?.['kind'] === 'string' ? detail['kind'] : ''
+    const kind: ChannelClaimOutcome['kind'] = rawKind === 'claimed'
+      || rawKind === 'already-claimed'
+      || rawKind === 'inactive'
+      || rawKind === 'failed'
+      ? rawKind
+      : 'unknown'
+    const message = typeof detail?.['message'] === 'string' && detail['message'] !== '' ? detail['message'] : undefined
+    const credit = typeof detail?.['credit'] === 'number' && Number.isFinite(detail['credit']) ? detail['credit'] : undefined
+    return {
+      accountId: id,
+      kind,
+      ...(message === undefined ? {} : { message }),
+      ...(credit === undefined ? {} : { credit }),
+    }
+  }
+  return undefined
 }
 
 /** Sum the balances the pack could actually read for one channel. */

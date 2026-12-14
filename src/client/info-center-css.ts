@@ -707,6 +707,21 @@ export const INFO_CENTER_CSS = `
   color:var(--warn);
   background:color-mix(in srgb, var(--warn) 14%, transparent);
 }
+/* 逐账号签到按钮与失败行：签到失败要留在这一行，而不是只闪一下页面提示 */
+.app .ic-acct-checkin[data-tone="err"]{
+  color:var(--danger);
+  background:color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.app button.ic-acct-checkin{
+  border:1px solid color-mix(in srgb, var(--warn) 38%, transparent);
+  background:transparent;color:var(--warn);
+  font:inherit;cursor:pointer;
+}
+.app button.ic-acct-checkin:disabled{opacity:.5;cursor:default}
+.app .ic-acct-checkin-fail{
+  flex:1 1 100%;font-size:10px;line-height:1.4;color:var(--danger);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
 .app .ic-acct-split{
   flex:1 1 100%;font-size:10px;color:var(--faint);line-height:1.4;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;

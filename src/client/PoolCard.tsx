@@ -26,6 +26,7 @@ import {
   POOL_ACCOUNT_IGNORE_PATH,
   POOL_ACCOUNT_PREFER_PATH,
   POOL_AUTOMATION_RUN_PATH,
+  POOL_AUTOMATION_SET_PATH,
   POOL_CATALOG_REFRESH_PATH,
   POOL_CREDIT_RESERVE_PATH,
   POOL_CHECKIN_PATH,
@@ -1315,9 +1316,17 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   /**
    * Switch the daily-points automation on or off.
    *
-   * The whole `automation` object is written as one key, because that is how the
-   * settings document stores it: the schedule fields must be carried along, or a
-   * save would drop the hour lists the scheduler is running on.
+   * This used to write `settingsScope.set('automation', …)` — the settings FORM
+   * controller — which only persists the document. The running scheduler is
+   * re-applied from a host event that some builds never emit (the code carries a
+   * 10-second fallback for the model selection and none for automation), so the
+   * write succeeded, the scheduler stayed off, and the switch snapped back with
+   * no error at all.
+   *
+   * Now it posts to the plugin's own route, which writes the document, applies
+   * it to the scheduler, and answers the scheduler's real status. A response
+   * whose `automation.enabled` disagrees with the request is treated as a
+   * failure — the card never paints a state the backend did not confirm.
    *
    * The schedule is CN-only (the international gateway has no growth system at
    * all), so this is written from the CN card and both keys are refreshed: the
@@ -1325,37 +1334,52 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * international card would be a lie.
    */
   const setAutomationEnabled = async (region: PoolRegion, enabled: boolean): Promise<void> => {
-    const write = settingsScope?.set
-    if (write === undefined) {
-      setError(t?.('row.modelsSaveError', { message: 'settings scope is read-only' })
-        ?? 'settings scope is read-only')
-      return
-    }
     const existing = statusOf(region)?.automation
     setAutomationBusyRegion(region)
     setFlash(undefined)
     try {
-      // Every schedule field is carried along, `travelHours` included: it used
-      // to be missing from this list, so toggling the switch silently DROPPED
-      // the travel schedule from the saved document — and because the host then
-      // read the key as absent, the card could never write it back either.
-      //
-      // Each list also falls back to the same defaults the host uses when it is
-      // empty, so a document already holding `[]` (the shape the schema
-      // materializes for "never configured") is healed by the next toggle
-      // rather than written back as an unrunnable schedule.
-      await write.call(settingsScope, 'automation', {
-        checkinHours: hoursOrDefault(existing?.checkinHours, DEFAULT_AUTOMATION_HOURS.checkin),
-        reportHours: hoursOrDefault(existing?.reportHours, DEFAULT_AUTOMATION_HOURS.report),
-        taskHours: hoursOrDefault(existing?.taskHours, DEFAULT_AUTOMATION_HOURS.tasks),
-        streakHours: hoursOrDefault(existing?.streakHours, DEFAULT_AUTOMATION_HOURS.streak),
-        travelHours: hoursOrDefault(existing?.travelHours, DEFAULT_AUTOMATION_HOURS.travel),
-        compensationHours: hoursOrDefault(existing?.compensationHours, DEFAULT_AUTOMATION_HOURS.compensation),
-        enabled,
+      /*
+       * Every schedule field is carried along, `travelHours` included: a save
+       * that dropped one would leave the document it just showed unrepairable.
+       * Each list falls back to the host's own defaults, so a document holding
+       * `[]` (the shape the schema materializes for "never configured") is
+       * healed by the next toggle instead of being written back unrunnable.
+       */
+      const response = await fetch(POOL_AUTOMATION_SET_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          enabled,
+          hours: {
+            checkinHours: hoursOrDefault(existing?.checkinHours, DEFAULT_AUTOMATION_HOURS.checkin),
+            reportHours: hoursOrDefault(existing?.reportHours, DEFAULT_AUTOMATION_HOURS.report),
+            taskHours: hoursOrDefault(existing?.taskHours, DEFAULT_AUTOMATION_HOURS.tasks),
+            streakHours: hoursOrDefault(existing?.streakHours, DEFAULT_AUTOMATION_HOURS.streak),
+            travelHours: hoursOrDefault(existing?.travelHours, DEFAULT_AUTOMATION_HOURS.travel),
+            compensationHours: hoursOrDefault(existing?.compensationHours, DEFAULT_AUTOMATION_HOURS.compensation),
+          },
+        }),
       })
+      const body = await response.json().catch(() => undefined) as
+        | { error?: unknown; automation?: { enabled?: unknown } }
+        | undefined
+      if (!response.ok) {
+        throw new Error(typeof body?.error === 'string' && body.error !== ''
+          ? body.error
+          : `HTTP ${String(response.status)}`)
+      }
+      if (body?.automation?.enabled !== enabled) {
+        throw new Error(`自动化没有生效（期望 ${String(enabled)}）`)
+      }
       for (const other of REGION_CARDS) await refresh(other)
+      if (mounted.current) {
+        setFlash(enabled
+          ? (t?.('row.autoOnDone') ?? '积分自动化已开启')
+          : (t?.('row.autoOffDone') ?? '积分自动化已关闭'))
+      }
     } catch (cause: unknown) {
-      if (mounted.current) setError(String(cause))
+      if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       if (mounted.current) setAutomationBusyRegion(undefined)
     }

@@ -54,6 +54,7 @@ import {
   type CreditPackageLike,
   type QuotaTone,
 } from './quota-indicator.ts'
+import { singlePreferredId, summarizePoolCredits } from './pool-health.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -66,6 +67,14 @@ interface LaneAccount {
   expiring: number | undefined
   permanent: number | undefined
   nearestExpiryMs: number | undefined
+  /**
+   * The account's own expiry (credential/package end), when known.
+   *
+   * Kept on the item because the live re-read rebuilds the list from these rows:
+   * without it, a channel whose balance carries no dated package loses the
+   * account-level fallback the detail page uses, and every credit reads 永久.
+   */
+  expiresAt?: number | undefined
   preferred?: boolean | undefined
   cooling?: boolean | undefined
   disabled?: boolean | undefined
@@ -444,7 +453,13 @@ interface StoredLane {
 
 /** 从 PackBalance[] 聚合渠道级临期/永久/总积分与单账号明细。 */
 function accountItemsFromPack(
-  rawAccounts: readonly { id: string; nickname?: string | undefined; preferred?: boolean | undefined; enabled?: boolean | undefined }[],
+  rawAccounts: readonly {
+    id: string
+    nickname?: string | undefined
+    preferred?: boolean | undefined
+    enabled?: boolean | undefined
+    expiresAt?: number | undefined
+  }[],
   balances: readonly PackBalance[],
 ): {
   total: number | undefined
@@ -459,11 +474,14 @@ function accountItemsFromPack(
   let totalSum = 0
   let sawTotal = false
   let expiringSum = 0
-  let sawExpiring = false
   let permanentSum = 0
-  let sawPermanent = false
   let nearest: number | undefined
   const items: LaneAccount[] = []
+  /*
+   * 同一渠道只能有 ONE 个首选：快照里的旧标记与数组顺序可能同时指向不同账号，
+   * 两处都当真就会出现两张卡同时高亮。口径收敛在 `singlePreferredId` 一处。
+   */
+  const preferredId = singlePreferredId(rawAccounts)
 
   for (const id of ids) {
     const acc = rawAccounts.find(a => a.id === id)
@@ -472,37 +490,44 @@ function accountItemsFromPack(
     const pkgs = bal === undefined
       ? []
       : (bal.packages !== undefined && bal.packages.length > 0 ? bal.packages : balancePackages(bal.balance))
-    const bd = splitCreditPackages({ total: amount, packages: pkgs })
+    /*
+     * 与渠道详情页同一口径：账号没有带日期的积分包时，把整笔余额挂到账号自己的
+     * 到期时间上（`summarizePoolCredits` 里的同一条规则）。以前这里只认 packages，
+     * 于是详情页显示「临期 4701.97 / 永久 0」，弹窗却把同一笔钱全算成永久。
+     */
+    const summary = amount === undefined
+      ? undefined
+      : summarizePoolCredits([{
+        id,
+        name: (bal?.nickname || acc?.nickname || id).trim() || id,
+        total: amount,
+        packages: pkgs,
+        expiresAt: acc?.expiresAt,
+      }]).accounts[0]
     if (amount !== undefined && Number.isFinite(amount)) {
-      totalSum += amount
+      totalSum += summary?.total ?? amount
       sawTotal = true
-    }
-    if (bd.expiring !== undefined) {
-      expiringSum += bd.expiring
-      sawExpiring = true
-    }
-    if (bd.permanent !== undefined) {
-      permanentSum += bd.permanent
-      sawPermanent = true
-    }
-    if (bd.nearestExpiryMs !== undefined && (nearest === undefined || bd.nearestExpiryMs < nearest)) {
-      nearest = bd.nearestExpiryMs
+      expiringSum += summary?.expiring ?? 0
+      permanentSum += summary?.permanent ?? 0
+      const at = summary?.nearestExpiry?.at
+      if (at !== undefined && (nearest === undefined || at < nearest)) nearest = at
     }
     items.push({
       id,
       name: (bal?.nickname || acc?.nickname || id).trim() || id,
-      total: amount,
-      expiring: bd.expiring,
-      permanent: bd.permanent,
-      nearestExpiryMs: bd.nearestExpiryMs,
-      preferred: acc?.preferred === true,
+      total: amount === undefined ? undefined : summary?.total ?? amount,
+      expiring: summary?.expiring,
+      permanent: summary?.permanent,
+      nearestExpiryMs: summary?.nearestExpiry?.at,
+      expiresAt: acc?.expiresAt,
+      preferred: acc !== undefined && acc.id === preferredId,
       disabled: acc?.enabled === false,
     })
   }
   return {
     total: sawTotal ? Math.round(totalSum * 100) / 100 : balancesTotal(balances),
-    expiring: sawExpiring ? Math.round(expiringSum * 100) / 100 : undefined,
-    permanent: sawPermanent ? Math.round(permanentSum * 100) / 100 : undefined,
+    expiring: sawTotal ? Math.round(expiringSum * 100) / 100 : undefined,
+    permanent: sawTotal ? Math.round(permanentSum * 100) / 100 : undefined,
     nearestExpiryMs: nearest,
     items,
   }
@@ -526,14 +551,29 @@ function readStoredLanes(): { lanes: StoredLane[]; marvis: { used: number; total
         ? channel.credits as { unit?: unknown; quota?: unknown }
         : undefined
       const rawAccounts = Array.isArray(entry.accounts)
-        ? (entry.accounts as { id?: unknown; nickname?: unknown; preferred?: unknown; enabled?: unknown }[])
-          .filter((row): row is { id: string; nickname?: unknown; preferred?: unknown; enabled?: unknown } =>
+        ? (entry.accounts as {
+          id?: unknown
+          nickname?: unknown
+          preferred?: unknown
+          enabled?: unknown
+          expiresAt?: unknown
+        }[])
+          .filter((row): row is {
+            id: string
+            nickname?: unknown
+            preferred?: unknown
+            enabled?: unknown
+            expiresAt?: unknown
+          } =>
             typeof row.id === 'string' && !row.id.startsWith('cached-'))
           .map(row => ({
             id: row.id,
             ...(typeof row.nickname === 'string' ? { nickname: row.nickname } : {}),
             ...(row.preferred === true ? { preferred: true } : {}),
             ...(typeof row.enabled === 'boolean' ? { enabled: row.enabled } : {}),
+            ...(typeof row.expiresAt === 'number' && Number.isFinite(row.expiresAt)
+              ? { expiresAt: row.expiresAt }
+              : {}),
           }))
         : []
       const models = Array.isArray(entry.models)
@@ -631,6 +671,7 @@ function buildLanes(
           nickname: item.name,
           preferred: item.preferred,
           enabled: item.disabled === true ? false : true,
+          expiresAt: item.expiresAt,
         })),
         freshPack,
       )
@@ -1030,6 +1071,28 @@ export function CreditDot(input: {
   const [updatedAt, setUpdatedAt] = useState<number | undefined>(undefined)
   /** 正在切换首选/固定账号的 id。 */
   const [switchingAccountId, setSwitchingAccountId] = useState<string | undefined>(undefined)
+  /**
+   * 刚刚切换成功的 pack 账号。
+   *
+   * pack 渠道的「当前账号」就是账号数组的顺序（`account.reorder` 的持久化结果），
+   * 但本弹窗的账号列表来自账号池页存下的快照，切换后它要等那次页面重读才会变。
+   * 这个标记只用于本次弹窗内把「刚切过去的那个号」画成当前项；它写在一次真实
+   * 成功的持久化之后，不是先画后写。
+   */
+  const [switchedAccountId, setSwitchedAccountId] = useState<string | undefined>(undefined)
+  /** 这个「刚切换」属于哪条 lane：别的渠道的残留不能染指当前列表。 */
+  const [switchedLaneId, setSwitchedLaneId] = useState<string | undefined>(undefined)
+  /**
+   * 切换那一刻，数据里原本的首选是谁。
+   *
+   * 用于区分两种「数据看起来没变」：
+   *   · 数据仍是旧的首选 → 这是刚切换、快照还没刷新，应显示 switched；
+   *   · 数据已经变成另一个人 → 用户在别处重新设了首选，switched 必须让位。
+   * 没有这一格，残留的 switched 会和外部设置的首选同时高亮。
+   */
+  const switchedBasePreferredIdRef = useRef<string | undefined>(undefined)
+  /** 切换失败的原始原因：面板上要能看到「为什么」，而不是只有一句「固定失败」。 */
+  const [switchError, setSwitchError] = useState<string | undefined>(undefined)
   /** 上一轮 poll 里还在冷却的免费模型；和这一轮比就能看出「刚恢复」。 */
   const prevFreeCooldownRef = useRef<FreeCooldownSnapshot | undefined>(undefined)
   /** 最近提示过一次的 (账号, 模型) → 时间，30 秒内不重复提示同一条。 */
@@ -1295,30 +1358,71 @@ export function CreditDot(input: {
   /**
    * 在小卡片里一键切换同渠道的不同账号：
    *   - WorkBuddy 池且有 sessionId：走会话固定（再次点击已固定账号则取消固定回到自动）；
-   *   - 其他登录渠道或无 sessionId：走 POOL_ACCOUNT_PREFER_PATH 设为首选账号。
+   *   - WorkBuddy 池但无 sessionId：走 POOL_ACCOUNT_PREFER_PATH 设为首选账号；
+   *   - 其他登录渠道（pack 管的）：走 pack 的 `account.reorder`。
+   *
+   * 最后一条是这次的修复：pack 渠道**没有** preferred 字段，它按账号数组顺序
+   * 取号，所以“切换”= 把这号排到第一。以前这里一律发 WorkBuddy 的 pin 路由，
+   * 那条路由只认池里的账号 id，pack 账号一律 400 —— 于是按钮只会亮一下
+   * 「固定失败」，账号根本没变。
    */
-  const switchChannelAccount = useCallback(async (laneId: string, accountId: string): Promise<void> => {
+  /** 数据侧唯一首选：正常一个 lane 只会命中一个 id。 */
+  const preferredIdOfLane = (lane: Lane): string | undefined =>
+    lane.accountItems.find(item => item.preferred === true)?.id
+
+  const switchChannelAccount = useCallback(async (lane: Lane, accountId: string): Promise<void> => {
+    const laneId = lane.id
     setSwitchingAccountId(accountId)
+    setSwitchError(undefined)
     try {
+      /*
+       * 记下切换前的首选，切换成功后据此判断“数据是否被外部改过”：
+       * 数据仍是这个值 = 本地快照还没刷新，显示刚切过去的号；
+       * 数据变成别人 = 用户在详情页重新设了首选，switched 必须让位。
+       */
+      switchedBasePreferredIdRef.current = preferredIdOfLane(lane)
       const isWorkBuddy = laneId === 'buddy' || laneId === 'workbuddy'
-      if (isWorkBuddy && sessionId !== undefined && sessionId !== '') {
-        const nextPin = pinnedId === accountId ? '' : accountId
-        await changePin(nextPin)
+      if (isWorkBuddy) {
+        if (sessionId !== undefined && sessionId !== '') {
+          const nextPin = pinnedId === accountId ? '' : accountId
+          await changePin(nextPin)
+          return
+        }
+        /* 池内账号的首选是插件自己的 pin（pack 对这两条 lane stand down）。 */
+        const response = await fetch(POOL_ACCOUNT_PREFER_PATH, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ accountId }),
+        })
+        if (!response.ok) {
+          const body = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+          throw new Error(typeof body?.error === 'string' && body.error !== ''
+            ? body.error
+            : `HTTP ${String(response.status)}`)
+        }
+        if (mounted.current) {
+          setPinFailed(false)
+          setSwitchedAccountId(accountId)
+          setSwitchedLaneId(laneId)
+          await load()
+        }
         return
       }
-      const response = await fetch(POOL_ACCOUNT_PREFER_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        credentials: 'same-origin',
-        body: JSON.stringify({ accountId }),
-      })
-      if (!response.ok) throw new Error('prefer rejected')
+      const orderedIds = [accountId, ...lane.accountItems.map(item => item.id).filter(id => id !== accountId)]
+      const envelope = await callPack('account.reorder', { provider: laneId, orderedIds })
+      if (envelope.ok !== true) throw new Error(envelope.error?.message ?? '渠道拒绝调整账号顺序')
       if (mounted.current) {
         setPinFailed(false)
+        setSwitchedAccountId(accountId)
+        setSwitchedLaneId(laneId)
         await load()
       }
-    } catch {
-      if (mounted.current) setPinFailed(true)
+    } catch (cause: unknown) {
+      if (mounted.current) {
+        setPinFailed(true)
+        setSwitchError(cause instanceof Error ? cause.message : String(cause))
+      }
     } finally {
       if (mounted.current) setSwitchingAccountId(undefined)
     }
@@ -1335,6 +1439,24 @@ export function CreditDot(input: {
     void changePin(notice.accountId)
     setRecoverySwitchedTo(notice.accountName)
   }, [changePin])
+
+  /*
+   * 外部改首选后清掉本地残留。
+   *
+   * 在渠道详情页把另一个号设为首选时，数据里的 preferred 会换人；本弹窗若还留着
+   * 上一次「切换」的 switchedAccountId，两张卡就会同时画成「首选」。这里一旦发现
+   * 数据换成了与切换时不同的人，就让 switched 让位给数据。
+   */
+  useEffect(() => {
+    if (switchedAccountId === undefined) return
+    const lane = snapshot?.channel
+    if (lane === undefined) return
+    const nowPreferred = lane.accountItems.find(item => item.preferred === true)?.id
+    if (nowPreferred !== undefined && nowPreferred !== switchedBasePreferredIdRef.current) {
+      setSwitchedAccountId(undefined)
+      setSwitchedLaneId(undefined)
+    }
+  }, [snapshot, switchedAccountId])
 
   useEffect(() => {
     mounted.current = true
@@ -1887,12 +2009,30 @@ export function CreditDot(input: {
                     <span>{`本渠道账号 (${String(lane.accountItems.length)})`}</span>
                     {lane.accountItems.length > 1 ? <span>点击切换使用账号</span> : null}
                   </div>
+                  {switchError === undefined ? null : (
+                    <p className="dsm-xdpool-dotpanel-k-sub" role="alert">
+                      {`切换失败：${switchError}`}
+                    </p>
+                  )}
                   <div className="dsm-xdpool-dotaccts-list">
                   {lane.accountItems.map(acct => {
                     const isWorkBuddy = lane.id === 'buddy' || lane.id === 'workbuddy'
                     const isAcctPinned = isWorkBuddy && pinnedId === acct.id
                     const isAcctServing = route?.known === true && (route.account === acct.name || route.account === acct.id)
-                    const isActive = isAcctPinned || isAcctServing || (!isWorkBuddy && acct.preferred === true)
+                    /*
+                     * 一个渠道只能有 ONE 个「首选」高亮。
+                     * 数据侧首选与「刚切换过去」是两路信号，这里先合成成唯一
+                     * preferredId，再只比较一次：
+                     *   · 切换后的数据还没刷新（与切换时相同）→ 显示 switched；
+                     *   · 数据已经被详情页改成别人 → 只显示数据里的那个。
+                     */
+                    const lanePreferredId = lane.accountItems.find(item => item.preferred === true)?.id
+                    const switchedIsFresh = switchedLaneId === lane.id
+                      && switchedAccountId !== undefined
+                      && lanePreferredId === switchedBasePreferredIdRef.current
+                    const preferredId = switchedIsFresh ? switchedAccountId : lanePreferredId
+                    const isAcctPreferred = !isWorkBuddy && preferredId !== undefined && acct.id === preferredId
+                    const isActive = isAcctPinned || isAcctServing || isAcctPreferred
                     const acctRatio = acct.total !== undefined && acct.total > 0 && acct.expiring !== undefined
                       ? Math.min(100, Math.max(0, (acct.expiring / acct.total) * 100))
                       : undefined
@@ -1919,15 +2059,15 @@ export function CreditDot(input: {
                               <button
                                 type="button"
                                 className="dsm-xdpool-dotacct-btn"
-                                data-pinned={isAcctPinned || (!isWorkBuddy && acct.preferred === true) ? 'true' : 'false'}
+                                data-pinned={isAcctPinned || isAcctPreferred ? 'true' : 'false'}
                                 disabled={switchingAccountId === acct.id}
-                                onClick={() => { void switchChannelAccount(lane.id, acct.id) }}
+                                onClick={() => { void switchChannelAccount(lane, acct.id) }}
                               >
                                 {switchingAccountId === acct.id
                                   ? '切换中…'
                                   : isAcctPinned
                                     ? '📌 已固定'
-                                    : !isWorkBuddy && acct.preferred === true
+                                    : isAcctPreferred
                                       ? '首选'
                                       : '切换'}
                               </button>

@@ -110,6 +110,94 @@ export function isAccountCheckedIn(
 }
 
 /**
+ * The account a pack-managed channel will reach for next.
+ *
+ * The pack has no preferred-account field: each vendor's account array IS the
+ * priority list, walked in order (and `account.reorder` rewrites exactly that
+ * array). So "first choice" is the first enabled row — the single definition the
+ * 首选 badge, the ⋯ menu and the reorder request all have to share, or the card
+ * would show one account as preferred while the pack serves another.
+ */
+export function firstChoiceAccountId(
+  accounts: readonly { id: string; enabled?: boolean | undefined }[],
+): string | undefined {
+  return accounts.find(account => account.enabled !== false)?.id
+}
+
+/**
+ * The ONE account allowed to render as 首选 for a pack channel.
+ *
+ * Two signals can name a favourite at the same time — a `preferred` flag left in
+ * the stored snapshot and the array order `account.reorder` persists — and
+ * honouring both painted two cards as 「首选」 at once. The explicit flag wins
+ * (it is what the detail page writes), the order is only the fallback, and the
+ * result is a single id: `undefined` means nothing is preferred.
+ */
+export function singlePreferredId(
+  accounts: readonly { id: string; preferred?: boolean | undefined; enabled?: boolean | undefined }[],
+): string | undefined {
+  const enabled = accounts.filter(account => account.enabled !== false)
+  return enabled.find(account => account.preferred === true)?.id ?? enabled[0]?.id
+}
+
+/** The credits flags a channel declares (a subset of the roster row). */
+export interface ChannelCreditFlagsLike {
+  credits?: { status?: boolean | undefined; claim?: boolean | undefined } | undefined
+}
+
+/**
+ * Should the card read this channel's `credits.status`?
+ *
+ * `status` is the documented flag, but `claim` is equally sufficient: a channel
+ * that can claim has a check-in state worth reading. Requiring `status` alone
+ * made the card silently skip TRAE whenever the host's channel document was
+ * older than the roster (only `claim` declared) — the claim succeeded, the
+ * answer was never asked for, and the page sat at 「今日未签 0/N」 forever.
+ */
+export function supportsCreditStatus(channel: ChannelCreditFlagsLike | undefined): boolean {
+  return channel?.credits?.status === true || channel?.credits?.claim === true
+}
+
+/** One account's check-in row, as `credits.status` reports it. */
+export interface CreditStatusLike {
+  accountId: string
+  nickname?: string
+  todayCheckedIn?: boolean
+  todayCredit?: number
+  /** The pack could not read this account (upstream row was `null`). */
+  unknown?: true
+}
+
+/**
+ * Merge a fresh `credits.status` read over the previous one.
+ *
+ * `null` from the pack means "could not read", NOT "not checked in". Replacing
+ * a known `todayCheckedIn: true` with it flips the badge back to 未签 for what
+ * is only a failed read — the exact "signed in, then reverted" report. An
+ * unknown row therefore keeps the previous answer; a row the upstream actually
+ * answered (even `checked_in: false`) replaces it.
+ *
+ * An empty answer keeps everything: a refused call says nothing about today.
+ */
+export function mergeCreditStatuses<T extends CreditStatusLike>(
+  previous: readonly T[],
+  next: readonly T[],
+): readonly T[] {
+  if (next.length === 0) return previous
+  const before = new Map(previous.map(row => [row.accountId, row]))
+  const merged: T[] = []
+  for (const row of next) {
+    const old = before.get(row.accountId)
+    if (row.unknown === true && old !== undefined && old.unknown !== true) {
+      merged.push({ ...old, ...(row.nickname === undefined ? {} : { nickname: row.nickname }) })
+      continue
+    }
+    merged.push(row)
+  }
+  return merged
+}
+
+/**
  * Human age of a timestamp, for the header's "更新于 …" line.
  *
  * Deliberately coarse: the number exists to answer "is this stale", not to be a

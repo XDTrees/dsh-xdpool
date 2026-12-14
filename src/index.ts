@@ -94,7 +94,7 @@ import {
   type AggregateStore,
   type RelaySetting,
 } from './store.ts'
-import { aggregateStatusOf, registerPoolStatusRoute } from './web-status.ts'
+import { aggregateStatusOf, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
 import type {
   PoolWebAggregatePatch,
   PoolWebAggregateProbe,
@@ -1127,6 +1127,15 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
    */
   let rawCurrent: () => Config = () => config
   const current = (): Config => unwrapVolatileDeep(rawCurrent())
+  /**
+   * The automation block the scheduler is RUNNING, as canonical JSON.
+   *
+   * Written by every `applyConfigFromSource` and compared against the saved
+   * document by the reconciliation loop below: a settings write that never
+   * announces itself would otherwise leave the scheduler running the old
+   * schedule — and the card reading "off" for a switch the user just turned on.
+   */
+  let appliedAutomationJson = ''
   const sectionHooks = {
     setSource(source: () => Config) { rawCurrent = source },
     onChange() { applyConfigFromSource() },
@@ -1231,6 +1240,15 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     // re-arms it without a host restart. An absent block means off, which is why
     // this passes `enabled: false` explicitly rather than leaving it undefined.
     core.scheduler.applyConfig(automationOptions(automation))
+    /*
+     * 记住这一次「已经应用到调度器」的自动化配置。
+     *
+     * 有的宿主不会因为配置表单的写入而重新发布 volatile 视图，`onChange` /
+     * `loader/volatile-update` 都不来；那样文档里已经是「开」，调度器却还停在
+     * 「关」，卡片读状态就永远是关。下面那个 10 秒兜底循环拿这个快照和文档比对，
+     * 不一致就再应用一次 —— 这正是模型选择早就有的兜底，自动化一直没有。
+     */
+    appliedAutomationJson = canonicalJson(automationOptions(automation))
     /**
      * And finally: tell the HOST that the model list just changed.
      *
@@ -1850,6 +1868,16 @@ function canonicalJson(value: unknown): string {
     if (stopped) return
     try {
       const cfg = current()
+      /*
+       * 自动化也要兜底：配置表单或任何其它写入者只改文档时，调度器不会自己
+       * 重读。快照不同就整体重新应用一次（包含模型选择），卡片读到的状态
+       * 因此最多晚一个周期，而不是永远停在旧值。
+       */
+      if (canonicalJson(automationOptions(cfg.automation)) !== appliedAutomationJson) {
+        ctx.logger?.info?.('dsh-xdpool: settings/automation changed outside the event path; applying')
+        applyConfigFromSource()
+        return
+      }
       for (const region of ['cn', 'global'] as const) {
         const stored = region === 'cn' ? cfg.modelSelectionCn : cfg.modelSelectionGlobal
         const wanted = stored?.enabledModelIds
@@ -2316,6 +2344,27 @@ function canonicalJson(value: unknown): string {
     // must be honoured. 'all' (and anything unrecognised) keeps the full pass.
     runAutomation: (job: string, force: boolean) =>
       core.scheduler.startRun(job === 'all' || !isAutomationJobKind(job) ? 'all' : job, force),
+    /**
+     * 积分自动化总开关：写设置文档 + 立刻应用到调度器 + 回读调度器状态。
+     *
+     * 卡片原来直接写配置表单（settingsScope.set）：那只把值写进文件，运行中的
+     * 调度器要等宿主重新发布配置才重读。有宿主线上不发那个事件 —— 代码里为
+     * 模型选择专门留了 10 秒兜底，自动化没有 —— 于是「保存成功」之后开关仍是关，
+     * 而且没有任何错误可看。
+     *
+     * 这里走 setSetting（写后会回读校验）再 applyConfigFromSource，回答的是
+     * `core.scheduler.status()`，也就是真的生效了没有。客户端据此判断成败。
+     */
+    setAutomationEnabled: async (
+      enabled: boolean,
+      hours?: Partial<Record<AutomationHourKey, readonly number[]>>,
+    ) => {
+      const held = current().automation as Record<string, unknown> | undefined
+      const next: Record<string, unknown> = { ...(held ?? {}), ...(hours ?? {}), enabled }
+      await setSetting('automation', next, next)
+      applyConfigFromSource()
+      return core.scheduler.status()
+    },
     // The settings section owns the model selection; this is the write half of
     // the card's save round-trip. It goes through `settingsScope.set` (below)
     // so the change lands in the same document the model picker reads.
