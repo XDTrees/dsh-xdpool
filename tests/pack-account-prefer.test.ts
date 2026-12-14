@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { firstChoiceAccountId } from '../src/client/pool-health.ts'
+import { accountUsable, firstChoiceAccountId } from '../src/client/pool-health.ts'
 
 /**
  * C：「设为首选」点了没用。
@@ -62,7 +62,8 @@ describe('C/3 首选标记来自真实来源', () => {
 
   it('菜单与徽标用同一个 preferred，不再直接读 account.preferred', () => {
     expect(section).toContain('const preferred = laneChannel ? account.preferred === true : account.id === preferredAccountId')
-    expect(section).toContain('disabled={isBusy || preferred}')
+    // 不可用的账号同样禁止操作（与 firstChoiceAccountId 同源）。
+    expect(section).toContain('disabled={isBusy || preferred || !selectable}')
     expect(section).toContain('{preferred && servingAccountId !== account.id ? (')
   })
 
@@ -71,5 +72,43 @@ describe('C/3 首选标记来自真实来源', () => {
     // so the comparison `account.id === preferredAccountId` marks exactly one row.
     const matches = section.match(/account\.id === preferredAccountId/gu) ?? []
     expect(matches.length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+/**
+ * Review 要求的真实行为测试：不可用的账号不能成为首选，
+ * 前端禁用规则与 `firstChoiceAccountId()` 同源。
+ */
+describe('C/4 不可用账号不得设为首选（纯函数行为）', () => {
+  const NOW = Date.UTC(2026, 11, 14, 0, 0, 0)
+
+  it('停用 / 过期 / 登录失效都被跳过，回退到第一个可用账号', () => {
+    expect(firstChoiceAccountId([
+      { id: 'trae-off', enabled: false },
+      { id: 'trae-expired', expiresAt: NOW - 1 },
+      { id: 'trae-dead', credentialDead: true },
+      { id: 'trae-ok' },
+    ], NOW)).toBe('trae-ok')
+  })
+
+  it('全部不可用时没有首选，而不是硬指一个', () => {
+    expect(firstChoiceAccountId([
+      { id: 'off', enabled: false },
+      { id: 'expired', expiresAt: NOW },
+      { id: 'dead', credentialDead: true },
+    ], NOW)).toBeUndefined()
+  })
+
+  it('前端禁用与首选回退共用同一个判定', () => {
+    expect(accountUsable({ id: 'a', enabled: false }, NOW)).toBe(false)
+    expect(accountUsable({ id: 'b', expiresAt: NOW - 1 }, NOW)).toBe(false)
+    expect(accountUsable({ id: 'c', credentialDead: true }, NOW)).toBe(false)
+    expect(accountUsable({ id: 'd', expiresAt: NOW + 1 }, NOW)).toBe(true)
+  })
+
+  it('菜单与执行入口都接上了这个判定', () => {
+    expect(section).toContain('const selectable = accountUsable(account, creditNow)')
+    expect(section).toContain('disabled={isBusy || preferred || !selectable}')
+    expect(section).toContain('if (target === undefined || !accountUsable(target))')
   })
 })

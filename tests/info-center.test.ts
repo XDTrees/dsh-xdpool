@@ -55,7 +55,7 @@ describe('channelHealth', () => {
 describe('claimState', () => {
   it('nothing to claim when the channel has no claim path', () => {
     expect(claimState({ claimed: 0, enabled: 3, canClaim: false }))
-      .toEqual({ tone: 'none', claimed: 0, total: 3, left: 0 })
+      .toEqual({ tone: 'none', claimed: 0, total: 3, left: 0, unknown: 0 })
   })
 
   it('nothing to claim when there is no account', () => {
@@ -64,19 +64,19 @@ describe('claimState', () => {
 
   it('all claimed is done', () => {
     expect(claimState({ claimed: 1, enabled: 1, canClaim: true }))
-      .toEqual({ tone: 'done', claimed: 1, total: 1, left: 0 })
+      .toEqual({ tone: 'done', claimed: 1, total: 1, left: 0, unknown: 0 })
   })
 
   it('partly claimed is todo, with the owed count', () => {
     expect(claimState({ claimed: 0, enabled: 1, canClaim: true }))
-      .toEqual({ tone: 'todo', claimed: 0, total: 1, left: 1 })
+      .toEqual({ tone: 'todo', claimed: 0, total: 1, left: 1, unknown: 0 })
     expect(claimState({ claimed: 1, enabled: 3, canClaim: true }))
-      .toEqual({ tone: 'todo', claimed: 1, total: 3, left: 2 })
+      .toEqual({ tone: 'todo', claimed: 1, total: 3, left: 2, unknown: 0 })
   })
 
   it('clamps counters that outrun the roster', () => {
     expect(claimState({ claimed: 9, enabled: 2, canClaim: true }))
-      .toEqual({ tone: 'done', claimed: 2, total: 2, left: 0 })
+      .toEqual({ tone: 'done', claimed: 2, total: 2, left: 0, unknown: 0 })
   })
 })
 
@@ -359,7 +359,9 @@ describe('info-center wiring', () => {
 
   it('feeds the header pill and the claim cell from the pure rules', () => {
     expect(section).toContain('channelHealth(accounts)')
-    expect(section).toContain('claimState({ claimed: claimedToday, enabled: enabledAccounts.length, canClaim })')
+    // The tally now carries the unknown bucket apart from the owed count.
+    expect(section).toContain('claimState({')
+    expect(section).toContain('unknown: unknownToday')
     expect(section).toContain('relativeAge(lastReadAt)')
   })
 
@@ -423,8 +425,9 @@ describe('info-center wiring', () => {
   it('merges the WorkBuddy lane check-in into the claim count', () => {
     // 专属管理卡的「今日已签到」读 status 文档的 accounts[].checkin；KPI 必须合并同一份
     expect(section).toContain('laneInfo?.(chosen)')
-    expect(section).toContain('isAccountCheckedIn(account, statusOf(account.id), lane)')
-    expect(section).toContain('isAccountCheckedIn(account, checkin, lane)')
+    // 合并点现在同时产出三态（已签/未签/未知），KPI 与行徽标都读它。
+    expect(section).toContain('checkinStateOf({')
+    expect(section).toContain('unknown: unknownToday')
     // 专属管理卡只在 ⚙ 管理里出现，前台不再有第二份同一账号
     expect(section).toContain('{regionCards?.(chosen)}')
   })

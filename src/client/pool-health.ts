@@ -52,7 +52,7 @@ export function channelHealth(
 }
 
 /** What today's check-in still owes the reader. */
-export type ClaimTone = 'done' | 'todo' | 'none'
+export type ClaimTone = 'done' | 'todo' | 'unknown' | 'none'
 
 export interface ClaimState {
   tone: ClaimTone
@@ -62,6 +62,14 @@ export interface ClaimState {
   total: number
   /** Enabled accounts still owed a check-in. */
   left: number
+  /**
+   * Enabled accounts whose state could not be read.
+   *
+   * They are neither "checked in" nor "definitely not": the pack answered
+   * `null`, so the card must not count them as owed (that is the "0/N even
+   * though I signed in" lie) and must not hide them either.
+   */
+  unknown: number
 }
 
 /**
@@ -75,12 +83,17 @@ export function claimState(input: {
   claimed: number
   enabled: number
   canClaim: boolean
+  /** Accounts whose status could not be read; counted apart from `left`. */
+  unknown?: number
 }): ClaimState {
   const total = Math.max(0, Math.trunc(input.enabled))
   const claimed = Math.min(Math.max(0, Math.trunc(input.claimed)), total)
-  if (!input.canClaim || total === 0) return { tone: 'none', claimed, total, left: 0 }
-  if (claimed >= total) return { tone: 'done', claimed, total, left: 0 }
-  return { tone: 'todo', claimed, total, left: total - claimed }
+  const unknown = Math.min(Math.max(0, Math.trunc(input.unknown ?? 0)), total - claimed)
+  const left = total - claimed - unknown
+  if (!input.canClaim || total === 0) return { tone: 'none', claimed, total, left: 0, unknown: 0 }
+  if (left > 0) return { tone: 'todo', claimed, total, left, unknown }
+  if (unknown > 0) return { tone: 'unknown', claimed, total, left: 0, unknown }
+  return { tone: 'done', claimed, total, left: 0, unknown: 0 }
 }
 
 /** One per-account check-in row as the pack's `credits.status` reports it. */
@@ -109,19 +122,90 @@ export function isAccountCheckedIn(
   return status?.todayCheckedIn === true || lane?.checkin?.get(account.id) === true
 }
 
+/** `YYYY-MM-DD` in the user's own calendar (not UTC), for day-scoped state. */
+export function localDateKey(now: Date = new Date()): string {
+  const year = String(now.getFullYear()).padStart(4, '0')
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+/** What one account's check-in state actually is. */
+export type CheckinState = 'checked-in' | 'not-checked-in' | 'unknown'
+
+export interface CheckinStateInput {
+  account: { id: string }
+  /** The pack's `credits.status` row; `unknown` marks a failed read. */
+  status?: (CheckinStatusLike & { unknown?: boolean | undefined }) | undefined
+  /** The WorkBuddy lane's per-account map, when this row is a lane account. */
+  lane?: LaneCheckinLike | undefined
+  /**
+   * The local date an explicit claim confirmed (`YYYY-MM-DD`), if any.
+   *
+   * Only TODAY's confirmation counts: one kept past midnight would hide the
+   * upstream's fresh "not checked in" answer and show 已签 forever.
+   */
+  confirmedDate?: string | undefined
+  /** Today's local date key (`localDateKey()`). */
+  today: string
+}
+
+/**
+ * Decide one account's check-in state.
+ *
+ * Order matters: a positive answer (upstream `todayCheckedIn` or a same-day
+ * local confirmation) wins; then an unreadable row is `unknown` — NOT
+ * `not-checked-in`, which is the bug this function exists to prevent; only a
+ * row the upstream actually answered is "未签".
+ */
+export function checkinStateOf(input: CheckinStateInput): CheckinState {
+  const { account, status, lane, confirmedDate, today } = input
+  if (status?.todayCheckedIn === true || lane?.checkin?.get(account.id) === true) return 'checked-in'
+  if (confirmedDate !== undefined && confirmedDate === today) return 'checked-in'
+  if (status?.unknown === true) return 'unknown'
+  return 'not-checked-in'
+}
+
 /**
  * The account a pack-managed channel will reach for next.
  *
  * The pack has no preferred-account field: each vendor's account array IS the
  * priority list, walked in order (and `account.reorder` rewrites exactly that
- * array). So "first choice" is the first enabled row — the single definition the
+ * array). So "first choice" is the first USABLE row — the single definition the
  * 首选 badge, the ⋯ menu and the reorder request all have to share, or the card
  * would show one account as preferred while the pack serves another.
  */
+
+/** One row's usability for "first choice" purposes. */
+export interface FirstChoiceAccountLike {
+  id: string
+  enabled?: boolean | undefined
+  /** Credential/package expiry, epoch ms; a passed value cannot serve. */
+  expiresAt?: number | undefined
+  /** The upstream already said this sign-in is dead. */
+  credentialDead?: boolean | undefined
+}
+
+/**
+ * Can this account be preferred?
+ *
+ * Disabled, expired and dead sign-ins are all skipped by the pack, so marking
+ * one as 首选 would show a badge for an account that can never serve. The ⋯
+ * menu, the defensive guard in `preferAccount` and the badge all ask this one
+ * question.
+ */
+export function accountUsable(account: FirstChoiceAccountLike, now: number = Date.now()): boolean {
+  if (account.enabled === false) return false
+  if (account.credentialDead === true) return false
+  if (typeof account.expiresAt === 'number' && Number.isFinite(account.expiresAt) && account.expiresAt <= now) return false
+  return true
+}
+
 export function firstChoiceAccountId(
-  accounts: readonly { id: string; enabled?: boolean | undefined }[],
+  accounts: readonly FirstChoiceAccountLike[],
+  now: number = Date.now(),
 ): string | undefined {
-  return accounts.find(account => account.enabled !== false)?.id
+  return accounts.find(account => accountUsable(account, now))?.id
 }
 
 /**
@@ -134,10 +218,11 @@ export function firstChoiceAccountId(
  * result is a single id: `undefined` means nothing is preferred.
  */
 export function singlePreferredId(
-  accounts: readonly { id: string; preferred?: boolean | undefined; enabled?: boolean | undefined }[],
+  accounts: readonly (FirstChoiceAccountLike & { preferred?: boolean | undefined })[],
+  now: number = Date.now(),
 ): string | undefined {
-  const enabled = accounts.filter(account => account.enabled !== false)
-  return enabled.find(account => account.preferred === true)?.id ?? enabled[0]?.id
+  const usable = accounts.filter(account => accountUsable(account, now))
+  return usable.find(account => account.preferred === true)?.id ?? usable[0]?.id
 }
 
 /** The credits flags a channel declares (a subset of the roster row). */

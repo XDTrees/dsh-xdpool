@@ -707,6 +707,11 @@ export const INFO_CENTER_CSS = `
   color:var(--warn);
   background:color-mix(in srgb, var(--warn) 14%, transparent);
 }
+/* 状态未知（上游没有返回签到状态）：既不是已签，也不是确定未签 */
+.app .ic-acct-checkin[data-tone="unknown"]{
+  color:var(--muted);
+  background:color-mix(in srgb, var(--muted) 14%, transparent);
+}
 /* 逐账号签到按钮与失败行：签到失败要留在这一行，而不是只闪一下页面提示 */
 .app .ic-acct-checkin[data-tone="err"]{
   color:var(--danger);

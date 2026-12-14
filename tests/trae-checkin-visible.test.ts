@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { claimOutcomeFrom } from '../src/client/channel-rpc.ts'
 import { creditStatusesFrom } from '../src/client/channel-rpc.ts'
-import { mergeCreditStatuses, supportsCreditStatus } from '../src/client/pool-health.ts'
+import {
+  checkinStateOf,
+  claimState,
+  localDateKey,
+  mergeCreditStatuses,
+  supportsCreditStatus,
+} from '../src/client/pool-health.ts'
 
 /**
  * A：签到状态必须来自真实数据，并且每个账号都要有一个能点的签到入口。
@@ -148,9 +154,11 @@ describe('A/4 TRAE 的签到态必须真的被读取与同步', () => {
   })
 
   it('账号行与顶部 N/M 都吃这一份确认', () => {
-    expect(section).toContain('|| checkinConfirmed.has(account.id)).length')
-    expect(section).toContain('const checkedIn = isAccountCheckedIn(account, checkin, lane)')
-    expect(section).toContain('|| checkinConfirmed.has(account.id)')
+    // 顶部统计与行徽标都从同一份三态推导取数（含「未知」）。
+    expect(section).toContain('const checkinStates = enabledAccounts.map(account => checkinStateOf({')
+    expect(section).toContain("const claimedToday = checkinStates.filter(state => state === 'checked-in').length")
+    expect(section).toContain('const checkinState = checkinStateOf({')
+    expect(section).toContain("const checkedIn = checkinState === 'checked-in'")
   })
 
   it('成功后仍会重新读 status（刷新页面后靠它保持一致）', () => {
@@ -204,5 +212,56 @@ describe('A/5 重新读取状态不得把已签打回未签', () => {
     expect(section).toContain('const merged = mergeCreditStatuses(entry.statuses, rows)')
     // Wave 1 must merge too, or a reload keeps the stale array and drops the read.
     expect(section).toContain('statuses: mergeCreditStatuses(previous?.statuses ?? [], fresh.statuses)')
+  })
+})
+
+/**
+ * Review 要求的真实行为测试：状态推导必须区分「未知」与「未签」，
+ * 本地确认必须按自然日失效。
+ */
+describe('A/6 三态推导与跨天失效（纯函数行为）', () => {
+  const today = '2026-12-14'
+  const account = { id: 'trae-1' }
+
+  it('status: null 且没有旧记录 → 未知，而不是未签', () => {
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', unknown: true },
+      today,
+    })).toBe('unknown')
+  })
+
+  it('上游明确回答未签到（非 unknown）才算未签', () => {
+    expect(checkinStateOf({ account, status: { accountId: 'trae-1' }, today })).toBe('not-checked-in')
+    expect(checkinStateOf({ account, status: { accountId: 'trae-1', todayCheckedIn: true }, today }))
+      .toBe('checked-in')
+  })
+
+  it('昨天的本地确认不跨天：上游未返回已签就不再算今日已签', () => {
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1' },
+      confirmedDate: '2026-12-13',
+      today,
+    })).toBe('not-checked-in')
+    // 同一天的确认仍然有效。
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1' },
+      confirmedDate: today,
+      today,
+    })).toBe('checked-in')
+  })
+
+  it('未知状态不被算成待签，也不被算成已签', () => {
+    const unknown = claimState({ claimed: 0, enabled: 2, canClaim: true, unknown: 2 })
+    expect(unknown).toMatchObject({ tone: 'unknown', claimed: 0, total: 2, left: 0, unknown: 2 })
+    const mixed = claimState({ claimed: 1, enabled: 3, canClaim: true, unknown: 1 })
+    expect(mixed).toMatchObject({ tone: 'todo', claimed: 1, total: 3, left: 1, unknown: 1 })
+  })
+
+  it('localDateKey 使用本地日历（跨午夜按本地日切换）', () => {
+    expect(localDateKey(new Date(2026, 11, 13, 23, 59, 59))).toBe('2026-12-13')
+    expect(localDateKey(new Date(2026, 11, 14, 0, 0, 1))).toBe('2026-12-14')
   })
 })

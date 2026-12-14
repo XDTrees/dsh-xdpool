@@ -71,10 +71,12 @@ import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
 import {
   accountCreditGauge,
+  accountUsable,
   channelHealth,
+  checkinStateOf,
   claimState,
   firstChoiceAccountId,
-  isAccountCheckedIn,
+  localDateKey,
   mergeCreditStatuses,
   relativeAge,
   supportsCreditStatus,
@@ -1767,7 +1769,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    * 只由 pack 的 per-account outcome 写入（claimed / already-claimed），是上游
    * 的明确答复，所以它可以直接参与卡片与 N/M 的显示；status 回来后会覆盖同一事实。
    */
-  const [checkinConfirmed, setCheckinConfirmed] = useState<ReadonlySet<string>>(new Set())
+  const [checkinConfirmed, setCheckinConfirmed] = useState<ReadonlyMap<string, string>>(new Map())
   /** provider → the open list, or `undefined` for a card with both folded. */
   const [folds, setFolds] = useState<ReadonlyMap<string, Fold | undefined>>(new Map())
   /** provider → the set of model ids the user has ticked. */
@@ -2887,8 +2889,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
        */
       if (outcome.kind === 'claimed' || outcome.kind === 'already-claimed') {
         setCheckinConfirmed(previous => {
-          if (previous.has(accountId)) return previous
-          return new Set(previous).add(accountId)
+          /*
+           * 本地确认按自然日记录：跨过本地午夜后自动失效，昨天签过的账号不会
+           * 永远显示「今日已签」，上游今天返回未签时也不会被旧记录盖住。
+           */
+          const today = localDateKey()
+          if (previous.get(accountId) === today) return previous
+          return new Map(previous).set(accountId, today)
         })
       }
       /* 徽标与「今日签到 N/M」最终仍以 status 真值为准：成功之后再用真值读一次。 */
@@ -2994,6 +3001,18 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     const failed = t?.('channelpool.preferFailed') ?? '没能设为首选'
     markBusy(provider, true)
     try {
+      /*
+       * 防守：禁用的 / 过期的 / 登录失效的账号连请求都不该发出 ——
+       * `firstChoiceAccountId()` 本来就会跳过它们，放过去只会得到一句
+       * “已设为首选”而徽标落在别的号上。两处共用 `accountUsable`。
+       */
+      const target = entriesRef.current
+        .find(entry => entry.channel.id === provider)
+        ?.accounts.find(account => account.id === accountId)
+      if (target === undefined || !accountUsable(target)) {
+        setNotice('该账号已停用 / 已过期或登录失效，无法设为首选')
+        return
+      }
       if (laneRegionOf(provider) === undefined) {
         const current = entriesRef.current.find(entry => entry.channel.id === provider)?.accounts ?? []
         /* orderedIds 必须是该 provider 的全部账号 id：集合不变，只改顺序。 */
@@ -3467,17 +3486,32 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /*
     两路来源合并：pack 的 credits.status（普通渠道）与插件 status 文档的
     accounts[].checkin（WorkBuddy 两条 lane）。少一路就会让专属卡与 KPI 打架。
+
+    这里必须区分三态：已签 / 未签 / 未知（上游 `status: null`）。把未知算成
+    「未签」正是「明明签到成功，计数还是 0/N」的来源。
   */
-  const claimedToday = enabledAccounts.filter(account =>
-    isAccountCheckedIn(account, statusOf(account.id), lane)
-    || checkinConfirmed.has(account.id)).length
+  const localToday = localDateKey()
+  const checkinStates = enabledAccounts.map(account => checkinStateOf({
+    account,
+    status: statusOf(account.id),
+    lane,
+    confirmedDate: checkinConfirmed.get(account.id),
+    today: localToday,
+  }))
+  const claimedToday = checkinStates.filter(state => state === 'checked-in').length
+  const unknownToday = checkinStates.filter(state => state === 'unknown').length
   /* 有签到路径的渠道才画「全部领取」：pack 的 credits.claimAll，或插件自己的签到路由 */
   const canClaim = channel.credits?.claim === true || OWN_CHECKIN_CHANNELS[channel.id] !== undefined
   /* 健康 / 领取 / 刷新时间：信息中心首屏三件套，纯函数保证规则可测 */
   const health = channelHealth(accounts)
   const healthText = healthLabel(health)
   const healthTone = healthToneAttr(health)
-  const claimInfo = claimState({ claimed: claimedToday, enabled: enabledAccounts.length, canClaim })
+  const claimInfo = claimState({
+    claimed: claimedToday,
+    enabled: enabledAccounts.length,
+    canClaim,
+    unknown: unknownToday,
+  })
   const lastReadAt = providerStatusCache?.at ?? storedPoolOnce()?.at
   const updatedText = relativeAge(lastReadAt)
   const query = queryFor(channel.id)
@@ -4256,11 +4290,24 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 <span className="ic-chip" data-tone="ok" title="所有启用账号今日都已签到">
                   {`今日已签 ${String(claimInfo.claimed)}/${String(claimInfo.total)}`}
                 </span>
+              ) : claimInfo.tone === 'unknown' ? (
+                /*
+                 * 剩下的账号读不出状态：不是“没签”，所以既不能显示成已签，
+                 * 也不能混进“今日未签 N 个”里 —— 单独标出来。
+                 */
+                <span className="ic-chip" data-tone="warn"
+                  title={`${String(claimInfo.claimed)} 个已签到，${String(claimInfo.unknown)} 个状态未知（上游没有返回签到状态）`}
+                >
+                  {`今日签到 ${String(claimInfo.claimed)}/${String(claimInfo.total)} · ${String(claimInfo.unknown)} 未知`}
+                </span>
               ) : (
                 <span className="ic-chip" data-tone="warn"
-                  title={`还有 ${String(claimInfo.left)} 个账号今日未签到`}
+                  title={claimInfo.unknown > 0
+                    ? `还有 ${String(claimInfo.left)} 个账号今日未签到，${String(claimInfo.unknown)} 个状态未知`
+                    : `还有 ${String(claimInfo.left)} 个账号今日未签到`}
                 >
-                  {`今日签到 ${String(claimInfo.claimed)}/${String(claimInfo.total)}`}
+                  {`今日签到 ${String(claimInfo.claimed)}/${String(claimInfo.total)}${
+                    claimInfo.unknown > 0 ? ` · ${String(claimInfo.unknown)} 未知` : ''}`}
                 </span>
               )
             ) : null}
@@ -4375,12 +4422,21 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 const creditEntry = creditEntries[index] ?? { id: account.id, name: shown.name, packages: [] }
                 const gauge = accountCreditGauge(creditEntry, creditNow)
                 const checkin = statusOf(account.id)
-                const checkedIn = isAccountCheckedIn(account, checkin, lane)
-                  || checkinConfirmed.has(account.id)
+                const checkinState = checkinStateOf({
+                  account,
+                  status: checkin,
+                  lane,
+                  confirmedDate: checkinConfirmed.get(account.id),
+                  today: localToday,
+                })
+                const checkedIn = checkinState === 'checked-in'
+                const checkinUnknown = checkinState === 'unknown'
                 const disabled = account.enabled === false
                 const expired = typeof account.expiresAt === 'number' && Number.isFinite(account.expiresAt)
                   && account.expiresAt <= creditNow
                 const dead = (account as { credentialDead?: boolean }).credentialDead === true
+                /* 与 firstChoiceAccountId() 同源：不可用的号不能被设为首选。 */
+                const selectable = accountUsable(account, creditNow)
                 const deleteKey = `${channel.id}:${account.id}`
                 const soon = expiryText(account.expiresAt, t)
                 const menuKey = deleteKey
@@ -4478,8 +4534,12 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                                 {t?.('channelpool.testAccount') ?? '测试'}
                               </button>
                               <button type="button" role="menuitem" className="ic-acct-menu-item"
-                                disabled={isBusy || preferred}
-                                title={t?.('channelpool.preferHint') ?? '优先用这个账号接下一次请求'}
+                                disabled={isBusy || preferred || !selectable}
+                                title={preferred
+                                  ? '这个账号已经是首选'
+                                  : !selectable
+                                    ? '该账号已停用 / 已过期或登录失效，不能设为首选'
+                                    : (t?.('channelpool.preferHint') ?? '优先用这个账号接下一次请求')}
                                 onClick={() => {
                                   setAccountMenuKey(null)
                                   void preferAccount(channel.id, account.id)
@@ -4540,12 +4600,21 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                               <span className="ic-acct-sep" aria-hidden="true">·</span>
                               {checkedIn ? (
                                 <span className="ic-acct-checkin" data-tone="ok">今日已签</span>
-                              ) : checkinFailure === undefined ? (
-                                <span className="ic-acct-checkin" data-tone="warn">今日未签</span>
-                              ) : (
+                              ) : checkinFailure !== undefined ? (
                                 <span className="ic-acct-checkin" data-tone="err" title={checkinFailure}>
                                   签到失败
                                 </span>
+                              ) : checkinUnknown ? (
+                                /*
+                                 * 上游这一行是 `status: null`（读取失败）：既不是已签，
+                                 * 也不是确定的未签，单独展示成「状态未知」。
+                                 */
+                                <span className="ic-acct-checkin" data-tone="unknown"
+                                  title="签到状态读取失败：上游没有返回这个账号的签到状态，可点「签到」重试">
+                                  状态未知
+                                </span>
+                              ) : (
+                                <span className="ic-acct-checkin" data-tone="warn">今日未签</span>
                               )}
                               {/*
                                 逐账号签到入口：以前只有「一键全部领取」，多号渠道里
