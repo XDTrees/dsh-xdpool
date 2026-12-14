@@ -31,6 +31,11 @@ export const MAGPIE_CONSOLE_CSS = `
   --mp-radius-lg: 12px;
   --mp-radius-md: 9px;
   --mp-radius-sm: 6px;
+  /*
+    语义化次级表面：优先跟当前主题的 --surface-2，宿主没给就退到中性灰。
+    模式切换的轨道用它，四套主题（跟随宿主亮/暗、插件暗色、护眼绿）自动一致。
+  */
+  --card-2: var(--surface-2, rgba(127, 127, 127, 0.14));
 }
 
 .app[data-theme="light"] {
@@ -94,14 +99,24 @@ export const MAGPIE_CONSOLE_CSS = `
   color: var(--mp-warn);
 }
 
-/* Explicit Run Mode Selector (Magpie <-> Local) */
+/*
+  Run Mode Selector (Magpie <-> Local)，语义化分段控件
+
+  只用主题语义 token：
+    轨道   = 次级表面 --card-2 + 细描边 --line
+    未选中 = 透明底 + --muted
+    选中   = 主按钮体系 --accent / --accent-fg（白色或浅色强调色下自动反色）
+
+  不再画状态小绿点（.mp-mode-dot）：护眼绿主题里它对比度极低、几乎看不见，
+  窄屏还白占宽度；选中态本身的实心高亮已经足够说明当前模式。
+*/
 .app .mp-mode-seg {
   display: inline-flex;
   align-items: center;
   padding: 2px;
   border-radius: 8px;
-  background: var(--mp-surface-3);
-  border: 1px solid var(--mp-border);
+  background: var(--card-2, rgba(127, 127, 127, 0.14));
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.22));
   gap: 2px;
 }
 .app .mp-mode-btn {
@@ -116,32 +131,24 @@ export const MAGPIE_CONSOLE_CSS = `
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
-.app .mp-mode-btn:hover:not(:disabled) {
-  color: inherit;
+/* hover 只作用于未选中项，避免把选中态的高亮字色盖掉 */
+.app .mp-mode-btn:not([data-active="true"]):hover:not(:disabled) {
+  color: var(--text);
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
 .app .mp-mode-btn[data-active="true"] {
-  background: var(--mp-surface-2);
-  color: inherit;
+  background: var(--accent);
+  color: var(--accent-fg, #ffffff);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 .app .mp-mode-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-.app .mp-mode-dot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  background: var(--mp-accent);
-  flex: none;
-}
-.app .mp-mode-btn[data-mode="local"][data-active="true"] .mp-mode-dot {
-  background: var(--mp-ok);
 }
 
 /* Compact mode control slot in Local mode rail */
@@ -149,8 +156,8 @@ export const MAGPIE_CONSOLE_CSS = `
   margin: 0 8px 10px;
   padding: 8px 9px;
   border-radius: 9px;
-  background: var(--mp-surface-1);
-  border: 1px solid var(--mp-border-subtle);
+  background: var(--surface, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.22));
   display: flex;
   flex-direction: column;
   gap: 6px;

@@ -305,7 +305,6 @@ export function MagpieAwareCard(props: PoolCardProps) {
             aria-pressed={true}
             disabled={localSwitchBusy}
           >
-            <span className="mp-mode-dot" aria-hidden="true" />
             <span className="mp-mode-name">
               <span className="mp-mode-name-full">Local 模式</span>
               <span className="mp-mode-name-short">Local</span>
@@ -715,7 +714,6 @@ function MagpieModePanel({
         aria-pressed={true}
         disabled={modeSwitching}
       >
-        <span className="mp-mode-dot" aria-hidden="true" />
         <span className="mp-mode-name">
           <span className="mp-mode-name-full">Magpie 模式</span>
           <span className="mp-mode-name-short">Magpie</span>
