@@ -33,7 +33,7 @@
 import { POOL_NAV_ICON_MASK_URL } from './nav-icon.ts'
 import type { ReactElement } from 'react'
 import { RAIL_ICONS, type RailIconName } from './rail-icons.ts'
-import { usePoolTheme, type PoolTheme } from './theme.ts'
+import { useAccentInk, usePoolTheme, type PoolTheme } from './theme.ts'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { XdPoolSettingsKey } from './locales.ts'
@@ -217,6 +217,13 @@ export function PoolShell({
     return () => { window.removeEventListener('keydown', onKey) }
   }, [drawerOpen])
   const appRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * 宿主强调色是浅色时（白/高亮），主色底上的字要压深，否则白底白字。
+   *
+   * 量的是 `.app` 里解析后的 `--accent`，把结果写成 data-accent-bright，
+   * 规则在 theme-css.ts 的 ACCENT_FG_CSS 里。
+   */
+  useAccentInk(appRef, theme)
   /**
    * 插件自己的宽度档位（wide / mid / narrow / phone），写到 .app[data-w] 上。
    *

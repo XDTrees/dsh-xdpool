@@ -131,6 +131,14 @@ export const INFO_CENTER_CSS = `
 }
 .app .ic-mhead-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .app .ic-actions{position:relative;display:inline-flex}
+/*
+  手机档：.mhead 整体改成纵向排列，标题的 flex-basis（桌面档的
+  「最小 260px 宽」）在纵轴里变成「高 260px」，标题组与 ⚙ 管理 / ⋯ 操作
+  之间被撑出一大段空白。这里把它收回内容高度，头部只留 --s2 的换行间距。
+*/
+.app[data-w="phone"] .mhead{justify-content:flex-start}
+.app[data-w="phone"] .mhead-title{flex:0 0 auto;width:100%}
+.app[data-w="phone"] .mhead-actions{margin-left:0}
 .app .ic-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:4px;
   height:26px;padding:0 9px;

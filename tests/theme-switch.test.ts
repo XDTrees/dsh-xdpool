@@ -143,12 +143,18 @@ describe('样式表把它接进去了', () => {
   it('FULL_CSS 末尾追加护眼绿', () => {
     expect(styleInstaller).toContain('LIGHT_THEME_CSS')
     // 排在最后：将来任何一份样式表也写了同名变量时，仍然是亮色档说话。
-    expect(styleInstaller).toContain('${LIGHT_THEME_CSS}`')
+    // 3.4.1 之后末尾还多了 ACCENT_FG_CSS（主按钮文字色）与 SWITCH_CSS（开关
+    // 两态），所以认「在 LIGHT_THEME_CSS 之后」而不是「紧跟反引号」。
+    expect(styleInstaller.indexOf('${LIGHT_THEME_CSS}')).toBeGreaterThan(styleInstaller.indexOf('${INFO_CENTER_CSS}'))
+    expect(styleInstaller).toContain('${SWITCH_CSS}`')
+    expect(styleInstaller.indexOf('${ACCENT_FG_CSS}')).toBeGreaterThan(styleInstaller.indexOf('${LIGHT_THEME_CSS}'))
+    expect(styleInstaller.indexOf('${SWITCH_CSS}')).toBeGreaterThan(styleInstaller.indexOf('${ACCENT_FG_CSS}'))
   })
 
   it('跟随宿主也接进去了，且排在护眼绿之前（主题层最后说话）', () => {
     expect(styleInstaller).toContain('HOST_THEME_CSS')
     expect(styleInstaller.indexOf('${HOST_THEME_CSS}')).toBeLessThan(styleInstaller.indexOf('${LIGHT_THEME_CSS}'))
+    expect(styleInstaller.indexOf('${ACCENT_FG_CSS}')).toBeGreaterThan(styleInstaller.indexOf('${LIGHT_THEME_CSS}'))
   })
 })
 
@@ -189,8 +195,14 @@ describe('跟随宿主（host）', () => {
     expect(themeModule).not.toMatch(/^\s*@media\s*\(prefers-color-scheme/mu)
   })
 
-  it('主色上的字固定高对比白', () => {
-    expect(valueOf(hostBody(), '--accent-ink')).toBe('#ffffff')
+  it('主色上的字优先读宿主的前景色 token，缺了才回落到白', () => {
+    /*
+      这条以前断言「固定 #ffffff」。宿主暗色主题的 --dsw-alias-brand-primary
+      是近白，用户再把强调色设成白色时就是白底白字 —— 所以前景色必须跟着
+      宿主的 label-primary-foreground 走（浅色宿主白、暗色宿主近黑）。
+    */
+    expect(valueOf(hostBody(), '--accent-fg')).toBe('var(--dsw-alias-label-primary-foreground, #ffffff)')
+    expect(valueOf(hostBody(), '--accent-ink')).toBe('var(--accent-fg)')
   })
 
   it('状态色走宿主的 state 变量，和品牌色解耦', () => {

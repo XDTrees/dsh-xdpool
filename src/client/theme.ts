@@ -24,7 +24,7 @@
  * @module dsh-xdpool/client/theme
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 
 /**
  * 三种主题。
@@ -95,6 +95,146 @@ export function hostTheme(): PoolTheme | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * 主色底上的字要压深的亮度阈值。
+ *
+ * 0.6 是 WCAG 相对亮度（0 全黑、1 全白）。白色是 1，护眼绿的主色 #416D08
+ * 只有约 0.10，暗色主题的浅绿 oklch(74% .085 165) 约 0.42 —— 线画在这里，
+ * 正好把「宿主把强调色设成白/高亮浅色」和「插件自己的深绿/浅绿主色」分开。
+ */
+export const BRIGHT_ACCENT_LUMINANCE = 0.6
+
+/**
+ * WCAG 相对亮度。入参是 sRGB 0–255 三个通道。
+ *
+ * 公式（sRGB 线性化 + 0.2126/0.7152/0.0722）来自 WCAG 2.2 的
+ * relative luminance 定义；对比度就是 (L1 + .05) / (L2 + .05)。
+ */
+export function relativeLuminance(r: number, g: number, b: number): number {
+  const channel = (value: number): number => {
+    const v = Math.min(255, Math.max(0, value)) / 255
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+}
+
+/** `rgb()` / `rgba()` / `#rrggbb` / `#rgb` 三个通道；认不出来返回 undefined。 */
+function colorChannels(color: string): readonly [number, number, number] | undefined {
+  const text = color.trim().toLowerCase()
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/u.exec(text)
+  if (rgb !== null) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+  }
+  const hex = /^#([0-9a-f]{3,8})$/u.exec(text)
+  if (hex !== null) {
+    const digits = hex[1] ?? ''
+    const size = digits.length === 3 || digits.length === 4 ? 1 : 2
+    const at = (index: number): number => {
+      const piece = digits.slice(index * size, index * size + size)
+      return size === 1 ? Number.parseInt(piece + piece, 16) : Number.parseInt(piece, 16)
+    }
+    if (Number.isNaN(at(0))) return undefined
+    return [at(0), at(1), at(2)]
+  }
+  return undefined
+}
+
+/**
+ * `--accent` 画出来有多亮（0–1），读不出来时 undefined。
+ *
+ * 为什么要插一个探针元素：`--accent` 可能是 `oklch()`、`color-mix()` 或
+ * 一串 var()，只有浏览器知道最终颜色。探针挂在 `root`（也就是 `.app`）里，
+ * 才能继承到那一档主题的变量。
+ */
+export function accentLuminance(root?: Element | null): number | undefined {
+  try {
+    if (typeof document === 'undefined') return undefined
+    const host = root ?? document.body
+    if (host === null) return undefined
+    const probe = document.createElement('div')
+    probe.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;'
+      + 'pointer-events:none;background-color:var(--accent)'
+    host.appendChild(probe)
+    const painted = window.getComputedStyle(probe).backgroundColor
+    probe.remove()
+    const direct = colorChannels(painted)
+    if (direct !== undefined) return relativeLuminance(direct[0], direct[1], direct[2])
+    /*
+      Chromium 会把 oklch()/color-mix() 原样吐回来。canvas 的 fillStyle
+      认这些写法，画一个像素再读回来就是 sRGB —— 比在 JS 里重写颜色
+      解析要可靠，也能覆盖第三方皮肤自己写的颜色函数。
+    */
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    const context = canvas.getContext('2d', { willReadFrequently: true })
+    if (context === null) return undefined
+    context.fillStyle = '#010203'
+    context.fillStyle = painted
+    // 认不出来的颜色会被静默忽略，fillStyle 还停在哨兵值上。
+    if (context.fillStyle === '#010203') return undefined
+    context.fillRect(0, 0, 1, 1)
+    const [r = 0, g = 0, b = 0] = context.getImageData(0, 0, 1, 1).data
+    return relativeLuminance(r, g, b)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 宿主把强调色设成白色/高亮浅色时，给 `.app` 打 `data-accent-bright`。
+ *
+ * 只量宿主档：护眼绿与暗色两套的主色和字都是自己定的（深绿配白、浅绿配
+ * 深墨），不需要也不该被亮度规则改写；宿主档的 `--accent` 来自宿主的
+ * `--dsw-alias-brand-primary`，换肤后是什么颜色插件事先不知道。
+ *
+ * 宿主换肤可能只改 html/body 上的属性或变量，不会重挂插件，所以除了主题
+ * 变化，还监听这几个标记、系统配色和窗口重新聚焦，重新量一次。
+ */
+export function useAccentInk(
+  root: { readonly current: HTMLElement | null },
+  theme: PoolTheme,
+): void {
+  useLayoutEffect(() => {
+    const element = root.current
+    if (element === null || typeof window === 'undefined') return undefined
+    const measure = (): void => {
+      if (theme !== 'host') {
+        element.removeAttribute('data-accent-bright')
+        return
+      }
+      const luminance = accentLuminance(element)
+      const bright = luminance !== undefined && luminance > BRIGHT_ACCENT_LUMINANCE
+      /*
+        写 value 而不是只写属性：选择器是 [data-accent-bright="true"]，
+        toggleAttribute(name, true) 只留一个空字符串，匹配不上。
+      */
+      if (bright) element.setAttribute('data-accent-bright', 'true')
+      else element.removeAttribute('data-accent-bright')
+    }
+    measure()
+    const attributes = ['class', 'data-theme', 'data-ds-theme', 'style']
+    const observer = typeof MutationObserver === 'undefined'
+      ? undefined
+      : new MutationObserver(measure)
+    observer?.observe(document.documentElement, { attributes: true, attributeFilter: attributes })
+    if (document.body !== null) {
+      observer?.observe(document.body, { attributes: true, attributeFilter: attributes })
+    }
+    const media = typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : undefined
+    media?.addEventListener?.('change', measure)
+    const onFocus = (): void => { measure() }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      observer?.disconnect()
+      media?.removeEventListener?.('change', measure)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [root, theme])
 }
 
 /**
