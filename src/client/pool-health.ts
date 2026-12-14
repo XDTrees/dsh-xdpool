@@ -52,7 +52,7 @@ export function channelHealth(
 }
 
 /** What today's check-in still owes the reader. */
-export type ClaimTone = 'done' | 'todo' | 'none'
+export type ClaimTone = 'done' | 'todo' | 'unknown' | 'none'
 
 export interface ClaimState {
   tone: ClaimTone
@@ -62,6 +62,14 @@ export interface ClaimState {
   total: number
   /** Enabled accounts still owed a check-in. */
   left: number
+  /**
+   * Enabled accounts whose state could not be read.
+   *
+   * They are neither "checked in" nor "definitely not": the pack answered
+   * `null`, so the card must not count them as owed (that is the "0/N even
+   * though I signed in" lie) and must not hide them either.
+   */
+  unknown: number
 }
 
 /**
@@ -75,12 +83,17 @@ export function claimState(input: {
   claimed: number
   enabled: number
   canClaim: boolean
+  /** Accounts whose status could not be read; counted apart from `left`. */
+  unknown?: number
 }): ClaimState {
   const total = Math.max(0, Math.trunc(input.enabled))
   const claimed = Math.min(Math.max(0, Math.trunc(input.claimed)), total)
-  if (!input.canClaim || total === 0) return { tone: 'none', claimed, total, left: 0 }
-  if (claimed >= total) return { tone: 'done', claimed, total, left: 0 }
-  return { tone: 'todo', claimed, total, left: total - claimed }
+  const unknown = Math.min(Math.max(0, Math.trunc(input.unknown ?? 0)), total - claimed)
+  const left = total - claimed - unknown
+  if (!input.canClaim || total === 0) return { tone: 'none', claimed, total, left: 0, unknown: 0 }
+  if (left > 0) return { tone: 'todo', claimed, total, left, unknown }
+  if (unknown > 0) return { tone: 'unknown', claimed, total, left: 0, unknown }
+  return { tone: 'done', claimed, total, left: 0, unknown: 0 }
 }
 
 /** One per-account check-in row as the pack's `credits.status` reports it. */
@@ -107,6 +120,203 @@ export function isAccountCheckedIn(
   lane: LaneCheckinLike | undefined,
 ): boolean {
   return status?.todayCheckedIn === true || lane?.checkin?.get(account.id) === true
+}
+
+/** `YYYY-MM-DD` in the user's own calendar (not UTC), for day-scoped state. */
+export function localDateKey(now: Date = new Date()): string {
+  const year = String(now.getFullYear()).padStart(4, '0')
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+/** What one account's check-in state actually is. */
+export type CheckinState = 'checked-in' | 'not-checked-in' | 'unknown'
+
+export interface CheckinStateInput {
+  account: { id: string }
+  /** The pack's `credits.status` row; `unknown` marks a failed read. */
+  status?: (CheckinStatusLike & { unknown?: boolean | undefined; observedOn?: string | undefined }) | undefined
+  /** The WorkBuddy lane's per-account map, when this row is a lane account. */
+  lane?: LaneCheckinLike | undefined
+  /**
+   * The local date an explicit claim confirmed (`YYYY-MM-DD`), if any.
+   *
+   * Only TODAY's confirmation counts: one kept past midnight would hide the
+   * upstream's fresh "not checked in" answer and show 已签 forever.
+   */
+  confirmedDate?: string | undefined
+  /** Today's local date key (`localDateKey()`). */
+  today: string
+}
+
+/**
+ * Decide one account's check-in state.
+ *
+ * Order matters: a positive answer (upstream `todayCheckedIn` or a same-day
+ * local confirmation) wins; then an unreadable row is `unknown` — NOT
+ * `not-checked-in`, which is the bug this function exists to prevent; only a
+ * row the upstream actually answered is "未签".
+ */
+export function checkinStateOf(input: CheckinStateInput): CheckinState {
+  const { account, status, lane, confirmedDate, today } = input
+  const laneAnswer = lane?.checkin?.get(account.id)
+  if (laneAnswer === true) return 'checked-in'
+  if (confirmedDate !== undefined && confirmedDate === today) return 'checked-in'
+  if (laneAnswer === false) return 'not-checked-in'
+  /*
+   * No row at all means "we have never read this account" (first load, refused
+   * call, provider without status) — that is unknown, never "未签".
+   */
+  if (status === undefined) return 'unknown'
+  if (status.unknown === true) return 'unknown'
+  /*
+   * A check-in state is a DAILY fact: a row only speaks for the day it was
+   * observed. The stored snapshot survives up to seven days, so neither
+   * yesterday's `checked_in: true` NOR yesterday's explicit "未签" may stand in
+   * for today after an unreadable re-read — both are stale and become unknown.
+   */
+  if (status.observedOn !== today) return 'unknown'
+  return status.todayCheckedIn === true ? 'checked-in' : 'not-checked-in'
+}
+
+/**
+ * The account a pack-managed channel will reach for next.
+ *
+ * The pack has no preferred-account field: each vendor's account array IS the
+ * priority list, walked in order (and `account.reorder` rewrites exactly that
+ * array). So "first choice" is the first USABLE row — the single definition the
+ * 首选 badge, the ⋯ menu and the reorder request all have to share, or the card
+ * would show one account as preferred while the pack serves another.
+ */
+
+/** One row's usability for "first choice" purposes. */
+export interface FirstChoiceAccountLike {
+  id: string
+  enabled?: boolean | undefined
+  /** Credential/package expiry, epoch ms; a passed value cannot serve. */
+  expiresAt?: number | undefined
+  /** The upstream already said this sign-in is dead. */
+  credentialDead?: boolean | undefined
+}
+
+/**
+ * Can this account be preferred?
+ *
+ * Disabled, expired and dead sign-ins are all skipped by the pack, so marking
+ * one as 首选 would show a badge for an account that can never serve. The ⋯
+ * menu, the defensive guard in `preferAccount` and the badge all ask this one
+ * question.
+ */
+export function accountUsable(account: FirstChoiceAccountLike, now: number = Date.now()): boolean {
+  if (account.enabled === false) return false
+  if (account.credentialDead === true) return false
+  if (typeof account.expiresAt === 'number' && Number.isFinite(account.expiresAt) && account.expiresAt <= now) return false
+  return true
+}
+
+export function firstChoiceAccountId(
+  accounts: readonly FirstChoiceAccountLike[],
+  now: number = Date.now(),
+): string | undefined {
+  return accounts.find(account => accountUsable(account, now))?.id
+}
+
+/**
+ * The ONE account allowed to render as 首选 for a pack channel.
+ *
+ * Two signals can name a favourite at the same time — a `preferred` flag left in
+ * the stored snapshot and the array order `account.reorder` persists — and
+ * honouring both painted two cards as 「首选」 at once. The explicit flag wins
+ * (it is what the detail page writes), the order is only the fallback, and the
+ * result is a single id: `undefined` means nothing is preferred.
+ */
+export function singlePreferredId(
+  accounts: readonly (FirstChoiceAccountLike & { preferred?: boolean | undefined })[],
+  now: number = Date.now(),
+): string | undefined {
+  const usable = accounts.filter(account => accountUsable(account, now))
+  return usable.find(account => account.preferred === true)?.id ?? usable[0]?.id
+}
+
+/** The credits flags a channel declares (a subset of the roster row). */
+export interface ChannelCreditFlagsLike {
+  credits?: { status?: boolean | undefined; claim?: boolean | undefined } | undefined
+}
+
+/**
+ * Should the card read this channel's `credits.status`?
+ *
+ * `status` is the documented flag, but `claim` is equally sufficient: a channel
+ * that can claim has a check-in state worth reading. Requiring `status` alone
+ * made the card silently skip TRAE whenever the host's channel document was
+ * older than the roster (only `claim` declared) — the claim succeeded, the
+ * answer was never asked for, and the page sat at 「今日未签 0/N」 forever.
+ */
+export function supportsCreditStatus(channel: ChannelCreditFlagsLike | undefined): boolean {
+  return channel?.credits?.status === true || channel?.credits?.claim === true
+}
+
+/** One account's check-in row, as `credits.status` reports it. */
+export interface CreditStatusLike {
+  accountId: string
+  nickname?: string
+  todayCheckedIn?: boolean
+  todayCredit?: number
+  /** The pack could not read this account (upstream row was `null`). */
+  unknown?: true
+  /**
+   * Local date (`YYYY-MM-DD`) this row was observed.
+   *
+   * Set for EVERY explicit upstream answer (checked-in and not-checked-in), so
+   * a later merge/derivation can tell whether the row still speaks for today.
+   */
+  observedOn?: string
+}
+
+/** Downgrade any explicit answer whose observation date is not today. */
+function expireStaleCheckedIn<T extends CreditStatusLike>(row: T, today: string): T {
+  if (row.unknown === true || row.observedOn === today) return row
+  return {
+    accountId: row.accountId,
+    ...(row.nickname === undefined ? {} : { nickname: row.nickname }),
+    unknown: true as const,
+  } as T
+}
+
+/**
+ * Merge a fresh `credits.status` read over the previous one.
+ *
+ * `null` from the pack means "could not read", NOT "not checked in". Replacing
+ * a known `todayCheckedIn: true` with it flips the badge back to 未签 for what
+ * is only a failed read — the exact "signed in, then reverted" report. An
+ * unknown row therefore keeps the previous answer; a row the upstream actually
+ * answered (even `checked_in: false`) replaces it.
+ *
+ * An empty answer keeps everything it can still vouch for: rows observed today
+ * survive, while ANY explicit answer from an earlier day — checked-in or not —
+ * is downgraded to `unknown` — the cache lives seven days, the day does not.
+ */
+export function mergeCreditStatuses<T extends CreditStatusLike>(
+  previous: readonly T[],
+  next: readonly T[],
+  today: string = localDateKey(),
+): readonly T[] {
+  if (next.length === 0) return previous.map(row => expireStaleCheckedIn(row, today))
+  const before = new Map(previous.map(row => [row.accountId, row]))
+  const merged: T[] = []
+  for (const row of next) {
+    const old = before.get(row.accountId)
+    if (row.unknown === true && old !== undefined) {
+      const kept = expireStaleCheckedIn(old, today)
+      if (kept.unknown !== true) {
+        merged.push({ ...kept, ...(row.nickname === undefined ? {} : { nickname: row.nickname }) })
+        continue
+      }
+    }
+    merged.push(row)
+  }
+  return merged
 }
 
 /**

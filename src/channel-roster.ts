@@ -106,7 +106,13 @@ export const REGISTERED_CHANNELS: readonly ChannelDescriptor[] = [
     accent: '#00BFA6',
     note: '手机号注册即送免费额度，按天重置',
     login: 'browser',
-    credits: {'claim':true},
+    /*
+     * `status` 也必须是 true：渠道页的「今日已签 / 今日签到 N/M」只在声明了
+     * status 时才去读 `credits.status`。TRAE 的领取接口一直是通的（点签到会
+     * 收到「今天已签到」），但没声明 status 时前端从不查询，页面就永远停在
+     * 「今日未签 0/N」—— 上游成功、界面死锁。
+     */
+    credits: {'claim':true,'status':true},
   },
   {
     id: 'cline',

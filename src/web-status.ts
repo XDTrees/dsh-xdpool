@@ -45,6 +45,7 @@ import {
   POOL_AGGREGATE_SAVE_PATH,
   POOL_AGGREGATE_TEST_PATH,
   POOL_AUTOMATION_RUN_PATH,
+  POOL_AUTOMATION_SET_PATH,
   POOL_CATALOG_REFRESH_PATH,
   POOL_CREDIT_RESERVE_PATH,
   POOL_CHANNELS_PATH,
@@ -186,6 +187,21 @@ export interface PoolStatusRouteOptions {
    * then answers 503.
    */
   setPreferredAccount?: (accountId: string | null) => Promise<void> | void
+  /**
+   * Persist the daily-points master switch AND re-apply it to the scheduler.
+   *
+   * Required to answer the scheduler's fresh status: writing the settings
+   * document alone is not proof the running automation changed — on hosts that
+   * never emit the settings volatile event, the document says "on" while the
+   * scheduler still says "off", which is exactly the switch that snapped back.
+   *
+   * Absent when the host did not wire it: the route then answers 503 instead of
+   * pretending the toggle landed.
+   */
+  setAutomationEnabled?: (
+    enabled: boolean,
+    hours?: Partial<Record<AutomationHourKey, readonly number[]>>,
+  ) => Promise<AutomationStatus> | AutomationStatus
   /**
    * The accounts currently ignored, for the card's "ignored" list.
    *
@@ -492,6 +508,53 @@ function parseAccountPrefer(
   const accountId = raw.trim()
   if (accountId === '' || !knownInPool(accountId)) return undefined
   return { accountId }
+}
+
+/** The six schedule lists the automation block holds. */
+const AUTOMATION_HOUR_KEYS = [
+  'checkinHours',
+  'reportHours',
+  'taskHours',
+  'streakHours',
+  'travelHours',
+  'compensationHours',
+] as const
+
+export type AutomationHourKey = typeof AUTOMATION_HOUR_KEYS[number]
+
+export interface AutomationSwitchRequest {
+  enabled: boolean
+  /** The card's schedule block, carried along so a save cannot drop the hours it shows. */
+  hours?: Partial<Record<AutomationHourKey, readonly number[]>>
+}
+
+/**
+ * Read the automation switch request.
+ *
+ * The boolean is required; the hour lists are optional but, when sent, every
+ * entry must be a real local hour. They are carried along rather than looked up
+ * on the host because the card already renders them: a save that dropped a list
+ * the user could see is the same defect the settings-form path had.
+ */
+export function parseAutomationSwitch(body: Record<string, unknown>): AutomationSwitchRequest | undefined {
+  const enabled = body['enabled']
+  if (typeof enabled !== 'boolean') return undefined
+  const rawHours = body['hours']
+  if (rawHours === undefined) return { enabled }
+  if (rawHours === null || typeof rawHours !== 'object') return undefined
+  const hours: Partial<Record<AutomationHourKey, readonly number[]>> = {}
+  for (const key of AUTOMATION_HOUR_KEYS) {
+    const raw = (rawHours as Record<string, unknown>)[key]
+    if (raw === undefined) continue
+    if (!Array.isArray(raw) || raw.length > 24) return undefined
+    const list: number[] = []
+    for (const value of raw) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 23) return undefined
+      list.push(value)
+    }
+    hours[key] = list
+  }
+  return { enabled, hours }
 }
 /**
  * Validate a model-probe request.
@@ -1568,6 +1631,42 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
     /**
+     * 积分自动化总开关：写设置 + 立刻应用 + 回读调度器状态。
+     *
+     * 卡片以前直接写 settingsScope（配置表单）。表单写入只落到文档，运行中的
+     * 调度器要等宿主重新发布配置才会重读 —— 有宿主线上根本不发那个事件（代码
+     * 里为模型选择专门留了 10 秒兜底，自动化没有），于是开关「保存成功」却永远
+     * 显示为关，且没有任何错误。这条路由把写入与应用合成一步，回答的是调度器
+     * 本身的真实状态；两者不一致就明确报错，而不是回一个成功。
+     */
+    const disposeAutomationSet = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_AUTOMATION_SET_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.setAutomationEnabled === undefined) {
+          return json(res, 503, { error: 'automation cannot be saved in this build' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const parsed = parseAutomationSwitch(body)
+          if (parsed === undefined) return json(res, 400, { error: 'invalid automation switch payload' })
+          const automation = await deps.setAutomationEnabled(parsed.enabled, parsed.hours)
+          if (automation.enabled !== parsed.enabled) {
+            // A persisted setting the scheduler did not adopt is NOT a success.
+            return json(res, 500, {
+              error: `自动化没有生效（期望 ${String(parsed.enabled)}，实际 ${String(automation.enabled)}）`,
+              automation,
+            })
+          }
+          json(res, 200, { ok: true, enabled: parsed.enabled, automation })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
      * Run one automation job on demand.
      *
      * POST only, loopback origin only, and the job name must be one of the four
@@ -2123,6 +2222,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeModelProbe()
       disposeChannelModels()
       disposeAutomationRun()
+      disposeAutomationSet()
       disposeCreditReserve()
       disposeAccountIgnore()
       disposeAccountPrefer()

@@ -62532,11 +62532,20 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
         }
         if (req.provider === TRAE.id) {
           const accounts2 = await pool.listAccounts(req.provider);
+          // [xdpool-local] traeCheckinStatusInCredits:
+          // 这里原来直接把每行 `status` 写死成 `null`，于是渠道页无论签没签到
+          // 都只能显示「今日未签」——签到状态的真值只存在于 claim 的预检里
+          // （`fetchTraeCheckinStatus`，见 credits.claimAll 的 TRAE 分支）。
+          // 现在复用同一个取数函数，让「今日签到 N/M」与账号行的已签/未签
+          // 由上游真实状态决定，而不是从「没有报错」推断成功。
+          const results = await collectCreditsStatus(accounts2, TRAE, {
+            resolve: (ref) => ctx.credentials.resolve(ref),
+            fetchStatus: (credential) => fetchTraeCheckinStatus(credential, TRAE, fetch),
+            warn: (msg) => ctx.logger?.warn?.(msg)
+          });
           return {
             ok: true,
-            value: {
-              accounts: accounts2.map((entry) => ({ accountId: entry.id, nickname: entry.nickname, status: null }))
-            }
+            value: { accounts: results }
           };
         }
         if (req.provider === CLINE.id) {
@@ -62584,7 +62593,15 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
       // 一键领取：逐账号顺序执行（并发易触发风控），单个账号失败不中断整体。
       case "credits.claimAll": {
         const req = payload;
-        const accounts = await pool.listAccounts(req.provider);
+        const allAccounts = await pool.listAccounts(req.provider);
+        // [xdpool-local] claimOneAccount:
+        // `accountId` 是可选的单账号过滤（渠道页每个账号自己的「签到」按钮）。
+        // 以前只支持整渠道一次领完，单号失败也无法归到具体那一行。
+        const singleId = typeof req.accountId === "string" ? req.accountId.trim() : "";
+        const accounts = singleId.length === 0 ? allAccounts : allAccounts.filter((entry) => entry.id === singleId);
+        if (singleId.length > 0 && accounts.length === 0) {
+          return { ok: false, error: { code: "bad-request", message: `\u8D26\u53F7\u4E0D\u5B58\u5728\uFF1A${singleId}` } };
+        }
         if (isQoderFamily(req.provider)) {
           const { product: product2 } = requireQoderFamily(req.provider);
           const value2 = await collectClaimResults(accounts, void 0, {

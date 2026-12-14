@@ -5062,6 +5062,18 @@ interface PoolStatusRouteOptions {
    */
   setPreferredAccount?: (accountId: string | null) => Promise<void> | void;
   /**
+   * Persist the daily-points master switch AND re-apply it to the scheduler.
+   *
+   * Required to answer the scheduler's fresh status: writing the settings
+   * document alone is not proof the running automation changed — on hosts that
+   * never emit the settings volatile event, the document says "on" while the
+   * scheduler still says "off", which is exactly the switch that snapped back.
+   *
+   * Absent when the host did not wire it: the route then answers 503 instead of
+   * pretending the toggle landed.
+   */
+  setAutomationEnabled?: (enabled: boolean, hours?: Partial<Record<AutomationHourKey, readonly number[]>>) => Promise<AutomationStatus> | AutomationStatus;
+  /**
    * The accounts currently ignored, for the card's "ignored" list.
    *
    * A thunk rather than a snapshot so the document always reflects the file on
@@ -5222,6 +5234,9 @@ interface PoolStatusRouteOptions {
   /** Apply a relay patch, re-evaluate the listener, and answer with the new state. */
   saveRelay?: (patch: PoolWebRelayPatch) => Promise<PoolWebRelayStatus>;
 }
+/** The six schedule lists the automation block holds. */
+declare const AUTOMATION_HOUR_KEYS: readonly ['checkinHours', 'reportHours', 'taskHours', 'streakHours', 'travelHours', 'compensationHours'];
+type AutomationHourKey = typeof AUTOMATION_HOUR_KEYS[number];
 export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The

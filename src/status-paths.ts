@@ -73,6 +73,16 @@ export const POOL_ACCOUNT_DISABLE_PATH = '/dsh-xdpool/accounts/disabled'
 export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
 /** Run one automation job immediately, so the card can verify it on demand. */
 export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
+/**
+ * Turn the daily-points automation on or off, and APPLY it.
+ *
+ * The settings form already carries the same field, but a form write only
+ * persists the document: the running scheduler is re-applied by a host event
+ * that some builds never emit, so the switch could save "on" and still read
+ * "off" forever. This route writes and applies in one step, then answers the
+ * scheduler's own status — the card reads what actually happened.
+ */
+export const POOL_AUTOMATION_SET_PATH = '/dsh-xdpool/automation/set'
 
 /** Is there a newer build of this plugin? */
 export const POOL_UPDATE_CHECK_PATH = '/dsh-xdpool/update'

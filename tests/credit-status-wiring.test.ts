@@ -18,7 +18,9 @@ describe('check-in badge wiring', () => {
   it('asks the pack for every provider that declares credits.status', () => {
     const calls = section.match(/callPack\('credits\.status', \{ provider \}\)/gu) ?? []
     expect(calls.length).toBeGreaterThanOrEqual(2)
-    expect(section).toContain('credits?.status === true')
+    // The decision moved into one shared predicate: `status` OR `claim` means a
+    // check-in state exists to read (an older host document may only say claim).
+    expect(section).toContain('supportsCreditStatus(')
   })
 
   it('parses the answer instead of leaving creditStatusesFrom unused', () => {
@@ -27,9 +29,10 @@ describe('check-in badge wiring', () => {
   })
 
   it('derives the counter from the parsed statuses', () => {
-    // pack credits.status 与 WorkBuddy lane 的合并只在 isAccountCheckedIn 一处。
-    expect(section).toContain('isAccountCheckedIn(account, statusOf(account.id), lane)')
-    expect(section).toContain('isAccountCheckedIn(account, checkin, lane)')
+    // pack credits.status 与 WorkBuddy lane 的合并只在 checkinStateOf 一处，
+    // 并保留「未知」这一态供 KPI 与行徽标使用。
+    expect(section).toContain('checkinStateOf({')
+    expect(section).toContain('unknown: unknownToday')
     expect(section).toContain('const claimedToday')
   })
 
