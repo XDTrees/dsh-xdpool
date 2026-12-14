@@ -1,6 +1,14 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.1...dsh-xdpool-v3.4.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ui:** 白色强调色下的按钮/开关对比度与手机档头部留白 ([#286](https://github.com/XDTrees/dsh-xdpool/issues/286)) ([a21b7b1](https://github.com/XDTrees/dsh-xdpool/commit/a21b7b1d30da3fbf17bd531d5b7f97dbf695347d))
+* **xdpool:** 修复签到状态回退、自动化开关失同步与首选/额度口径 ([#289](https://github.com/XDTrees/dsh-xdpool/issues/289)) ([0fbf32d](https://github.com/XDTrees/dsh-xdpool/commit/0fbf32d1dd54c6fb33281cd5d6df501045733b5b))
+
 ## [3.4.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.0...dsh-xdpool-v3.4.1) (2026-12-13)
 
 
