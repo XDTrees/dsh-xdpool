@@ -66,6 +66,7 @@ export const LIGHT_THEME_CSS = `
   --accent-dim: rgba(65, 109, 8, .10);
   --accent-line: rgba(65, 109, 8, .36);
   --accent-ink: #FFFFFF;      /* 主色块上的字：浅色主题里主色是深的，字要反过来 */
+  --accent-fg: #FFFFFF;       /* 主按钮文字色：与上面同值，独立出来给按钮读 */
 
   /* ---- 状态色：暗色那套是给深底提亮的，白底上要压暗才读得清 ---- */
   --ok: #2E7D46;       /* 5.1:1 */
@@ -195,6 +196,9 @@ export const LIGHT_THEME_CSS = `
  * 不跟随品牌色 —— 否则 Claude Style 的暖橙会和"待领琥珀黄"撞在一起。
  */
 export const HOST_THEME_CSS = `
+/* 主色块上的字：默认沿用设计稿的 --accent-ink（暗色主题里是深墨）。 */
+.app{ --accent-fg: var(--accent-ink); }
+
 .app[data-theme="host"]{
   --bg: var(--dsw-alias-bg-base, #101216);
   --surface: var(--dsw-alias-bg-layer-1, #171a20);
@@ -215,8 +219,20 @@ export const HOST_THEME_CSS = `
   --accent-dim: color-mix(in oklab, var(--dsw-alias-brand-primary, #4d6bfe) 14%, transparent);
   --accent-line: color-mix(in oklab, var(--dsw-alias-brand-primary, #4d6bfe) 38%, transparent);
   --accent-soft: var(--accent-dim);
-  /* 主色块上的字：固定高对比白，宁可与暖橙品牌色对比 3:1，也不让它变成深色糊字 */
-  --accent-ink: #ffffff;
+  /*
+    主色块上的字：优先读宿主为品牌色填充准备的前景 token。
+
+    宿主的 --dsw-alias-brand-primary 在浅色主题里是近黑、在暗色主题里是
+    近白（见 DSH 主题注册表），配套的前景色恰好是反过来的：浅色主题
+    --dsw-alias-label-primary-foreground 是白，暗色主题是近黑。以前这里
+    写死 #ffffff，暗色宿主把强调色设成白色/高亮浅色时就成了白底白字。
+
+    宿主没提供这个 token 时回落到白；如果 --accent 仍然很亮，theme.ts 的
+    useAccentInk 会按亮度给 .app 打 data-accent-bright，把字压成深色
+    （见文件末尾的 ACCENT_FG_CSS）。
+  */
+  --accent-fg: var(--dsw-alias-label-primary-foreground, #ffffff);
+  --accent-ink: var(--accent-fg);
 
   /* 状态色只跟宿主的 state 系列走，和品牌色解耦 */
   --ok: var(--dsw-alias-state-success-primary, #2ea86b);
@@ -242,5 +258,68 @@ export const HOST_THEME_CSS = `
 .app[data-theme="host"] .list,
 .app[data-theme="host"] .rail{
   border-color: var(--line);
+}
+`
+
+/**
+ * 主色块上的字：一个独立 token，三种主题共用。
+ *
+ * 设计稿把「主色上的字」写作 `--accent-ink`，按钮、选中的渠道胶囊、步骤
+ * 圆点都用它。宿主档的 `--accent` 是宿主的品牌色，DSH 换肤后可能是白色
+ * 或高亮浅色 —— 只换变量还不够：按钮自己要读 `--accent-fg`，运行时
+ *（theme.ts 的 `useAccentInk`）才能按亮度把它压深。
+ *
+ * 这份排在主题层之后：`--accent-fg` 与 `data-accent-bright` 都要压过前面
+ * 三档主题变量（同权重时后写的赢）；开关的 SWITCH_CSS 再往后。
+ */
+export const ACCENT_FG_CSS = `
+.app .btn-primary,
+.app .tiny-primary,
+.app .step-n[data-done="true"] { color: var(--accent-fg); }
+.app .tiny-primary:hover { color: var(--accent-fg); }
+
+/* 宿主强调色是浅色（相对亮度 > 0.6）时 shell 给 .app 打上这个标记：
+   主色块上的字压成深色，白底白字不再出现。 */
+.app[data-accent-bright="true"] {
+  --accent-ink: #111111;
+  --accent-fg: #111111;
+}
+`
+
+/**
+ * 开关（`.sw`）：开启 / 关闭两态必须一眼可分。
+ *
+ * 设计稿把开启态画成「主色轨道 + 白色滑块」。跟随宿主时主色可能是近白
+ *（DSH 暗色主题的 `--dsw-alias-brand-primary` 就是 #fafafa），白轨道配
+ * 白滑块只剩一个没有滑块的亮色胶囊；插件暗色主题的浅绿轨道配白滑块也
+ * 只有 2.09:1。
+ *
+ * 这里把滑块改用 `--accent-fg`（「主色上的字」那个 token）：它与轨道天然
+ * 反色 —— 护眼绿与宿主亮色是白滑块，暗色与宿主暗色是深色滑块。关闭态
+ * 保持中性轨道，但滑块从 `--faint` 提到 `--muted`、轨道加一道 `--line-2`
+ * 描边，让「开 / 关」不只差一个位移。
+ *
+ * 只覆盖设计稿已有的 `.sw` 选择器，没有新造类名。
+ */
+export const SWITCH_CSS = `
+/* ---- 关闭态：中性轨道 + 看得见的滑块 ---- */
+.sw::before {
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.sw::after {
+  background: var(--muted);
+}
+
+/* ---- 开启态：主色轨道 + 反色滑块 + 一圈内描边 ---- */
+.sw[aria-checked="true"]::before,
+.sw:has(input:checked)::before {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-fg) 28%, transparent);
+}
+.sw[aria-checked="true"]::after,
+label.sw:has(input:checked)::after {
+  transform: translateX(12px);
+  background: var(--accent-fg);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fg) 30%, transparent);
 }
 `
