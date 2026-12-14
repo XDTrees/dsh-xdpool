@@ -648,8 +648,8 @@ export interface ChannelCreditStatus {
   /**
    * Local date this row was observed (`YYYY-MM-DD`).
    *
-   * Written only for `todayCheckedIn: true` rows: the stored snapshot survives
-   * several days, so the flag alone cannot prove it is still today.
+   * Written for EVERY explicit upstream answer (checked in or not): the stored
+   * snapshot survives several days, so the row alone cannot prove it is today.
    */
   observedOn?: string
 }
@@ -672,8 +672,8 @@ export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly Chann
       accountId,
       ...typeof nickname === 'string' && nickname !== '' ? { nickname } : {},
       ...statusRow === undefined ? { unknown: true as const } : {},
+      ...statusRow === undefined ? {} : { observedOn: localDateKey() },
       ...statusRow?.['todayCheckedIn'] === true ? { todayCheckedIn: true } : {},
-      ...statusRow?.['todayCheckedIn'] === true ? { observedOn: localDateKey() } : {},
       ...typeof todayCredit === 'number' && Number.isFinite(todayCredit) ? { todayCredit } : {},
     })
   }

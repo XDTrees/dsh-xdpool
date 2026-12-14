@@ -12,6 +12,7 @@
  */
 import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
+import { localDateKey } from './pool-health.ts'
 import { freeBadgeKind } from '../badges.ts'
 import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 
@@ -110,6 +111,8 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
     checkin.push({
       accountId: row.id,
       ...(typeof row.nickname === 'string' && row.nickname !== '' ? { nickname: row.nickname } : {}),
+      /* 这是今天从 status 文档读到的答案：带上本地日期，跨天后不被当成今天。 */
+      observedOn: localDateKey(),
       ...today.todayCheckedIn ? { todayCheckedIn: true } : {},
       ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
     })

@@ -165,20 +165,19 @@ export function checkinStateOf(input: CheckinStateInput): CheckinState {
   if (confirmedDate !== undefined && confirmedDate === today) return 'checked-in'
   if (laneAnswer === false) return 'not-checked-in'
   /*
-   * A cached `todayCheckedIn: true` only proves TODAY if it was observed today:
-   * the stored snapshot survives up to seven days, so yesterday's answer would
-   * otherwise be read as today's after an unreadable (`unknown`) re-read.
-   */
-  if (status?.todayCheckedIn === true) return status.observedOn === today ? 'checked-in' : 'unknown'
-  /*
    * No row at all means "we have never read this account" (first load, refused
-   * call, provider without status) — that is unknown, never "未签". Upstream
-   * answering `checked_in: false` still lands here as a present row without the
-   * checked-in flag, and that IS explicit not-checked-in evidence.
+   * call, provider without status) — that is unknown, never "未签".
    */
   if (status === undefined) return 'unknown'
   if (status.unknown === true) return 'unknown'
-  return 'not-checked-in'
+  /*
+   * A check-in state is a DAILY fact: a row only speaks for the day it was
+   * observed. The stored snapshot survives up to seven days, so neither
+   * yesterday's `checked_in: true` NOR yesterday's explicit "未签" may stand in
+   * for today after an unreadable re-read — both are stale and become unknown.
+   */
+  if (status.observedOn !== today) return 'unknown'
+  return status.todayCheckedIn === true ? 'checked-in' : 'not-checked-in'
 }
 
 /**
@@ -269,22 +268,20 @@ export interface CreditStatusLike {
   /**
    * Local date (`YYYY-MM-DD`) this row was observed.
    *
-   * Set when a read reports `todayCheckedIn: true`; a later merge/derivation
-   * must not treat a previous day's `true` as today's answer.
+   * Set for EVERY explicit upstream answer (checked-in and not-checked-in), so
+   * a later merge/derivation can tell whether the row still speaks for today.
    */
   observedOn?: string
 }
 
-/** Drop a `todayCheckedIn: true` whose observation date is not today. */
+/** Downgrade any explicit answer whose observation date is not today. */
 function expireStaleCheckedIn<T extends CreditStatusLike>(row: T, today: string): T {
-  if (row.todayCheckedIn === true && row.observedOn !== today) {
-    return {
-      accountId: row.accountId,
-      ...(row.nickname === undefined ? {} : { nickname: row.nickname }),
-      unknown: true as const,
-    } as T
-  }
-  return row
+  if (row.unknown === true || row.observedOn === today) return row
+  return {
+    accountId: row.accountId,
+    ...(row.nickname === undefined ? {} : { nickname: row.nickname }),
+    unknown: true as const,
+  } as T
 }
 
 /**
@@ -297,8 +294,8 @@ function expireStaleCheckedIn<T extends CreditStatusLike>(row: T, today: string)
  * answered (even `checked_in: false`) replaces it.
  *
  * An empty answer keeps everything it can still vouch for: rows observed today
- * survive, while a `todayCheckedIn: true` from an earlier day is downgraded to
- * `unknown` — the cache lives seven days, the day does not.
+ * survive, while ANY explicit answer from an earlier day — checked-in or not —
+ * is downgraded to `unknown` — the cache lives seven days, the day does not.
  */
 export function mergeCreditStatuses<T extends CreditStatusLike>(
   previous: readonly T[],

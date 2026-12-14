@@ -196,6 +196,8 @@ describe('A/5 重新读取状态不得把已签打回未签', () => {
     })
     expect(falseRow[0]?.unknown).toBeUndefined()
     expect(falseRow[0]?.todayCheckedIn).toBeUndefined()
+    // 明确未签同样带本地日期：跨天后才能被判定为过期。
+    expect(falseRow[0]?.observedOn).toBe(localDateKey())
   })
 
   it('读不到时保留上一轮已签，读得到 false 时才覆盖', () => {
@@ -233,7 +235,11 @@ describe('A/6 三态推导与跨天失效（纯函数行为）', () => {
   })
 
   it('上游明确回答未签到（非 unknown）才算未签', () => {
-    expect(checkinStateOf({ account, status: { accountId: 'trae-1' }, today })).toBe('not-checked-in')
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', observedOn: today },
+      today,
+    })).toBe('not-checked-in')
     expect(checkinStateOf({
       account,
       status: { accountId: 'trae-1', todayCheckedIn: true, observedOn: today },
@@ -245,14 +251,14 @@ describe('A/6 三态推导与跨天失效（纯函数行为）', () => {
   it('昨天的本地确认不跨天：上游未返回已签就不再算今日已签', () => {
     expect(checkinStateOf({
       account,
-      status: { accountId: 'trae-1' },
+      status: { accountId: 'trae-1', observedOn: today },
       confirmedDate: '2026-12-13',
       today,
     })).toBe('not-checked-in')
     // 同一天的确认仍然有效。
     expect(checkinStateOf({
       account,
-      status: { accountId: 'trae-1' },
+      status: { accountId: 'trae-1', observedOn: today },
       confirmedDate: today,
       today,
     })).toBe('checked-in')
@@ -304,9 +310,29 @@ describe('A/7 跨天缓存失效与缺失状态（纯函数行为）', () => {
       status: { accountId: 'trae-1', nickname: 'n', unknown: true },
       today,
     })).toBe('unknown')
-    // 只有上游明确回答（行存在且没有 unknown）才是未签。
-    expect(checkinStateOf({ account, status: { accountId: 'trae-1' }, today })).toBe('not-checked-in')
+    // 只有「今天观测到的」明确回答（行存在且没有 unknown）才是未签。
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', observedOn: today },
+      today,
+    })).toBe('not-checked-in')
     // 刷新失败时前端会补一条 unknown 行；结构接线保持。
     expect(section).toContain('const unknownRows = (): readonly ChannelCreditStatus[]')
+  })
+
+  it('昨天明确未签遇到今天的 unknown 回读：合并与推导都是未知，不是未签', () => {
+    const merged = mergeCreditStatuses(
+      [{ accountId: 'trae-1', observedOn: yesterday }],
+      [{ accountId: 'trae-1', unknown: true }],
+      today,
+    )
+    expect(merged[0]?.unknown).toBe(true)
+    expect(checkinStateOf({ account, status: merged[0], today })).toBe('unknown')
+    // 直接拿昨天的明确未签行推导也一样，不依赖合并路径。
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', observedOn: yesterday },
+      today,
+    })).toBe('unknown')
   })
 })
