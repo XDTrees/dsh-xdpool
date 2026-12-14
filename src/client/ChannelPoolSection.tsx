@@ -2680,16 +2680,28 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       ?? REGISTERED_CHANNELS.find(channel => channel.id === provider),
     )
     if (!supports) return
+    /*
+     * 首次读取失败 / 被拒绝时，也要留下一条“读不到”的记录：没有记录等于
+     * 未知，而不是未签；否则界面会先显示成「今日未签」，与真实原因不符。
+     */
+    const accounts = entries.find(entry => entry.channel.id === provider)?.accounts ?? []
+    const unknownRows = (): readonly ChannelCreditStatus[] => accounts.map(account => ({
+      accountId: account.id,
+      ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
+      unknown: true as const,
+    }))
     const answer = await callPack('credits.status', { provider }).catch(() => undefined)
-    if (answer === undefined || !answer.ok || !mountedRef.current) return
-    const rows = creditStatusesFrom(answer)
+    if (!mountedRef.current) return
+    const rows = answer !== undefined && answer.ok ? creditStatusesFrom(answer) : []
+    const next = rows.length > 0 ? rows : unknownRows()
+    if (next.length === 0) return
     /*
      * 合并而不是覆盖：上游这一轮读不到（status: null）不是“今天没签到”。
      * 直接覆盖会把刚显示的“已签”打回“未签”，正是切走/重读后回退的原因之一。
      */
     setEntries(previous => previous.map(entry => {
       if (entry.channel.id !== provider) return entry
-      const merged = mergeCreditStatuses(entry.statuses, rows)
+      const merged = mergeCreditStatuses(entry.statuses, next)
       return merged === entry.statuses ? entry : { ...entry, statuses: merged }
     }))
   }

@@ -16,6 +16,7 @@
 import { CHANNEL_PACK_RPC_PATH, POOL_CHANNEL_MODELS_PATH, POOL_CHANNELS_PATH } from '../status-paths.ts'
 import type { PoolWebChannel, PoolWebChannelModel } from '../status-paths.ts'
 import { freeBadgeKind } from '../badges.ts'
+import { localDateKey } from './pool-health.ts'
 import type {
   ChannelAccount,
   ChannelAccountCreated,
@@ -644,6 +645,13 @@ export interface ChannelCreditStatus {
    * overwrite a known 已签 with 未签 (see `mergeCreditStatuses`).
    */
   unknown?: true
+  /**
+   * Local date this row was observed (`YYYY-MM-DD`).
+   *
+   * Written only for `todayCheckedIn: true` rows: the stored snapshot survives
+   * several days, so the flag alone cannot prove it is still today.
+   */
+  observedOn?: string
 }
 
 export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly ChannelCreditStatus[] {
@@ -665,6 +673,7 @@ export function creditStatusesFrom(envelope: ChannelRpcEnvelope): readonly Chann
       ...typeof nickname === 'string' && nickname !== '' ? { nickname } : {},
       ...statusRow === undefined ? { unknown: true as const } : {},
       ...statusRow?.['todayCheckedIn'] === true ? { todayCheckedIn: true } : {},
+      ...statusRow?.['todayCheckedIn'] === true ? { observedOn: localDateKey() } : {},
       ...typeof todayCredit === 'number' && Number.isFinite(todayCredit) ? { todayCredit } : {},
     })
   }

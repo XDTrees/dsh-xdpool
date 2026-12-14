@@ -136,7 +136,7 @@ export type CheckinState = 'checked-in' | 'not-checked-in' | 'unknown'
 export interface CheckinStateInput {
   account: { id: string }
   /** The pack's `credits.status` row; `unknown` marks a failed read. */
-  status?: (CheckinStatusLike & { unknown?: boolean | undefined }) | undefined
+  status?: (CheckinStatusLike & { unknown?: boolean | undefined; observedOn?: string | undefined }) | undefined
   /** The WorkBuddy lane's per-account map, when this row is a lane account. */
   lane?: LaneCheckinLike | undefined
   /**
@@ -160,9 +160,24 @@ export interface CheckinStateInput {
  */
 export function checkinStateOf(input: CheckinStateInput): CheckinState {
   const { account, status, lane, confirmedDate, today } = input
-  if (status?.todayCheckedIn === true || lane?.checkin?.get(account.id) === true) return 'checked-in'
+  const laneAnswer = lane?.checkin?.get(account.id)
+  if (laneAnswer === true) return 'checked-in'
   if (confirmedDate !== undefined && confirmedDate === today) return 'checked-in'
-  if (status?.unknown === true) return 'unknown'
+  if (laneAnswer === false) return 'not-checked-in'
+  /*
+   * A cached `todayCheckedIn: true` only proves TODAY if it was observed today:
+   * the stored snapshot survives up to seven days, so yesterday's answer would
+   * otherwise be read as today's after an unreadable (`unknown`) re-read.
+   */
+  if (status?.todayCheckedIn === true) return status.observedOn === today ? 'checked-in' : 'unknown'
+  /*
+   * No row at all means "we have never read this account" (first load, refused
+   * call, provider without status) — that is unknown, never "未签". Upstream
+   * answering `checked_in: false` still lands here as a present row without the
+   * checked-in flag, and that IS explicit not-checked-in evidence.
+   */
+  if (status === undefined) return 'unknown'
+  if (status.unknown === true) return 'unknown'
   return 'not-checked-in'
 }
 
@@ -251,6 +266,25 @@ export interface CreditStatusLike {
   todayCredit?: number
   /** The pack could not read this account (upstream row was `null`). */
   unknown?: true
+  /**
+   * Local date (`YYYY-MM-DD`) this row was observed.
+   *
+   * Set when a read reports `todayCheckedIn: true`; a later merge/derivation
+   * must not treat a previous day's `true` as today's answer.
+   */
+  observedOn?: string
+}
+
+/** Drop a `todayCheckedIn: true` whose observation date is not today. */
+function expireStaleCheckedIn<T extends CreditStatusLike>(row: T, today: string): T {
+  if (row.todayCheckedIn === true && row.observedOn !== today) {
+    return {
+      accountId: row.accountId,
+      ...(row.nickname === undefined ? {} : { nickname: row.nickname }),
+      unknown: true as const,
+    } as T
+  }
+  return row
 }
 
 /**
@@ -262,20 +296,26 @@ export interface CreditStatusLike {
  * unknown row therefore keeps the previous answer; a row the upstream actually
  * answered (even `checked_in: false`) replaces it.
  *
- * An empty answer keeps everything: a refused call says nothing about today.
+ * An empty answer keeps everything it can still vouch for: rows observed today
+ * survive, while a `todayCheckedIn: true` from an earlier day is downgraded to
+ * `unknown` — the cache lives seven days, the day does not.
  */
 export function mergeCreditStatuses<T extends CreditStatusLike>(
   previous: readonly T[],
   next: readonly T[],
+  today: string = localDateKey(),
 ): readonly T[] {
-  if (next.length === 0) return previous
+  if (next.length === 0) return previous.map(row => expireStaleCheckedIn(row, today))
   const before = new Map(previous.map(row => [row.accountId, row]))
   const merged: T[] = []
   for (const row of next) {
     const old = before.get(row.accountId)
-    if (row.unknown === true && old !== undefined && old.unknown !== true) {
-      merged.push({ ...old, ...(row.nickname === undefined ? {} : { nickname: row.nickname }) })
-      continue
+    if (row.unknown === true && old !== undefined) {
+      const kept = expireStaleCheckedIn(old, today)
+      if (kept.unknown !== true) {
+        merged.push({ ...kept, ...(row.nickname === undefined ? {} : { nickname: row.nickname }) })
+        continue
+      }
     }
     merged.push(row)
   }

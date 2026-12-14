@@ -199,17 +199,18 @@ describe('A/5 重新读取状态不得把已签打回未签', () => {
   })
 
   it('读不到时保留上一轮已签，读得到 false 时才覆盖', () => {
-    const prev = [{ accountId: 'trae-1', todayCheckedIn: true as const }]
+    const today = localDateKey()
+    const prev = [{ accountId: 'trae-1', todayCheckedIn: true as const, observedOn: today }]
     expect(mergeCreditStatuses(prev, [{ accountId: 'trae-1', unknown: true }])[0]?.todayCheckedIn).toBe(true)
     expect(mergeCreditStatuses(prev, [{ accountId: 'trae-1' }])[0]?.todayCheckedIn).toBeUndefined()
-    // 整轮被拒绝（空结果）什么都不该改变。
-    expect(mergeCreditStatuses(prev, [])).toBe(prev)
+    // 整轮被拒绝（空结果）保留当天可担保的那份。
+    expect(mergeCreditStatuses(prev, [])).toEqual(prev)
   })
 
   it('前端两处判据都走 supportsCreditStatus，并合并结果', () => {
     expect(section).toContain('const wantStatus = supportsCreditStatus(')
     expect(section).toContain('const supports = supportsCreditStatus(')
-    expect(section).toContain('const merged = mergeCreditStatuses(entry.statuses, rows)')
+    expect(section).toContain('const merged = mergeCreditStatuses(entry.statuses, next)')
     // Wave 1 must merge too, or a reload keeps the stale array and drops the read.
     expect(section).toContain('statuses: mergeCreditStatuses(previous?.statuses ?? [], fresh.statuses)')
   })
@@ -233,7 +234,11 @@ describe('A/6 三态推导与跨天失效（纯函数行为）', () => {
 
   it('上游明确回答未签到（非 unknown）才算未签', () => {
     expect(checkinStateOf({ account, status: { accountId: 'trae-1' }, today })).toBe('not-checked-in')
-    expect(checkinStateOf({ account, status: { accountId: 'trae-1', todayCheckedIn: true }, today }))
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', todayCheckedIn: true, observedOn: today },
+      today,
+    }))
       .toBe('checked-in')
   })
 
@@ -263,5 +268,45 @@ describe('A/6 三态推导与跨天失效（纯函数行为）', () => {
   it('localDateKey 使用本地日历（跨午夜按本地日切换）', () => {
     expect(localDateKey(new Date(2026, 11, 13, 23, 59, 59))).toBe('2026-12-13')
     expect(localDateKey(new Date(2026, 11, 14, 0, 0, 1))).toBe('2026-12-14')
+  })
+})
+
+/**
+ * 二轮 review 的边界：缓存里的「昨天已签」不能跨自然日存活，
+ * 完全没记录 / 首次读取失败必须是「未知」，而不是「未签」。
+ */
+describe('A/7 跨天缓存失效与缺失状态（纯函数行为）', () => {
+  const account = { id: 'trae-1' }
+  const yesterday = '2026-12-13'
+  const today = '2026-12-14'
+
+  it('昨天记录的已签遇到今天的 unknown 回读：状态推导为未知，不是已签', () => {
+    const merged = mergeCreditStatuses(
+      [{ accountId: 'trae-1', todayCheckedIn: true, observedOn: yesterday }],
+      [{ accountId: 'trae-1', unknown: true }],
+      today,
+    )
+    expect(merged[0]?.unknown).toBe(true)
+    expect(merged[0]?.todayCheckedIn).toBeUndefined()
+    expect(checkinStateOf({ account, status: merged[0], today })).toBe('unknown')
+    // 直接拿过期行推导也一样，不依赖合并路径。
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', todayCheckedIn: true, observedOn: yesterday },
+      today,
+    })).toBe('unknown')
+  })
+
+  it('完全没有状态记录 / 首次读取失败且无历史：推导为未知，不是未签', () => {
+    expect(checkinStateOf({ account, today })).toBe('unknown')
+    expect(checkinStateOf({
+      account,
+      status: { accountId: 'trae-1', nickname: 'n', unknown: true },
+      today,
+    })).toBe('unknown')
+    // 只有上游明确回答（行存在且没有 unknown）才是未签。
+    expect(checkinStateOf({ account, status: { accountId: 'trae-1' }, today })).toBe('not-checked-in')
+    // 刷新失败时前端会补一条 unknown 行；结构接线保持。
+    expect(section).toContain('const unknownRows = (): readonly ChannelCreditStatus[]')
   })
 })
