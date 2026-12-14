@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.3](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.2...dsh-xdpool-v3.4.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **ui:** polish mode segmented control, drawer backdrop and account card head ([#291](https://github.com/XDTrees/dsh-xdpool/issues/291)) ([f669867](https://github.com/XDTrees/dsh-xdpool/commit/f669867a9ed8eeb4ce9f2f2defaec6e8ad968135))
+
 ## [3.4.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.1...dsh-xdpool-v3.4.2) (2026-12-14)
 
 
