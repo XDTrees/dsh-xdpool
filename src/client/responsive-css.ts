@@ -236,14 +236,15 @@ export const RESPONSIVE_CSS = `
 .app .mp-mode-name{display:inline-flex;align-items:baseline;min-width:0}
 .app .mp-mode-name-short{display:none}
 /*
-  窄顶栏换短名（Local / Magpie）。
+  窄顶栏换短名（Local / Magpie）。手机档顶栏恒窄于 600，所以阈值直接取 599：
+  一进手机档就只显示 Local / Magpie，不会出现「长名被隐藏、短名又被压住」的空胶囊。
 
   这两条必须带 .app：上一行 .app .mp-mode-name-short{display:none} 是 (0,2,0)，
   裸的 .mp-mode-name-short 只有 (0,1,0) —— 以前容器一窄，长名被这条 @container
   隐藏、短名又被上面的 display:none 压住，两个都不显示，模式切换就只剩一颗
   绿点的灰胶囊，看上去像一块不明所以的圆角色块。
 */
-@container xdpool-topbar (max-width: 439px){
+@container xdpool-topbar (max-width: 599px){
   .app .mp-mode-name-full{display:none}
   .app .mp-mode-name-short{display:inline}
 }
@@ -305,7 +306,6 @@ export const RESPONSIVE_CSS = `
   padding:2px 6px;font-size:10.5px;gap:4px;height:20px;
   min-width:0;max-width:100%;box-sizing:border-box;
 }
-.app[data-w="phone"] .dsm-xdpool-topbar .mp-mode-dot{width:5px;height:5px}
 .app[data-w="phone"] .dsm-xdpool-topbar .mp-mode-name{
   min-width:0;max-width:5.4em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
@@ -340,11 +340,12 @@ export const RESPONSIVE_CSS = `
     解析到这个元素上时，这条声明属于「无效值」，浏览器直接丢弃 —— 实测把 --bg
     置为非法值后计算背景是 rgba(0,0,0,0)，正是用户看到的透明侧栏。
 
-    现在先铺一层写死的不透明底色，再用主题色盖一层渐变：主题色正常时观感不变；
-    主题色缺失时这条渐变也失效，底下那层仍然把内容挡住。
+    现在先铺一层不透明底色，再用主题色盖一层渐变。底色不写死成深色，而是取
+    当前主题的 --surface：护眼绿与亮色主题下是白面，暗色与跟随宿主下是卡片面，
+    因此 --bg 缺失时既不会透字，也不会在浅色主题里冒出「一块黑底」。
   */
-  background-color:#12151a;
-  background-image:linear-gradient(var(--bg,#12151a),var(--bg,#12151a));
+  background-color:var(--surface,#171a20);
+  background-image:linear-gradient(var(--bg,var(--surface,#171a20)),var(--bg,var(--surface,#171a20)));
   border-right:1px solid var(--line-2, rgba(255,255,255,.18));
   box-shadow:var(--sh-lg);
   animation:dsm-xdpool-drawer-in .18s ease-out both;

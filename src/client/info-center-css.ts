@@ -236,6 +236,25 @@ export const INFO_CENTER_CSS = `
 .app .ic-accts > .acct{min-width:0}
 .app .ic-accts .acct-head{flex-wrap:wrap;row-gap:4px}
 .app .ic-accts .acct-name{min-width:0}
+
+/*
+  手机档：账号卡头部强制单行。
+
+  .acct-head 是 flex-wrap:wrap（桌面档徽标多时允许换行），但手机上
+  「手机号 / 当前使用 / 正常」一起出现时，右侧的开关与 ⋯ 会被挤到第二行，
+  卡片高度忽高忽低。这里改成不换行：姓名自己省略，徽标与右侧操作保持原尺寸，
+  ⋯ 永远和开关钉在同一行右侧。
+*/
+.app[data-w="phone"] .ic-acct-head{flex-wrap:nowrap;row-gap:0;min-width:0}
+.app[data-w="phone"] .ic-acct-head .acct-name{flex:1 1 auto;min-width:0}
+.app[data-w="phone"] .ic-acct-head .ic-acct-serving,
+.app[data-w="phone"] .ic-acct-head .ic-acct-state,
+.app[data-w="phone"] .ic-acct-head .ic-acct-claim{
+  flex:0 1 auto;min-width:0;max-width:30%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.app[data-w="phone"] .ic-acct-head .ic-acct-menu-wrap,
+.app[data-w="phone"] .ic-acct-head .sw{flex:0 0 auto}
 .app .ic-accts .acct-total-v{font-size:22px;line-height:1.15}
 .app .ic-acct-state{
   flex:0 0 auto;padding:0 6px;border-radius:999px;
