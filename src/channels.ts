@@ -300,9 +300,24 @@ export function mountChannelPack(ctx: unknown, logger?: ChannelPackLogger): Moun
        * The decision is read from the pool rather than assumed: a machine where nobody signed
        * into either lane must still get the pack's own listing, since that is the only one that
        * can work there.
+       *
+       * ⚠️ This variable is PROCESS-WIDE, and that is the trap.
+       *
+       * `dsh-our-free-model` vendors the byte-identical pack and mounts it in the same process.
+       * Its `registerAdapterIdempotent` reads this same variable, so an unconditional write here
+       * makes the sibling's pack skip `buddy`/`workbuddy` registration too — two lanes lose
+       * every model and every account there. And when this mount is the loser of the route race
+       * (see the catch below), the write has no benefit for us at all: our own pack never got
+       * far enough to read it.
+       *
+       * So the write is now opt-in. Losing the picker de-duplication that motivated 2.7.7 is a
+       * cosmetic cost; silently emptying a sibling plugin's lanes is not.
        */
-      if (poolHoldsAccounts()) process.env['DSH_XDPOOL_OWNS_POOL_LANES'] = 'buddy,workbuddy'
-      else delete process.env['DSH_XDPOOL_OWNS_POOL_LANES']
+      if (process.env['DSH_XDPOOL_ALLOW_LANE_YIELD'] === '1' && poolHoldsAccounts()) {
+        process.env['DSH_XDPOOL_OWNS_POOL_LANES'] = 'buddy,workbuddy'
+      } else {
+        delete process.env['DSH_XDPOOL_OWNS_POOL_LANES']
+      }
       /**
        * The per-channel usage strategies, handed to the pack.
        *
