@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-14T16:45:46Z",
-  "updated_at": "2026-12-16T19:39:37Z",
+  "updated_at": "2026-12-16T20:50:02Z",
   "files": {
     ".gitattributes": {
       "role": "index",
@@ -47,9 +47,9 @@
     },
     ".gitignore": {
       "role": "index",
-      "sha256": "efaf989a5fb3deab2013033ad0c337fed4fc85d09b010b68f189f340cead8e2a",
-      "size": 1647,
-      "normalized_sha256": "b48cadb3f69189a160a72122af5661476ed5e47c62dbc15c0b1ddb5a78ea9371"
+      "sha256": "9aba0a6f4564674adcdba46355a9d05d52f4c4d46d2c0ff914f6ff9e113682ad",
+      "size": 1748,
+      "normalized_sha256": "d8296a363f8ca2f1b5d6ceb8fbe97084c019e00dde359c1e7f5ed26fde981ee8"
     },
     ".release-please-manifest.json": {
       "role": "index",
@@ -443,9 +443,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "8e51f67d054ab8c352eb6d4a1f38b98e4abd13deb88f94f997fa9c5f4da69fa8",
-      "size": 166867,
-      "normalized_sha256": "8e51f67d054ab8c352eb6d4a1f38b98e4abd13deb88f94f997fa9c5f4da69fa8"
+      "sha256": "f21096093a7fbe9eada43b7fdd7d6d32cdb591fc6f840eeae65f320cd33b8b3e",
+      "size": 168404,
+      "normalized_sha256": "f21096093a7fbe9eada43b7fdd7d6d32cdb591fc6f840eeae65f320cd33b8b3e"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -630,9 +630,9 @@
     },
     "lib/index.js": {
       "role": "observe",
-      "sha256": "09a08b7054922c4fe333a321787e92751839585ed9ead933f4dfa8398c3e48de",
-      "size": 1791954,
-      "normalized_sha256": "09a08b7054922c4fe333a321787e92751839585ed9ead933f4dfa8398c3e48de"
+      "sha256": "c53b7723e1bbcf5a3717bdbf1bc6a6569f2bf76fd7ad75ba5698256c31b2ec8e",
+      "size": 1793613,
+      "normalized_sha256": "c53b7723e1bbcf5a3717bdbf1bc6a6569f2bf76fd7ad75ba5698256c31b2ec8e"
     },
     "package.json": {
       "role": "index",
@@ -858,15 +858,15 @@
     },
     "src/backend/magpie-mode.ts": {
       "role": "index",
-      "sha256": "53fdd9158d0bdd274cd96a101b0506472b524b07ab931d320f5af688371d09f4",
-      "size": 25476,
-      "normalized_sha256": "f5c1a83c30523723fd33d7205642304b297f9d8236fc15dd065f0a7a6129e6db"
+      "sha256": "0f183fa7136ef729ecc4b256707964a0e085e67b04000a916f89f5d1c43cccd9",
+      "size": 26665,
+      "normalized_sha256": "fea9a7b6f01f16625f7e0f3753a2f3d2c7b249e600d9b3c034cae66967fb1670"
     },
     "src/backend/magpie-model-name.ts": {
       "role": "index",
-      "sha256": "33864804680b98c712d62e165055f73abfa887cd0ed50b95d1c9ec5e3c9ed7f3",
-      "size": 4135,
-      "normalized_sha256": "33864804680b98c712d62e165055f73abfa887cd0ed50b95d1c9ec5e3c9ed7f3"
+      "sha256": "59db931dd16a7072adeeef1ea868fcd6af70f18450b8570bcb716631fb2ffc0e",
+      "size": 4854,
+      "normalized_sha256": "59db931dd16a7072adeeef1ea868fcd6af70f18450b8570bcb716631fb2ffc0e"
     },
     "src/backend/migration.ts": {
       "role": "index",
@@ -876,9 +876,9 @@
     },
     "src/backend/mode-controller.ts": {
       "role": "index",
-      "sha256": "0e8871bacecebf83dc4e4f58112347910f2e9bf61455b1e9903074fd6140d987",
-      "size": 12359,
-      "normalized_sha256": "0570e5c9b52983d9da274fcff5af3ac24f8155474ff9c8234de9be812ccaa0db"
+      "sha256": "d9ee8bf91de2ab0ca09dc4f647b21dd58795753b68e4ff5980b0ba7769872bc0",
+      "size": 12924,
+      "normalized_sha256": "daeb47d74d7c57b4e5d4a78b1682e1965023c7f143786a14af28e46432b4f67f"
     },
     "src/backend/pairing-store.ts": {
       "role": "index",
@@ -2734,6 +2734,12 @@
       "size": 657,
       "normalized_sha256": "6d22c3d7b81a73cdacb8b046b76e70edb7584319c00bc8292b724b3995c97a14"
     },
+    "tests/fixtures/process-lock-worker.mts": {
+      "role": "index",
+      "sha256": "2a543532b1729253895a5943c61a3ac8c97547073c590c6534e4f7008884bdeb",
+      "size": 1220,
+      "normalized_sha256": "2a543532b1729253895a5943c61a3ac8c97547073c590c6534e4f7008884bdeb"
+    },
     "tests/fixtures/r1c-child.mts": {
       "role": "index",
       "sha256": "a8274d557312159f78bf9119a7e55ff96b329952fe11c29f1b07953fb29f93d3",
@@ -2932,6 +2938,12 @@
       "size": 3699,
       "normalized_sha256": "0a36469d5e12f85bc0ab950fd1e4755d93cc75a0e8cf47ff91cfef89b8efc744"
     },
+    "tests/magpie-legacy-provider.test.ts": {
+      "role": "index",
+      "sha256": "988c4dbecc162aef2cafce0bd0b06a979a8bdc0cd2f554a8d7e1b4aca91b8ffc",
+      "size": 1941,
+      "normalized_sha256": "988c4dbecc162aef2cafce0bd0b06a979a8bdc0cd2f554a8d7e1b4aca91b8ffc"
+    },
     "tests/magpie-model-name.test.ts": {
       "role": "index",
       "sha256": "64b565c2a987b57f26f09c11115c8c95fa19bb930c7142fd288b3a9ecd8e90fc",
@@ -3009,6 +3021,12 @@
       "sha256": "9f774c9e7cd690c18f56189dab62b2969b6e76e112ce1c40427a62c8d967d8da",
       "size": 8660,
       "normalized_sha256": "9226e56b4fa725bb1a575481f833bb251191a5af5c88764e061a6c61c2ce638e"
+    },
+    "tests/mode-controller-concurrency.test.ts": {
+      "role": "index",
+      "sha256": "4bce8a82c6486223ba64f00a1e7e169829f68008b1550fcf3d12989f1ca2fe20",
+      "size": 4105,
+      "normalized_sha256": "4bce8a82c6486223ba64f00a1e7e169829f68008b1550fcf3d12989f1ca2fe20"
     },
     "tests/mode-controller-recovery.test.ts": {
       "role": "index",
@@ -3474,9 +3492,9 @@
     },
     "tests/store-process-lock.test.ts": {
       "role": "index",
-      "sha256": "2a244aab64bfab13fb5f1c2417db47365256f462ae1560517eb4191535147dda",
-      "size": 2992,
-      "normalized_sha256": "2a244aab64bfab13fb5f1c2417db47365256f462ae1560517eb4191535147dda"
+      "sha256": "b3f2a11ff5523c911b97abf0dc31a798bcc2384b8721ae2899329b637cd76110",
+      "size": 4755,
+      "normalized_sha256": "b3f2a11ff5523c911b97abf0dc31a798bcc2384b8721ae2899329b637cd76110"
     },
     "tests/style-structure.test.ts": {
       "role": "index",

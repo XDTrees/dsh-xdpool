@@ -2,7 +2,7 @@
 
 ===/<repository>/===
 .gitattributes[FC5T]: F:限定 AOCI 正式文件与发行文本的检出换行 | R:code:tools/aoci/VERSION | A:- | S:程序按二进制处理，产品源码仍沿用原有检出设置
-.gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。AOCI 主机路径还由范围策略单独排除
+.gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。AOCI 主机路径由范围策略单独排除。.tmp/ 整目录忽略：测试、审查与构建副本只放那里，永不提交
 .release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml | A:. | S:-
 AGENTS.md[SG9S]: F:明确设计稿复用、页面层次、双宽度渲染验收与 AOCI 认知维护纪律 | R:code:src/client/design-css.ts,code:src/client/shell.tsx,code:tools/aoci/README.md | A:仓库界面规则,AOCI 仓库认知 | S:不得手改提取样式或用脚本拼接 JSX。当前检出缺少指定设计稿目录，改 UI 须先恢复同版来源。已有手工规则与 AOCI 托管块独立维护
 BASELINE_TEST_REPORT.md[SQ4T]: F:记录 3.0.7 原始基线的依赖安装、类型检查、构建和 1753 项用例执行证据 | R:code:INTEGRATION_TEST_REPORT.md | A:- | S:结果限于 81cb4e0，不能用作当前分支验收
@@ -219,10 +219,10 @@ web-status.ts[EN9L]: F:装配本地管理接口，生成分区状态并校验账
 backend.ts[IB7S]: F:用统一查询接口封装本地快照与 Magpie 控制面并按模式选择后端 | R:code:src/backend/magpie-client.ts,code:src/backend/protocol.ts | A:PoolBackend,LocalBackend,MagpieBackend,BackendRegistry | S:选择 Magpie 却没提供实例会抛错，禁止静默回落到本地
 magpie-adapter.ts[IE7M]: F:将 Magpie 模型目录映射为宿主 pi-ai 提供者并指向选定网关 | R:code:src/backend/protocol.ts,code:src/backend/magpie-client.ts,code:src/adapter.ts | A:createMagpieAdapter,groupMagpieCatalog,MagpieAdapter | S:刷新按 revision 判断变化，变化才重建缓存。每个供应商组对应一个宿主提供者，认证固定为调用方密钥，推理档位按目录行映射，成本记为零
 magpie-client.ts[IN7S]: F:封装控制面配对、健康、模型、账户、用量与管理请求，统一超时和错误 | R:code:src/backend/protocol.ts | A:MagpieControlClient,MagpieControlError | S:网络失败与非成功响应分别归类，要求数据封套的接口缺 data 会报协议错误
-magpie-mode.ts[AE9L]: F:编排插件的 Magpie 模式，注册控制面代理、配对与迁移预览，按健康状态接入或复用模型提供者，并返回目录是否就绪 | R:code:src/backend/magpie-client.ts,code:src/backend/magpie-adapter.ts,code:src/backend/pairing-store.ts,code:src/backend/migration.ts,code:src/status-paths.ts | A:applyMagpieMode,findExistingMagpieProvider | S:已配对且网关在线才接入，auto、own、reuse 行为分开，卸载时释放路由和自有适配器。目录加载是异步的：实例卸载后才到达的结果不再注册适配器，迟到的失败不记为启动失败；返回值表示目录加载是否完成，模式控制器据此决定切换回执
-magpie-model-name.ts[DU5T]: F:为 Magpie 模型与路由组生成选择器显示名和提供者路由标识 | R:code:src/backend/protocol.ts | A:formatMagpieModelName,isMagpieRouteGroupId,isMagpieProviderRouteId,magpieVendorRouteId,magpieVendorDisplayName | S:只改显示名，不改请求使用的模型 id。路由组按 group/ 与 auto/ 前缀识别，显示名以「 · 」加供应商或「路由组」后缀，已有后缀不重复追加；名为 groups 的供应商改用 vendor-groups 路由 id
+magpie-mode.ts[AE9L]: F:编排插件的 Magpie 模式，注册控制面代理、配对与迁移预览，按健康状态接入或复用模型提供者，返回目录是否就绪，并说明模型选择器分组拆分 | R:code:src/backend/magpie-client.ts,code:src/backend/magpie-adapter.ts,code:src/backend/pairing-store.ts,code:src/backend/migration.ts,code:src/status-paths.ts | A:applyMagpieMode,findExistingMagpieProvider | S:已配对且网关在线才接入，auto、own、reuse 行为分开，卸载时释放路由和自有适配器。目录加载异步：实例卸载后才到达的结果不再注册适配器，迟到的失败不记为启动失败；返回值表示目录加载是否完成。启动时记一条分组拆分说明，状态里带 legacyProviderId 与 providerSplit，避免旧分组的勾选被重置时误判为模型丢失
+magpie-model-name.ts[DU5T]: F:为 Magpie 模型与路由组生成选择器显示名和提供者路由标识，并保留旧版单一分组 id 常量 | R:code:src/backend/protocol.ts | A:formatMagpieModelName,isMagpieRouteGroupId,isMagpieProviderRouteId,magpieVendorRouteId,magpieVendorDisplayName,LEGACY_MAGPIE_PROVIDER_ID | S:只改显示名，不改请求使用的模型 id。路由组按 group/ 与 auto/ 前缀识别，显示名以「 · 」加供应商或「路由组」后缀，已有后缀不重复追加；名为 groups 的供应商改用 vendor-groups 路由 id。旧 id xdpool-magpie 仍被 isMagpieProviderRouteId 认作本插件分组，不会被当成别的插件的 Magpie 复用
 migration.ts[AD8M]: F:为本地聚合配置拟定迁移清单，备份后逐项执行并按成功记录回滚 | R:code:src/backend/protocol.ts,code:src/backend/magpie-mode.ts | A:planMigration,makeBackup,applyMigration,rollbackMigration,exportMagpieSnapshot | S:已有供应商跳过，未确认仅预演，回滚只处理本次导入项，不能等同全量恢复
-mode-controller.ts[AW9M]: F:控制 local 与 magpie 生命周期，提供状态查询、在线预检、互斥切换、就绪等待、失败重挂与模式路由注册 | R:code:src/backend/pairing-store.ts,code:src/backend/protocol.ts,code:src/status-paths.ts | A:createModeController,createModeRouteHandler,registerModeRoute,ModeSwitchResult,LaneHandle | S:切入前先验证在线与配对。目标通道带就绪回执时等其就绪（上限 READY_TIMEOUT_MS）才报告成功，未就绪按挂载失败回滚并释放实例；原模式也恢复失败时不宣称已回滚，并说明当前没有运行中的实例；失去实例后同模式请求会尝试重挂，而不是回答未变化
+mode-controller.ts[AW9M]: F:控制 local 与 magpie 生命周期，提供状态查询、在线预检、互斥切换、就绪等待、失败重挂与模式路由注册 | R:code:src/backend/pairing-store.ts,code:src/backend/protocol.ts,code:src/status-paths.ts | A:createModeController,createModeRouteHandler,registerModeRoute,ModeSwitchResult,LaneHandle,READY_TIMEOUT_MS | S:并发准入在任何挂载动作之前：切换进行中一律回 busy，同模式恢复也必须先过这道门，否则会与另一轮切换的拆卸/挂载交错出双实例。目标通道带就绪回执时等其就绪（上限 READY_TIMEOUT_MS）才报告成功，未就绪按挂载失败回滚并释放实例；失去实例后同模式请求在锁内重挂，而不是回答未变化
 pairing-store.ts[PI7T]: F:校验并原子写入本机 Magpie 配对记录 | R:code:src/backend/mode-controller.ts,code:src/backend/magpie-mode.ts | A:readPairing,writePairing,clearPairing | S:无效或非 v1 视作未配对，解除时尝试清空文件
 protocol.ts[CN8L]: F:定义并解析 Magpie 健康、配对、目录、配额及用量契约 | R:code:src/backend/magpie-client.ts | A:assertControlBase,parseHealth,parseCatalog,parseAccounts,parseQuotas,parseUsage | S:健康要求协议 1.x，地址规范化与回环校验是两个独立步骤
 
@@ -455,6 +455,7 @@ magicrew-headers.test.ts[TN5T]: F:检查 Magicrew 国内站余额、模型和签
 magicrew-org-code.test.ts[TN5S]: F:验证不同站点的业务请求和刷新操作遵守账号所属组织配置 | R:code:src/magicrew-upstream.ts,code:src/magicrew-protocol.ts | A:- | S:无组织时应省略字段
 magicrew-org-header.test.ts[TN4T]: F:回归国内余额查询在有无组织信息两种状态下的请求差异 | R:code:src/magicrew-upstream.ts | A:- | S:-
 magicrew-routes-release.test.ts[TB6T]: F:验证 MagiCrew 双站点路由卸载后清空，且任一位置半途失败不残留 | R:code:src/magicrew-routes.ts | A:- | S:路由表替身对重复路径直接抛错，与真实注册器一致
+magpie-legacy-provider.test.ts[TQ5T]: F:验证旧 Magpie 分组 id 仍被识别为本插件分组，且不与拆分后的新分组冲突 | R:code:src/backend/magpie-model-name.ts | A:- | S:守护升级兼容：旧 id 用于识别而非复用，新分组必须带前缀且不得等于旧 id
 magpie-model-name.test.ts[TU6S]: F:验证 Magpie 模型显示名、路由组标识、提供者分组与推理档位映射 | R:code:src/backend/magpie-model-name.ts,code:src/backend/magpie-adapter.ts | A:- | S:-
 magpie-ui-regression.test.ts[TU7S]: F:静态核对 Magpie 控制台、运行模式切换、额度中心复用与浮层同步 | R:code:src/client/MagpieAwareCard.tsx,code:src/client/MagpieAwareCreditDot.tsx,code:src/client/QuotaCenter.tsx,code:src/backend/magpie-mode.ts | A:- | S:管理地址由宿主提供，积分、令牌数和厂商单位必须分维度展示；偏好未保存的提示沿用既有消息区
 manual-callback.test.ts[TI6T]: F:验证手工回调地址合法性、拒绝原因与并发到达的一次性处理 | R:code:src/manual-callback.ts | A:- | S:同一回调只能首次认领成功
@@ -468,6 +469,7 @@ marvis.test.ts[TI5S]: F:覆盖 Marvis 设备信息一致性、请求格式、模
 meter-payload.test.ts[TD6S]: F:验证计量资料裁剪只移除提示正文，正确处理转义、相似字段与大页 | R:code:src/upstream.ts | A:- | S:遇未闭合字符串时不强行截断
 migrate.test.ts[TD7S]: F:在临时目录测试更名前数据接收、供应商标识映射、错误报告和幂等性 | R:code:src/migrate.ts | A:- | S:只填补新目录缺少的文件，保留旧目录以便降级
 mobile-shell-css.test.ts[TU6S]: F:静态回归手机抽屉底色、模式分段控件、短标签与账号名收缩规则 | R:code:src/client/responsive-css.ts,code:src/client/magpie-console-css.ts,code:src/client/MagpieAwareCard.tsx,code:src/client/info-center-css.ts | A:- | S:599 像素切换短名，选中态前景与强调色配对
+mode-controller-concurrency.test.ts[TW6S]: F:验证模式切换的并发准入：切换进行中时同模式恢复与反向切换都只得 busy，不得挂载第二个实例 | R:code:src/backend/mode-controller.ts | A:- | S:用挂在 probe 上的闸门制造「切换进行中」，再用 mounts 计数断言没有额外挂载；不依赖真实计时
 mode-controller-recovery.test.ts[TW6M]: F:验证模式切换失败时回执与运行实例一致，以及目标目录就绪前不报告成功 | R:code:src/backend/mode-controller.ts | A:- | S:用可指定失败次数的挂载替身与可控的就绪回执，不依赖计时；含就绪超时与未就绪实例释放的用例
 mode-route-group.test.ts[TB5T]: F:验证模式路由资源组只注册模式路径，GET 返回当前模式，释放后路由消失 | R:code:src/backend/mode-controller.ts | A:- | S:-
 mode-switch-persist.test.ts[TU5T]: F:验证模式切换成功后偏好保存失败时给出提示而不改为失败 | R:code:src/client/mode-switch.ts | A:- | S:替换全局 fetch 与设置写入替身
@@ -545,7 +547,7 @@ spend-cache.test.ts[TD7M]: F:测试账单日缓存回放、缺口识别、版本
 spend-report.test.ts[TA7M]: F:模拟计量分页、窗口回溯、分账号与模型汇总、连续日期轴和到期包排序 | R:code:src/spend-report.ts,code:src/upstream.ts | A:- | S:后续分页失败应保留已读结果并说明不完整，单账号失败不应中断整份报告
 sticky-affinity.test.ts[TD6S]: F:验证会话亲和跨进程恢复、独立绑定、账号消失后重选和纯内存回退 | R:code:src/accounts.ts | A:- | S:-
 store-lock.test.ts[TD7S]: F:验证同键顺序执行、异键并行、错误传播、队列回收和渠道并发写入 | R:code:src/store-lock.ts,code:src/autoclaw-store.ts,code:src/astudio-store.ts | A:- | S:失败只拒绝本次调用，不能堵住同键后续任务
-store-process-lock.test.ts[TR5T]: F:验证跨进程互斥在不同路径互不阻塞、持有者被结束后可重新取得 | R:code:src/store-process-lock.ts | A:- | S:持有者由真实子进程充当，结束后由等待方取得锁
+store-process-lock.test.ts[TR5T]: F:验证跨进程互斥在不同路径互不阻塞、持有者被结束后可重新取得、多进程并发读改写无丢失 | R:code:src/store-process-lock.ts | A:- | S:持有者由真实子进程充当；并发用例让六个真实进程在锁内各读改写一次计数器，最终值必须等于进程数
 style-structure.test.ts[TU5T]: F:检查样式产物来源、相同主规则重复定义及页头内边距 | R:code:src/client/styles.ts,code:src/client/pool-shell-styles.ts,code:src/client/detail-page-styles.ts | A:- | S:旧 SHELL_CSS 未进入产物
 system-fingerprint.test.ts[TN5M]: F:检查系统消息兼容处理的作用域与图像、未知块及普通对话内容的保留 | R:code:src/upstream.ts | A:- | S:用户和工具消息不能随系统内容一起改写
 task-board-ui.test.ts[TU5S]: F:核对账号任务看板的进度、错误、已领与待领分账及自动化能力标注 | R:code:src/status-paths.ts,code:src/web-status.ts,code:src/scheduler.ts | A:- | S:锁定优先于可领取，读取失败不能显示为空看板
@@ -648,4 +650,5 @@ PROVENANCE.md[SV6S]: F:记录渠道包的上游来源、吸收提交、四个文
 
 ===/<repository>/tests/fixtures/===
 process-lock-holder.mts[TQ4T]: F:跨进程锁测试用的持有者子进程，取得锁后驻留直到被结束 | R:code:src/store-process-lock.ts | A:- | S:-
+process-lock-worker.mts[TQ4T]: F:跨进程锁实测用的子进程，在锁内对同一 JSON 计数器做一次读-改-写 | R:code:src/store-process-lock.ts | A:- | S:读到旧值后故意停留 WORK_MS 毫秒以放大竞态窗口；无互斥时多个进程会覆盖同一旧值，最终计数小于进程数
 r1c-child.mts[TQ5T]: F:跨进程写入复现用的子进程，按角色写组或组合并在首次换档前停驻 | R:code:src/store.ts | A:- | S:通过修改 node:fs/promises 的默认导出并调用 syncBuiltinESMExports 注入换档拦截
