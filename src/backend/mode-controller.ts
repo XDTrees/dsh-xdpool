@@ -123,9 +123,8 @@ export function createModeController(options: ModeControllerOptions) {
     }
   }
 
-  async function switchTo(target: RunMode): Promise<ModeSwitchResult> {
-    const label = (mode: RunMode): string => (mode === 'magpie' ? 'Magpie' : 'Local')
-    const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+  const label = (mode: RunMode): string => (mode === 'magpie' ? 'Magpie' : 'Local')
+  const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error))
   /**
    * 等待通道就绪；没有就绪回执的通道视为立即就绪。超过 READY_TIMEOUT_MS 仍未 settle
    * 按未就绪处理，避免一次永不回应的加载让切换永久挂起、后续请求全部 busy。
@@ -137,28 +136,13 @@ export function createModeController(options: ModeControllerOptions) {
       new Promise<false>(resolve => { setTimeout(() => resolve(false), READY_TIMEOUT_MS).unref?.() }),
     ])
   }
-    if (target === activeMode) {
-      // R3d（F06）：只有实存实例才算 unchanged。上一次切换若连原模式都没能
-      // 恢复，实例已经不在了，再选同一模式必须尝试重挂，而不是回答“没变化”。
-      if (activeLane !== undefined) return { ok: true, mode: activeMode, unchanged: true }
-      try {
-        activeLane = options.mountLane(target)
-        if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
-        return { ok: true, mode: activeMode }
-      } catch (mountError) {
-        // 未就绪的实例必须释放，否则它会一直占着路由，且下一次同模式请求被短路成假成功。
-        try { activeLane?.dispose() } catch {}
-        activeLane = undefined
-        return {
-          ok: false,
-          mode: activeMode,
-          error: {
-            code: 'recover_failed',
-            message: `恢复 ${label(activeMode)} 模式失败，当前没有运行中的模式实例：${describe(mountError)}`,
-          },
-        }
-      }
-    }
+
+  async function switchTo(target: RunMode): Promise<ModeSwitchResult> {
+    /**
+     * 并发准入必须在任何挂载动作之前。同模式恢复也会挂载通道，若它在另一轮
+     * 切换进行中执行，就会与对方的「拆卸旧通道 → 挂载新通道」交错，出现
+     * 双实例、路由冲突或模式与实例不符。
+     */
     if (switching) {
       return {
         ok: false,
@@ -166,9 +150,35 @@ export function createModeController(options: ModeControllerOptions) {
         error: { code: 'busy', message: '正在切换运行模式，请稍候。' },
       }
     }
+    // 同模式且实例还在：没有要做的事，直接回答未变化（不占用切换锁）。
+    if (target === activeMode && activeLane !== undefined) {
+      return { ok: true, mode: activeMode, unchanged: true }
+    }
     switching = true
     const prevMode = activeMode
     try {
+      if (target === activeMode) {
+        // R3d（F06）：只有实存实例才算 unchanged。上一次切换若连原模式都没能
+        // 恢复，实例已经不在了，再选同一模式必须尝试重挂，而不是回答“没变化”。
+        // 该恢复在切换锁内执行，因此不会与另一轮切换交错。
+        try {
+          activeLane = options.mountLane(target)
+          if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
+          return { ok: true, mode: activeMode }
+        } catch (mountError) {
+          // 未就绪的实例必须释放，否则它会一直占着路由，且下一次同模式请求被短路成假成功。
+          try { activeLane?.dispose() } catch {}
+          activeLane = undefined
+          return {
+            ok: false,
+            mode: activeMode,
+            error: {
+              code: 'recover_failed',
+              message: `恢复 ${label(activeMode)} 模式失败，当前没有运行中的模式实例：${describe(mountError)}`,
+            },
+          }
+        }
+      }
       if (target === 'magpie') {
         const { controlUrl, token } = resolveControlUrl()
         const probe = await (options.probeMagpie ?? defaultProbeMagpie)(controlUrl, token)

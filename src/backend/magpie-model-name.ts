@@ -21,6 +21,19 @@ import type { MagpieModel } from './protocol.ts'
 /** Every picker group this plugin registers for Magpie starts with this. */
 export const MAGPIE_PROVIDER_PREFIX = 'xdpool-magpie'
 
+/**
+ * 3.x 基线上的单一分组 id。
+ *
+ * 本版把模型选择器按供应商拆分：路由组在 {@link MAGPIE_ROUTE_GROUPS_PROVIDER_ID}，
+ * 各供应商在 `xdpool-magpie-<vendor>`（见 {@link magpieVendorRouteId}）。宿主按
+ * provider id 保存模型选择，所以升级后旧分组下的勾选不会自动落到新分组上。
+ *
+ * 这里保留常量并让 {@link isMagpieProviderRouteId} 继续认它，是为了两件事：
+ *   - 复用时不要把本插件旧版注册的分组当成「别的插件的 Magpie」；
+ *   - `magpie-mode.ts` 能在状态与日志里明确说明拆分，而不是让用户以为模型丢了。
+ */
+export const LEGACY_MAGPIE_PROVIDER_ID = MAGPIE_PROVIDER_PREFIX
+
 /** The picker group that holds every routing group. */
 export const MAGPIE_ROUTE_GROUPS_PROVIDER_ID = `${MAGPIE_PROVIDER_PREFIX}-groups`
 

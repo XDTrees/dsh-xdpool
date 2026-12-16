@@ -8,7 +8,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { MagpieControlClient, MagpieControlError } from './magpie-client.ts'
 import { createMagpieAdapter } from './magpie-adapter.ts'
-import { isMagpieProviderRouteId, MAGPIE_PROVIDER_PREFIX } from './magpie-model-name.ts'
+import {
+  isMagpieProviderRouteId, LEGACY_MAGPIE_PROVIDER_ID, MAGPIE_PROVIDER_PREFIX, MAGPIE_ROUTE_GROUPS_PROVIDER_ID,
+} from './magpie-model-name.ts'
 import { readPairing, writePairing, clearPairing } from './pairing-store.ts'
 import { planMigration, readAggregateFile } from './migration.ts'
 import { aggregateSettingsPath } from '../store.ts'
@@ -125,6 +127,12 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     providerMode: config.magpieProviderMode ?? 'auto',
     provider: reusedProvider ?? (release === undefined ? undefined : registeredRoutes[0]),
     providers: reusedProvider === undefined ? (release === undefined ? [] : [...registeredRoutes]) : [reusedProvider],
+    /**
+     * 旧版单一分组 id。本版按供应商拆分后，宿主里针对旧 id 保存的勾选不会自动迁移；
+     * 界面/排查可以据此提示用户重新确认，而不是把「选择被重置」误读成「模型丢了」。
+     */
+    legacyProviderId: LEGACY_MAGPIE_PROVIDER_ID,
+    providerSplit: { routeGroups: MAGPIE_ROUTE_GROUPS_PROVIDER_ID, vendors: `${MAGPIE_PROVIDER_PREFIX}-<provider>` },
     health: health === undefined ? undefined : {
       gateway: health.gateway,
       service: health.service,
@@ -157,6 +165,16 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
      * explicit opt-in for replacing it.
      */
     const providerMode = config.magpieProviderMode ?? 'auto'
+    /*
+     * 旧版把全部 Magpie 模型放在一个分组 `xdpool-magpie` 下；本版拆成
+     * `xdpool-magpie-groups` 与 `xdpool-magpie-<vendor>`。宿主按 provider id
+     * 保存模型选择，所以升级后旧分组下的勾选会被重置为「全部可见」，而不是
+     * 静默沿用。这里明确记录一次，状态接口也会带 providerSplit 供排查。
+     */
+    ctx.logger.info(
+      `dsh-xdpool: Magpie 模型选择器按供应商拆分（路由组 ${MAGPIE_ROUTE_GROUPS_PROVIDER_ID}，供应商 ${MAGPIE_PROVIDER_PREFIX}-<provider>）；`
+      + `旧分组 ${LEGACY_MAGPIE_PROVIDER_ID} 的勾选不会自动迁移，请重新确认`,
+    )
     let existing: string | undefined
     if (providerMode !== 'own') {
       try {
