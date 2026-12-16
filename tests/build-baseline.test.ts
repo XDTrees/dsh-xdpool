@@ -11,6 +11,18 @@ import { BUILT_FILES, checkVersions, rebuildAndCompare } from '../tools/check-bu
 
 const repoRoot = resolvePath(__dirname, '..')
 
+/**
+ * 在仓库 `.tmp` 下建一个临时根。
+ *
+ * 必须自己创建 `.tmp` 目录：它被 .gitignore 忽略，干净检出（CI 或全新 clone）
+ * 里并不存在，而测试顺序不保证别的用例先建好它。
+ */
+function tempRoot(prefix: string): string {
+  const parent = join(repoRoot, '.tmp')
+  mkdirSync(parent, { recursive: true })
+  return mkdtempSync(join(parent, prefix))
+}
+
 describe('构建基线比对（R6a）', () => {
   it('当前仓库的版本标记全部等于 package.json', () => {
     const report = checkVersions(repoRoot)
@@ -24,7 +36,7 @@ describe('构建基线比对（R6a）', () => {
   })
 
   it('产物中的版本落后于源码时报告不一致', () => {
-    const root = mkdtempSync(join(repoRoot, '.tmp', 'r6a-'))
+    const root = tempRoot('r6a-')
     mkdirSync(join(root, 'src'), { recursive: true })
     mkdirSync(join(root, 'lib'), { recursive: true })
     writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '3.4.2' }), 'utf8')
@@ -37,7 +49,7 @@ describe('构建基线比对（R6a）', () => {
   })
 
   it('重建比对：产物与重建结果不同即报告不同', () => {
-    const root = mkdtempSync(join(repoRoot, '.tmp', 'r6a-build-'))
+    const root = tempRoot('r6a-build-')
     mkdirSync(join(root, 'lib'), { recursive: true })
     for (const file of BUILT_FILES) writeFileSync(join(root, file), `committed ${file}`, 'utf8')
     // 注入的“构建”：在临时副本里写出与仓库不同的 index.js，其余相同
