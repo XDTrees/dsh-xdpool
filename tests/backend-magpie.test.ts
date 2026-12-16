@@ -259,7 +259,8 @@ describe('backend registry', () => {
 describe('DSH Magpie mode', () => {
   it('reuses a Magpie provider registered by another DSH plugin', () => {
     expect(findExistingMagpieProvider([{ id: 'magpie', name: 'Magpie' }])).toBe('magpie')
-    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie', name: 'Magpie' }])).toBeUndefined()
+    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie-groups', name: 'Magpie · 路由组' }])).toBeUndefined()
+    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie-workbuddy', name: 'Magpie' }])).toBeUndefined()
     expect(findExistingMagpieProvider([{ id: 'other', name: 'Other' }])).toBeUndefined()
   })
 
@@ -293,7 +294,8 @@ describe('DSH Magpie mode', () => {
     } as never
     try {
       await applyMagpieMode(ctx, { magpieMode: true })
-      expect(registrations).toEqual([['xdpool-magpie']])
+      // The fixture catalog holds one routing group and no plain model: one group.
+      expect(registrations).toEqual([['xdpool-magpie-groups']])
     } finally {
       for (const dispose of effects.reverse()) {
         try { dispose() } catch {}

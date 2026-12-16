@@ -7,7 +7,8 @@ import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { MagpieControlClient, MagpieControlError } from './magpie-client.ts'
-import { createMagpieAdapter, MAGPIE_PROVIDER_ID } from './magpie-adapter.ts'
+import { createMagpieAdapter } from './magpie-adapter.ts'
+import { isMagpieProviderRouteId, MAGPIE_PROVIDER_PREFIX } from './magpie-model-name.ts'
 import { readPairing, writePairing, clearPairing } from './pairing-store.ts'
 import { planMigration, readAggregateFile } from './migration.ts'
 import { aggregateSettingsPath } from '../store.ts'
@@ -31,9 +32,9 @@ export interface MagpieModeConfig {
    * How to handle a Magpie provider that another DSH plugin already registered
    * (for example the profile's `llm-pi-ai` provider id `magpie`):
    *
-   * - `auto`: reuse an existing `magpie` provider instead of registering a
-   *   duplicate `xdpool-magpie`; register ours only when none exists.
-   * - `own`: always register `xdpool-magpie`; the caller is responsible for
+   * - `auto`: reuse an existing `magpie` provider instead of registering
+   *   duplicate `xdpool-magpie-*` groups; register ours only when none exists.
+   * - `own`: always register our `xdpool-magpie-*` groups; the caller is responsible for
    *   disabling the other provider to avoid duplicate model ids.
    * - `reuse`: never register a provider; fail visibly if no `magpie` exists.
    */
@@ -46,7 +47,7 @@ export function findExistingMagpieProvider(
 ): string | undefined {
   const exact = providers.find((provider) => provider.id === 'magpie')
   if (exact !== undefined) return exact.id
-  return providers.find((provider) => provider.name === 'Magpie' && provider.id !== MAGPIE_PROVIDER_ID)?.id
+  return providers.find((provider) => provider.name === 'Magpie' && !isMagpieProviderRouteId(provider.id))?.id
 }
 
 interface PendingPair {
@@ -99,7 +100,13 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
   let catalog: MagpieCatalog | undefined
   let revision = ''
   let reusedProvider: string | undefined
+  let registeredRoutes: string[] = []
 
+  /*
+   * `provider` keeps its old meaning for readers of the status route: the one
+   * provider in use. Magpie now registers one route per picker group, so that
+   * is the first of them; `providers` lists them all.
+   */
   const state = () => ({
     ok: true,
     mode: 'magpie' as const,
@@ -107,7 +114,8 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     manageUrl: controlUrl,
     paired: token !== undefined,
     providerMode: config.magpieProviderMode ?? 'auto',
-    provider: reusedProvider ?? (release === undefined ? undefined : MAGPIE_PROVIDER_ID),
+    provider: reusedProvider ?? (release === undefined ? undefined : registeredRoutes[0]),
+    providers: reusedProvider === undefined ? (release === undefined ? [] : [...registeredRoutes]) : [reusedProvider],
     health: health === undefined ? undefined : {
       gateway: health.gateway,
       service: health.service,
@@ -135,7 +143,7 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     /*
      * The current profile may already have a Magpie provider from
      * `@deepseek-ai/dsh-llm-pi-ai` (provider id `magpie`, same Gateway and
-     * same group ids). Registering `xdpool-magpie` beside it would duplicate
+     * same group ids). Registering ours beside it would duplicate
      * every model in the picker. `auto` reuses that provider; `own` is the
      * explicit opt-in for replacing it.
      */
@@ -151,7 +159,7 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     if (existing !== undefined) {
       dropAdapter()
       reusedProvider = existing
-      ctx.logger.info(`dsh-xdpool: 检测到已有 Magpie provider "${existing}"，复用而不注册 ${MAGPIE_PROVIDER_ID}，避免重复模型`)
+      ctx.logger.info(`dsh-xdpool: 检测到已有 Magpie provider "${existing}"，复用而不注册 ${MAGPIE_PROVIDER_PREFIX}-* 分组，避免重复模型`)
       return
     }
     if (providerMode === 'reuse') {
@@ -164,7 +172,13 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     const built = await createMagpieAdapter({ ctx, client, gatewayBase: health.gateway.baseUrl, catalog })
     dropAdapter()
     released = false
-    release = ctx.llm.registerAdapter([MAGPIE_PROVIDER_ID], built.adapter)
+    registeredRoutes = built.routes()
+    if (registeredRoutes.length === 0) {
+      // An empty route set cannot be registered; an empty catalog has nothing to pick anyway.
+      ctx.logger.warn('dsh-xdpool: Magpie 目录为空，不注册模型分组')
+      return
+    }
+    release = ctx.llm.registerAdapter(registeredRoutes, built.adapter)
     /*
      * Plugin row order normally puts llm-pi-ai before llm-xdpool, but a profile
      * can layer them differently. Check once after the current apply turn so a
@@ -175,10 +189,10 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
         if (reusedProvider !== undefined) return
         try {
           const existing = findExistingMagpieProvider(ctx.llm.listProviders())
-          if (existing !== undefined && existing !== MAGPIE_PROVIDER_ID) {
+          if (existing !== undefined && !isMagpieProviderRouteId(existing)) {
             dropAdapter()
             reusedProvider = existing
-            ctx.logger.info(`dsh-xdpool: 检测到后注册的 Magpie provider "${existing}"，撤回 ${MAGPIE_PROVIDER_ID}`)
+            ctx.logger.info(`dsh-xdpool: 检测到后注册的 Magpie provider "${existing}"，撤回 ${MAGPIE_PROVIDER_PREFIX}-* 分组`)
           }
         } catch {}
       }, 0)
@@ -189,16 +203,29 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
         if (!result.changed) return
         revision = result.revision
         try {
-          (release as unknown as { replace?: (routes: string[]) => void } | undefined)?.replace?.([MAGPIE_PROVIDER_ID])
+          /*
+           * A catalog refresh can bring a vendor or remove the last of one,
+           * so the route set itself is replaced, not just re-announced. The
+           * adapter has already rebuilt its profiles for the new catalog.
+           */
+          const handle = release as unknown as { replace?: (routes: string[]) => void } | undefined
+          if (result.routes.length > 0) {
+            handle?.replace?.(result.routes)
+            registeredRoutes = result.routes
+          } else {
+            ;(release as (() => void) | undefined)?.()
+            release = undefined
+            registeredRoutes = []
+          }
         } catch {}
-        ctx.logger.info(`dsh-xdpool: Magpie 目录更新 ${result.revision}`)
+        ctx.logger.info(`dsh-xdpool: Magpie 目录更新 ${result.revision}（${registeredRoutes.length} 个分组）`)
       }).catch((error: unknown) => {
         ctx.logger.warn(`dsh-xdpool: Magpie 目录刷新失败：${error instanceof Error ? error.message : String(error)}`)
       })
     }, 5 * 60_000)
     timer.unref?.()
     ctx.effect(() => () => { clearInterval(timer) })
-    ctx.logger.info(`dsh-xdpool: Magpie 模式就绪，目录 ${catalog.models.length} 个模型 (${catalog.revision})`)
+    ctx.logger.info(`dsh-xdpool: Magpie 模式就绪，目录 ${catalog.models.length} 个模型，${registeredRoutes.length} 个分组 (${catalog.revision})`)
   }
 
   /**

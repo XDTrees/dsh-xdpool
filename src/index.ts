@@ -831,7 +831,7 @@ export const Config: z<Config> = z.object({
   ),
   magpieProviderMode: asVolatile(
     z.union(['auto', 'own', 'reuse']).default('auto')
-      .description('Reuse an existing Magpie provider (auto), always register xdpool-magpie (own), or require an existing one (reuse)'),
+      .description('Reuse an existing Magpie provider (auto), always register our xdpool-magpie-* groups (own), or require an existing one (reuse)'),
   ),
 })
 /** Everything the CLI needs from a live plugin instance. */

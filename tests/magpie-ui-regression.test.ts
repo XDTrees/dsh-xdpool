@@ -121,4 +121,10 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(dotSrc).toContain("earliestChannelExpiry(ch, now, 'credits')")
     expect(dotSrc).toContain("earliestChannelExpiry(ch, now, 'tokens')")
   })
+
+  it('marks routing group rows in the active catalog instead of showing only a member provider', () => {
+    // `group/<id>` rows carry the provider of their first member; the badge alone read as "a qoder model".
+    expect(cardSrc).toContain('isMagpieRouteGroupId(m.id)')
+    expect(cardSrc).toContain('MAGPIE_ROUTE_GROUP_LABEL')
+  })
 })
