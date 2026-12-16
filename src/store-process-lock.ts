@@ -18,12 +18,22 @@
  *     让调用方收到错误，比让两个写入者同时进入临界区更安全。
  */
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { createConnection, createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 
 /** 同一路径再次竞争时的最长等待；正常事务只占几毫秒。 */
 export const PROCESS_LOCK_WAIT_MS = 15_000
+
+/**
+ * 判定「残留」需要连续确认的次数。
+ *
+ * Unix 上持有者正常 `close()` 后，套接字文件由内核稍后 unlink；等待方可能恰好在此期间
+ * 看到 `EADDRINUSE` 且连接被拒，从而误判为残留。连续多确认几次并配合退避，正常关闭的
+ * 窗口就会结束（文件消失、listen 成功）；只有真的被强杀留下的文件才会一直存在。
+ */
+const STALE_CONFIRMATIONS = 3
 
 /** 由规范绝对路径派生全机器唯一的端点名。 */
 export function processLockEndpoint(path: string): string {
@@ -93,6 +103,7 @@ export async function withProcessLock<T>(
   let delay = 5
   let server: Server | undefined
   let lastCode = 'unknown'
+  let staleChecks = 0
   while (server === undefined) {
     const attempt = await tryListen(endpoint)
     if ('server' in attempt) {
@@ -101,7 +112,13 @@ export async function withProcessLock<T>(
     }
     lastCode = attempt.error.code ?? String(attempt.error)
     if (process.platform !== 'win32' && lastCode === 'EADDRINUSE' && await endpointIsStale(endpoint)) {
-      throw new Error(`聚合配置的跨进程锁残留（${endpoint}）：上一次持有者异常退出，且没有进程正在使用它；请确认没有其他实例正在写入后，人工移走该文件再重试`)
+      staleChecks += 1
+      // 连续确认仍在才算残留；期间文件被正常关闭流程删掉的话，下一轮 listen 就会成功。
+      if (staleChecks >= STALE_CONFIRMATIONS && existsSync(endpoint)) {
+        throw new Error(`聚合配置的跨进程锁残留（${endpoint}）：上一次持有者异常退出，且没有进程正在使用它；请确认没有其他实例正在写入后，人工移走该文件再重试`)
+      }
+    } else {
+      staleChecks = 0
     }
     if (Date.now() >= deadline) {
       throw new Error(`无法取得聚合配置的跨进程锁（${endpoint}，最后一次错误 ${lastCode}）：等待 ${waitMs}ms 后仍未取得，已放弃本次写入以避免相互覆盖`)
