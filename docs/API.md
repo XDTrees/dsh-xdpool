@@ -1,8 +1,9 @@
 # HTTP 接口文档
 
 > 这份文档列出插件注册的所有同源 HTTP 路由。路径常量集中在 `src/status-paths.ts`，
-> 大多数路由实现在 `src/web-status.ts` 的 `registerPoolStatusRoute`（约 27 条），
+> 大多数路由实现在 `src/web-status.ts` 的 `registerPoolStatusRoute`（32 条），
 > 其余在 `src/channel-usage-route.ts`、`src/doubao-routes.ts` 和各 `src/*-routes.ts`。
+> 下文路径省略 `/dsh-xdpool` 前缀；`tests/api-doc-routes.test.ts` 保证每条已注册路由都在本文列出。
 
 ## 0. 通用约定（先读）
 
@@ -25,6 +26,13 @@
 | GET | `/credits/spend?days=N` | `days` 可选，非有限数忽略 | 每渠道估算消耗（纯账本算术，无上游请求） | web-status.ts:1646-1666 |
 | GET | `/relay` | — | `PoolWebRelayStatus`：`enabled, listening, host, port, endpoint, key, modelsMode?, stats?, candidates[]`；key 是 relay 自己的 key（卡片要用来复制），不是 shim 进程密钥 | web-status.ts:1718-1740 |
 | POST | `/channels/models` | `{providers:string[] ≤32, ids?:Record<provider,string[]>}` | `{models:Record<provider,PoolWebChannelModel[]>}`；从宿主 adapter registry 读模型事实，不发上游网络 | web-status.ts:1573-1591 |
+| GET | `/credits/today` | — | 当天渠道消耗估算；未记录时 `{available:false}`，构建不含记账时 503 | web-status.ts（`POOL_CREDITS_TODAY_PATH`） |
+| GET | `/spend/report?days=N&refresh=1` | `days`、`refresh` 可选 | 额度面板的积分历史；`refresh=1` 绕过缓存直接问计费接口；构建不含时 503 | web-status.ts（`POOL_SPEND_REPORT_PATH`） |
+| GET | `/route-trace?limit=N` | `limit` 默认 8 | `{seq, routes[]}`：最近的路由决策（模型 id、失败类型、状态码），不含凭据 | web-status.ts（`POOL_ROUTE_TRACE_PATH`） |
+| GET | `/groups` | — | `{groups:[...]}`：当前路由组文档 | web-status.ts（`POOL_GROUPS_PATH`） |
+| GET | `/session?sessionId=` | `sessionId` 必填 | `PoolWebSessionRoute`：该会话最近实际服务的渠道/账号与是否被固定；无记录簿时 503 | session-route-handler.ts |
+| GET | `/login-preferences` | — | `{autoOpen:boolean}`：登录时是否自动打开浏览器 | web-status.ts（`POOL_LOGIN_PREFERENCES_PATH`） |
+| GET | `/mode` | — | `{ok, mode:'local'|'magpie', controlUrl, paired}` | backend/mode-controller.ts |
 
 ## 2. 账号与模型选择（写）
 
@@ -39,6 +47,9 @@
 | POST | `/accounts/preferred` | `{accountId:string|null}`；`null` 清 pin（不校验），空串 400 | `{ok:true,accountId}`；立即对 pool 生效 | web-status.ts:1336-1360 |
 | POST | `/accounts/credit-reserve` | `{accountId, reserve:number≥0}`（floor） | `{ok:true,accountId,reserve}`；0 = 清除 | web-status.ts:1398-1418 |
 | GET/POST | `/channels/usage` | POST `{channel, strategy?}`；`strategy` 缺省/空 = 清除覆盖；可选 `priority/round-robin/balanced/sticky/expiry` | `{pool,channels}`；写 `channel-usage.json` 并 publish 给 pack，点击即时生效 | channel-usage-route.ts:64-104 |
+| POST | `/groups/save` | 只接受 `{groups:[...]}`（不接受裸数组）。保存前整表校验：循环或自引用、引用不存在的组、嵌套超过一层、引用已停用或隐藏的组均 400 且不覆盖原表；`groups: []` 为清空全部组 | 返回保存后的路由组文档 | web-status.ts（`POOL_GROUPS_SAVE_PATH`）、group-routing.ts `validateGroupSubmission` |
+| POST | `/session/pin?sessionId=` | `{accountId:string}` 固定，`{accountId:null}` 取消 | `{ok,sessionId,accountId}`；只信本机来源，`sessionId` 必填 | session-route-handler.ts |
+| POST | `/login-preferences` | `{autoOpen:boolean}`，其他类型 400 | `{autoOpen}` | web-status.ts（`POOL_LOGIN_PREFERENCES_PATH`） |
 
 ## 3. 签到与自动化
 
@@ -46,6 +57,8 @@
 |---|---|---|---|---|
 | POST | `/checkin` | `{accountId}` | 已领：`{ok:true,alreadyCheckedIn:true,claim:{credit:0,...}}`；领取：`{ok:true,claim:{credit,streakDays,isStreakDay}}`。**先 `freshCredential` 刷新凭据**；凭据过期/上游 401 返回 409 + 中文提示；活动未开放 409 | web-status.ts:1194-1246 |
 | POST | `/automation/run` | `{job:'all'|'checkin'|'report'|'tasks'|'streak', force?:boolean}` | `{ok:true,job,started:boolean}`；**启动后台任务不等待结果**，卡片轮询 status | web-status.ts:1368-1390 |
+| POST | `/automation/set` | `{enabled:boolean, hours?:{checkin?,report?,tasks?,streak?,travel?}}`，小时为 0–23 整数数组，每项最多 24 个 | `{ok:true,enabled,automation}`；写入后核对调度器是否真的采用，未采用返回 500 | web-status.ts:1644-1666 |
+| POST | `/mode` | `{mode:'local'|'magpie'}` | `{ok,mode,prevMode?}`；切到 Magpie 前先在线预检与配对检查；**等目标目录就绪才返回成功**，未就绪或挂载失败回滚到原模式；切换进行中返回 `busy`，离线/未配对返回 `magpie_offline` / `not_paired`，双失败返回 `switch_failed` 或 `recover_failed` | backend/mode-controller.ts |
 | GET/POST | `/update` | POST 强制跳过缓存 | `UpdateStatus`：`current,latest?,newer,publishedAt?,notes?,notesTitle?,error?,checkedAt`；异常也返回 200 + error | web-status.ts:1747-1768 |
 | POST | `/update/install` | **body 完全忽略** | `InstallResult`：`ok,version?,restartRequired,steps?:[download,verify,backup,write,sync],backupPath?`。下载 tgz → 校验 → 备份 → 写 package.json → **pnpm 同步 lockfile/node_modules**；失败回滚 | web-status.ts:1777-1793、update-install.ts:202-362 |
 

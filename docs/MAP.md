@@ -19,6 +19,11 @@ dsh-xdpool 是一个跑在 DSH（DeepSeek Harness）里的插件：把 WorkBuddy
 | [FRONTEND.md](FRONTEND.md) | 改设置面板/账号池 UI、主题、样式、文案 |
 | [OPERATIONS.md](OPERATIONS.md) | 数据文件在哪、日志在哪、怎么升级回滚、常见故障怎么定位 |
 | [MAGPIE-PORT-PLAN.md](MAGPIE-PORT-PLAN.md) | 待办：把 magpie 的路由组/登录引导/浏览器自动化搬过来，分阶段施工图 |
+| [Git 与 PR 审计](architecture/git-pr-audit.md) | 核对 3.4.2 工作副本、主线差异、开放 PR 与同步决策 |
+| [AOCI 接入决策](architecture/aoci-integration-decision.md) · [部署](architecture/aoci-deployment.md) · [首次验收](architecture/aoci-acceptance.md) | 配置项目级研发工具，核对发布包隔离、索引范围与超限项 |
+| [架构审计](architecture/architecture-audit.md) · [验证记录](architecture/audit-evidence.md) | 追踪入口、调用关系、风险与隔离实验，区分已复现和待核实事项 |
+| [重构路线](architecture/refactoring-roadmap.md) | 按单元查找前置条件、兼容要求、回归范围和回滚方案 |
+| [历史工具清单](LEGACY-TOOLS.md) | 核对根目录 `_*` 与 `tools/` 历史脚本的用途、副作用与引用情况 |
 
 ## 最短路径（常见任务 → 去哪改）
 
