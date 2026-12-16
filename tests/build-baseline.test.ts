@@ -1,11 +1,11 @@
 /**
  * R6a：源码与构建产物比对报告。
- *   - 当前仓库的版本标记一致（源码 3.4.2 为唯一权威基线）；
+ *   - 当前仓库的版本标记全部等于 package.json（权威版本取自清单，不锁死具体号）；
  *   - 版本不一致的仓库能被报告为不一致；
  *   - 重建比对能识别出被改动的产物（不真正构建，用注入的运行函数与手写产物模拟）。
  */
 import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve as resolvePath } from 'node:path'
 import { BUILT_FILES, checkVersions, rebuildAndCompare } from '../tools/check-build-baseline.mjs'
 
@@ -15,7 +15,12 @@ describe('构建基线比对（R6a）', () => {
   it('当前仓库的版本标记全部等于 package.json', () => {
     const report = checkVersions(repoRoot)
     expect(report.ok, JSON.stringify(report.rows, null, 1)).toBe(true)
-    expect(report.expected).toBe('3.4.2')
+    // 权威版本是 package.json 本身，不在这里锁死某个具体号：本分支基于 3.4.2，
+    // 合并到已发布 3.4.3 的主线后 CI 检出的是合并结果的 package.json，测试不该因此失败。
+    const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version?: unknown }
+    expect(typeof pkg.version).toBe('string')
+    expect(report.expected).toBe(pkg.version)
+    for (const row of report.rows) expect(row.version, `${row.path} 与 package.json 不一致`).toBe(pkg.version)
   })
 
   it('产物中的版本落后于源码时报告不一致', () => {
