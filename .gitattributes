@@ -1,0 +1,7 @@
+# Keep the AOCI documents stable without changing the product checkout.
+/aoci.txt text eol=lf
+/aoci.*.txt text eol=lf
+/.aoci/*.json text eol=lf
+/.aoci/.gitignore text eol=lf
+/tools/aoci/* text eol=lf
+/tools/aoci/bin/*.exe binary
