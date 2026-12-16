@@ -547,7 +547,7 @@ spend-cache.test.ts[TD7M]: F:测试账单日缓存回放、缺口识别、版本
 spend-report.test.ts[TA7M]: F:模拟计量分页、窗口回溯、分账号与模型汇总、连续日期轴和到期包排序 | R:code:src/spend-report.ts,code:src/upstream.ts | A:- | S:后续分页失败应保留已读结果并说明不完整，单账号失败不应中断整份报告
 sticky-affinity.test.ts[TD6S]: F:验证会话亲和跨进程恢复、独立绑定、账号消失后重选和纯内存回退 | R:code:src/accounts.ts | A:- | S:-
 store-lock.test.ts[TD7S]: F:验证同键顺序执行、异键并行、错误传播、队列回收和渠道并发写入 | R:code:src/store-lock.ts,code:src/autoclaw-store.ts,code:src/astudio-store.ts | A:- | S:失败只拒绝本次调用，不能堵住同键后续任务
-store-process-lock.test.ts[TR5T]: F:验证跨进程互斥在不同路径互不阻塞、持有者被结束后可重新取得、多进程并发读改写无丢失 | R:code:src/store-process-lock.ts | A:- | S:持有者由真实子进程充当；并发用例让六个真实进程在锁内各读改写一次计数器，最终值必须等于进程数
+store-process-lock.test.ts[TR5T]: F:验证跨进程互斥在不同路径互不阻塞、多进程并发读改写无丢失，以及强制终止持有者后按平台的安全行为 | R:code:src/store-process-lock.ts | A:- | S:持有者由真实子进程充当；并发用例让六个真实进程在锁内各读改写一次计数器，最终值必须等于进程数。强制终止按平台分叉：Windows 断言具名管道由系统回收、下一次获取直接成功且无残留文件；Unix 断言套接字残留时按策略报错并给出端点路径，人工清理后可重新获取。Unix 分支在 Windows 上跳过，由 CI 的 Linux 任务执行
 style-structure.test.ts[TU5T]: F:检查样式产物来源、相同主规则重复定义及页头内边距 | R:code:src/client/styles.ts,code:src/client/pool-shell-styles.ts,code:src/client/detail-page-styles.ts | A:- | S:旧 SHELL_CSS 未进入产物
 system-fingerprint.test.ts[TN5M]: F:检查系统消息兼容处理的作用域与图像、未知块及普通对话内容的保留 | R:code:src/upstream.ts | A:- | S:用户和工具消息不能随系统内容一起改写
 task-board-ui.test.ts[TU5S]: F:核对账号任务看板的进度、错误、已领与待领分账及自动化能力标注 | R:code:src/status-paths.ts,code:src/web-status.ts,code:src/scheduler.ts | A:- | S:锁定优先于可领取，读取失败不能显示为空看板
