@@ -1,13 +1,13 @@
 {
   "version": 1,
   "created_at": "2026-12-14T16:45:46Z",
-  "updated_at": "2026-12-16T21:06:45Z",
+  "updated_at": "2026-12-16T21:25:59Z",
   "files": {
     ".gitattributes": {
       "role": "index",
-      "sha256": "01e2e0ae438080c036ea41161be0cc2c0a9ec86c9ce112685f1d379438f88012",
-      "size": 229,
-      "normalized_sha256": "01e2e0ae438080c036ea41161be0cc2c0a9ec86c9ce112685f1d379438f88012"
+      "sha256": "8c445ce74ddc5c7042714edb401f61bc41ae16687fa8fe59a32b056eadaae3b5",
+      "size": 627,
+      "normalized_sha256": "8c445ce74ddc5c7042714edb401f61bc41ae16687fa8fe59a32b056eadaae3b5"
     },
     ".github/dependabot.yml": {
       "role": "index",
@@ -443,9 +443,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "0aaf502973ec03ff0761adb7d5418055d94aacf4dc63690efe61f2fbb32825ab",
-      "size": 168712,
-      "normalized_sha256": "0aaf502973ec03ff0761adb7d5418055d94aacf4dc63690efe61f2fbb32825ab"
+      "sha256": "a5cafc8629aac8bd4902451167e80bef538901ea55922fda12e7ad6130b7804a",
+      "size": 169138,
+      "normalized_sha256": "a5cafc8629aac8bd4902451167e80bef538901ea55922fda12e7ad6130b7804a"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2262,9 +2262,9 @@
     },
     "tests/build-baseline.test.ts": {
       "role": "index",
-      "sha256": "f1f7de912f15586a38ba66fb2df2d77af38d20562c159f605cbeb77106741e99",
-      "size": 2757,
-      "normalized_sha256": "f1f7de912f15586a38ba66fb2df2d77af38d20562c159f605cbeb77106741e99"
+      "sha256": "6817771d9bb0dfd91f44563eb11541f0bb65f5cf946a87179060e0ec621fb176",
+      "size": 3645,
+      "normalized_sha256": "6817771d9bb0dfd91f44563eb11541f0bb65f5cf946a87179060e0ec621fb176"
     },
     "tests/bundle-contract.test.ts": {
       "role": "index",

@@ -1,7 +1,7 @@
 #AOCI-CODE-VOLUME: 1
 
 ===/<repository>/===
-.gitattributes[FC5T]: F:限定 AOCI 正式文件与发行文本的检出换行 | R:code:tools/aoci/VERSION | A:- | S:程序按二进制处理，产品源码仍沿用原有检出设置
+.gitattributes[FC5T]: F:限定 AOCI 正式文件、发行文本与外部渠道包的检出换行 | R:code:tools/aoci/VERSION | A:- | S:程序按二进制处理，产品源码仍沿用原有检出设置。vendor/channel-pack/** 声明为 -text：渠道包是对外构建产物，PROVENANCE.md 记录的 SHA-256 针对原始字节，若被 core.autocrlf 规范化则本地工作区与 CI 全新检出的哈希不同
 .gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。AOCI 主机路径由范围策略单独排除。.tmp/ 整目录忽略：测试、审查与构建副本只放那里，永不提交
 .release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml | A:. | S:-
 AGENTS.md[SG9S]: F:明确设计稿复用、页面层次、双宽度渲染验收与 AOCI 认知维护纪律 | R:code:src/client/design-css.ts,code:src/client/shell.tsx,code:tools/aoci/README.md | A:仓库界面规则,AOCI 仓库认知 | S:不得手改提取样式或用脚本拼接 JSX。当前检出缺少指定设计稿目录，改 UI 须先恢复同版来源。已有手工规则与 AOCI 托管块独立维护
@@ -345,7 +345,7 @@ baizhi.test.ts[TQ5S]: F:验证百智云协议输入校验、计算边界与未�
 balance-mirror.test.ts[TD7M]: F:验证余额镜像落盘、重启恢复、坏记录过滤与按模型可用性 | R:code:src/accounts.ts | A:- | S:重启后尚未联网刷新时也要兑现积分保留额
 billion-removed.test.ts[TU4T]: F:静态检查已移除的超长上下文功能未从页面、路由、依赖或挂载处恢复 | R:code:src/index.ts,code:src/web-status.ts | A:- | S:-
 browser-login.test.ts[TI5S]: F:检查浏览器登录窗口的独立生命周期、异常清理与无浏览器时的降级分支 | R:code:src/browser-login.ts | A:- | S:仅检查源码，不实际唤起浏览器
-build-baseline.test.ts[TU5T]: F:验证构建基线脚本能核对版本标记并在产物与重建不一致时报错 | R:code:tools/check-build-baseline.mjs | A:- | S:重建比对用注入的运行函数模拟，不真正构建
+build-baseline.test.ts[TU5T]: F:验证构建基线脚本能核对版本标记并在产物与重建不一致时报错 | R:code:tools/check-build-baseline.mjs | A:- | S:重建比对用注入的运行函数模拟，不真正构建。版本断言以 package.json 为权威、不锁死具体号（PR 合并到已发布主线后检出的是合并结果）；临时根经 tempRoot() 自己创建 .tmp，不依赖检出里已存在
 bundle-contract.test.ts[TV7S]: F:核对客户端产物的设计稿注入与注册，检查页面层级、日期字段和缺数据空态 | R:code:src/client/design-css.ts,code:src/client/PoolCard.tsx | A:- | S:直接读取现有 lib/client.js，未重建时源码与产物结果可能分叉
 card-shell.test.ts[TU6M]: F:校验版本同步、初始标签恢复、双语文案、首选和测速控件的样式与可访问性 | R:code:src/client/shell.tsx,code:src/client/PoolCard.tsx,code:src/version.ts | A:- | S:部分校验依赖源码类名，不能证明真实布局正确
 catalog-cache.test.ts[TD5T]: F:检查渠道目录缓存按账号失效以及未登录时返回空列表的源码分支 | R:code:src/astudio-host-adapter.ts,code:src/accio-host-adapter.ts,code:src/baizhi-host-adapter.ts,code:src/autoclaw-host-adapter.ts | A:- | S:-
