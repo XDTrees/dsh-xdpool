@@ -84,13 +84,17 @@ export function publishChannelUsage(): void {
 }
 
 /**
- * Set one channel's strategy, or clear it.
+ * Set one channel's strategy, or clear it. Returns whether the file and the
+ * published mapping were both updated.
  *
  * `undefined` removes the key, so the channel goes back to following the pool default. Writing
  * is atomic: a half-written file would be read back as "no overrides at all", silently resetting
  * every channel the user had configured.
+ *
+ * R5d（F15）：失败以前被静默吞掉，路由照样回 200，卡片便把一次没保存的选择
+ * 画成已生效。现在失败如实返回，由路由走错误通道；文件与运行映射保持原样。
  */
-export function writeChannelUsage(channel: string, strategy: UsageStrategy | undefined): void {
+export function writeChannelUsage(channel: string, strategy: UsageStrategy | undefined): boolean {
   const current = { ...readChannelUsage() }
   if (strategy === undefined) delete current[channel]
   else current[channel] = strategy
@@ -102,8 +106,10 @@ export function writeChannelUsage(channel: string, strategy: UsageStrategy | und
     renameSync(temporary, target)
     // The pack reads the environment, so the file is not enough on its own.
     publishChannelUsage()
+    return true
   } catch {
     // A read-only state directory leaves the previous answer in place, which is worse than the
     // user's edit but better than losing the others.
+    return false
   }
 }

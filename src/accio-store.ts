@@ -11,6 +11,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { AccioCredential, AccioRegion } from './accio-protocol.ts'
 
 /** The file the credentials live in. */
@@ -52,6 +53,7 @@ export async function readAccioCredentials(): Promise<readonly AccioCredential[]
 /** Write the whole list atomically, readable only by its owner. */
 async function writeCredentials(credentials: readonly AccioCredential[]): Promise<void> {
   const target = accioAccountsPath()
+  protectJsonFileBeforeWrite(target, 'Accio 账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(credentials, null, 2), { encoding: 'utf8', mode: 0o600 })

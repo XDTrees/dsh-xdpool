@@ -16,8 +16,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { MagpieControlClient } from './magpie-client.ts'
 import { readPairing } from './pairing-store.ts'
 import { isLoopbackUrl, MAGPIE_CONTROL_DEFAULT, normalizeControlBase } from './protocol.ts'
+import { POOL_MODE_PATH } from '../status-paths.ts'
 
 export type RunMode = 'magpie' | 'local'
+
+/** 就绪回执的最长等待；Magpie 控制面每个请求自带超时，这里只是兜底。 */
+export const READY_TIMEOUT_MS = 30_000
 
 export interface ModeSwitchResult {
   ok: boolean
@@ -29,6 +33,11 @@ export interface ModeSwitchResult {
 
 export interface LaneHandle {
   dispose(): void
+  /**
+   * R3e：异步通道的就绪回执。省略表示挂载即就绪（本地通道）；给出时，控制器在它
+   * 变为 true 之前不报告切换成功，变为 false 则按挂载失败回滚。
+   */
+  ready?: Promise<boolean>
 }
 
 export interface ModeControllerOptions {
@@ -115,8 +124,40 @@ export function createModeController(options: ModeControllerOptions) {
   }
 
   async function switchTo(target: RunMode): Promise<ModeSwitchResult> {
+    const label = (mode: RunMode): string => (mode === 'magpie' ? 'Magpie' : 'Local')
+    const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+  /**
+   * 等待通道就绪；没有就绪回执的通道视为立即就绪。超过 READY_TIMEOUT_MS 仍未 settle
+   * 按未就绪处理，避免一次永不回应的加载让切换永久挂起、后续请求全部 busy。
+   */
+  const laneReady = async (lane: LaneHandle | undefined): Promise<boolean> => {
+    if (lane === undefined || lane.ready === undefined) return lane !== undefined
+    return await Promise.race([
+      lane.ready,
+      new Promise<false>(resolve => { setTimeout(() => resolve(false), READY_TIMEOUT_MS).unref?.() }),
+    ])
+  }
     if (target === activeMode) {
-      return { ok: true, mode: activeMode, unchanged: true }
+      // R3d（F06）：只有实存实例才算 unchanged。上一次切换若连原模式都没能
+      // 恢复，实例已经不在了，再选同一模式必须尝试重挂，而不是回答“没变化”。
+      if (activeLane !== undefined) return { ok: true, mode: activeMode, unchanged: true }
+      try {
+        activeLane = options.mountLane(target)
+        if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
+        return { ok: true, mode: activeMode }
+      } catch (mountError) {
+        // 未就绪的实例必须释放，否则它会一直占着路由，且下一次同模式请求被短路成假成功。
+        try { activeLane?.dispose() } catch {}
+        activeLane = undefined
+        return {
+          ok: false,
+          mode: activeMode,
+          error: {
+            code: 'recover_failed',
+            message: `恢复 ${label(activeMode)} 模式失败，当前没有运行中的模式实例：${describe(mountError)}`,
+          },
+        }
+      }
     }
     if (switching) {
       return {
@@ -160,21 +201,34 @@ export function createModeController(options: ModeControllerOptions) {
 
       try {
         activeLane = options.mountLane(target)
+        // R3e（裁决）：目录就绪之前不报告成功；未就绪按挂载失败处理并回滚。
+        if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
         activeMode = target
         options.onModeChanged?.(target)
         return { ok: true, mode: activeMode, prevMode }
       } catch (mountError) {
-        const message = mountError instanceof Error ? mountError.message : String(mountError)
+        const message = describe(mountError)
+        try { activeLane?.dispose() } catch {}
+        activeLane = undefined
+        let restored = false
         try {
           activeLane = options.mountLane(prevMode)
-          activeMode = prevMode
-        } catch {}
+          if (!await laneReady(activeLane)) throw new Error(`${label(prevMode)} 目录未就绪`)
+          restored = activeLane !== undefined
+        } catch {
+          try { activeLane?.dispose() } catch {}
+          activeLane = undefined
+        }
+        if (!restored) activeLane = undefined
         return {
           ok: false,
           mode: activeMode,
           error: {
             code: 'switch_failed',
-            message: `切换到 ${target === 'magpie' ? 'Magpie' : 'Local'} 模式失败，已回滚至原模式：${message}`,
+            // 回执必须与实例一致：恢复成功才说“已回滚”，否则说明当前没有实例。
+            message: restored
+              ? `切换到 ${label(target)} 模式失败，已回滚至原模式：${message}`
+              : `切换到 ${label(target)} 模式失败，且恢复原模式 ${label(prevMode)} 也失败：${message}；当前没有运行中的模式实例，请重试`,
           },
         }
       }
@@ -249,4 +303,33 @@ export function createModeRouteHandler(
     const result = await controller.switchTo(target)
     sendJson(res, result.ok ? 200 : 400, result)
   }
+}
+
+/** The controller as `createModeController` returns it. */
+export type ModeController = ReturnType<typeof createModeController>
+
+/**
+ * 把模式切换路由挂到宿主的 Web 服务上（R7a：从装配入口提取的第一个资源组）。
+ *
+ * 行为与原来在 `index.ts` 里内联的写法完全一致：等待 `webServer` 服务可用后注册
+ * `POOL_MODE_PATH`，并把释放函数交给同一作用域的 effect。本函数不改变注册顺序、
+ * 路径、方法与响应形状；`index.ts` 仍负责创建、启动与最终释放控制器。
+ */
+export function registerModeRoute(
+  ctx: { inject(names: string[], callback: (webCtx: ModeWebCtx) => void): void },
+  controller: ModeController,
+): void {
+  ctx.inject(['webServer'], (webCtx) => {
+    const disposeRoute = webCtx.webServer.register({
+      kind: 'exact',
+      path: POOL_MODE_PATH,
+      handler: createModeRouteHandler(controller),
+    })
+    webCtx.effect(() => disposeRoute)
+  })
+}
+
+interface ModeWebCtx {
+  webServer: { register(route: { kind: 'exact'; path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }): () => void }
+  effect(fn: () => unknown): unknown
 }

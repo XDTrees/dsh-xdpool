@@ -98,7 +98,41 @@ function publicAccount(account: MagicrewAccount, product: MagicrewProduct): Reco
 /**
  * 挂一站的四条路由。
  */
+/**
+ * 挂一个站点的路由，任一注册失败时释放本站点已注册的路由后再抛出。
+ *
+ * R3b（F05）：`mountSite` 按顺序注册 5 条路由，中途失败时前面几条没有人回收
+ * （effect 回调抛错时宿主不会登记释放函数）。这里在调用处追踪每一次注册返回
+ * 的释放函数，失败即逆序释放，使“部分初始化失败不残留”对两个站点都成立。
+ */
 function mountSite(
+  ctx: Context,
+  product: MagicrewProduct,
+  paths: { login: string; session: string; wallet: string; checkin: string; accounts: string },
+  deps: MagicrewRouteOptions,
+): () => void {
+  const registered: (() => void)[] = []
+  const scope = Object.create(ctx) as Context
+  Object.defineProperty(scope, 'webServer', {
+    value: {
+      register: (entry: Parameters<Context['webServer']['register']>[0]) => {
+        const dispose = ctx.webServer.register(entry)
+        registered.push(dispose)
+        return dispose
+      },
+    },
+  })
+  try {
+    return mountSiteRoutes(scope, product, paths, deps)
+  } catch (error) {
+    for (const dispose of registered.reverse()) {
+      try { dispose() } catch { /* 释放失败不改变本次注册失败 */ }
+    }
+    throw error
+  }
+}
+
+function mountSiteRoutes(
   ctx: Context,
   product: MagicrewProduct,
   paths: { login: string; session: string; wallet: string; checkin: string; accounts: string },
@@ -383,24 +417,38 @@ function safeParse(text: string): unknown {
   return undefined
 }
 
-/** 挂两站的全部路由。 */
-export function registerMagicrewRoutes(ctx: Context, deps: MagicrewRouteOptions): () => void {
-  const disposeCn = mountSite(ctx, MAGICREW_CN, {
-    login: POOL_MAGICREW_CN_LOGIN_PATH,
-    session: POOL_MAGICREW_CN_SESSION_PATH,
-    wallet: POOL_MAGICREW_CN_WALLET_PATH,
-    checkin: POOL_MAGICREW_CN_CHECKIN_PATH,
-    accounts: POOL_MAGICREW_CN_ACCOUNTS_PATH,
-  }, deps)
-  const disposeIntl = mountSite(ctx, MAGICREW_INTL, {
-    login: POOL_MAGICREW_INTL_LOGIN_PATH,
-    session: POOL_MAGICREW_INTL_SESSION_PATH,
-    wallet: POOL_MAGICREW_INTL_WALLET_PATH,
-    checkin: POOL_MAGICREW_INTL_CHECKIN_PATH,
-    accounts: POOL_MAGICREW_INTL_ACCOUNTS_PATH,
-  }, deps)
-  return () => {
-    disposeCn()
-    disposeIntl()
-  }
+/**
+ * 挂两站的全部路由，释放函数交给宿主的 effect（与 AutoClaw、MonkeyCode 同一做法）。
+ *
+ * R3b（F05）：之前把释放函数直接返回，而装配入口没有接收，10 条路由卸载后仍占着
+ * 路径，模式重挂时会被注册器以重复路由拒绝。现在由本实例的 effect 持有释放函数；
+ * 国际站挂载中途失败时，国内站已注册的路由立即释放，不留下半套。
+ */
+export function registerMagicrewRoutes(ctx: Context, deps: MagicrewRouteOptions): void {
+  ctx.effect(() => {
+    const disposeCn = mountSite(ctx, MAGICREW_CN, {
+      login: POOL_MAGICREW_CN_LOGIN_PATH,
+      session: POOL_MAGICREW_CN_SESSION_PATH,
+      wallet: POOL_MAGICREW_CN_WALLET_PATH,
+      checkin: POOL_MAGICREW_CN_CHECKIN_PATH,
+      accounts: POOL_MAGICREW_CN_ACCOUNTS_PATH,
+    }, deps)
+    let disposeIntl: () => void
+    try {
+      disposeIntl = mountSite(ctx, MAGICREW_INTL, {
+        login: POOL_MAGICREW_INTL_LOGIN_PATH,
+        session: POOL_MAGICREW_INTL_SESSION_PATH,
+        wallet: POOL_MAGICREW_INTL_WALLET_PATH,
+        checkin: POOL_MAGICREW_INTL_CHECKIN_PATH,
+        accounts: POOL_MAGICREW_INTL_ACCOUNTS_PATH,
+      }, deps)
+    } catch (error) {
+      disposeCn()
+      throw error
+    }
+    return () => {
+      disposeCn()
+      disposeIntl()
+    }
+  })
 }

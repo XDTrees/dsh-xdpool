@@ -83,7 +83,11 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   })
 }
 
-export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): Promise<void> {
+/**
+ * 挂载 Magpie 模式。返回是否就绪：目录加载并注册（或复用）提供者完成即为就绪；
+ * 加载失败或实例在加载完成前已卸载为未就绪。R3e 起模式控制器据此决定切换回执。
+ */
+export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): Promise<boolean> {
   const stored = readPairing()
   let controlUrl = config.magpieControlUrl ?? stored?.controlUrl ?? MAGPIE_CONTROL_DEFAULT
   try {
@@ -96,6 +100,11 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
   let pending: PendingPair | undefined
   let release: (() => void) | undefined
   let released = false
+  /**
+   * R3e（F06）：本实例是否已卸载。目录加载是异步的，可能在卸载之后才完成；
+   * 那时不得再注册适配器（清理已经跑过，没有人会回收它），已注册的立即释放。
+   */
+  let disposed = false
   let health: MagpieHealth | undefined
   let catalog: MagpieCatalog | undefined
   let revision = ''
@@ -170,6 +179,7 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     }
     reusedProvider = undefined
     const built = await createMagpieAdapter({ ctx, client, gatewayBase: health.gateway.baseUrl, catalog })
+    if (disposed) return
     dropAdapter()
     released = false
     registeredRoutes = built.routes()
@@ -179,6 +189,10 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
       return
     }
     release = ctx.llm.registerAdapter(registeredRoutes, built.adapter)
+    if (disposed) {
+      dropAdapter()
+      return
+    }
     /*
      * Plugin row order normally puts llm-pi-ai before llm-xdpool, but a profile
      * can layer them differently. Check once after the current apply turn so a
@@ -524,6 +538,7 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     })
 
     ctx.effect(() => () => {
+      disposed = true
       for (const dispose of routes.splice(0)) {
         try { dispose() } catch {}
       }
@@ -535,6 +550,11 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     if (token !== undefined) await loadAndRegister()
     else ctx.logger.info('dsh-xdpool: Magpie 模式已启用，但尚未配对；请通过 /plugins/dsh-xdpool/magpie/pair/start 配对')
   } catch (error) {
+    // R3e：实例已卸载时的迟到失败不是“启动失败”，不再记为警告。
+    if (disposed) return false
     ctx.logger.warn(`dsh-xdpool: Magpie 模式启动失败：${error instanceof Error ? error.message : String(error)}`)
+    return false
   }
+  // 加载期间实例已卸载（提前返回的路径）：同样算未就绪。
+  return !disposed
 }

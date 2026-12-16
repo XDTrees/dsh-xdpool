@@ -10,6 +10,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { AstudioAccount } from './astudio-account.ts'
 
 /** The file the accounts live in. */
@@ -49,6 +50,7 @@ export async function readAstudioAccounts(): Promise<readonly AstudioAccount[]> 
 /** Write the whole list atomically, readable only by its owner: it holds live credentials. */
 async function writeAccounts(accounts: readonly AstudioAccount[]): Promise<void> {
   const target = astudioAccountsPath()
+  protectJsonFileBeforeWrite(target, '讯飞账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(accounts, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -65,10 +67,17 @@ export async function saveAstudioAccount(account: AstudioAccount): Promise<void>
   })
 }
 
-/** Forget one account. */
+/**
+ * Forget one account.
+ *
+ * R5c（F04）：删除与保存共用同一路径锁，读改写整体串行 —— 之前它在锁外读旧表
+ * 再整表回写，和进行中的保存交错时会把刚保存的账号抹掉。
+ */
 export async function removeAstudioAccount(accountId: string): Promise<void> {
-  const existing = await readAstudioAccounts()
-  await writeAccounts(existing.filter(entry => entry.accountId !== accountId))
+  await withStoreLock(astudioAccountsPath(), async () => {
+    const existing = await readAstudioAccounts()
+    await writeAccounts(existing.filter(entry => entry.accountId !== accountId))
+  })
 }
 
 /** Forget everything. */
@@ -86,9 +95,11 @@ export async function defaultAstudioAccount(): Promise<AstudioAccount | undefine
   return accounts[0]
 }
 
-/** Replace one account's bearer in place, used after a re-mint. */
+/** Replace one account's bearer in place, used after a re-mint. R5c：与保存、删除同锁。 */
 export async function updateAstudioBearer(accountId: string, bearer: string): Promise<void> {
-  const existing = await readAstudioAccounts()
-  const next = existing.map(entry => entry.accountId === accountId ? { ...entry, bearer } : entry)
-  await writeAccounts(next)
+  await withStoreLock(astudioAccountsPath(), async () => {
+    const existing = await readAstudioAccounts()
+    const next = existing.map(entry => entry.accountId === accountId ? { ...entry, bearer } : entry)
+    await writeAccounts(next)
+  })
 }

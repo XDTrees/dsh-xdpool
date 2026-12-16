@@ -99,6 +99,7 @@ import { updateToLatest } from './update-install.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
+import { validateGroupSubmission } from './group-routing.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -302,7 +303,8 @@ export interface PoolStatusRouteOptions {
    * this plugin already keeps state.
    */
   channelUsage?: () => { pool: string; channels: Record<string, string> }
-  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<void>
+  /** R5d：返回是否写入成功，调用方据此判断设置是否生效。 */
+  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<boolean>
   /**
    * The chains plus the roster their members are drawn from, built host-side.
    *
@@ -1986,10 +1988,14 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
         try {
           const body = await readJsonBody(req)
-          const raw = Array.isArray(body) ? body : body['groups']
+          // R4d（裁决）：只接受 {groups: [...]} 对象格式，不接受裸数组；提示与实际一致。
+          const raw = body['groups']
           if (!Array.isArray(raw)) {
-            return json(res, 400, { error: 'expected {groups: [...]} (or a bare array)' })
+            return json(res, 400, { error: 'expected {groups: [...]}' })
           }
+          // R4d/R4e：保存前整表校验，非法提交不覆盖原表。
+          const checked = validateGroupSubmission(raw)
+          if (checked.error !== undefined) return json(res, 400, { error: checked.error })
           json(res, 200, await deps.saveGroups(raw))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -2234,6 +2240,10 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeRescan()
       disposeStatus()
       disposeUsage()
+      // R3a（F05）：这两条注册后曾遗漏在清理表之外，卸载后仍占着路径，
+      // 模式重挂时再次注册会被真实注册器以重复路由拒绝。
+      disposeCreditsToday()
+      disposeSpendReport()
     }
   }, 'dsh-xdpool: Web status route')
 }

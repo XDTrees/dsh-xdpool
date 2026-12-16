@@ -8,6 +8,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { MonkeycodeCredential } from './monkeycode-protocol.ts'
 
 /** The file the credentials live in. */
@@ -46,6 +47,7 @@ export async function readMonkeycodeCredentials(): Promise<readonly MonkeycodeCr
 /** Write the whole list atomically, readable only by its owner. */
 async function writeCredentials(credentials: readonly MonkeycodeCredential[]): Promise<void> {
   const target = monkeycodeAccountsPath()
+  protectJsonFileBeforeWrite(target, 'MonkeyCode 账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(credentials, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -62,10 +64,12 @@ export async function saveMonkeycodeCredential(credential: MonkeycodeCredential)
   })
 }
 
-/** Forget one site's credential. */
+/** Forget one site's credential. R5c（F04）：与保存共用同一路径锁，读改写整体串行。 */
 export async function removeMonkeycodeCredential(site: string): Promise<void> {
-  const existing = await readMonkeycodeCredentials()
-  await writeCredentials(existing.filter(entry => entry.site !== site))
+  await withStoreLock(monkeycodeAccountsPath(), async () => {
+    const existing = await readMonkeycodeCredentials()
+    await writeCredentials(existing.filter(entry => entry.site !== site))
+  })
 }
 
 /** Forget everything. */

@@ -260,6 +260,8 @@ export function MagpieAwareCard(props: PoolCardProps) {
         setLocalSwitchError(result.error ?? '无法切换到 Magpie 模式，已保留 Local 模式。')
         return
       }
+      // R3f：运行时已切换；偏好没存上时沿用同一消息区提示，不改成失败。
+      if (result.warning !== undefined) setLocalSwitchError(result.warning)
       await probe(true)
     } finally {
       if (mounted.current) setLocalSwitchBusy(false)
@@ -817,6 +819,12 @@ function MagpieModePanel({
                           if (!res.ok) {
                             setConfirmSwitchLocal(false)
                             setFeedback({ tone: 'err', text: res.error ?? '切换到 Local 模式失败，已保留 Magpie 模式。' })
+                            return
+                          }
+                          if (res.warning !== undefined) {
+                            setConfirmSwitchLocal(false)
+                            setFeedback({ tone: 'err', text: res.warning })
+                            await onRefresh()
                             return
                           }
                           setConfirmSwitchLocal(false)
