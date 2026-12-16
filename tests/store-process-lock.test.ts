@@ -4,17 +4,19 @@
  *   - 不同数据根（不同锁端点）互不阻塞：一条路径被持有时，另一条路径立即取得；
  *   - 持有者被强制结束后锁随之释放：Windows 上具名管道由系统回收，不需要任何
  *     清理或抢锁；等待方在持有者消失后取得锁并完成；
- *   - work 抛错时锁被释放，下一次可以立即取得。
+ *   - work 抛错时锁被释放，下一次可以立即取得；
+ *   - 多个真实进程并发读-改-写同一计数器：全部串行、无丢失更新。
  */
 import { describe, expect, it } from 'vitest'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve as resolvePath } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { withProcessLock } from '../src/store-process-lock.ts'
 
 const repoRoot = resolvePath(__dirname, '..')
 const holderScript = join(repoRoot, 'tests', 'fixtures', 'process-lock-holder.mts')
+const workerScript = join(repoRoot, 'tests', 'fixtures', 'process-lock-worker.mts')
 
 function isolatedRoot(): string {
   const tmp = join(repoRoot, '.tmp')
@@ -66,4 +68,38 @@ describe('跨进程互斥（R1c）', () => {
       holder.kill()
     }
   })
+
+  /**
+   * 真实多进程竞争：每个子进程都在锁内读同一个计数器、故意停留 20ms、写回 +1。
+   * 没有跨进程互斥时它们会读到同一个旧值，最终计数小于进程数；有互斥时全部串行。
+   */
+  it('多进程并发读-改-写同一计数器：全部串行，无丢失更新', async () => {
+    const root = isolatedRoot()
+    const counter = join(root, 'counter.json')
+    writeFileSync(counter, JSON.stringify({ n: 0 }), 'utf8')
+    const workers = 6
+    const children: ChildProcess[] = []
+    const exits: Promise<{ code: number | null; stderr: string }>[] = []
+    for (let i = 0; i < workers; i += 1) {
+      const child = spawn(process.execPath, [workerScript], {
+        env: { ...process.env, LOCK_TARGET: counter, COUNTER_FILE: counter, WORK_MS: '20' },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+      children.push(child)
+      exits.push(waitExit(child))
+    }
+    const results = await Promise.all(exits)
+    for (const result of results) expect(result.code, result.stderr).toBe(0)
+    expect(JSON.parse(readFileSync(counter, 'utf8'))).toEqual({ n: workers })
+  }, 60_000)
 })
+
+/** 等待子进程退出，并把 stderr 带进失败信息。 */
+function waitExit(child: ChildProcess): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    let stderr = ''
+    child.stderr?.on('data', chunk => { stderr += String(chunk) })
+    child.once('error', reject)
+    child.once('exit', code => resolve({ code, stderr }))
+  })
+}
