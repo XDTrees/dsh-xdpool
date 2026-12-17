@@ -72,13 +72,15 @@ export async function removeMonkeycodeCredential(site: string): Promise<void> {
   })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllMonkeycodeCredentials(): Promise<void> {
-  try {
-    await unlink(monkeycodeAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(monkeycodeAccountsPath(), async () => {
+    try {
+      await unlink(monkeycodeAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /** The credential for one site. */

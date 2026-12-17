@@ -71,13 +71,15 @@ export async function removeBaizhiCredential(apiKey: string): Promise<void> {
   })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllBaizhiCredentials(): Promise<void> {
-  try {
-    await unlink(baizhiAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(baizhiAccountsPath(), async () => {
+    try {
+      await unlink(baizhiAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /** The key a request should use. */

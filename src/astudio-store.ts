@@ -80,13 +80,15 @@ export async function removeAstudioAccount(accountId: string): Promise<void> {
   })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllAstudioAccounts(): Promise<void> {
-  try {
-    await unlink(astudioAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(astudioAccountsPath(), async () => {
+    try {
+      await unlink(astudioAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /** The account a request should use. */
