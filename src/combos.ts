@@ -606,9 +606,15 @@ export function buildComboCatalog(
  * longer see. Losing it costs at most one extra turn on the wrong member.
  */
 const rotation = new Map<string, { index: number; used: number }>()
-/** Forget the cursors of chains that no longer exist. */
-export function pruneRotation(combos: readonly ComboSetting[]): void {
-  const keep = new Set(combos.map(chain => chain.id).filter((id): id is string => typeof id === 'string'))
+/**
+ * Forget the cursors of chains that no longer exist.
+ *
+ * R4c（F07）：路由组虚拟模型（`group:<id>`）与组合共用同一张游标表，所以清理时
+ * 也要保留仍然存在的组；否则每次无变化刷新都会把组的轮转位置重置到首位。
+ */
+export function pruneRotation(combos: readonly ComboSetting[], groupIds: readonly string[] = []): void {
+  const keep = new Set<string>(combos.map(chain => chain.id).filter((id): id is string => typeof id === 'string'))
+  for (const id of groupIds) keep.add(`group:${id}`)
   for (const id of [...rotation.keys()]) if (!keep.has(id)) rotation.delete(id)
 }
 /** Drop every cursor. Exists for the tests, not for callers. */

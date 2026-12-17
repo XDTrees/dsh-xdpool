@@ -196,6 +196,14 @@ export interface UsageSummary {
  */
 export const USAGE_MAX_SAMPLES = 2000
 
+/** `turnId` prefix that marks a synthesised ledger row (see `UsageRecorder.backfill`). */
+export const BACKFILL_TURN_PREFIX = 'backfill:'
+
+/** The ledger's grain: one row per (channel, model). Live samples are compared on the same key. */
+function sampleKey(call: UsageCall): string {
+  return `${call.channel}\u0000${call.model}`
+}
+
 /** Days kept in the daily series. A month of history nobody scrolls to is cost without insight. */
 export const USAGE_DAY_LIMIT = 14
 
@@ -368,9 +376,14 @@ export class UsageRecorder {
    * day-aggregated ledger on disk, so the same period was already recorded and simply not
    * read.
    *
-   * Called ONCE at startup, before the first request. It REPLACES rather than appends:
-   * whatever is in memory at that moment is either empty (a fresh process) or belongs to
-   * the same ledger entries, and adding both would double every figure.
+   * Called ONCE at startup. The ledger is read asynchronously, and a request can finish
+   * while the read is in flight, so this MERGES instead of replacing (R5b / F12):
+   *   - live samples recorded before or during the read are always kept;
+   *   - a ledger row is day-grained and cannot say whether it already contains a given
+   *     live call, so a row whose (channel, model) has a live sample is skipped — the live
+   *     sample wins, and the figure stays short of the ledger rather than doubled;
+   *   - rows with no live sample are added, and earlier backfilled rows are dropped first
+   *     so a repeated backfill does not double.
    *
    * The rows are synthesised at DAY granularity — one `UsageCall` per (channel, model) with
    * the day's totals — because that is the resolution the ledger keeps. Per-call timestamps
@@ -379,8 +392,15 @@ export class UsageRecorder {
    * an empty list.
    */
   backfill(calls: readonly UsageCall[]): void {
-    this.samples = []
-    for (const call of calls) this.record(call)
+    const live = new Set<string>()
+    for (const call of this.samples) {
+      if (!call.turnId.startsWith(BACKFILL_TURN_PREFIX)) live.add(sampleKey(call))
+    }
+    this.samples = this.samples.filter(call => !call.turnId.startsWith(BACKFILL_TURN_PREFIX))
+    for (const call of calls) {
+      if (call.turnId.startsWith(BACKFILL_TURN_PREFIX) && live.has(sampleKey(call))) continue
+      this.record(call)
+    }
   }
 
   /** Aggregate the retained window. */

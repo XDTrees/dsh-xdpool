@@ -22,6 +22,8 @@ export interface ClientModeSwitchResult {
   ok: boolean
   mode?: ClientRunMode
   error?: string
+  /** 运行时已切换，但下次启动的偏好没有保存成功时给出；与 error 互斥。 */
+  warning?: string
 }
 
 export async function switchRunMode(
@@ -53,17 +55,23 @@ export async function switchRunMode(
       }
     }
     // Persist real `magpieMode` config field so future restarts remember the choice.
+    // R3f（F06）：运行时切换已经成功，落盘失败不能改写成“切换失败”，但也不能
+    // 静默吞掉 —— 用户需要知道重启后模式会回到原来的样子。
+    let warning: string | undefined
     if (settingsScope?.set !== undefined) {
       try {
-        await settingsScope.set(MAGPIE_MODE_FIELD, body.mode === 'magpie')
+        const written = await settingsScope.set(MAGPIE_MODE_FIELD, body.mode === 'magpie')
+        if (written === false) {
+          warning = PERSIST_WARNING
+        }
       } catch {
-        // Runtime backend already switched cleanly; persistence failure is non-fatal.
+        warning = PERSIST_WARNING
       }
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(XDPOOL_MODE_CHANGED_EVENT, { detail: { mode: body.mode } }))
     }
-    return { ok: true, mode: body.mode }
+    return warning === undefined ? { ok: true, mode: body.mode } : { ok: true, mode: body.mode, warning }
   } catch (error) {
     return {
       ok: false,
@@ -71,3 +79,5 @@ export async function switchRunMode(
     }
   }
 }
+
+const PERSIST_WARNING = '本次切换已生效，但运行模式偏好没有保存成功：下次启动 DSH 时会回到原来的模式，需要重新切换。'

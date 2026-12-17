@@ -45,6 +45,7 @@
   "files": [
     "lib",
     "vendor",
+    "!vendor/channel-pack/PROVENANCE.md",
     "cordis.patch.yml",
     "screenshots.json",
     "assets",

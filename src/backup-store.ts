@@ -1,6 +1,11 @@
 /**
  * 历史备份：把「立即备份」生成的加密文件留一份在插件自己的数据目录里。
  *
+ * **归属说明（R8c / F23）**：本模块目前**没有接线** —— `handleBackupsRequest` 在任何入口
+ * 都未被注册，`POOL_BACKUPS_PATH` 实际访问是 404。现行备份面板（`BackupPanel.tsx`）走的是
+ * 浏览器 IndexedDB（`src/client/backup-history.ts`），与这里的 `<DSH_HOME>/.xdpool/backups/`
+ * **互不相通**，两边的保留策略也各自独立。保留本模块供将来挂载，不删除、不自动启用。
+ *
  * 为什么放在后端
  *
  * 以前的备份只是一次浏览器下载 —— 文件去了哪、有几份，插件一概不知道，所以备份页没法列出
@@ -200,7 +205,7 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   })
 }
 
-/** `POOL_BACKUPS_PATH` 的处理函数。由 `web-status.ts` 注册。 */
+/** `POOL_BACKUPS_PATH` 的处理函数。**目前未被任何入口注册**（见文件头的归属说明）。 */
 export async function handleBackupsRequest(
   req: IncomingMessage,
   res: ServerResponse,

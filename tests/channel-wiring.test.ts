@@ -95,8 +95,12 @@ describe('the sign-in refresh', () => {
 
   it('wires every paste channel to the refresher', () => {
     // A channel whose `adopted` is a no-op is a channel that needs a restart to appear.
-    const wired = [...host.matchAll(/adopted: \(\) => \{ ownAdapterRefresherSlot\.current\?\.\(\) \}/gu)]
-    expect(wired.length, 'one per own-channel route group').toBeGreaterThanOrEqual(5)
+    // R4h：登录/移除后还要让渠道目录缓存立即失效，再刷新适配器。
+    // Marvis 不刷新适配器，但同样要失效缓存，所以单独匹配。
+    const wired = [...host.matchAll(/adopted: \(\) => \{ channelLane\.invalidate\(\); ownAdapterRefresherSlot\.current\?\.\(\) \}/gu)]
+    expect(wired.length, 'one per own-channel route group').toBeGreaterThanOrEqual(6)
+    expect(host).toContain("adopted: () => { channelLane.invalidate() }")
+    expect(host).not.toContain('adopted: () => {},')
   })
 
   it('resets the slot before building fresh adapters', () => {

@@ -9,6 +9,8 @@
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
+import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { MarvisAccount } from './marvis-protocol.ts'
 
 /** The file the accounts live in. */
@@ -55,6 +57,7 @@ export async function readMarvisAccounts(): Promise<readonly MarvisAccount[]> {
 /** Write the whole list atomically. */
 async function writeAccounts(accounts: readonly MarvisAccount[]): Promise<void> {
   const target = marvisAccountsPath()
+  protectJsonFileBeforeWrite(target, 'Marvis 账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(accounts, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -66,27 +69,35 @@ async function writeAccounts(accounts: readonly MarvisAccount[]): Promise<void> 
  *
  * Keyed by `openid`, so signing into the same account again refreshes its token instead of
  * appending a duplicate — which is what a user does when a session expires.
+ *
+ * R5c（F04）：保存与删除共用同一路径锁，读改写整体串行。
  */
 export async function saveMarvisAccount(account: MarvisAccount): Promise<void> {
-  const existing = await readMarvisAccounts()
-  const next = existing.filter(entry => entry.openid !== account.openid)
-  next.push(account)
-  await writeAccounts(next)
+  await withStoreLock(marvisAccountsPath(), async () => {
+    const existing = await readMarvisAccounts()
+    const next = existing.filter(entry => entry.openid !== account.openid)
+    next.push(account)
+    await writeAccounts(next)
+  })
 }
 
-/** Forget one account. */
+/** Forget one account. R5c（F04）：与保存同锁。 */
 export async function removeMarvisAccount(openid: string): Promise<void> {
-  const existing = await readMarvisAccounts()
-  await writeAccounts(existing.filter(entry => entry.openid !== openid))
+  await withStoreLock(marvisAccountsPath(), async () => {
+    const existing = await readMarvisAccounts()
+    await writeAccounts(existing.filter(entry => entry.openid !== openid))
+  })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllMarvisAccounts(): Promise<void> {
-  try {
-    await unlink(marvisAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(marvisAccountsPath(), async () => {
+    try {
+      await unlink(marvisAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /**

@@ -4,7 +4,7 @@
  * Why embedded rather than served from `assets/`: the browser half ships as
  * `lib/client.js`, one script the host loads into the settings dialog. Nothing
  * in that script can resolve a path relative to the package, and the plugin's
- * `/plugins/dsh-xdpool/*` routes are registered by the host half — adding one
+ * `/dsh-xdpool/*` routes are registered by the host half — adding one
  * more route for a picture that never changes would mean a second thing to keep
  * working across two host lines. A data URI has no path to get wrong.
  *
