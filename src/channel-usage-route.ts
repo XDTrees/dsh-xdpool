@@ -98,7 +98,11 @@ export function registerChannelUsageRoute(ctx: Context, deps: ChannelUsageRouteO
       if (strategy !== undefined && !isUsageStrategy(strategy)) {
         return json(res, 400, { error: 'strategy must be one of priority/round-robin/balanced/sticky/expiry' })
       }
-      writeChannelUsage(channel.trim(), strategy)
+      // R5d（F15）：写失败走本路由既有的错误通道（非 2xx + error），并带上
+      // 写入前的状态，让卡片继续显示旧值与原因；成功时的响应形状不变。
+      if (!writeChannelUsage(channel.trim(), strategy)) {
+        return json(res, 500, { error: '设置没有写入（数据目录不可写或磁盘问题），已保留原来的设置。', ...state() })
+      }
       // The answer is the state AFTER the write, so the card can paint the click
       // immediately instead of trusting its optimistic copy.
       return json(res, 200, state())

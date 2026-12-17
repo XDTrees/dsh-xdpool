@@ -173,9 +173,23 @@ export type ChannelLaneEvent =
 
 /** How long a listing is reused before it is asked again. */
 const LISTING_TTL_MS = 60_000
+/**
+ * How long a FAILED listing is remembered before it is asked again.
+ *
+ * R4h（F13）：查询失败曾被当成空列表按正常窗口缓存，上游恢复后仍要等满
+ * 60 秒才有模型。失败只做很短的重试窗口：既不让刷新反复打已知故障的渠道，
+ * 也不让一次临时故障把渠道藏上一整分钟。
+ */
+const LISTING_FAILURE_RETRY_MS = 2_000
 
 export interface ChannelLane {
   rows: () => Promise<readonly ChannelLaneRow[]>
+  /**
+   * Forget the cached listing of one channel, or of every channel. Called when a
+   * channel's accounts change (sign-in, sign-out, removal) so the next listing
+   * reflects it immediately instead of waiting out the reuse window.
+   */
+  invalidate: (channel?: string) => void
   resolve: (id: string) => { channel: string; modelId: string } | undefined
   turn: (input: {
     channel: string
@@ -213,14 +227,22 @@ export function createChannelLane(options: {
   logger?: { warn?: (...args: unknown[]) => void }
 }): ChannelLane {
   const { llm, providers, toId, attachments, logger } = options
-  const cache = new Map<string, { at: number; rows: readonly ChannelLaneRow[] }>()
+  const cache = new Map<string, { at: number; rows: readonly ChannelLaneRow[]; failed: boolean }>()
   const inflight = new Map<string, Promise<readonly ChannelLaneRow[]>>()
+  /**
+   * R4h：失效代次。失效时仍在途的查询，其结果照常返回给发起者，但不再写入
+   * 缓存 —— 否则一次注销前的旧列表会在注销后重新占住复用窗口。
+   */
+  let generation = 0
+  const generations = new Map<string, number>()
 
   const fetchRows = (channel: string): Promise<readonly ChannelLaneRow[]> => {
     const hit = cache.get(channel)
-    if (hit !== undefined && Date.now() - hit.at < LISTING_TTL_MS) return Promise.resolve(hit.rows)
+    if (hit !== undefined && Date.now() - hit.at < (hit.failed ? LISTING_FAILURE_RETRY_MS : LISTING_TTL_MS)) return Promise.resolve(hit.rows)
     const running = inflight.get(channel)
     if (running !== undefined) return running
+    let failed = false
+    const startedAt = generations.get(channel) ?? 0
     const pending = llm.listModels(channel)
       .then(models => models.map(model => ({
         id: toId(channel, model.id),
@@ -231,14 +253,19 @@ export function createChannelLane(options: {
       .catch((error: unknown) => {
         // Not signed in, no adapter, or the listing needs a network that is
         // down. All three read as "nothing to show for this one", which is what
-        // the card already says; cached briefly so a client refreshing the
-        // picker does not re-pay a known-dead listing on every request.
+        // the card already says. Remembered only for the short retry window,
+        // and never as the channel's previous rows.
+        failed = true
         logger?.warn?.(`dsh-xdpool: channel ${channel} listed no models: ${String(error)}`)
         return [] as readonly ChannelLaneRow[]
       })
     const tracked = pending.then(rows => {
-      cache.set(channel, { at: Date.now(), rows })
-      inflight.delete(channel)
+      // 失效前发起的查询：结果照常返回给发起者，但不回填缓存。
+      if ((generations.get(channel) ?? 0) === startedAt) {
+        cache.set(channel, { at: Date.now(), rows, failed })
+      }
+      // 只清除自己这条：失效后新发起的查询已替换了表里的条目。
+      if (inflight.get(channel) === tracked) inflight.delete(channel)
       return rows
     })
     inflight.set(channel, tracked)
@@ -247,6 +274,15 @@ export function createChannelLane(options: {
 
   return {
     rows: async () => (await Promise.all(providers().map(fetchRows))).flat(),
+    invalidate: (channel?: string) => {
+      generation += 1
+      for (const key of channel === undefined ? new Set([...cache.keys(), ...providers()]) : [channel]) {
+        cache.delete(key)
+        // 在途的旧查询一并作废：否则失效后的新请求会复用注销前的列表。
+        inflight.delete(key)
+        generations.set(key, generation)
+      }
+    },
     resolve: (id: string) => {
       const separator = id.indexOf(':')
       if (separator <= 0 || separator === id.length - 1) return undefined

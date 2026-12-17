@@ -11,6 +11,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { AccioCredential, AccioRegion } from './accio-protocol.ts'
 
 /** The file the credentials live in. */
@@ -52,6 +53,7 @@ export async function readAccioCredentials(): Promise<readonly AccioCredential[]
 /** Write the whole list atomically, readable only by its owner. */
 async function writeCredentials(credentials: readonly AccioCredential[]): Promise<void> {
   const target = accioAccountsPath()
+  protectJsonFileBeforeWrite(target, 'Accio 账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(credentials, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -91,21 +93,27 @@ export async function saveAccioCredential(credential: AccioCredential): Promise<
  * in that region, which is what the settings page's "sign out of this region" does.
  */
 export async function removeAccioCredential(region: AccioRegion, accessToken?: string): Promise<void> {
-  const existing = await readAccioCredentials()
-  await writeCredentials(existing.filter(entry => (
-    accessToken === undefined
-      ? entry.region !== region
-      : !(entry.region === region && entry.accessToken === accessToken)
-  )))
+  // R5c：与保存、清空共用同一路径锁。此前这里在锁外读改写，
+  // 与进行中的保存交错时会把刚写入的账号覆盖掉。
+  await withStoreLock(accioAccountsPath(), async () => {
+    const existing = await readAccioCredentials()
+    await writeCredentials(existing.filter(entry => (
+      accessToken === undefined
+        ? entry.region !== region
+        : !(entry.region === region && entry.accessToken === accessToken)
+    )))
+  })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllAccioCredentials(): Promise<void> {
-  try {
-    await unlink(accioAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(accioAccountsPath(), async () => {
+    try {
+      await unlink(accioAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /** The credential a request should use. */

@@ -79,7 +79,7 @@ shim 监听 `127.0.0.1:<随机端口>`（shim.ts:918-929），入口校验 Host/
 | `aggregate.json` | store.ts | `{enabled,providers,combos,relay{...}}`；**API key 明文在此文件** |
 | `doubao-session.json(s)` | doubao-store | 会话 cookie jar / 多账号 |
 | 其它渠道 `*-accounts.json` | 各 `*-store.ts` | 统一 `withStoreLock()`（store-lock.ts:26-55，每路径一条 promise 链防 read-modify-write 交错） |
-| `backups/` | backup-store | `{format:'dsh-xdpool/backup-encrypted',salt,iv,data}`；浏览器端加解密，Node 只存密文 |
+| `backups/` | backup-store（**未接线**：`handleBackupsRequest` 没有被任何入口注册，该路径实际 404；现行备份面板用浏览器 IndexedDB，见 `src/client/backup-history.ts`，两者互不相通） | `{format:'dsh-xdpool/backup-encrypted',salt,iv,data}`；浏览器端加解密，Node 只存密文 |
 | `startup.log` | diagnostics.ts | 追加日志，上限 512KB（约一个月重启量） |
 | `pre-update/<版本>-<时间>/` | update-install | 更新前全量备份 + `restore.json` + 回退说明；保留 5 份；失败即中止更新 |
 
@@ -111,6 +111,29 @@ shim 监听 `127.0.0.1:<随机端口>`（shim.ts:918-929），入口校验 Host/
 5. **选择器缓存**：adapter `invalidate()` 换 provider 对象 + `handle.replace()`（adapter.ts:404-419、index.ts:2658-2680）。
 6. **原子写 vs 锁**：tmp+rename 保证文件一致，`withStoreLock` 保证 read-modify-write 一致；两者都要。
 
+### 6.1 空列表在各边界的含义（模型选择转换对照表）
+
+同一个“空数组”在不同边界含义不同，这是历史兼容的结果，**禁止把任一边界统一改成“空即全关”**。回归守护见 `tests/model-selection-conversion.test.ts`。
+
+| 边界 | 缺省（未设置） | 空数组 `[]` | 非空 | 显式全关 |
+|---|---|---|---|---|
+| 主池目录 `catalog.applySelection({ enabledModelIds })` | 全部可见 | 全部可见（兼容旧配置，#122） | 只显示所列 | — |
+| 图像勾选 `imageModelIds` | 跟随上游 | 规范化为跟随上游 | 只启用所列 | 列表非空但不含某模型 = 该模型关闭 |
+| 宿主选择器桥接 `laneSelectionFrom`（`model-switch-bridge.ts`） | 不限制 | 全部禁用（选择器为空） | 只允许所列 | — |
+| 渠道包禁用集 `laneAllowedIds`（pack.js 内，极性相反：返回禁用集合） | 不禁用 | 全部禁用 | 禁用未列出的 | — |
+| 局域网共享 `relay.models`（`modelsMode: 'custom'`） | 共享全部 | 不共享任何模型 | 只共享所列 | — |
+| 豆包启用列表 `enabledDoubaoModelIds` | 不限制 | 不限制（空表按未限制规范化） | 只启用所列 | 页面用 `__none__` 表示主动全关 |
+
+主池与桥接之间的差异是有意保留的：卡片写出的 `enabledModelIds: []` 对本插件的目录表示“没有改动”，而桥接把显式空数组如实传给渠道包，所以两者只在“用户主动全部取消勾选”时表现不同，该场景由页面用非空列表或 `__none__` 表达。
+
 ## 7. vendored channel-pack
+
+### 7.1 管理接口专项回归清单（R7b 只读梳理）
+
+拆分 `registerPoolStatusRoute` 之前，以下 16 个测试文件直接挂载或调用管理路由，是“相关专项”的现有范围（2026-12-17 核对，172 项全部通过）：
+
+`routes`、`pool-routes-release`、`groups-save-validation`、`channel-usage-route`、`channel-usage-write-failure`、`session-route-route`、`session-pin`、`checkin`、`automation-switch-apply`、`preferred-account`、`web-status-concurrency`、`custom-provider`、`pool-expiry`、`credential-dead`、`gateway-rejection`、`api-doc-routes`。
+
+另有只做静态核对的 `route-contract`、`channel-wiring`、`http-404-hint`、`signin-verification`，以及渠道各自的 `*-routes.test.ts`。任何一次路由迁出都应在迁出前后各跑一遍以上集合，并逐条比对方法、路径、成功与失败响应。
 
 `vendor/channel-pack/pack.js` 由 `scripts/build-channel-pack.mjs` 生成，导出 `name/inject/apply` 供动态 import（channels.ts:41-46、276）。`apply(ctx, {disableOpencode:true})` 提供 13 渠道注册、`/api/channel-pack` RPC、本地 OpenAI 网关、`ctx.provide('accountPool')`、token ledger、dead-model 黑名单、auto-checkin 等。本插件的本地补丁见 pack.js 中的 `[xdpool-local]` 标记（lane 让位、空表保护）。其中 Trae CN 的登录设备形状（15 位非 0 `device_id` + 64 hex `machine_id`）由 `tools/patch-pack-trae-device.mjs` 打补丁，`tests/trae-cn-device-shape.test.ts` 钉住；旧形状凭证需用户重新登录，不在刷新时原地改绑。

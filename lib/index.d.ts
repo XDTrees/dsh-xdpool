@@ -3594,9 +3594,14 @@ declare class UsageRecorder {
    * day-aggregated ledger on disk, so the same period was already recorded and simply not
    * read.
    *
-   * Called ONCE at startup, before the first request. It REPLACES rather than appends:
-   * whatever is in memory at that moment is either empty (a fresh process) or belongs to
-   * the same ledger entries, and adding both would double every figure.
+   * Called ONCE at startup. The ledger is read asynchronously, and a request can finish
+   * while the read is in flight, so this MERGES instead of replacing (R5b / F12):
+   *   - live samples recorded before or during the read are always kept;
+   *   - a ledger row is day-grained and cannot say whether it already contains a given
+   *     live call, so a row whose (channel, model) has a live sample is skipped — the live
+   *     sample wins, and the figure stays short of the ledger rather than doubled;
+   *   - rows with no live sample are added, and earlier backfilled rows are dropped first
+   *     so a repeated backfill does not double.
    *
    * The rows are synthesised at DAY granularity — one `UsageCall` per (channel, model) with
    * the day's totals — because that is the resolution the ledger keeps. Per-call timestamps
@@ -3709,6 +3714,7 @@ declare class AggregateCatalog {
   /** Re-read the store and notify listeners when the roster actually changed. */
   refresh(): Promise<readonly (AggregateModelRow | ComboModelRow)[]>;
   private listeners;
+  private refreshSeq;
   onChange(listener: () => void): () => void;
   /** One third-party row by composite id, or undefined. */
   find(id: string): AggregateModelRow | undefined;
@@ -3755,6 +3761,12 @@ type ChannelLaneEvent = {
 };
 interface ChannelLane {
   rows: () => Promise<readonly ChannelLaneRow[]>;
+  /**
+   * Forget the cached listing of one channel, or of every channel. Called when a
+   * channel's accounts change (sign-in, sign-out, removal) so the next listing
+   * reflects it immediately instead of waiting out the reuse window.
+   */
+  invalidate: (channel?: string) => void;
   resolve: (id: string) => {
     channel: string;
     modelId: string;
@@ -5177,7 +5189,8 @@ interface PoolStatusRouteOptions {
     pool: string;
     channels: Record<string, string>;
   };
-  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<void>;
+  /** R5d：返回是否写入成功，调用方据此判断设置是否生效。 */
+  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<boolean>;
   /**
    * The chains plus the roster their members are drawn from, built host-side.
    *

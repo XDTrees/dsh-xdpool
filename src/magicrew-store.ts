@@ -10,6 +10,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { MagicrewCredential } from './magicrew-protocol.ts'
 
 /** 一条存下来的账号。 */
@@ -96,6 +97,7 @@ async function writeMagicrewAccounts(
   accounts: readonly MagicrewAccount[],
 ): Promise<void> {
   const path = magicrewAccountsPath(site)
+  protectJsonFileBeforeWrite(path, '超级麦吉账号文件')
   await mkdir(dirname(path), { recursive: true })
   const document: FirstFile = { version: 1, accounts: [...accounts] }
   const temp = `${path}.${String(Date.now())}.tmp`

@@ -529,11 +529,14 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
    * 为这一轮请求拿一个账号。
    *
    * `sessionId` 来自请求的亲和头。会话被强制指定过账号且那个账号当前可用时，
-   * 直接用它 —— 用户要的是「指定」而不是「建议」。判定可用的四道门与
+   * 直接用它 —— 用户要的是「指定」而不是「建议」。判定可用的门与
    * `pool.acquire` 一致：没被关掉、凭据没死、没在账号级冷却、没在这个模型上
-   * 冷却；地区也必须对得上（这个 shim 只服务自己那一边）。
+   * 冷却、没停在积分保留额之下（无余额读数照旧可用）；地区也必须对得上
+   * （这个 shim 只服务自己那一边）。停在保留额之下的固定账号，用它自己的
+   * 凭据当次确认零价才放行。
    *
-   * 任一门不过就**回退普通选号**（fail-open）：一个过期的 pin 不该把会话卡死。
+   * 任一门不过就**回退普通选号**（fail-open），pin 本身留在账本里：
+   * 一个过期或暂不可用的 pin 不该把会话卡死。
    * 回退后实际用的号照旧由 `noteSessionRoute` 记账，面板看到的是真值。
    *
    * `conversationKey` 只传给普通选号路径；指定账号优先于粘住会话。
@@ -545,6 +548,8 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     signal: AbortSignal,
   ) {
     const pinnedId = sessionId === undefined ? undefined : sessionRoutes?.pinned(sessionId)
+    /** 已为固定账号查过价的 id：后续批次不再重复查它，也不替它改判。 */
+    let pricedPinnedId: string | undefined
     if (pinnedId !== undefined) {
       const now = Date.now()
       const pinned = pool.list(region).find(account => account.id === pinnedId)
@@ -553,7 +558,23 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
         && (pinned.credentialDeadUntilMs ?? 0) <= now
         && pinned.cooldownUntilMs <= now
         && (modelId === undefined || (pinned.modelCooldowns[modelId] ?? 0) <= now)) {
-        return { account: pinned, reserveExempt: new Set<string>() }
+        // A pin orders the accounts that can serve this request; it is not a
+        // licence to spend one parked under the credit reserve the user set.
+        // The same rule as `available()`: no balance reading stays in play.
+        if (!pool.isReserved(pinned.id)) {
+          return { account: pinned, reserveExempt: new Set<string>() }
+        }
+        // Held back only by its reserve: confirm the live zero price on THIS
+        // account's own credential, never on a sibling's. Not zero (paid,
+        // unknown, missing, failed read) keeps its reserve, and the request
+        // falls through to ordinary selection below.
+        if (modelId !== undefined) {
+          const pricingSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)])
+          if (await zeroPricedHere(pinned, modelId, pricingSignal)) {
+            return { account: pinned, reserveExempt: new Set<string>([pinned.id]) }
+          }
+          pricedPinnedId = pinned.id
+        }
       }
     }
     // Try ordinary eligible accounts first: a reserve on another account must
@@ -567,26 +588,32 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     // each eligible held account separately, never granting a pool-wide bypass.
     const now = Date.now()
     const held = pool.list(region).filter(account => pool.isReserved(account.id)
+      && account.id !== pricedPinnedId
       && !pool.isDisabled(account.id) && (account.credentialDeadUntilMs ?? 0) <= now
       && account.cooldownUntilMs <= now && (account.modelCooldowns[modelId] ?? 0) <= now)
     const pricingSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)])
     await Promise.all(held.map(async account => {
-      try {
-        const models = await client.fetchModels(account.credential, pricingSignal)
-        // Only explicit zero on this requested model is sufficient; static
-        // fallbacks, stale catalogs, promotional badges and unknown prices are not.
-        const price = models.find(model => model.id === modelId)?.creditMultiplier
-        logger?.info?.(`dsh-xdpool: reserve pricing model=${modelId} region=${region ?? 'any'} price=${price ?? 'unknown'} exempt=${!pricingSignal.aborted && price === 0}`)
-        if (!pricingSignal.aborted && price === 0) {
-          reserveExempt.add(account.id)
-        }
-      } catch {
-        logger?.info?.(`dsh-xdpool: reserve pricing unavailable model=${modelId} region=${region ?? 'any'} aborted=${pricingSignal.aborted}`)
-        // Failed pricing retains THIS account's reserve. Others can still work.
-      }
+      if (await zeroPricedHere(account, modelId, pricingSignal)) reserveExempt.add(account.id)
     }))
     if (signal.aborted) return { account: undefined, reserveExempt }
     return { account: await pool.acquire(modelId, region, conversationKey, reserveExempt), reserveExempt }
+  }
+  /**
+   * Whether `account`'s OWN credentials report the requested model at zero
+   * credits right now. Only explicit zero on this model is sufficient; static
+   * fallbacks, stale catalogs, promotional badges and unknown prices are not.
+   * A failed read keeps THIS account's reserve; others can still work.
+   */
+  async function zeroPricedHere(account: WorkBuddyAccount, modelId: string, pricingSignal: AbortSignal): Promise<boolean> {
+    try {
+      const models = await client.fetchModels(account.credential, pricingSignal)
+      const price = models.find(model => model.id === modelId)?.creditMultiplier
+      logger?.info?.(`dsh-xdpool: reserve pricing model=${modelId} region=${region ?? 'any'} price=${price ?? 'unknown'} exempt=${!pricingSignal.aborted && price === 0}`)
+      return !pricingSignal.aborted && price === 0
+    } catch {
+      logger?.info?.(`dsh-xdpool: reserve pricing unavailable model=${modelId} region=${region ?? 'any'} aborted=${pricingSignal.aborted}`)
+      return false
+    }
   }
   /**
    * "The same model has a paid row" sentence for a 429 body, or undefined.
