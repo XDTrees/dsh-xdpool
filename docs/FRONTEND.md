@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({ id: 'dsh-xdpool', factory: (require) => { ... } }
 
 - **翻译**：`ctx.locale.register('settings.xdpool', {zh,en})` + `bind`（`index.tsx:121-123`）。
 - **settingsScope**：`resolveSettingsScope()`（`index.tsx:418-450`）软探测——0.1.7 走 `configForms.get(entryId)`（entryId 从 `forms.describe()` 动态解析），0.1.5 走 `settingsScope.bind({namespace:'xdpool'})`，都没有则只读降级。**绝不直接属性访问 `ctx.configForms`**。
-- **业务数据**：全部 HTTP fetch（同源 `/plugins/dsh-xdpool/*`）或 pack RPC（`channel-rpc.ts:callPack`）。无 redux/context，状态是各组件 `useState`。
+- **业务数据**：全部 HTTP fetch（同源 `/dsh-xdpool/*`）或 pack RPC（`channel-rpc.ts:callPack`）。无 redux/context，状态是各组件 `useState`。
 
 ## 2. 页面路由
 
@@ -80,7 +80,7 @@ pool(账号池) / channels(登录通道) / aggregate(聚合渠道) / ledger(数�
 
 ## 4. 主要组件清单
 
-所有 `POOL_*` 路径常量在 `src/status-paths.ts`（前缀 `/plugins/dsh-xdpool`）。
+所有 `POOL_*` 路径常量在 `src/status-paths.ts`（前缀 `/dsh-xdpool`，没有 `/plugins` 段）。
 
 | 组件 | 职责 | 关键 HTTP / RPC |
 |---|---|---|

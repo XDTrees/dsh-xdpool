@@ -56,8 +56,8 @@
 | 方法 | 路径 | 请求体 | 响应 / 副作用 | 位置 |
 |---|---|---|---|---|
 | POST | `/checkin` | `{accountId}` | 已领：`{ok:true,alreadyCheckedIn:true,claim:{credit:0,...}}`；领取：`{ok:true,claim:{credit,streakDays,isStreakDay}}`。**先 `freshCredential` 刷新凭据**；凭据过期/上游 401 返回 409 + 中文提示；活动未开放 409 | web-status.ts:1194-1246 |
-| POST | `/automation/run` | `{job:'all'|'checkin'|'report'|'tasks'|'streak', force?:boolean}` | `{ok:true,job,started:boolean}`；**启动后台任务不等待结果**，卡片轮询 status | web-status.ts:1368-1390 |
-| POST | `/automation/set` | `{enabled:boolean, hours?:{checkin?,report?,tasks?,streak?,travel?}}`，小时为 0–23 整数数组，每项最多 24 个 | `{ok:true,enabled,automation}`；写入后核对调度器是否真的采用，未采用返回 500 | web-status.ts:1644-1666 |
+| POST | `/automation/run` | `{job:'all'|'checkin'|'report'|'tasks'|'streak'|'travel'|'compensation', force?:boolean}` | `{ok:true,job,started:boolean}`；**启动后台任务不等待结果**，卡片轮询 status | web-status.ts:1368-1390 |
+| POST | `/automation/set` | `{enabled:boolean, hours?:{checkin?,report?,tasks?,streak?,travel?,compensation?}}`，小时为 0–23 整数数组，每项最多 24 个 | `{ok:true,enabled,automation}`；写入后核对调度器是否真的采用，未采用返回 500 | web-status.ts:1644-1666 |
 | POST | `/mode` | `{mode:'local'|'magpie'}` | `{ok,mode,prevMode?}`；切到 Magpie 前先在线预检与配对检查；**等目标目录就绪才返回成功**，未就绪或挂载失败回滚到原模式；切换进行中返回 `busy`，离线/未配对返回 `magpie_offline` / `not_paired`，双失败返回 `switch_failed` 或 `recover_failed` | backend/mode-controller.ts |
 | GET/POST | `/update` | POST 强制跳过缓存 | `UpdateStatus`：`current,latest?,newer,publishedAt?,notes?,notesTitle?,error?,checkedAt`；异常也返回 200 + error | web-status.ts:1747-1768 |
 | POST | `/update/install` | **body 完全忽略** | `InstallResult`：`ok,version?,restartRequired,steps?:[download,verify,backup,write,sync],backupPath?`。下载 tgz → 校验 → 备份 → 写 package.json → **pnpm 同步 lockfile/node_modules**；失败回滚 | web-status.ts:1777-1793、update-install.ts:202-362 |
@@ -75,12 +75,12 @@
 
 ## 5. 渠道登录 / 额度（通用模式）
 
-除 Doubao 外，各渠道路由结构相似，注册在 `src/{doubao,marvis,astudio,accio,monkeycode,baizhi,autoclaw,magicrew}-routes.ts`，路径前缀 `/plugins/dsh-xdpool/<channel>/`：
+除 Doubao 外，各渠道路由结构相似，注册在 `src/{doubao,marvis,astudio,accio,monkeycode,baizhi,autoclaw,magicrew}-routes.ts`，路径前缀 `/dsh-xdpool/<channel>/`（没有 `/plugins` 段；双站点渠道另有 `-intl` / `-cn` 后缀）：
 
 | 子路径 | 方法 | 典型请求/响应 | 副作用 |
 |---|---|---|---|
 | `/session` | GET | `{ok:true,signedIn,accounts[],models?}`；`strip()` 不返回 token/cookie | 只读（Doubao 的 GET 例外：发现浏览器有效会话时会采纳） |
-| `/session` | POST | `{credential}` / `{apiKey}` / `{jwt}` 等 → `{ok:true,signedIn:true,modelCount,models}` 或 `200 {ok:false,reason}` | 上游验证凭据 → 写渠道 store → `adopted()` 刷新 adapter |
+| `/session` | POST | `{credential}` / `{apiKey}` / `{jwt}` 等 → `{ok:true,signedIn:true,modelCount,models}`；凭据验证不通过是 `200 {ok:false,reason}`（业务答复），路由内部异常才是 `500 {error}` | 上游验证凭据 → 写渠道 store → `adopted()` 让目录缓存失效并刷新 adapter |
 | `/session` | DELETE | 可带 `{accountId}` / `{openid}` / `{region}`；缺省删全部 | 删 store 中账号 |
 | `/browser-login` `/login` | POST | 无 body → `200 {ok:true,signedIn:true,...}` 或 `200 {ok:false,reason}` | **打开真实浏览器窗口**登录，读 cookie/token |
 | `/send-code` | POST | `{phone}` → `{ok:true}` | **发短信** |
@@ -88,6 +88,38 @@
 | `/paste` | POST | `{callback}` → 从 URL 提取 `code` 换 token | 上游 `exchangeCode` |
 | `/wallet` `/quota` | GET | `{ok,signedIn,...balance}`；异常也 `200 {ok:false,error}` | 发上游余额请求（Magicrew/AutoClaw 并发多账号） |
 | `/checkin` `/claim` `/campaign` | POST/GET | `{ok,...result}` | 领积分/任务（发上游请求） |
+
+### 5.1 账号渠道的完整路由清单
+
+下表由 `src/status-paths.ts` 的常量逐条核对（`tests/api-doc-routes.test.ts` 守护）。双站点渠道各自独立注册：
+
+| 渠道 | 已注册子路径 |
+|---|---|
+| `accio` | `/oauth-login` `/quota` `/session` |
+| `astudio` | `/browser-login` `/checkin` `/login` `/session` `/wallet` |
+| `autoclaw` | `/code-login` `/send-code` `/session` `/wallet` |
+| `autoclaw-cn` | `/code-login` `/send-code` `/session` `/wallet` |
+| `baizhi` | `/browser-login` `/checkin` `/session` `/wallet` |
+| `doubao` | `/automation` `/campaign` `/claim` `/models` `/quota` `/session` |
+| `magicrew` | `/accounts` `/checkin` `/login` `/session` `/wallet` |
+| `magicrew-intl` | `/accounts` `/checkin` `/login` `/session` `/wallet` |
+| `marvis` | `/login` `/native` `/options` `/paste` `/session` `/wallet` |
+| `monkeycode` | `/browser-login` `/session` `/wallet` |
+| `monkeycode-intl` | `/browser-login` `/session` `/wallet` |
+
+### 5.2 Magpie 控制面代理（不属于账号渠道）
+
+Magpie 模式在 `/dsh-xdpool/magpie/` 下代理控制面请求，由 `src/backend/magpie-mode.ts` 注册，路径常量在 `src/status-paths.ts` 的 `POOL_MAGPIE_*`：
+
+`/status` · `/pair/start` · `/pair/status` · `/unpair` · `/usage` · `/quotas` · `/accounts` · `/catalog` · `/providers` · `/provider/models` · `/groups` · `/plugins` · `/gateway-keys` · `/provider/<id>/test` · `/action`
+
+这些路由只在 Magpie 模式挂载；`local` 模式下访问返回 404。
+
+### 5.3 渠道登录/额度路由的通用行为
+
+- 每条路由都先过来源校验（见第 0 节），失败 `403 {error:'origin-not-trusted'}`。
+- **业务失败与程序失败分开**：凭据验证不通过、会话已失效、上游明确拒绝等属于业务答复，返回 `200 {ok:false,reason}`；路由内部异常（读文件失败、未预期错误）才是 `500 {error}`。
+- 写账号成功后调用该渠道的 `adopted()`：让渠道目录缓存立即失效（R4h），需要时再刷新 adapter。
 
 **逐渠道细节**（请求字段名、站点变体）见源码：Doubao `doubao-routes.ts:94-344`；Marvis `marvis-routes.ts:69-213`；AStudio `astudio-routes.ts:139-329`；Accio `accio-routes.ts:69-158`；MonkeyCode `monkeycode-routes.ts:69-197`（`monkeycode` / `monkeycode-intl` 双站点同一实现）；百智云 `baizhi-routes.ts:71-204`；AutoClaw `autoclaw-routes.ts:65-227`（`autoclaw` / `autoclaw-cn`）；MagiCrew `magicrew-routes.ts:101-406`（`magicrew` / `magicrew-intl`）。
 
