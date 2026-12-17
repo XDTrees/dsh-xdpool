@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.4](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.3...dsh-xdpool-v3.4.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **marvis:** 收口 uskey 三模式语义与错误归因 ([#298](https://github.com/XDTrees/dsh-xdpool/issues/298)) ([586d2e4](https://github.com/XDTrees/dsh-xdpool/commit/586d2e46d9b03afd69362f5f44acebd2e06d4d08))
+
 ## [3.4.3](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.2...dsh-xdpool-v3.4.3) (2026-12-14)
 
 
