@@ -21,7 +21,13 @@ import {
   POOL_MARVIS_SESSION_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from './status-paths.ts'
-import { ensureMarvisNative, marvisNativeStatus } from './marvis-protocol.ts'
+import {
+  ensureMarvisNative,
+  marvisNativeStatus,
+  marvisUskeyStatus,
+  normalizeMarvisUskeyMode,
+  type MarvisUskeyMode,
+} from './marvis-protocol.ts'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { browserLogin } from './marvis-login.ts'
 import { deviceGuid } from './marvis-device.ts'
@@ -42,10 +48,14 @@ export interface MarvisRouteOptions {
   accounts: () => Promise<readonly { openid: string; nickname?: string; loginType: string }[]>
   /** Called after a successful sign-in, so the adapter sees it without a restart. */
   adopted: () => void
-  /** 当前的首行改写配置。 */
-  options: () => Promise<MarvisFirstLineOption>
-  /** 写入首行改写配置；只带了的字段才改。 */
-  saveOptions: (patch: { mode?: MarvisFirstLineMode; text?: string }) => Promise<void>
+  /** 当前的首行改写与 uskey 模式配置。 */
+  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode }>
+  /** 写入配置；只带了的字段才改。 */
+  saveOptions: (patch: {
+    mode?: MarvisFirstLineMode
+    text?: string
+    uskeyMode?: MarvisUskeyMode
+  }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }
 
@@ -246,11 +256,14 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
         try {
           if (req.method === 'GET') {
             const current = await deps.options()
+            const uskeyMode = normalizeMarvisUskeyMode(current.uskeyMode)
             return json(res, 200, {
               ok: true,
               mode: normalizeFirstLineMode(current.mode),
               text: current.text,
               effective: normalizeFirstLineText(current.text),
+              uskeyMode,
+              uskey: marvisUskeyStatus(uskeyMode),
             })
           }
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
@@ -258,13 +271,17 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
           await deps.saveOptions({
             ...(typeof body['mode'] === 'string' ? { mode: normalizeFirstLineMode(body['mode']) } : {}),
             ...(typeof body['text'] === 'string' ? { text: body['text'] } : {}),
+            ...(body['uskeyMode'] !== undefined ? { uskeyMode: normalizeMarvisUskeyMode(body['uskeyMode']) } : {}),
           })
           const next = await deps.options()
+          const uskeyMode = normalizeMarvisUskeyMode(next.uskeyMode)
           return json(res, 200, {
             ok: true,
             mode: normalizeFirstLineMode(next.mode),
             text: next.text,
             effective: normalizeFirstLineText(next.text),
+            uskeyMode,
+            uskey: marvisUskeyStatus(uskeyMode),
           })
         } catch (error: unknown) {
           return json(res, 500, { error: messageOf(error) })

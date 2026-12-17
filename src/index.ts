@@ -567,6 +567,14 @@ export interface Config {
    */
   marvisFirstLineText?: string
   /**
+   * Marvis uskey 生成模式。
+   *
+   * `auto`（默认）只用原生组件；不可用时在发请求前中止并给出诊断，**不会**自动启用
+   * 实验性的 `local`。`native` 同义（只强调原生）；`local` 是显式选择的实验性本地生成。
+   * 旧配置没有这个键时按 `auto` 处理。
+   */
+  marvisUskeyMode?: 'auto' | 'native' | 'local'
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -816,6 +824,15 @@ export const Config: z<Config> = z.object({
   marvisFirstLineText: asVolatile(
     z.string().default('')
       .description('Marvis first-line replacement; empty uses the built-in "You are Marvis, Tencent AI assistant."'),
+  ),
+  /**
+   * Marvis uskey 生成方式：auto / native / local。
+   *
+   * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。缺省 auto，旧设置自动兼容。
+   */
+  marvisUskeyMode: asVolatile(
+    z.union(['auto', 'native', 'local']).default('auto')
+      .description('Marvis uskey generation: auto (native SDK only; stop with a diagnosis when unavailable), native (same, explicit), or local (experimental format-compatible generation only)'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
@@ -2206,10 +2223,12 @@ function canonicalJson(value: unknown): string {
       options: async () => ({
         mode: current().marvisFirstLineMode ?? 'blocked',
         text: current().marvisFirstLineText ?? '',
+        uskeyMode: current().marvisUskeyMode ?? 'auto',
       }),
       saveOptions: async (patch) => {
         if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
         if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
+        if (patch.uskeyMode !== undefined) await setSetting('marvisUskeyMode', patch.uskeyMode, patch.uskeyMode)
       },
       trustedHosts,
     })
@@ -3074,6 +3093,10 @@ function canonicalJson(value: unknown): string {
                 mode: current().marvisFirstLineMode ?? 'blocked',
                 text: current().marvisFirstLineText ?? '',
               }),
+              /** 每次请求现读；改设置立刻生效。 */
+              uskeyMode: () => current().marvisUskeyMode ?? 'auto',
+              /** 原生签名失败的诊断日志。 */
+              log: (message: string) => { ctx.logger.warn(`dsh-xdpool: ${message}`) },
               /**
                * Durable images are bytes in the host attachment store, not URLs. Marvis accepts
                * only `image_url` parts carrying a `data:image/…;base64` URL, so the normalized

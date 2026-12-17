@@ -75,10 +75,10 @@ afterEach(() => {
 })
 
 describe('the chat path refuses to send an unsigned request', () => {
-  it('aborts before fetch when the SDK is unavailable', async () => {
+  it('native mode aborts before fetch when the SDK is unavailable', async () => {
     const calls = recordFetch([])
     setMarvisBeaconLoaderForTesting(() => null)
-    await expect(chat(QQ)).rejects.toThrow(/Beacon|中止/u)
+    await expect(chat(QQ, { uskeyMode: 'native' })).rejects.toThrow(/Beacon|中止/u)
     // 关键：一次网络请求都没有发出去。
     expect(calls).toHaveLength(0)
   })

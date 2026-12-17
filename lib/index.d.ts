@@ -5391,6 +5391,14 @@ export interface Config {
    */
   marvisFirstLineText?: string;
   /**
+   * Marvis uskey 生成模式。
+   *
+   * `auto`（默认）只用原生组件；不可用时在发请求前中止并给出诊断，**不会**自动启用
+   * 实验性的 `local`。`native` 同义（只强调原生）；`local` 是显式选择的实验性本地生成。
+   * 旧配置没有这个键时按 `auto` 处理。
+   */
+  marvisUskeyMode?: 'auto' | 'native' | 'local';
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in

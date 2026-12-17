@@ -14,9 +14,11 @@
  * @module dsh-xdpool/marvis-host-adapter
  */
 import {
+  CONTEXT_WINDOW_EXCEEDED_CODE,
   ToolCallId,
   LlmAdapter,
   LlmError,
+  QUOTA_EXCEEDED_CODE,
   ReasoningEffortId,
   type GenerateOptions,
   type LlmModelInfo,
@@ -25,9 +27,15 @@ import {
   type PreparedAdapterCall,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import type { MarvisAccount } from './marvis-protocol.ts'
+import {
+  MarvisSignatureError,
+  normalizeMarvisUskeyMode,
+  type MarvisAccount,
+  type MarvisUskeyMode,
+} from './marvis-protocol.ts'
 import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
 import {
+  MarvisError,
   marvisChat,
   type MarvisDelta,
   type MarvisFirstLineOption,
@@ -70,10 +78,45 @@ export interface MarvisHostAdapterOptions {
    * 以 getter 传入而不是值：设置页改完立刻生效，不必重启宿主 —— 与账号读取同一个理由。
    */
   firstLine?: () => MarvisFirstLineOption
+  /** uskey 生成模式；缺省 auto。每次请求现读，改设置立刻生效。 */
+  uskeyMode?: () => MarvisUskeyMode
+  /** 诊断日志：原生签名失败时调用，由宿主接到自己的 logger。 */
+  log?: (message: string) => void
 }
 
 /** 到期前 5 分钟就算过期，和上游 refresh 的 lead time 一致。 */
 const REFRESH_MARGIN_MS = 5 * 60_000
+
+/**
+ * 把 Marvis 的失败归因翻译成宿主认识的 `LlmError` 码。
+ *
+ * 宿主对 `AUTH` / `QUOTA` / `RATE_LIMIT` 有固定文案，所以登录过期、配额用完、风控拦截
+ * 必须用各自的字面量；风控、普通 403 与内容过滤用 `PERMISSION` 让上游原文透出，不能被渲染成
+ * 「密钥无效」或「额度用完」。`QUOTA_EXCEEDED_CODE` 的字面量是 `QUOTA`，直接引用常量。
+ */
+export function marvisLlmFailure(error: Error): Error {
+  if (error instanceof MarvisError) {
+    const code = error.kind === 'auth'
+      ? 'AUTH'
+      : error.kind === 'quota'
+        ? QUOTA_EXCEEDED_CODE
+        : error.kind === 'rate_limit'
+          ? 'RATE_LIMIT'
+          : error.kind === 'risk' || error.kind === 'forbidden' || error.kind === 'content'
+            ? 'PERMISSION'
+            : error.kind === 'context_window'
+              ? CONTEXT_WINDOW_EXCEEDED_CODE
+              : error.kind === 'model_unavailable' || error.kind === 'invalid_request'
+                ? 'INVALID_REQUEST'
+                : 'SERVER'
+    return new LlmError(error.message, code, { status: error.status, cause: error })
+  }
+  if (error instanceof MarvisSignatureError) {
+    // 本地出票失败：不是账号或配额问题，重试不会自愈；保留原文让用户看到修法。
+    return new LlmError(error.message, 'INVALID_REQUEST', { cause: error })
+  }
+  return error
+}
 
 /**
  * The adapter.
@@ -84,6 +127,8 @@ const REFRESH_MARGIN_MS = 5 * 60_000
  */
 export class MarvisHostAdapter extends LlmAdapter {
   private readonly options: MarvisHostAdapterOptions
+  /** 同一条签名失败只记一次日志，避免每次请求刷屏。 */
+  private readonly logged = new Set<string>()
 
   constructor(options: MarvisHostAdapterOptions) {
     super()
@@ -153,6 +198,7 @@ export class MarvisHostAdapter extends LlmAdapter {
     const signal = options['signal'] instanceof AbortSignal
       ? options['signal'] as AbortSignal
       : new AbortController().signal
+    const uskeyMode = normalizeMarvisUskeyMode(this.options.uskeyMode?.() ?? 'auto')
 
     /** Chunks are queued and drained so a long answer arrives progressively. */
     const queue: MarvisDelta[] = []
@@ -167,6 +213,7 @@ export class MarvisHostAdapter extends LlmAdapter {
       ...(tools === undefined ? {} : { tools }),
       ...(this.options.readImage === undefined ? {} : { resolveImages: this.options.readImage }),
       ...(this.options.firstLine === undefined ? {} : { firstLine: this.options.firstLine() }),
+      uskeyMode,
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxTokens === undefined ? {} : { maxTokens }),
       ...(stop === undefined ? {} : { stop }),
@@ -175,7 +222,17 @@ export class MarvisHostAdapter extends LlmAdapter {
       onDelta: delta => { queue.push(delta) },
     })
       .then((result) => { finished = result })
-      .catch((error: unknown) => { failure = error instanceof Error ? error : new Error(String(error)) })
+      .catch((error: unknown) => {
+        const caught = error instanceof Error ? error : new Error(String(error))
+        failure = caught
+        if (caught instanceof MarvisSignatureError) {
+          const line = `Marvis uskey 签名失败（模式 ${uskeyMode}）：${caught.message}`
+          if (!this.logged.has(line)) {
+            this.logged.add(line)
+            this.options.log?.(line)
+          }
+        }
+      })
       .finally(() => { done = true })
 
     /**
@@ -293,7 +350,7 @@ export class MarvisHostAdapter extends LlmAdapter {
       }
     }
     await turn
-    if (failure !== undefined) throw failure
+    if (failure !== undefined) throw marvisLlmFailure(failure)
 
     yield* closeOpenContent()
     /**

@@ -872,21 +872,64 @@ async function readMarvisNative(force = false): Promise<MarvisNativeState | unde
  * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
  * `always` 每个请求都换首行，`off` 一个字节都不改。
  */
+type MarvisUskeyModeValue = 'auto' | 'native' | 'local'
+
+/** 后端算好的 uskey 出票状态（只用于展示诊断，不参与出票）。 */
+interface MarvisUskeyState {
+  mode: MarvisUskeyModeValue
+  /** 当前模式下这次请求会用哪个来源；native 不可用时为 null。 */
+  active: 'native' | 'local' | null
+  reason: string
+  nativeReady: boolean
+  nativeDir: string
+  nativeMissing: readonly string[]
+  platform: string
+}
+
 interface MarvisFirstLineSettings {
   mode: 'off' | 'blocked' | 'always'
   /** 用户填的原文；空串表示用内置兜底句。 */
   text: string
   /** 真正会写进请求的那一行（后端算好的；留空时就是内置句）。 */
   effective: string
+  /** uskey 生成方式；旧后端没有这个字段时按 auto。 */
+  uskeyMode: MarvisUskeyModeValue
+  /** 出票状态；旧后端没有这个字段时不画。 */
+  uskey?: MarvisUskeyState
+}
+
+function marvisUskeyModeOf(raw: unknown): MarvisUskeyModeValue {
+  return raw === 'native' || raw === 'local' ? raw : 'auto'
+}
+
+function marvisUskeyStateOf(body: Record<string, unknown>): MarvisUskeyState | undefined {
+  const raw = body['uskey']
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const active = record['active'] === 'native' || record['active'] === 'local' ? record['active'] : null
+  return {
+    mode: marvisUskeyModeOf(record['mode']),
+    active,
+    reason: typeof record['reason'] === 'string' ? record['reason'] : '',
+    nativeReady: record['nativeReady'] === true,
+    nativeDir: typeof record['nativeDir'] === 'string' ? record['nativeDir'] : '',
+    nativeMissing: Array.isArray(record['nativeMissing'])
+      ? record['nativeMissing'].filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    platform: typeof record['platform'] === 'string' ? record['platform'] : '',
+  }
 }
 
 /** 把一个未校验的响应体收成设置；形状不认识就当不存在。 */
 function marvisFirstLineOf(body: Record<string, unknown>): MarvisFirstLineSettings {
   const mode = body['mode']
+  const uskey = marvisUskeyStateOf(body)
   return {
     mode: mode === 'always' || mode === 'off' || mode === 'blocked' ? mode : 'blocked',
     text: typeof body['text'] === 'string' ? body['text'] : '',
     effective: typeof body['effective'] === 'string' ? body['effective'] : '',
+    uskeyMode: marvisUskeyModeOf(body['uskeyMode']),
+    ...(uskey === undefined ? {} : { uskey }),
   }
 }
 
@@ -903,7 +946,11 @@ async function readMarvisFirstLine(): Promise<MarvisFirstLineSettings | undefine
 
 /** 写回一次；答后端算好的新值，失败答 undefined（卡片保留旧值）。 */
 async function saveMarvisFirstLine(
-  patch: { mode?: MarvisFirstLineSettings['mode']; text?: string },
+  patch: {
+    mode?: MarvisFirstLineSettings['mode']
+    text?: string
+    uskeyMode?: MarvisUskeyModeValue
+  },
 ): Promise<MarvisFirstLineSettings | undefined> {
   try {
     const response = await fetch(POOL_MARVIS_OPTIONS_PATH, {
@@ -4083,7 +4130,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               {marvisNative.ready ? null : (
                 <span className="banner-d">
                   {marvisNative.platform !== 'win32'
-                    ? '非 Windows 端暂不适配：这个渠道会用随机指纹，可能被上游以 4100404 拒绝。'
+                    ? '非 Windows 端没有原生组件：auto / native 会在发出前中止并提示；只有显式选择 local（实验性）才会用本地生成的 uskey（可能被上游以 4100404 拒绝）。'
                     : (t?.('channelpool.marvisNativeMissing')
                       ?? '请先安装一次腾讯 Marvis 客户端（无需打开）。本插件登录并缓存组件后，即可把它卸载。')}
                 </span>
@@ -4178,6 +4225,56 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               <span className="banner-d">
                 {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
                   ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
+              </span>
+              {/*
+                uskey 生成方式：auto / native / local。
+                状态文字来自后端实际探测结果；本地生成会明确提示「上游通常会以 4100404 拒绝」，
+                不让用户误以为本地票等同于官方 SDK 现签。
+              */}
+              <span
+                className="banner-d"
+                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+              >
+                <span>{t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}</span>
+                <select
+                  className="tiny"
+                  aria-label={t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}
+                  value={marvisFirstLine.uskeyMode}
+                  disabled={isBusy}
+                  onChange={(event) => {
+                    const uskeyMode = event.target.value
+                    if (uskeyMode !== 'auto' && uskeyMode !== 'native' && uskeyMode !== 'local') return
+                    setMarvisFirstLine({ ...marvisFirstLine, uskeyMode })
+                    void saveMarvisFirstLine({ uskeyMode }).then((next) => {
+                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                    })
+                  }}
+                >
+                  <option value="auto">
+                    {t?.('channelpool.marvisUskeyAuto') ?? '自动（仅原生组件；缺失时中止并诊断）'}
+                  </option>
+                  <option value="native">{t?.('channelpool.marvisUskeyNative') ?? '仅原生组件'}</option>
+                  <option value="local">{t?.('channelpool.marvisUskeyLocal') ?? '仅本地生成（实验性）'}</option>
+                </select>
+                {marvisFirstLine.uskey === undefined ? null : marvisFirstLine.uskey.active === 'native' ? (
+                  <span>
+                    {t?.('channelpool.marvisUskeyActiveNative', { dir: marvisFirstLine.uskey.nativeDir })
+                      ?? `当前：原生组件现签（${marvisFirstLine.uskey.nativeDir}）`}
+                  </span>
+                ) : marvisFirstLine.uskey.active === 'local' ? (
+                  <span>
+                    {t?.('channelpool.marvisUskeyActiveLocal', { reason: marvisFirstLine.uskey.reason })
+                      ?? `当前：实验性本地生成（${marvisFirstLine.uskey.reason}）`}
+                    {' '}
+                    {t?.('channelpool.marvisUskeyLocalWarning')
+                      ?? '实验性功能：本地生成只保证格式一致，不含官方签名，上游通常会以 4100404 拒绝；仅在明确接受该风险时使用。'}
+                  </span>
+                ) : (
+                  <span>
+                    {t?.('channelpool.marvisUskeyUnavailable', { reason: marvisFirstLine.uskey.reason })
+                      ?? `当前：无法使用原生出票（${marvisFirstLine.uskey.reason}），请求会在发出前中止`}
+                  </span>
+                )}
               </span>
             </span>
           </div>
