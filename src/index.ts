@@ -2238,10 +2238,13 @@ function canonicalJson(value: unknown): string {
       trustedHosts,
       save: (session, slot) => {
         adoptDoubaoSession(session)
+        // R4h：账号变化后让渠道目录缓存立即失效，否则注销/换号后仍会命中旧窗口。
+        channelLane.invalidate('doubao')
         void writeStoredSession(session, slot)
       },
       clear: () => {
         adoptDoubaoSession(undefined)
+        channelLane.invalidate('doubao')
         void removeStoredSession()
       },
       automation: () => doubaoAutomation,

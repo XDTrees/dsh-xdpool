@@ -71,6 +71,33 @@ async function mount(): Promise<{ routes: Map<string, unknown>; cleanup: () => v
 }
 
 describe('本地管理路由的注册与释放（R3a / F05）', () => {
+  it('注册中途失败时，已注册的路由被逆序释放（R3a 复审）', () => {
+    const routes = new Map<string, unknown>()
+    const disposed: string[] = []
+    let count = 0
+    const ctx = {
+      effect(fn: () => unknown) { return fn() },
+      webServer: {
+        register(entry: { path: string; handler: unknown }) {
+          count += 1
+          // 第 2 条注册失败：模拟「32 条里有一条抛错」
+          if (count === 2) throw new Error('injected registration failure')
+          routes.set(entry.path, entry.handler)
+          return () => { disposed.push(entry.path); routes.delete(entry.path) }
+        },
+      },
+    }
+    const pool = { list: () => [] } as unknown as WorkBuddyAccountPool
+    expect(() => registerPoolStatusRoute(ctx as never, {
+      pool,
+      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+      client: new WorkBuddyUpstreamClient(),
+    })).toThrow('injected registration failure')
+    // 第 1 条已注册，必须被释放；表里不应留下任何路由
+    expect(disposed).toHaveLength(1)
+    expect([...routes.keys()]).toEqual([])
+  })
+
   it('卸载后路由表回到空集合，包括今日消耗与支出报告两条', async () => {
     const { routes, cleanup } = await mount()
     expect(routes.has(POOL_STATUS_PATH)).toBe(true)

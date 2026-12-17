@@ -148,12 +148,19 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     release = undefined
   }
 
-  async function loadAndRegister(): Promise<void> {
-    if (token === undefined) return
+  /**
+   * 加载目录并接入提供者。返回**是否真的就绪**。
+   *
+   * R3e（复审）：此前所有提前 return 都是 void，外层永远报「就绪」——未配对、网关离线、
+   * reuse 却找不到 provider、目录为空、加载期间被卸载，都会被模式控制器当成切换成功。
+   * 现在只有「实际注册了分组」或「复用了已有 provider」才算就绪。
+   */
+  async function loadAndRegister(): Promise<boolean> {
+    if (token === undefined) return false
     health = await client.health()
     if (!health.gateway.online || !health.paired) {
       ctx.logger.warn('dsh-xdpool: Magpie 模式已启用，但 Magpie Gateway 离线或配对无效；不注册模型，不回退到本地 Node')
-      return
+      return false
     }
     catalog = await client.catalog()
     revision = catalog.revision
@@ -187,29 +194,29 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
       dropAdapter()
       reusedProvider = existing
       ctx.logger.info(`dsh-xdpool: 检测到已有 Magpie provider "${existing}"，复用而不注册 ${MAGPIE_PROVIDER_PREFIX}-* 分组，避免重复模型`)
-      return
+      return true
     }
     if (providerMode === 'reuse') {
       dropAdapter()
       reusedProvider = undefined
       ctx.logger.warn('dsh-xdpool: magpieProviderMode=reuse，但没有找到已有的 Magpie provider；不注册模型')
-      return
+      return false
     }
     reusedProvider = undefined
     const built = await createMagpieAdapter({ ctx, client, gatewayBase: health.gateway.baseUrl, catalog })
-    if (disposed) return
+    if (disposed) return false
     dropAdapter()
     released = false
     registeredRoutes = built.routes()
     if (registeredRoutes.length === 0) {
       // An empty route set cannot be registered; an empty catalog has nothing to pick anyway.
       ctx.logger.warn('dsh-xdpool: Magpie 目录为空，不注册模型分组')
-      return
+      return false
     }
     release = ctx.llm.registerAdapter(registeredRoutes, built.adapter)
     if (disposed) {
       dropAdapter()
-      return
+      return false
     }
     /*
      * Plugin row order normally puts llm-pi-ai before llm-xdpool, but a profile
@@ -258,6 +265,7 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
     timer.unref?.()
     ctx.effect(() => () => { clearInterval(timer) })
     ctx.logger.info(`dsh-xdpool: Magpie 模式就绪，目录 ${catalog.models.length} 个模型，${registeredRoutes.length} 个分组 (${catalog.revision})`)
+    return true
   }
 
   /**
@@ -565,14 +573,18 @@ export async function applyMagpieMode(ctx: Context, config: MagpieModeConfig): P
   })
 
   try {
-    if (token !== undefined) await loadAndRegister()
-    else ctx.logger.info('dsh-xdpool: Magpie 模式已启用，但尚未配对；请通过 /plugins/dsh-xdpool/magpie/pair/start 配对')
+    if (token !== undefined) {
+      if (!await loadAndRegister()) return false
+    } else {
+      // 未配对：没有目录可加载，按未就绪返回，让切换回执如实说明。
+      ctx.logger.info('dsh-xdpool: Magpie 模式已启用，但尚未配对；请通过 /dsh-xdpool/magpie/pair/start 配对')
+      return false
+    }
   } catch (error) {
     // R3e：实例已卸载时的迟到失败不是“启动失败”，不再记为警告。
     if (disposed) return false
     ctx.logger.warn(`dsh-xdpool: Magpie 模式启动失败：${error instanceof Error ? error.message : String(error)}`)
     return false
   }
-  // 加载期间实例已卸载（提前返回的路径）：同样算未就绪。
   return !disposed
 }
