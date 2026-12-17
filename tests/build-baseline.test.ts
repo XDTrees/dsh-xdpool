@@ -48,6 +48,47 @@ describe('构建基线比对（R6a）', () => {
     expect(report.rows.find(row => row.path === 'src/version.ts')?.version).toBe('3.4.1')
   })
 
+  it('注释里的版本常量不算数（防撞词）', () => {
+    const root = tempRoot('r6a-comment-')
+    mkdirSync(join(root, 'src'), { recursive: true })
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '3.4.3' }), 'utf8')
+    writeFileSync(join(root, 'src', 'version.ts'), [
+      '// 迁移说明：旧版这里是 export const POOL_VERSION = \'9.9.9\'',
+      "export const POOL_VERSION = '3.4.3'",
+    ].join('\n'), 'utf8')
+    writeFileSync(join(root, '.release-please-manifest.json'), JSON.stringify({ '.': '3.4.3' }), 'utf8')
+    for (const file of BUILT_FILES.filter(name => name.endsWith('.js'))) {
+      writeFileSync(join(root, file), [
+        '/* 历史：const POOL_VERSION = "8.8.8" */',
+        'const POOL_VERSION = "3.4.3";',
+      ].join('\n'), 'utf8')
+    }
+    const report = checkVersions(root)
+    expect(report.rows.find(row => row.path === 'src/version.ts')?.version).toBe('3.4.3')
+    expect(report.rows.find(row => row.path === 'lib/index.js')?.version).toBe('3.4.3')
+    expect(report.ok).toBe(true)
+  })
+
+  it('重建比对：仅换行不同（CRLF vs LF）不算内容不一致', () => {
+    const root = tempRoot('r6a-eol-')
+    mkdirSync(join(root, 'lib'), { recursive: true })
+    // 提交的产物是 CRLF（autocrlf 检出），重建出来是 LF —— 内容等价
+    for (const file of BUILT_FILES) writeFileSync(join(root, file), `line one\nline two ${file}`, { encoding: 'utf8' })
+    for (const file of BUILT_FILES) {
+      const text = readFileSync(join(root, file), 'utf8').replace(/\n/gu, '\r\n')
+      writeFileSync(join(root, file), text, 'utf8')
+    }
+    const run = (_node: string, _args: unknown[], options: { cwd: string }) => {
+      const work = options.cwd
+      mkdirSync(join(work, 'lib'), { recursive: true })
+      for (const file of BUILT_FILES) writeFileSync(join(work, file), `line one\nline two ${file}`, 'utf8')
+      return { status: 0 }
+    }
+    const report = rebuildAndCompare(root, { run })
+    expect(report.ok, JSON.stringify(report.rows, null, 1)).toBe(true)
+  })
+
   it('重建比对：产物与重建结果不同即报告不同', () => {
     const root = tempRoot('r6a-build-')
     mkdirSync(join(root, 'lib'), { recursive: true })

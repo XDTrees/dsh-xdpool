@@ -36,12 +36,30 @@ function read(root, path) {
   }
 }
 
+/**
+ * 去掉 JS 注释后再找版本常量。
+ *
+ * 产物里 `POOL_VERSION` 只应出现在真实声明处；但注释、示例字符串里也可能出现同样的
+ * 文本（例如迁移说明里写 `const POOL_VERSION = "3.4.1"`）。不剥注释就会撞词，
+ * 取到错误的版本号。`[^:]` 前缀保护 `https://` 这类 URL。
+ */
+function stripComments(text) {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .replace(/(^|[^:])\/\/.*$/gmu, '$1')
+}
+
 /** 核对版本标记。返回 { ok, rows: [{ path, version, expected }] }。 */
 export function checkVersions(root) {
   const expected = JSON.parse(read(root, 'package.json')).version
-  const rows = VERSION_SOURCES.map(source => ({ path: source.path, version: source.pick(read(root, source.path) ?? ''), expected }))
+  const rows = VERSION_SOURCES.map(source => ({
+    path: source.path,
+    version: source.pick(stripComments(read(root, source.path) ?? '')),
+    expected,
+  }))
   for (const bundle of VERSION_IN_BUNDLES) {
-    rows.push({ path: bundle, version: /const POOL_VERSION = "([^"]+)"/u.exec(read(root, bundle) ?? '')?.[1], expected })
+    const text = stripComments(read(root, bundle) ?? '')
+    rows.push({ path: bundle, version: /const POOL_VERSION = "([^"]+)"/u.exec(text)?.[1], expected })
   }
   return { ok: rows.every(row => row.version === expected), expected, rows }
 }
@@ -53,6 +71,18 @@ export const BUILT_FILES = ['lib/index.js', 'lib/bin.js', 'lib/client.js', 'lib/
 
 function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex')
+}
+
+/**
+ * 内容哈希：先把 CRLF 归一化为 LF 再算。
+ *
+ * `--rebuild` 比对的是「提交的产物」与「刚重建的产物」。在 `core.autocrlf=true` 的
+ * Windows 检出里，前者是 CRLF、后者是 LF，字节不同但内容等价；直接比字节会把
+ * 正常的构建判成 DIFF。归一化后仍不同，才是真的内容差异。
+ */
+function contentSha256(path) {
+  const text = readFileSync(path).toString('latin1').replace(/\r\n/gu, '\n')
+  return createHash('sha256').update(text, 'latin1').digest('hex')
 }
 
 /**
@@ -77,7 +107,7 @@ export function rebuildAndCompare(root, { run = spawnSync } = {}) {
     if (built.status !== 0) throw new Error(`rebuild failed:\n${built.stdout ?? ''}\n${built.stderr ?? ''}`)
     const rows = BUILT_FILES.map(path => ({
       path,
-      same: existsSync(join(root, path)) && sha256(join(root, path)) === sha256(join(work, path)),
+      same: existsSync(join(root, path)) && contentSha256(join(root, path)) === contentSha256(join(work, path)),
       committed: existsSync(join(root, path)) ? sha256(join(root, path)) : undefined,
       rebuilt: sha256(join(work, path)),
     }))
