@@ -20,6 +20,7 @@ import {
   POOL_MAGICREW_INTL_LOGIN_PATH,
   POOL_MAGICREW_INTL_SESSION_PATH,
   POOL_MARVIS_LOGIN_PATH,
+  POOL_MARVIS_PASTE_PATH,
   POOL_MONKEYCODE_CN_BROWSER_LOGIN_PATH,
   POOL_MONKEYCODE_CN_SESSION_PATH,
   POOL_MONKEYCODE_INTL_BROWSER_LOGIN_PATH,
@@ -45,7 +46,7 @@ export const WINDOW_LOGIN_ROUTES: Readonly<Record<string, string>> = Object.free
 })
 
 /**
- * 要粘贴凭据的渠道。
+ * 要粘贴凭据（或 Marvis 的 OAuth 回调地址）的渠道。
  *
  * AStudio 走 LOGIN 而不是 SESSION：它是唯一一个必须先解析「你给的是什么」才能入库的。
  * 渠道 id 与 `channel-roster.ts` 一致：`autoclaw` 是国际站，`autoclaw-cn` 是国内站。
@@ -61,6 +62,8 @@ export const PASTE_ROUTES: Readonly<Record<string, string>> = Object.freeze({
   /* 超级麦吉两站：网页登录拿到的 JWT 粘进来即可 */
   'magicrew': POOL_MAGICREW_CN_SESSION_PATH,
   'magicrew-intl': POOL_MAGICREW_INTL_SESSION_PATH,
+  /* Marvis：系统浏览器授权后粘贴 OAuth 回调地址（不是凭据） */
+  'marvis': POOL_MARVIS_PASTE_PATH,
 })
 
 /** 一个渠道该怎么登录。 */
