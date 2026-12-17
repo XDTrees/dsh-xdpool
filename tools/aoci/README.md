@@ -2,6 +2,19 @@
 
 此目录保存 [AOCI-CODE v0.2.0 官方发行版](https://github.com/aoci-spec/aoci-code/releases/tag/v0.2.0) 的 Windows x64 程序和声明，仅用于仓库研发。XDPool 的启动、构建、安装和 npm 发布均不依赖它。其他平台按[发行方安装说明](https://github.com/aoci-spec/aoci-code/blob/v0.2.0/docs/install.md)使用同版本对应平台的程序。
 
+**程序本体不入库。** `bin/aoci.exe` 是 31 MB 二进制，提交进 Git 会让它永久留在历史里；
+本目录只保留来源声明、许可与 `VERSION` 里的 SHA256。首次使用前按下面任一方式取得，
+并用 `VERSION` 的 `binary_sha256` 校验：
+
+```powershell
+$version = Get-Content tools/aoci/VERSION | Select-String '^version' -ErrorAction SilentlyContinue
+gh release download v0.2.0 --repo aoci-spec/aoci-code --pattern 'aoci_0.2.0_windows_amd64.zip'
+Expand-Archive aoci_0.2.0_windows_amd64.zip -DestinationPath tools/aoci/bin -Force
+(Get-FileHash tools/aoci/bin/aoci.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+最后一行必须等于 `VERSION` 里的 `binary_sha256`；不一致就不要运行。
+
 ## 来源和许可
 
 - [VERSION](VERSION) 记录源提交及 SHA256。原 ZIP 和相应 SBOM 已比对发行 SHA256SUMS、清单和 GitHub 构建证明。程序摘要对解压后的文件计算。SBOM 使用发行方原名。

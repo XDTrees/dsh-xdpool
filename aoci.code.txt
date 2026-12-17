@@ -2,11 +2,11 @@
 
 ===/<repository>/===
 .gitattributes[FC5T]: F:限定 AOCI 正式文件、发行文本与外部渠道包的检出换行 | R:code:tools/aoci/VERSION | A:- | S:程序按二进制处理，产品源码仍沿用原有检出设置。vendor/channel-pack/** 声明为 -text：渠道包是对外构建产物，PROVENANCE.md 记录的 SHA-256 针对原始字节，若被 core.autocrlf 规范化则本地工作区与 CI 全新检出的哈希不同
-.gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。AOCI 主机路径由范围策略单独排除。.tmp/ 整目录忽略：测试、审查与构建副本只放那里，永不提交
-.release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml | A:. | S:-
+.gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。.tmp/ 整目录忽略。AOCI 程序本体（31 MB 二进制）不入库：按 tools/aoci/VERSION 的 binary_sha256 从发行页下载，避免永久占用 Git 历史
+.release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml | A:. | S:必须与 package.json、src/version.ts 及三份产物中的 POOL_VERSION 同步；合并 main 后取已发布版本，不得回退
 AGENTS.md[SG9S]: F:明确设计稿复用、页面层次、双宽度渲染验收与 AOCI 认知维护纪律 | R:code:src/client/design-css.ts,code:src/client/shell.tsx,code:tools/aoci/README.md | A:仓库界面规则,AOCI 仓库认知 | S:不得手改提取样式或用脚本拼接 JSX。当前检出缺少指定设计稿目录，改 UI 须先恢复同版来源。已有手工规则与 AOCI 托管块独立维护
 BASELINE_TEST_REPORT.md[SQ4T]: F:记录 3.0.7 原始基线的依赖安装、类型检查、构建和 1753 项用例执行证据 | R:code:INTEGRATION_TEST_REPORT.md | A:- | S:结果限于 81cb4e0，不能用作当前分支验收
-CHANGELOG.md[SV6L]: F:按版本追踪账号池、渠道、兼容性与 UI 演进并供发布流程取材 | R:code:.github/workflows/release.yml,code:tools/create-release.mjs,code:package.json | A:版本章节 | S:新章节使用带比较链接的方括号版本，旧章节包含破折号副标题，两种形式并存
+CHANGELOG.md[SV6L]: F:按版本追踪账号池、渠道、兼容性与 UI 演进并供发布流程取材 | R:code:.github/workflows/release.yml,code:tools/create-release.mjs,code:package.json | A:版本章节 | S:新章节使用带比较链接的方括号版本，旧章节包含破折号副标题，两种形式并存。3.4.3 章节由 main 合并带入
 CORE_BIG_REPAIR_REPORT.md[SR6S]: F:汇总 integration 历史修复的存储安全、图片传输、流式响应、金额显示证据和遗留项 | R:code:DEFERRED_AND_FORKED.md,code:INTEGRATION_TEST_REPORT.md,code:src/non-streaming.ts | A:- | S:部分条目仅核对现状，不能将暂缓的车道与动效工作算作完成
 DEFERRED_AND_FORKED.md[SR6S]: F:按议题保留兼容决策、未决语义与后续需要的证据 | R:code:CORE_BIG_REPAIR_REPORT.md,code:src/non-streaming.ts,code:src/scheduler.ts | A:- | S:历史暂缓表含后续补记，时效须以当前代码核实。缺省 stream 保持 SSE 是既有宿主约束
 INTEGRATION_TEST_REPORT.md[SQ4T]: F:比较两轮集成验证与旧基线，拆分测试类型、构建产物及未覆盖场景 | R:code:BASELINE_TEST_REPORT.md,code:CORE_BIG_REPAIR_REPORT.md | A:- | S:3bdb0aa 和 24ad6d2 属不同验收点
@@ -32,7 +32,7 @@ _restore-shell.mjs[XU3S]: F:读取旧产物片段，定位 PoolShell 返回块�
 _rewrite-detail.mjs[XU3S]: F:历史详情页迁移中依次改写头部、策略区域和账号网格 | R:code:src/client/ChannelDetailPage.tsx,code:AGENTS.md | A:- | S:闭合标签依赖字符串锚点，不能用来更新现有组件
 _rewrite-shell.mjs[XU3S]: F:用旧外框类及末尾花括号定位替换页面壳 | R:code:src/client/shell.tsx | A:- | S:目标为固定路径，缺失锚点会退出
 cordis.patch.yml[FE8T]: F:向 Cordis 插入 XD Pool 插件实例 | R:code:package.json,code:src/index.ts | A:llm-xdpool,dsh-xdpool | S:实例 ID 与包名不同。不要恢复旧压缩器行，已安装同名服务的宿主会重复注册失败
-package.json[FV9S]: F:定义插件、客户端和 CLI 的加载入口、宿主兼容区间、打包白名单与开发命令 | R:code:cordis.patch.yml,code:tsdown.config.ts,code:src/index.ts,code:src/client/index.tsx,code:src/bin.ts,code:src/version.ts,code:.release-please-manifest.json | A:dsh-xdpool,./client,./vendor/channel-pack/pack.js,./cordis.patch.yml,./package.json | S:宿主 peer 设为可选。lib 和 vendor 随包发布，scripts 也在清单内，研发工具留在 tools，vendor/channel-pack/PROVENANCE.md 显式排除。版本与嵌入常量及发布清单需要同步
+package.json[FV9S]: F:定义插件、客户端和 CLI 的加载入口、宿主兼容区间、打包白名单与开发命令 | R:code:cordis.patch.yml,code:tsdown.config.ts,code:src/index.ts,code:src/client/index.tsx,code:src/bin.ts,code:src/version.ts,code:.release-please-manifest.json | A:dsh-xdpool,./client,./vendor/channel-pack/pack.js,./cordis.patch.yml,./package.json | S:宿主 peer 设为可选。lib 和 vendor 随包发布，研发工具留在 tools，vendor/channel-pack/PROVENANCE.md 显式排除。版本合并 main 后为 3.4.3，需与嵌入常量及发布清单同步
 pi-ai-generation.ts[IE5S]: F:从插件和宿主各自路径解析 pi-ai 并按主次版本比较代际 | R:code:package.json | A:generationOf,piAiGenerationFrom,checkPiAiGeneration,piAiMismatchMessage | S:任一侧无法解析返回 unknown，只有代际不符才警告
 pnpm-workspace.yaml[FV5T]: F:限定根包工作区并禁用 @google/genai 和 protobufjs 安装构建 | R:code:package.json | A:- | S:-
 release-please-config.json[FV7T]: F:配置根包 Node 发布、起算提交、自动合并标签与日志分类 | R:code:package.json,code:src/version.ts,code:CHANGELOG.md | A:- | S:版本同时写入 src/version.ts，重构和文档提交从发行日志隐藏
@@ -53,13 +53,13 @@ release-please.yml[OV7T]: F:串行响应 main 更新或手动触发，以清单�
 release.yml[OV8S]: F:校验推送标签与包版本，构建测试后经可信发布上传 npm，按选择生成 GitHub Release | R:code:package.json,code:CHANGELOG.md,code:tsdown.config.ts,code:.github/workflows/release-please.yml | A:Release,publish,create_release | S:两类版本标签都能触发。手动运行默认只验证。可选发布说明提取依赖旧式二级标题，须另外核对方括号格式
 
 ===/<repository>/docs/===
-API.md[SN7T]: F:列举同源状态查询、账号与模型操作、更新和渠道接口的入参及返回约定 | R:code:src/status-paths.ts,code:src/web-status.ts,code:src/client/channel-rpc.ts,code:src/doubao-routes.ts | A:HTTP 路由表 | S:业务失败可用 HTTP 200 携带 ok=false。tests/api-doc-routes.test.ts 核对每条已注册路由都在本文列出；渠道包 RPC 独立于普通路由
+API.md[SN7T]: F:列举同源状态查询、账号与模型操作、更新和渠道接口的入参及返回约定 | R:code:src/status-paths.ts,code:src/web-status.ts,code:src/channel-usage-route.ts,code:src/doubao-routes.ts | A:HTTP 路由表,渠道完整清单 | S:业务失败可用 HTTP 200 携带 ok=false，路由内部异常才是 500。渠道路由前缀是 /dsh-xdpool/<channel>/ 没有 /plugins 段；5.1 逐渠道列出全部子路径，5.2 单列 Magpie 控制面；tests/api-doc-routes.test.ts 守护
 ARCHITECTURE.md[SG7T]: F:追踪主池、渠道池、适配器、回环转发和本地数据之间的关系，附空列表语义对照与专项回归清单 | R:code:src/index.ts,code:src/accounts.ts,code:src/adapter.ts,code:src/shim.ts | A:账号流,请求流,空列表对照表 | S:模型目录变更还需通知宿主刷新适配器。6.1 固定各边界空列表含义且禁止统一为空即全关，7.1 列出管理路由的专项回归范围
-FRONTEND.md[SU7S]: F:说明客户端包加载、设置挂载、页面分发和状态来源 | R:code:AGENTS.md,code:src/client/index.tsx,code:src/client/shell.tsx,code:src/client/PoolCard.tsx | A:页面路由,组件清单 | S:旧三列布局会受额外网格子项影响，改动前还要核对当前断点与模式入口
-LEGACY-TOOLS.md[SV5T]: F:列出根目录与 tools 下历史脚本的用途、副作用与引用核对结果 | R:code:tools/patch-pack-lane-selection.mjs,code:tools/verify-release-body.mjs | A:- | S:只读清单，未执行未删除任何脚本；_remap.mjs 会做 Git 提交，不得当日常工具运行；人工使用情况需用户确认后才可归档
+FRONTEND.md[SU7S]: F:说明客户端包加载、设置挂载、页面分发和状态来源 | R:code:AGENTS.md,code:src/client/index.tsx,code:src/client/shell.tsx,code:src/client/PoolCard.tsx | A:页面路由,组件清单 | S:旧三列布局会受额外网格子项影响，改动前还要核对当前断点与模式入口。业务 fetch 走同源 /dsh-xdpool/*，没有 /plugins 段
+LEGACY-TOOLS.md[SV5T]: F:列出根目录、tools 与 scripts 下历史脚本的用途、副作用与引用核对结果 | R:code:tools/patch-pack-lane-selection.mjs,code:tools/verify-release-body.mjs,code:scripts/make-rail-icons.mjs | A:- | S:只读清单，未执行未删除任何脚本。路径按实际位置逐个标注（tools 与 scripts 混用）；渠道包补丁的应用顺序没有历史记录，与 PROVENANCE 一致；_remap.mjs 会做 Git 提交，不得当日常工具运行
 MAGPIE-PORT-PLAN.md[SE6M]: F:记录 Magpie 能力移植的设计门槛、路由组和渠道适配的阶段进展 | R:code:AGENTS.md,code:src/relay.ts,code:src/web-status.ts,code:src/autoclaw-host-adapter.ts | A:- | S:开头计划与末尾补记处于不同时点。外部 relay 与宿主直连的缺省流式行为设计有别
 MAP.md[SG6T]: F:按开发任务导航技术栈、运行架构、接口、界面、运维与接手审计资料 | R:code:docs/ARCHITECTURE.md,code:docs/API.md,code:docs/FRONTEND.md,code:docs/OPERATIONS.md,code:docs/TECH-STACK.md,code:docs/architecture/architecture-audit.md,code:docs/architecture/refactoring-roadmap.md,code:docs/architecture/aoci-acceptance.md | A:地图,最短路径 | S:旧设计稿路径指向其他检出，版本同步还需核实发布清单与实际构建产物
-OPERATIONS.md[SR7S]: F:整理数据目录、日志、安装更新和回滚核查步骤 | R:code:src/update-install.ts,code:src/version.ts | A:故障定位,升级与回滚 | S:安装和当前宿主加载是两个状态，运行版号取自已加载包，备份需同时核对 profile 和历史版本
+OPERATIONS.md[SR7S]: F:整理数据目录、日志、安装更新和回滚核查步骤 | R:code:src/update-install.ts,code:src/version.ts,code:src/client/backup-history.ts | A:故障定位,升级与回滚 | S:安装和当前宿主加载是两个状态，运行版号取自已加载包。路由一律 /dsh-xdpool/*。备份面板走浏览器 IndexedDB，服务端 backup-store 未接线、/dsh-xdpool/backups 实际 404，两者互不相通
 TECH-STACK.md[SV6S]: F:解释宿主依赖、三入口打包、测试和发版的工程约定 | R:code:package.json,code:tsdown.config.ts,code:vitest.config.ts,code:src/bin.ts | A:- | S:CLI 入口避免提前装载宿主可选依赖，浏览器包交给宿主模块加载器
 
 ===/<repository>/docs/architecture/===
@@ -82,7 +82,7 @@ accio-host-adapter.ts[IE7S]: F:将 Accio 目录、模型描述与流式调用接
 accio-oauth.ts[II7M]: F:协调 Accio 授权请求、本地回调与手动回填，管理待完成状态和超时 | R:code:src/accio-routes.ts | A:startAccioOAuth,submitAccioCallback,finishAccioOAuth,accioRefresh | S:两个入口共享一次性结果，等待中与已失效是不同返回值
 accio-protocol.ts[CN6S]: F:定义 Accio 区域端点、模型和额度分桶契约，规范化目录项 | R:code:src/accio-upstream.ts | A:AccioModel,AccioCredential,ACCIO_BUCKETS,accioLoginBase,normalizeAccioModel | S:仅接受显式可见且标识非空的模型
 accio-routes.ts[EN7M]: F:注册 Accio 登录、退出、额度与 OAuth 路由，保存成功后通知适配器 | R:code:src/accio-oauth.ts,code:src/accio-store.ts,code:src/accio-upstream.ts,code:src/status-paths.ts | A:registerAccioRoutes | S:手动导入先验证目录，卡片只接收脱敏字段，部分失败以 HTTP 200 携带 ok=false
-accio-store.ts[PD7S]: F:解析并串行更新 Accio 独立账号文件，按区域和凭据去重 | R:code:src/accio-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readAccioCredentials,saveAccioCredential,removeAccioCredential,defaultAccioCredential | S:保存会将同项移到末尾，默认读取首项。写前经坏档保护：损坏先严格救援，读失败或救援失败拒绝写入且原件不变
+accio-store.ts[PD7S]: F:解析并串行更新 Accio 独立账号文件，按区域和凭据去重 | R:code:src/accio-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readAccioCredentials,saveAccioCredential,removeAccioCredential,defaultAccioCredential | S:保存、单删、清空共用同一路径锁：单删与 removeAll 此前在锁外读改写或 unlink，与保存交错会丢失刚写入的账号。写前经坏档保护，损坏先救援，读失败或救援失败拒绝写入
 accio-upstream.ts[IN7M]: F:查询 Accio 目录和配额，转换对话并解析流帧中的正文、推理与用量 | R:code:src/accio-protocol.ts | A:accioCatalog,accioQuota,accioChat,AccioDelta,AccioResult | S:逐块解码时保留未结束的帧，调用方可传取消信号
 account-store.ts[PD9M]: F:提供账号快照识别、主备读取与原子换档，以进程内队列和文件锁保护读改写 | R:code:src/accounts.ts,code:src/store-lock.ts,code:src/file-perms.ts,code:src/ignored.ts | A:withAccountStoreTransaction,loadStoredAccounts,saveStoredAccounts,isStateFile | S:锁覆盖整个扫描事务，坏主档仅在备份有效且非空时允许隔离重建，不能当作空池直接覆盖
 accounts.ts[DB9L]: F:合并本地快照、外部账号与持久化记录，按区域、保留额和冷却筛选并执行五种调度与单账号刷新 | R:code:src/account-store.ts,code:src/at-rest.ts | A:WorkBuddyAccountPool,parseWorkBuddyAuth,workbuddyAccountId,scan,acquire,noteCredits | S:来源新鲜度按本次对象判定，显式首选也只能命中 ready，无已知余额不拦截，首次到期读数异步预热
@@ -93,7 +93,7 @@ astudio-browser.ts[II5T]: F:管理讯飞网页交互登录生命周期并返回�
 astudio-host-adapter.ts[IE7M]: F:接入讯飞目录与模型端点缓存，把生成增量送入宿主 | R:code:src/astudio-models.ts,code:src/astudio-account.ts,code:src/astudio-upstream.ts | A:AstudioHostAdapter,listModels,prepareCall | S:疑似端点轮换只刷新重试一次，队列排空后再抛失败
 astudio-models.ts[FC5S]: F:定义讯飞请求路径、静态模型、默认项与会员每日积分参考表 | R:code:src/astudio-account.ts | A:ASTUDIO_MODELS,findAstudioModel,ASTUDIO_DEFAULT_MODEL,ASTUDIO_DAILY_POINTS | S:参考积分不能代替实际发放记录
 astudio-routes.ts[EN7M]: F:挂载讯飞交互登录、账号管理、钱包和签到，变更后通知宿主 | R:code:src/astudio-account.ts,code:src/astudio-store.ts,code:src/astudio-browser.ts,code:src/astudio-upstream.ts,code:src/origin-trust.ts | A:registerAstudioRoutes,parseAstudioCredential | S:页面只应收到裁剪后的账号信息
-astudio-store.ts[PD7S]: F:按账号 ID 持久化讯飞账号列表，提供默认账号与局部更新 | R:code:src/store-lock.ts,code:src/astudio-account.ts,code:src/data-guard.ts | A:readAstudioAccounts,saveAstudioAccount,removeAstudioAccount,defaultAstudioAccount,updateAstudioBearer | S:默认首项，保存去重后追加。保存、删除与更新共用同一路径锁；写前经坏档保护：不存在或空白正常写，损坏先严格救援，读失败或救援失败则拒绝写入，原件不变。读取本身仍容错为空表
+astudio-store.ts[PD7S]: F:按账号 ID 持久化讯飞账号列表，提供默认账号与局部更新 | R:code:src/store-lock.ts,code:src/astudio-account.ts,code:src/data-guard.ts | A:readAstudioAccounts,saveAstudioAccount,removeAstudioAccount,removeAllAstudioAccounts,defaultAstudioAccount,updateAstudioBearer | S:保存、单删、更新与清空共用同一路径锁。清空在锁内 unlink，避免与进行中的读改写交错。写前经坏档保护，读失败或救援失败拒绝写入，原件不变
 astudio-upstream.ts[IN7M]: F:解析讯飞模型与端点，转换 Chat 请求并输出流式增量 | R:code:src/astudio-models.ts,code:src/error-body.ts | A:astudioCatalog,astudioEndpoints,astudioChat | S:目录排除内置和明确不支持 API 的项，端点刷新失败可返回空表
 at-rest.ts[IS8L]: F:提供 WorkBuddy 本地加密字段的版本兼容读取与跨平台桌面安装定位 | R:code:src/accounts.ts | A:isEncryptedFieldWrapper,encryptedFieldKeyId,workbuddyAppExecutableCandidates | S:多版本独立处理，并发预热合并，全部失败才启动退避，不将不可读字段视为明文
 autoclaw-browser.ts[II5S]: F:管理指定 AutoClaw 站点的交互登录与结果校验 | R:code:src/autoclaw-protocol.ts,code:src/browser-login.ts | A:autoclawBrowserSignIn | S:无有效结果返回空值，退出时清理专用窗口
@@ -108,7 +108,7 @@ baizhi-browser.ts[II5S]: F:处理百智云交互登录结果及专用浏览器�
 baizhi-host-adapter.ts[IE6S]: F:为宿主提供百智云目录与流式生成，按账号缓存模型信息 | R:code:src/baizhi-upstream.ts,code:src/baizhi-protocol.ts | A:BaizhiHostAdapter,listModels,prepareCall | S:无账号不列模型，空目录不覆盖旧缓存
 baizhi-protocol.ts[CN6M]: F:定义百智云模型、钱包与签到相关数据格式，归一化目录字段 | R:code:src/baizhi-upstream.ts | A:BaizhiModel,BaizhiWallet,normalizeBaizhiModel | S:无法确认的窗口与视觉能力保持缺省
 baizhi-routes.ts[EN6M]: F:注册百智云登录、会话、钱包和签到路由，账号变更通知适配器 | R:code:src/baizhi-store.ts,code:src/baizhi-upstream.ts,code:src/baizhi-browser.ts,code:src/origin-trust.ts | A:registerBaizhiRoutes | S:-
-baizhi-store.ts[PD6S]: F:读写百智云账号列表并选择默认项 | R:code:src/store-lock.ts,code:src/baizhi-protocol.ts,code:src/data-guard.ts | A:readBaizhiCredentials,saveBaizhiCredential,removeBaizhiCredential,defaultBaizhiCredential | S:保存与删除共用同一路径锁，锁内去重追加，首项为默认。写前经坏档保护，读失败或损坏且救援失败时拒绝写入，原件不变；读取本身仍容错为空表
+baizhi-store.ts[PD6S]: F:读写百智云账号列表并选择默认项 | R:code:src/store-lock.ts,code:src/baizhi-protocol.ts,code:src/data-guard.ts | A:readBaizhiCredentials,saveBaizhiCredential,removeBaizhiCredential,removeAllBaizhiCredentials,defaultBaizhiCredential | S:保存、删除与清空共用同一路径锁。写前经坏档保护，读失败或损坏且救援失败时拒绝写入，原件不变；读取本身仍容错为空表
 baizhi-upstream.ts[IN7M]: F:读取百智云目录和钱包，提交签到并解析对话流 | R:code:src/baizhi-protocol.ts,code:src/credential-errors.ts,code:src/error-body.ts | A:baizhiCatalog,baizhiWallet,baizhiCheckin,baizhiChat | S:claimed 为假时复查钱包当天入账标记，金额按分换算
 bin.ts[EG8L]: F:分派本地账号管理、诊断、签到与 Magpie 配对迁移命令，映射进程退出码 | R:code:src/index.ts,code:src/ignored.ts,code:src/backend/migration.ts,code:src/backend/magpie-client.ts | A:main,cliCore,commandDoctor,commandCheckin,commandMagpieMigrate | S:CLI 创建核心后单独应用忽略清单，迁移默认只预演
 browser-login.ts[RI7L]: F:管理多渠道交互登录使用的独立浏览器窗口、等待超时和临时目录回收 | R:code:src/ignored.ts | A:launchLoginBrowser,closeLoginBrowser,sweepLoginProfiles,openInDefaultBrowser | S:各次登录使用临时配置，关闭时释放本次资源，过期目录另有清扫流程
@@ -152,10 +152,10 @@ free-catalog.ts[DB7L]: F:解析免费通道模型与能力元数据，按开关�
 free-lane.ts[AN8S]: F:把免费通道接入回环服务，转换消息和响应帧并记录首字节、解码时长与用量 | R:code:src/free-catalog.ts,code:src/free-messages.ts,code:src/free-upstream.ts,code:src/stats.ts | A:createFreeLaneSource | S:成功与异常都在 finally 记一次，独立归到 free 而非国内池
 free-messages.ts[IN8L]: F:在 Chat、Responses 与 Messages 间转换文本、图像、工具定义、调用历史和流事件 | R:code:src/free-lane.ts,code:src/free-upstream.ts | A:requestBodyFor,toolDefsFor,chatChunksFor,needsVision,imageMimeAccepted | S:协议投影前先修复工具配对，Responses 的输出上限字段与聊天协议不同
 free-upstream.ts[IN8L]: F:封装免费通道远端请求，读取 SSE 或 JSON 并归一为增量、用量和结束原因 | R:code:src/free-messages.ts,code:src/aggregate.ts | A:postFreeStreamed,FreeTurnResult,FreeTurnHooks | S:仅有可交付的工具调用才以 tool_calls 结束，长度截断单独传递
-group-catalog.ts[DB8T]: F:把启用可见的有效路由组转换为组合链虚拟模型并计算成员能力交集 | R:code:src/group-routing.ts,code:src/combos.ts,code:src/aggregate.ts | A:buildGroupRow,buildGroupCatalog,isGroupId | S:仅展开一层嵌套成员，只有轮询映射成 round-robin，其余转 fallback
+group-catalog.ts[DB8T]: F:把启用可见的有效路由组转换为组合链虚拟模型并计算成员能力交集 | R:code:src/group-routing.ts,code:src/combos.ts,code:src/aggregate.ts | A:buildGroupRow,buildGroupCatalog,isGroupId | S:仅展开一层嵌套成员，只有轮询映射成 round-robin，其余转 fallback。展开嵌套组前必须再判一次 nested.enabled/hidden：保存校验会拦新提交，但磁盘旧数据或直接写文件仍可能绕过，停用的子组不能把成员带进父组
 group-routing.ts[DB8M]: F:定义路由组格式、成员解析、引用环检查、保存前整表校验及五种候选排序策略 | R:code:src/group-catalog.ts | A:normalizeGroups,validateGroup,validateGroupSubmission,applyGroupStrategy,groupModelId | S:无成员或全部关闭拒绝，排序异常或结果并非完整排列时保持原序。保存校验拒绝循环或自引用、缺失引用、嵌套超过一层、引用停用或隐藏的组，非法提交不覆盖原表
 ignored.ts[PD8S]: F:统一定位插件数据目录，提供双数据根路径表并持久化账号忽略清单 | R:code:src/file-perms.ts,code:src/accounts.ts,code:src/store.ts,code:src/pre-update-backup.ts | A:dshHome,pluginDataDir,dataRoots,readIgnoredAccounts,ignoreAccount,unignoreAccount | S:优先非空 DSH_HOME，空串或纯空白视为未设置。dataRoots 是查找、写回、备份三张表的唯一来源：未设置时账号池在 ~/.dsh/.xdpool 而聚合配置在 ~/.xdpool，历史分叉保留不合并；忽略按 ID 去重，移出清单与删除源文件不同
-index.ts[AE9L]: F:插件装配入口，切换运行模式并接线配置、账号池、调度、分区回环、外部网关、渠道与管理路由 | R:code:src/backend/mode-controller.ts,code:src/backend/magpie-mode.ts,code:src/accounts.ts,code:src/scheduler.ts,code:src/shim.ts,code:src/relay.ts,code:src/adapter.ts,code:src/status-paths.ts | A:apply,createCore,applyLocalLane,Config,currentApi,automationOptions | S:先展开动态配置再选模式，模式接口在父级，子级负责通道。两区共享账号池与会话路由，附加通道只挂国内回环，创建核心不启动调度。聚合与免费目录订阅的解除函数交给 effect；七个渠道登录或移除后都先让渠道目录缓存失效（Marvis 只失效缓存），其余六个再刷新适配器；Magpie 通道句柄携带目录就绪回执，模式路由经 registerModeRoute 由模块自行注册
+index.ts[AE9L]: F:插件装配入口，切换运行模式并接线配置、账号池、调度、分区回环、外部网关、渠道与管理路由 | R:code:src/backend/mode-controller.ts,code:src/backend/magpie-mode.ts,code:src/accounts.ts,code:src/scheduler.ts,code:src/shim.ts,code:src/relay.ts,code:src/adapter.ts,code:src/status-paths.ts | A:apply,createCore,applyLocalLane,Config,currentApi,automationOptions | S:先展开动态配置再选模式，模式接口在父级，子级负责通道。两区共享账号池与会话路由。七个渠道登录或移除后都让渠道目录缓存失效（Marvis 只失效缓存），其余六个再刷新适配器；Doubao 的 save/clear 也失效 doubao 缓存。Magpie 通道句柄携带目录就绪回执，模式路由经 registerModeRoute 注册
 login-preferences.ts[PC5T]: F:按路径缓存登录时自动开窗偏好，原子保存后更新缓存 | R:- | A:autoOpenBrowser,setAutoOpenBrowser,parseAutoOpen | S:仅显式 false 关闭，加载失败默认开启
 magicrew-browser.ts[II5S]: F:管理超级麦吉指定站点的浏览器交互登录与结果生命周期 | R:code:src/magicrew-protocol.ts,code:src/browser-login.ts | A:magicrewBrowserSignIn | S:无有效结果返回空值，结束清理专用浏览器
 magicrew-protocol.ts[CN6M]: F:集中定义超级麦吉两站产品和账号契约，规范展示名称及时间 | R:code:src/magicrew-store.ts | A:MagicrewProduct,MAGICREW_PRODUCTS,magicrewProductOf,magicrewDisplayNickname | S:昵称优先，手机号仅显示遮盖形式，最终回退站点名
@@ -171,7 +171,7 @@ marvis-protocol.ts[IN8L]: F:定义 Marvis 账号和请求上下文，管理 Wind
 marvis-refresh.ts[II7T]: F:集中处理 Marvis 账号续期并区分登录过期与一般失败 | R:code:src/marvis-protocol.ts | A:refreshMarvisAccount,MarvisRefreshExpiredError | S:按账号与登录类型共用在途请求，结束后解除占用
 marvis-routes.ts[EN7M]: F:装配 Marvis 登录、会话、用量、请求选项与本机组件状态接口 | R:code:src/marvis-login.ts,code:src/marvis-session.ts,code:src/marvis-store.ts,code:src/marvis-upstream.ts,code:src/status-paths.ts | A:registerMarvisRoutes | S:设置写入后回读，注册项随插件效果一起释放
 marvis-session.ts[II7M]: F:规范 Marvis 授权回调与登录响应，检查账号续期所需字段 | R:code:src/marvis-protocol.ts,code:src/marvis-routes.ts | A:safeDecode,exchangeCode,extractCode | S:无法支持后续续期的响应不能保存为完整登录
-marvis-store.ts[PD7S]: F:持久化 Marvis 账号列表，按 openid 替换或删除 | R:code:src/ignored.ts,code:src/marvis-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readMarvisAccounts,saveMarvisAccount,removeMarvisAccount,defaultMarvisAccount | S:重新保存追加到末尾，默认取首项。保存与删除共用同一路径锁；写前经坏档保护，读失败或损坏且救援失败时拒绝写入，原件不变；读取本身仍容错为空表
+marvis-store.ts[PD7S]: F:持久化 Marvis 账号列表，按 openid 替换或删除 | R:code:src/ignored.ts,code:src/marvis-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readMarvisAccounts,saveMarvisAccount,removeMarvisAccount,removeAllMarvisAccounts,defaultMarvisAccount | S:重新保存追加到末尾，默认取首项。保存、删除与清空共用同一路径锁，清空在锁内 unlink。写前经坏档保护，读失败或救援失败拒绝写入，原件不变
 marvis-upstream.ts[IN8L]: F:序列化消息、图像与工具，解析 Marvis 流事件、业务错误和用量窗口 | R:code:src/marvis-protocol.ts,code:src/tool-schema.ts,code:src/error-body.ts | A:serializeMarvisMessages,normalizeMarvisTools,marvisChat,marvisWallet,nextBeijingMidnight | S:工具增量携带独立序号，流内错误单独抛出，默认日界按北京时间
 migrate.ts[PD8S]: F:接纳重命名前的旧版数据目录并说明供应商 ID 变化 | R:- | A:adoptLegacyDataDir,describeProviderIdRename | S:仅复制目标缺少的普通文件，保留源目录，部分失败报告已完成项
 model-probe.ts[IQ7S]: F:通过宿主流发起短消息连通测试，报告首帧耗时、字符数及失败原因 | R:code:src/diagnostics.ts | A:probeModelConnectivity | S:消息内容必须是块数组，空输出不算成功，首批文本后限时退出不验证完整长流
@@ -180,7 +180,7 @@ monkeycode-browser.ts[II5T]: F:按 MonkeyCode 站点发起浏览器交互登录�
 monkeycode-host-adapter.ts[IE7S]: F:按站点为宿主提供 MonkeyCode 模型解析和流式对话 | R:code:src/monkeycode-protocol.ts,code:src/monkeycode-upstream.ts,code:src/monkeycode-store.ts | A:MonkeycodeHostAdapter,listModels,prepareCall | S:未登录不列模型，排空增量后传递生成异常
 monkeycode-protocol.ts[CN6S]: F:定义 MonkeyCode 国内与国际站点、静态模型能力和钱包契约 | R:code:src/monkeycode-host-adapter.ts | A:MONKEYCODE_SITES,MONKEYCODE_MODELS,findMonkeycodeModel | S:-
 monkeycode-routes.ts[EN7M]: F:分站注册 MonkeyCode 浏览器登录、会话管理及钱包端点 | R:code:src/monkeycode-browser.ts,code:src/monkeycode-upstream.ts,code:src/monkeycode-store.ts,code:src/status-paths.ts | A:registerMonkeycodeRoutes,mountSite | S:公开账号只给站点标识和可选昵称，卸载同时清理两站
-monkeycode-store.ts[PD7S]: F:为 MonkeyCode 各站点维护持久化账号并选出可用项 | R:code:src/monkeycode-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readMonkeycodeCredentials,saveMonkeycodeCredential,removeMonkeycodeCredential,monkeycodeCredentialFor | S:保存按站点覆盖。保存与删除共用同一路径锁；写前经坏档保护，读失败或损坏且救援失败时拒绝写入，原件不变；读取本身仍容错为空表
+monkeycode-store.ts[PD7S]: F:为 MonkeyCode 各站点维护持久化账号并选出可用项 | R:code:src/monkeycode-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readMonkeycodeCredentials,saveMonkeycodeCredential,removeMonkeycodeCredential,removeAllMonkeycodeCredentials,monkeycodeCredentialFor | S:保存按站点覆盖。保存、删除与清空共用同一路径锁，清空在锁内 unlink。写前经坏档保护，读失败或救援失败拒绝写入，原件不变
 monkeycode-upstream.ts[IN7M]: F:适配 MonkeyCode 站点钱包和流式消息，汇总正文、推理与用量 | R:code:src/monkeycode-protocol.ts,code:src/credential-errors.ts | A:monkeycodeWallet,monkeycodeChat | S:钱包原始余额按千分之一换算，缺少有效数字时报错
 non-streaming.ts[IN8M]: F:识别非流请求，把缓冲的 SSE 增量、工具分片、结束原因与用量合成完整对话响应 | R:code:src/shim.ts,code:src/stats.ts | A:wantsNonStreaming,foldPayload,mergeTurnToolCall,drainSsePayloads,turnToCompletion | S:仅显式 false 触发，保留未完整的字节帧，客户端用量保留原始格式
 origin-trust.ts[MS8S]: F:为管理路由统一判断本地应用、同主机与显式信任来源 | R:code:src/session-route-handler.ts | A:originTrusted,TrustedHosts | S:信任项带端口时比较主机和端口，不带时仅匹配主机名。保留桌面宿主来源兼容
@@ -195,7 +195,7 @@ providers.ts[DC8M]: F:冻结并索引供应商表，定义聚合设置及复合�
 relay.ts[EN9L]: F:管理外部 OpenAI 兼容监听，转发模型列表与聊天请求到内部回环并统计结果 | R:code:src/shim.ts,code:src/index.ts | A:createPoolRelay,relayDocumentOf,RELAY_FORWARDED_PATHS,PoolRelay | S:默认回环，聊天省略 stream 才补 false，客户端提前关闭应终止上游，端口零重复同步不重绑
 routing-trace.ts[RO6T]: F:用递增序号记录最近路由决策摘要并按新到旧查询 | R:- | A:recordDecision,recentDecisions,latestDecisionSeq | S:进程内最多 24 项，默认返回 8 项
 scheduler.ts[AW9L]: F:驱动六类 WorkBuddy 自动化，筛选账号、执行计划与手动任务、记录结果和每日收益 | R:code:src/accounts.ts,code:src/status-paths.ts,code:src/index.ts | A:WorkBuddyScheduler,startRun,runNow,runAll,applyConfig,flushEarnings | S:按上海时区补跑当天错过的计划，已消费计划槽和本小时限次分开记录。手动全部执行与单项防重语义不同。手动入口与定时任务共用准入：手动在途或定时进行中都不再启动，重叠时最多只有一个工作函数
-session-route-handler.ts[EN8S]: F:按会话读取最近实际路由并用独立写接口固定或取消固定账号 | R:code:src/session-route.ts,code:src/status-paths.ts,code:src/origin-trust.ts | A:registerSessionRoute | S:未调用也可已有固定选择，null 取消。无记录簿时查询返回未知，写入返回 503
+session-route-handler.ts[EN8S]: F:按会话读取最近实际路由并用独立写接口固定或取消固定账号 | R:code:src/session-route.ts,code:src/status-paths.ts,code:src/origin-trust.ts | A:registerSessionRoute | S:未调用也可已有固定选择，null 取消。无记录簿时查询返回未知，写入返回 503。注释里的路由前缀与真实注册一致：/dsh-xdpool/session，没有 /plugins 段
 session-route.ts[DD8M]: F:规范会话标识，在有界内存表中分别记录最近服务路由和用户固定账号 | R:code:src/session-route-handler.ts,code:src/shim.ts | A:normalizeSessionId,sessionIdFromHeaders,SessionRouteBook,record,pin,unpin | S:写入刷新各自淘汰顺序，固定意图和实际命中互不覆盖
 shim.ts[AN9L]: F:提供内部回环目录及聊天，分派组合、聚合、额外通道、宿主渠道与区域池，协调重试、压缩、流输出和记账 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/aggregate.ts,code:src/combos.ts,code:src/channel-lane.ts,code:src/session-route.ts,code:src/non-streaming.ts,code:src/context-budget.ts | A:createWorkBuddyShim,chatCompletions,acquireForRequest,serveComboCompletion,serveSuccessfulStream,recoverFromContextOverrun | S:失效组合不落入普通池，会话记录实际服务者。固定账号也须过积分保留额：停在保留额之下时，只用它自己的凭据当次确认零价才放行，否则回退普通选号且不清除固定意图；普通路径的豁免同样只认对应账号的实时零价
 siblings.ts[DB5T]: F:为免费模型寻找同名且正倍率最低的付费替代提示 | R:code:src/shim.ts | A:paidSiblingOf,paidAlternativeFor | S:仅源倍率明确为零才提供付费替代
@@ -212,14 +212,14 @@ tool-schema.ts[CN7M]: F:识别工具参数定义中的直接与相互递归，�
 update-check.ts[IV6M]: F:顺序查询 npm 源，比较当前与最新版本并提取发布提示 | R:code:src/version.ts | A:checkForUpdate,compareVersions,extractNotes,resetUpdateCache | S:非强制检查复用十分钟缓存，全部失败时返回错误
 update-install.ts[OV8M]: F:下载版本包，先备份再更新宿主配置并同步依赖，报告是否需要重启 | R:code:src/pre-update-backup.ts,code:src/update-check.ts,code:src/version.ts | A:installVersion,updateToLatest | S:备份失败取消，依赖同步返回失败时恢复原清单，不能由此断言依赖树一起还原
 upstream.ts[IN9L]: F:实现 WorkBuddy 分区请求适配、聊天流、目录重试、账号刷新、计量账单与积分活动接口 | R:code:src/accounts.ts,code:src/shim.ts,code:src/scheduler.ts,code:src/spend-report.ts | A:WorkBuddyUpstreamClient,prepareChatBodyFor,chatStream,fetchModels,fetchCredits,fetchUsageEntries | S:国际聊天补前导系统消息，两区均不发送 off 推理档。目录遇取消不重试，计量限流与空记录区分
-version.ts[FV7T]: F:为浏览器卡片和更新检查提供正在运行的插件版本常量 | R:code:package.json,code:release-please-config.json,code:tests/card-shell.test.ts,code:src/update-check.ts | A:POOL_VERSION | S:保留 release-please 标记。版本同步由卡片测试核对，不能依赖浏览器读取安装目录清单
-web-status.ts[EN9L]: F:装配本地管理接口，生成分区状态并校验账号、模型、自动化、聚合、路由、网关与更新操作 | R:code:src/status-paths.ts,code:src/index.ts,code:src/accounts.ts,code:src/origin-trust.ts,code:src/scheduler.ts,code:src/group-routing.ts | A:registerPoolStatusRoute,poolWebStatus,aggregateStatusOf,mapWithConcurrency,parseAutomationSwitch | S:跨账号限并发且回填余额，自动化写后核实生效。清理列表覆盖全部已注册路由，包括今日消耗与支出报告；组保存只接受对象格式并经 validateGroupSubmission 整表校验，非法提交不覆盖原表；setChannelUsage 返回是否写入成功
+version.ts[FV7T]: F:为浏览器卡片和更新检查提供正在运行的插件版本常量 | R:code:package.json,code:release-please-config.json,code:tests/card-shell.test.ts,code:src/update-check.ts | A:POOL_VERSION | S:保留 release-please 标记。合并 main 后为 3.4.3，必须与 package.json、manifest 及三份产物一致；版本同步由构建基线脚本与卡片测试核对
+web-status.ts[EN9L]: F:装配本地管理接口，生成分区状态并校验账号、模型、自动化、聚合、路由、网关与更新操作 | R:code:src/status-paths.ts,code:src/index.ts,code:src/accounts.ts,code:src/origin-trust.ts,code:src/scheduler.ts,code:src/group-routing.ts | A:registerPoolStatusRoute,poolWebStatus,aggregateStatusOf,mapWithConcurrency,parseAutomationSwitch | S:跨账号限并发且回填余额，自动化写后核实生效。32 条注册经本地 register() 记账，任一条中途抛错时逆序释放已注册部分再抛出（cordis 不会为抛错的 effect 登记 disposer）。组保存只接受对象格式并整表校验；setChannelUsage 返回是否写入成功
 
 ===/<repository>/src/backend/===
 backend.ts[IB7S]: F:用统一查询接口封装本地快照与 Magpie 控制面并按模式选择后端 | R:code:src/backend/magpie-client.ts,code:src/backend/protocol.ts | A:PoolBackend,LocalBackend,MagpieBackend,BackendRegistry | S:选择 Magpie 却没提供实例会抛错，禁止静默回落到本地
 magpie-adapter.ts[IE7M]: F:将 Magpie 模型目录映射为宿主 pi-ai 提供者并指向选定网关 | R:code:src/backend/protocol.ts,code:src/backend/magpie-client.ts,code:src/adapter.ts | A:createMagpieAdapter,groupMagpieCatalog,MagpieAdapter | S:刷新按 revision 判断变化，变化才重建缓存。每个供应商组对应一个宿主提供者，认证固定为调用方密钥，推理档位按目录行映射，成本记为零
 magpie-client.ts[IN7S]: F:封装控制面配对、健康、模型、账户、用量与管理请求，统一超时和错误 | R:code:src/backend/protocol.ts | A:MagpieControlClient,MagpieControlError | S:网络失败与非成功响应分别归类，要求数据封套的接口缺 data 会报协议错误
-magpie-mode.ts[AE9L]: F:编排插件的 Magpie 模式，注册控制面代理、配对与迁移预览，按健康状态接入或复用模型提供者，返回目录是否就绪，并说明模型选择器分组拆分 | R:code:src/backend/magpie-client.ts,code:src/backend/magpie-adapter.ts,code:src/backend/pairing-store.ts,code:src/backend/migration.ts,code:src/status-paths.ts | A:applyMagpieMode,findExistingMagpieProvider | S:已配对且网关在线才接入，auto、own、reuse 行为分开，卸载时释放路由和自有适配器。目录加载异步：实例卸载后才到达的结果不再注册适配器，迟到的失败不记为启动失败；返回值表示目录加载是否完成。启动时记一条分组拆分说明，状态里带 legacyProviderId 与 providerSplit，避免旧分组的勾选被重置时误判为模型丢失
+magpie-mode.ts[AE9L]: F:编排插件的 Magpie 模式，注册控制面代理、配对与迁移预览，按健康状态接入或复用模型提供者，返回目录是否就绪，并说明模型选择器分组拆分 | R:code:src/backend/magpie-client.ts,code:src/backend/magpie-adapter.ts,code:src/backend/pairing-store.ts,code:src/backend/migration.ts,code:src/status-paths.ts | A:applyMagpieMode,findExistingMagpieProvider | S:已配对且网关在线才接入，auto、own、reuse 分开，卸载时释放路由与自有适配器。只有实际注册分组或复用已有 provider 才算就绪：未配对、离线、reuse 缺 provider、目录为空、加载中卸载都返回 false，供模式控制器如实回执
 magpie-model-name.ts[DU5T]: F:为 Magpie 模型与路由组生成选择器显示名和提供者路由标识，并保留旧版单一分组 id 常量 | R:code:src/backend/protocol.ts | A:formatMagpieModelName,isMagpieRouteGroupId,isMagpieProviderRouteId,magpieVendorRouteId,magpieVendorDisplayName,LEGACY_MAGPIE_PROVIDER_ID | S:只改显示名，不改请求使用的模型 id。路由组按 group/ 与 auto/ 前缀识别，显示名以「 · 」加供应商或「路由组」后缀，已有后缀不重复追加；名为 groups 的供应商改用 vendor-groups 路由 id。旧 id xdpool-magpie 仍被 isMagpieProviderRouteId 认作本插件分组，不会被当成别的插件的 Magpie 复用
 migration.ts[AD8M]: F:为本地聚合配置拟定迁移清单，备份后逐项执行并按成功记录回滚 | R:code:src/backend/protocol.ts,code:src/backend/magpie-mode.ts | A:planMigration,makeBackup,applyMigration,rollbackMigration,exportMagpieSnapshot | S:已有供应商跳过，未确认仅预演，回滚只处理本次导入项，不能等同全量恢复
 mode-controller.ts[AW9M]: F:控制 local 与 magpie 生命周期，提供状态查询、在线预检、互斥切换、就绪等待、失败重挂与模式路由注册 | R:code:src/backend/pairing-store.ts,code:src/backend/protocol.ts,code:src/status-paths.ts | A:createModeController,createModeRouteHandler,registerModeRoute,ModeSwitchResult,LaneHandle,READY_TIMEOUT_MS | S:并发准入在任何挂载动作之前：切换进行中一律回 busy，同模式恢复也必须先过这道门，否则会与另一轮切换的拆卸/挂载交错出双实例。目标通道带就绪回执时等其就绪（上限 READY_TIMEOUT_MS）才报告成功，未就绪按挂载失败回滚并释放实例；失去实例后同模式请求在锁内重挂，而不是回答未变化
@@ -257,7 +257,7 @@ channel-order.ts[DU5S]: F:合并账号创建和近期接入时间，按渠道最
 channel-rpc.ts[IN9L]: F:连接宿主渠道 RPC 或 HTTP 接口，解析登录、账号、模型、额度、签到和供应商状态 | R:code:src/channels.ts,code:src/status-paths.ts,code:src/badges.ts | A:installPackRpc,callPack,accountsFrom,modelsFrom,balancesFrom,claimOutcomeFrom | S:连接服务可能晚于初始化，桥未就绪时每次重查。读者依赖完整 ok 与 value 封套，不可重复解包
 claim-all.ts[DB6T]: F:筛选已登录的可签到渠道并汇总领取、已领和失败明细 | R:code:src/client/ChannelPoolSection.tsx | A:claimTargetsOf,summarizeClaimRun | S:豆包和自有接口优先于渠道包能力标记
 clipboard.ts[IU4T]: F:尝试浏览器剪贴板复制，失败后用临时文本区兼容旧环境 | R:- | A:copyText | S:空串或无可用接口返回 false
-community-qr.ts[FU3T]: F:以内嵌图片提供微信和 QQ 两个入群入口 | R:code:src/client/BackupPanel.tsx | A:COMMUNITY_QR_WECHAT,COMMUNITY_QR_QQ | S:-
+community-qr.ts[FU3T]: F:以内嵌图片提供微信和 QQ 两个入群入口 | R:code:src/client/BackupPanel.tsx | A:COMMUNITY_QR_WECHAT,COMMUNITY_QR_QQ | S:注释里的路由前缀与真实注册一致（/dsh-xdpool/*，无 /plugins 段）
 credit-dot-css.ts[FU6M]: F:定义聊天框额度图标、会话路由及账号切换浮层样式 | R:code:src/client/CreditDot.tsx,code:src/client/design-style.ts | A:CREDIT_DOT_CSS | S:图标处于设置页 app 之外，使用独立作用域
 credit-strip.tsx[EU5M]: F:每三十秒读取一天的渠道消耗并显示积分摘要 | R:code:src/status-paths.ts | A:CreditStrip | S:失败或渠道为空不显示统计
 design-css.ts[FU8L]: F:承载从设计稿提取的令牌、渠道配色、图标、公共网格与各页样式 | R:code:scripts/extract-design-css.mjs,code:src/client/design-style.ts | A:DESIGN_TOKENS_CSS,DESIGN_DETAIL_CSS | S:生成物，改设计稿并核实提取目标后再生成，不手改
@@ -325,7 +325,7 @@ aggregate-store-cross-process.test.ts[TR7T]: F:用真实 Node 子进程验证两
 aggregate-store-key-normalization.test.ts[TD8M]: F:回归聚合配置存储锁键规范化：绝对与相对 DSH_HOME 指向同一文件时共享同一事务队列，且换档事件顺序可被确定性断言 | R:code:src/store.ts,code:src/store-lock.ts | A:gate,queuedPair,expectQueuedOrder | S:rename mock 记录每次换档并按 holdRenames 拦停；屏障等待条件必须用「gate 已被占住」或目标事件出现，不能用计数或定时轮询——拦停 rename 会触发 libuv Windows EPERM 退避重试（可挂满 30s 超时），拦停 readFile/writeFile 则安全
 aggregate-store-rescue.test.ts[TD8M]: F:用合成临时根与确定性失败注入回归聚合配置写前的坏档救援与保护矩阵九类契约 | R:code:src/store.ts,code:src/data-guard.ts | A:gate,originalBytes,auxFiles | S:mock node:fs 的 copyFileSync（注入救援复制失败）与 readFileSync（注入 EACCES 读拒绝）、node:fs/promises 的 writeFile/rename（写失败与换档断点）、Date.now 冻结做同名冲突，其余 fs 调用透传真实磁盘；判定只用磁盘字节与 promise 结算状态，拒绝后断言原件逐字节不变、无救援文件、liveStoreLockCount 归零
 aggregate-store-transaction.test.ts[TD8L]: F:用真实 saveGroups、saveCombos 与全表写在全新临时根上回归聚合配置并发保存事务的九类契约 | R:code:src/store.ts,code:src/store-lock.ts | A:gate,queuedPair,rawDisk | S:部分 mock node:fs/promises：readFile/writeFile 按路径拦停或注入失败，其余透传到真实磁盘；写屏障拦停临时写、失败注入使原件逐字节不变且 liveStoreLockCount 归零。判定用独立 JSON.parse、产品回读与 vi.resetModules 后的全新读取实例三种方式，禁用容错空对象
-api-doc-routes.test.ts[TQ5T]: F:核对每条已注册管理路由都在 docs/API.md 中列出 | R:code:src/web-status.ts,code:src/session-route-handler.ts,code:src/channel-usage-route.ts,code:src/backend/mode-controller.ts,code:docs/API.md | A:- | S:文档按约定省略 /dsh-xdpool 前缀；渠道包 RPC 不在此核对
+api-doc-routes.test.ts[TQ6T]: F:核对运行时注册的管理路由与 11 个账号渠道的每条子路径都在 docs/API.md 中列出 | R:code:src/web-status.ts,code:src/session-route-handler.ts,code:src/channel-usage-route.ts,code:src/backend/mode-controller.ts,code:src/status-paths.ts,code:docs/API.md | A:- | S:渠道清单按「渠道→子路径」比对文档 5.1 表，不是单向 token 包含；同时断言文档不再出现错误的 /plugins 前缀、六个自动化任务齐全；解析前先归一化 CRLF，否则行尾 \r 让行匹配失败
 app-location.test.ts[TQ5T]: F:检验 Windows 安装定位优先级、候选去重及 macOS 包入口解析 | R:code:src/at-rest.ts | A:- | S:平台探测用注入数据
 astudio-store-lock.test.ts[TR6T]: F:验证讯飞账号文件的保存、删除与更新在同一路径锁上排队 | R:code:src/astudio-store.ts,code:src/store-lock.ts | A:- | S:从外部持有同一路径锁制造排队，用短等待做反向断言，放行后再核对结果
 astudio.test.ts[TQ5T]: F:验证讯飞模型窗口、推理档位、网关与网页区分及输入解析 | R:code:src/astudio-models.ts,code:src/astudio-routes.ts | A:- | S:-
@@ -345,7 +345,7 @@ baizhi.test.ts[TQ5S]: F:验证百智云协议输入校验、计算边界与未�
 balance-mirror.test.ts[TD7M]: F:验证余额镜像落盘、重启恢复、坏记录过滤与按模型可用性 | R:code:src/accounts.ts | A:- | S:重启后尚未联网刷新时也要兑现积分保留额
 billion-removed.test.ts[TU4T]: F:静态检查已移除的超长上下文功能未从页面、路由、依赖或挂载处恢复 | R:code:src/index.ts,code:src/web-status.ts | A:- | S:-
 browser-login.test.ts[TI5S]: F:检查浏览器登录窗口的独立生命周期、异常清理与无浏览器时的降级分支 | R:code:src/browser-login.ts | A:- | S:仅检查源码，不实际唤起浏览器
-build-baseline.test.ts[TU5T]: F:验证构建基线脚本能核对版本标记并在产物与重建不一致时报错 | R:code:tools/check-build-baseline.mjs | A:- | S:重建比对用注入的运行函数模拟，不真正构建。版本断言以 package.json 为权威、不锁死具体号（PR 合并到已发布主线后检出的是合并结果）；临时根经 tempRoot() 自己创建 .tmp，不依赖检出里已存在
+build-baseline.test.ts[TU5T]: F:验证构建基线脚本能核对版本标记、防注释撞词，并在产物与重建不一致时报错 | R:code:tools/check-build-baseline.mjs | A:- | S:版本断言以 package.json 为权威、不锁死具体号；临时根经 tempRoot() 自己创建 .tmp；新增两个回归：注释里的版本常量不算数、仅 CRLF/LF 不同不算内容不一致
 bundle-contract.test.ts[TV7S]: F:核对客户端产物的设计稿注入与注册，检查页面层级、日期字段和缺数据空态 | R:code:src/client/design-css.ts,code:src/client/PoolCard.tsx | A:- | S:直接读取现有 lib/client.js，未重建时源码与产物结果可能分叉
 card-shell.test.ts[TU6M]: F:校验版本同步、初始标签恢复、双语文案、首选和测速控件的样式与可访问性 | R:code:src/client/shell.tsx,code:src/client/PoolCard.tsx,code:src/version.ts | A:- | S:部分校验依赖源码类名，不能证明真实布局正确
 catalog-cache.test.ts[TD5T]: F:检查渠道目录缓存按账号失效以及未登录时返回空列表的源码分支 | R:code:src/astudio-host-adapter.ts,code:src/accio-host-adapter.ts,code:src/baizhi-host-adapter.ts,code:src/autoclaw-host-adapter.ts | A:- | S:-
@@ -359,6 +359,7 @@ channel-multiturn-195.test.ts[TN6S]: F:验证多轮历史角色归一化及宿�
 channel-order.test.ts[TU5M]: F:验证账号时间与浏览器记录合并、稳定排序、登录后置顶和存储异常回退 | R:code:src/client/channel-order.ts,code:src/client/channel-rpc.ts,code:src/client/ChannelsPage.tsx | A:- | S:-
 channel-pack-provenance.test.ts[TV5T]: F:核对渠道包四个文件的 SHA-256 与来源清单一致 | R:code:vendor/channel-pack/PROVENANCE.md | A:- | S:渠道包任何变动都必须同步更新清单并经人工验收
 channel-pool-loading.test.ts[TU6S]: F:静态校验账号卡快照跨挂载保存、过期响应丢弃、两阶段取数与失败提示 | R:code:src/client/ChannelPoolSection.tsx,code:src/client/locales.ts | A:- | S:缓存写入应先于挂载状态检查，避免切页丢失成功响应
+channel-store-clear-locks.test.ts[TR6S]: F:验证七个渠道的清空与单删和保存共用同一路径锁 | R:code:src/accio-store.ts,code:src/astudio-store.ts,code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:既用外部持锁验证「清空/单删在锁释放前不完成」，也用真实并发（删与存同时发起）断言最终集合确定；旧实现上七项全红
 channel-store-corrupt-guard.test.ts[TR6S]: F:验证讯飞、百智云、MonkeyCode、Marvis 账号文件在损坏、救援失败与读失败时的写前保护 | R:code:src/data-guard.ts,code:src/astudio-store.ts,code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:mock node:fs 的 copyFileSync 与 readFileSync 注入失败，隔离根限定在仓库 .tmp 下
 channel-store-locks.test.ts[TR5T]: F:验证百智云、MonkeyCode、Marvis 账号文件的保存与删除在同一路径锁上排队 | R:code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:-
 channel-tools.behavior.test.ts[TN6T]: F:模拟宿主核对工具定义、调用与结果关联及工具选择限制 | R:code:src/channel-lane.ts | A:- | S:none 移除工具，无法表达的强制选择应明确拒绝
@@ -497,7 +498,7 @@ pool-availability.test.ts[TR7M]: F:测试池无可用账号的原因、模型与
 pool-expiry.test.ts[TB8L]: F:验证临期优先、截止时间学习、冷启动补读、读数过期和取消请求 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/shim.ts,code:src/web-status.ts | A:- | S:月包周期不算临期，补读不能改变积分保留额或恢复已失效账号
 pool-model-cooldown.test.ts[TR6T]: F:测试单模型和账号整体冷却、清除及同模型的其他账号选择 | R:code:src/accounts.ts | A:- | S:按模型惩罚不能连带其他模型
 pool-priority.test.ts[TB7M]: F:测试优先、加权、轮转的选择和动态切换，核实当前登录与历史来源排序 | R:code:src/accounts.ts | A:- | S:已删除文件不得保留当前来源优先级，时间戳兼容秒和毫秒
-pool-routes-release.test.ts[TN5T]: F:验证本地管理路由卸载后路由表为空且能连续两轮挂载 | R:code:src/web-status.ts | A:- | S:路由表替身对重复路径直接抛错，与真实注册器一致
+pool-routes-release.test.ts[TN6T]: F:验证本地管理路由卸载后路由表为空、能连续两轮挂载，且注册中途失败时回滚 | R:code:src/web-status.ts | A:- | S:路由表替身对重复路径直接抛错，与真实注册器一致；新增用例让第 2 条注册抛错，断言第 1 条已被释放且表为空
 pool-sticky.test.ts[TB7M]: F:验证会话亲和绑定、冷却与停用后重选、容量上限和网关接线 | R:code:src/accounts.ts,code:src/shim.ts | A:- | S:无会话键退回轮转，其他分配模式不应留下亲和状态
 pre-update-backup.test.ts[TR8L]: F:在模拟安装目录核对更新前备份、保留策略、失败中止与包版本回退 | R:code:src/pre-update-backup.ts,code:src/update-install.ts,code:src/version.ts | A:- | S:未设 DSH_HOME 时也要覆盖旧聚合目录，备份失败不得改安装声明，轮换仅针对自建备份
 preferred-account.test.ts[TB7M]: F:测试用户首选的优先级、冷却回退、跨扫描持久化与状态卡一致性 | R:code:src/preferred.ts,code:src/accounts.ts,code:src/web-status.ts | A:- | S:首选不可用时按策略选择，清除首选以文件缺失表示
@@ -515,7 +516,7 @@ region-body-rules.test.ts[TN6S]: F:验证分区请求首条消息、推理选项
 region-card-layout.test.ts[TU5S]: F:检查数据驱动渠道详情的布局、策略位置、异常账号显示和模型搜索开关 | R:code:src/client/ChannelDetailPage.tsx,code:src/client/detail-page-styles.ts,code:src/client/ChannelPoolSection.tsx | A:- | S:-
 relay-bind-failure.test.ts[TO5T]: F:核对转发监听失败时区分端口占用、接口缺失和权限问题并保留原因 | R:code:src/relay.ts | A:- | S:-
 relay-page.test.ts[TU6S]: F:静态检查网关面板配置读写、掩码、端口校验、监听反馈和宿主清理接线 | R:code:src/client/GatewayPage.tsx,code:src/relay.ts,code:src/index.ts,code:src/status-paths.ts | A:- | S:仅首次读取采用服务端地址和端口，轮询不能覆盖用户编辑
-relay.test.ts[TN8L]: F:测试转发配置、共享模型、开关、请求校验、循环拒绝与动态同步 | R:code:src/relay.ts,code:src/store.ts,code:src/shim.ts,code:src/index.ts | A:- | S:每次请求重读设置以使变更及时生效，未启用时拒绝转发
+relay.test.ts[TN8L]: F:测试转发配置、共享模型、开关、请求校验、循环拒绝与动态同步 | R:code:src/relay.ts,code:src/store.ts,code:src/shim.ts,code:src/index.ts | A:- | S:每次请求重读设置以使变更及时生效，未启用时拒绝转发。定位 relay 路由源码时使用正则兼容「直接调用」与「经本地 register 包装」两种写法，不写死某一种
 release-265-regressions.test.ts[TV5T]: F:回归宿主依赖定位、重复安装、积分浮层空状态和历史空选择兼容 | R:code:scripts/link-host-peers.mjs,code:src/client/CreditDot.tsx,code:src/catalog.ts | A:- | S:找不到宿主不能导致安装失败
 release-267-regressions.test.ts[TR5T]: F:检查渠道包请求实现绑定、模型选择过滤和异常提示的历史修复 | R:code:vendor/channel-pack/pack.js,code:src/adapter.ts | A:- | S:-
 reserve-floor-scope.test.ts[TB7S]: F:核对全池保留额判定与冷却、失效、停用和豁免账号的原因优先级 | R:code:src/accounts.ts | A:- | S:单个账号低于保留额不能代表整个池不可用
@@ -574,13 +575,13 @@ workbuddy-catalog.test.ts[TB6T]: F:核对上游模型必填项、国际区静态
 LICENSE[SV7S]: F:规定 AOCI 的 FSL-1.1-MIT 许可用途、再分发条件和未来许可 | R:code:tools/aoci/NOTICE | A:- | S:再分发应附条款或链接并保留版权，各版本公开满两周年才生效未来 MIT 许可
 NOTICE[SV6T]: F:列出 AOCI 权利人、各版本公开日期及配套声明与第三方许可的边界 | R:code:tools/aoci/LICENSE,code:tools/aoci/THIRD-PARTY-NOTICES | A:- | S:0.2.0 的日期为 2026-12-14，不能沿用候选版日期
 PATENTS[SV6T]: F:说明专利授权范围以 AOCI 许可证为准并提示分发前复核 | R:code:tools/aoci/LICENSE | A:- | S:此声明不另行授予专利权，公开分发前须确认额外披露要求
-README.md[SV7T]: F:说明仓库内 AOCI 来源、校验与许可、新副本接入、维护和产品打包隔离 | R:code:tools/aoci/VERSION,code:tools/aoci/LICENSE,code:AGENTS.md | A:- | S:机器路径不跨副本复制，已有基线不重新扫描，一个工作副本只设一位写入者
+README.md[SV7T]: F:说明仓库内 AOCI 来源、校验与许可、新副本接入、维护和产品打包隔离，以及程序本体的取得方式 | R:code:tools/aoci/VERSION,code:tools/aoci/LICENSE,code:AGENTS.md | A:- | S:程序本体不入库（31 MB 二进制），按 VERSION 的 binary_sha256 从发行页下载并校验；机器路径不跨副本复制，已有基线不重新扫描，一个工作副本只设一位写入者
 TRADEMARKS[SV6T]: F:界定 AOCI 名称与标识的描述性使用及公开发布前审阅要求 | R:code:tools/aoci/LICENSE | A:- | S:不得暗示背书，软件授权不自动授予商标权
 VERSION[FV7T]: F:记录仓库内 AOCI 的版本、目标平台、源提交和三项 SHA256 | R:code:tools/aoci/README.md | A:- | S:发行压缩包、解包后的程序及 SBOM 摘要各自独立
 
 ===/<repository>/tools/===
 bump-version.mjs[OV6T]: F:校验三段式版本号，依次写入包、前端版本常量和发布清单并回读核对 | R:code:package.json,code:src/version.ts,code:.release-please-manifest.json | A:- | S:按文件顺序落盘，中途报错不保证回滚已写文件
-check-build-baseline.mjs[XV6S]: F:核对源码与三份产物中的版本一致，并可在临时副本重建后逐文件比对产物 | R:code:package.json,code:src/version.ts,code:.release-please-manifest.json | A:checkVersions,rebuildAndCompare | S:以源码 package.json 的版本为唯一权威基线；重建只在临时副本进行，不改动也不提交仓库内产物；临时副本不做永久删除
+check-build-baseline.mjs[XV6S]: F:核对源码与三份产物中的版本一致，并可在临时副本重建后逐文件比对产物 | R:code:package.json,code:src/version.ts,code:.release-please-manifest.json | A:checkVersions,rebuildAndCompare | S:以源码 package.json 的版本为唯一权威基线。找版本常量前先剥 JS 注释，避免注释里的示例值撞词。比对用内容哈希：先归一化 CRLF，否则 autocrlf 检出会把仅换行不同的产物误判为 DIFF。重建只在临时副本进行，不改动也不提交仓库内产物
 create-release.mjs[OV7S]: F:检查标签、正文和更新日志后，以维护者身份创建 GitHub 正式发行 | R:code:CHANGELOG.md | A:- | S:实际要求标签提交等于 main 顶端，创建的是公开最新发行，不能作为只读验证执行
 doubao-activity.mjs[XO3S]: F:历史豆包活动界面交互诊断，记录页面行为 | R:- | A:- | S:会操作真实页面并写本地记录，不作离线测试
 doubao-campaign.mjs[XO3T]: F:独立查看豆包活动任务结构、分值和完成情况 | R:- | A:- | S:会把返回数据写入本地文件

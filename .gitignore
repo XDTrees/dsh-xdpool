@@ -47,5 +47,9 @@ FIX-*-NOTES.md
 .codex/config.toml
 .codex/config.toml.backup.*
 
+# AOCI 程序本体（31 MB 二进制）不入库：按 tools/aoci/VERSION 的 binary_sha256
+# 从官方发行页下载即可复现，避免把大文件永久留在 Git 历史里。
+tools/aoci/bin/aoci.exe
+
 # 本地隔离与验证目录：测试、审查与构建副本的产物，永不提交
 .tmp/
