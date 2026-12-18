@@ -44,6 +44,7 @@
 | POST | `/models/save` | `{enabledModelIds?, imageModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
 | POST | `/accounts/disabled` | `{accountId, disabled:boolean}` | `{ok:true,accountId,disabled}`；影响轮换 | web-status.ts:1276-1296 |
 | POST | `/accounts/ignored` | `{accountId, ignored:boolean}` | `{ok:true,accountId,ignored}`；永久忽略（保留凭据文件） | web-status.ts:1310-1335 |
+| POST | `/accounts/refresh` | `{accountId}` | `{ok:true,accountId,refreshed:boolean}`；强制刷新单个账号登录态 | web-status.ts |
 | POST | `/accounts/preferred` | `{accountId:string|null}`；`null` 清 pin（不校验），空串 400 | `{ok:true,accountId}`；立即对 pool 生效 | web-status.ts:1336-1360 |
 | POST | `/accounts/credit-reserve` | `{accountId, reserve:number≥0}`（floor） | `{ok:true,accountId,reserve}`；0 = 清除 | web-status.ts:1398-1418 |
 | GET/POST | `/channels/usage` | POST `{channel, strategy?}`；`strategy` 缺省/空 = 清除覆盖；可选 `priority/round-robin/balanced/sticky/expiry` | `{pool,channels}`；写 `channel-usage.json` 并 publish 给 pack，点击即时生效 | channel-usage-route.ts:64-104 |
