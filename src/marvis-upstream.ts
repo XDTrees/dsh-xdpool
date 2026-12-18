@@ -15,7 +15,7 @@ import {
   MARVIS_CHAT_URL,
   MARVIS_WALLET_PATH,
   businessHeaders,
-  chatHeaders,
+  chatHeadersAsync,
   marvisBeaconProblem,
   marvisContext,
   normalizeMarvisUskeyMode,
@@ -718,6 +718,9 @@ function marvisFailure(
     } else if (ticket?.source === 'native') {
       cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
         + '可能是请求节奏或环境触发了风控，也可能是组件版本已失效。'
+    } else if (ticket?.source === 'external') {
+      cause = `本次 uskey 由外部签名服务现签（模式 ${uskeyMode}），仍被拒绝：`
+        + '请检查签名服务与当前账号/设备是否匹配，或等待上游冷却后重试。'
     } else {
       const problem = marvisBeaconProblem()
       cause = problem === ''
@@ -868,7 +871,7 @@ export async function marvisChat(input: {
       model,
       input.conversationId === undefined ? {} : { conversationId: input.conversationId },
     )
-    const headers = chatHeaders(account, context, {
+    const headers = await chatHeadersAsync(account, context, {
       uskeyMode,
       onTicket: (ticket) => {
         lastTicket = ticket

@@ -15,8 +15,9 @@
  * @module dsh-xdpool/marvis-device
  */
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { hostname, userInfo } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { isWindowsPlatform, marvisDeviceGuidOverride } from './marvis-platform.ts'
 
 /** The registry value the client writes. */
 const SVID_KEY = 'HKCU\\SOFTWARE\\Tencent\\Marvis\\Env'
@@ -26,7 +27,9 @@ let cached: string | undefined
 
 /** The registry value, or undefined when the client is not installed. */
 function fromRegistry(): string | undefined {
-  if (process.platform !== 'win32') return undefined
+  if (!isWindowsPlatform()) return undefined
+  // Lazy: Android/DSH-Go must not load a desktop-only module just to derive a device id.
+  const { spawnSync } = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process')
   try {
     const out = spawnSync('reg', ['query', SVID_KEY, '/v', 'svid'], {
       encoding: 'utf8',
@@ -48,6 +51,11 @@ function fromRegistry(): string | undefined {
  */
 export function deviceGuid(): string {
   if (cached !== undefined) return cached
+  const override = marvisDeviceGuidOverride()
+  if (override !== undefined) {
+    cached = override
+    return cached
+  }
   const registry = fromRegistry()
   if (registry !== undefined) {
     cached = registry

@@ -7,7 +7,6 @@
  * @module dsh-xdpool/marvis-protocol
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
 import {
   appendFileSync,
   copyFileSync,
@@ -21,6 +20,39 @@ import {
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
+import {
+  MARVIS_NATIVE_PLATFORM_REASON,
+  isWindowsPlatform,
+  marvisExternalSignerUrl,
+} from './marvis-platform.ts'
+import {
+  chooseMarvisUskeyBackend,
+  signWithExternalUskey,
+  type MarvisUskeyMode,
+  type MarvisUskeySource,
+} from './marvis-uskkey-backends.ts'
+
+export { MARVIS_NATIVE_PLATFORM_REASON } from './marvis-platform.ts'
+export type { MarvisUskeyMode, MarvisUskeySource } from './marvis-uskkey-backends.ts'
+
+/**
+ * File-based fallback for the external signer URL.
+ *
+ * Android/DSH-Go cannot always inject environment variables into an already-running engine;
+ * a small file under the plugin's data root is the least invasive way to configure the
+ * authorized signer there. The environment variable still wins when present.
+ */
+const MARVIS_USKEY_URL_FILE = join(homedir(), '.dsh', '.xdpool', 'marvis-uskey-url.txt')
+
+function resolvedExternalSignerUrl(): string {
+  const fromEnv = marvisExternalSignerUrl()
+  if (fromEnv !== '') return fromEnv
+  try {
+    return readFileSync(MARVIS_USKEY_URL_FILE, 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
 
 /** The one host this channel serves. */
 export const MARVIS_BASE = 'https://yybadaccess.3g.qq.com'
@@ -100,14 +132,11 @@ export const MARVIS_NATIVE_BASE = join(homedir(), '.dsh', 'marvis-native')
 /** 四个文件一起才工作：`beacon_napi.node` 运行时按名加载同目录的另外三个 DLL。 */
 const MARVIS_BEACON_FILES = ['beacon_napi.node', 'qimei.dll', 'beacon_sdk.dll', 'beacon_wrapper.dll']
 
-/** 非 Windows 的统一说法（UI 直接展示）。 */
-export const MARVIS_NATIVE_PLATFORM_REASON = '腾讯 Marvis 本地签名组件目前仅支持 Windows 端'
-
 /** 上游 appKey —— 来自 Marvis 客户端 `resources/.env` 的 `MARVIS_QIMEI_APPKEY`。 */
 const MARVIS_BEACON_APP_KEY = process.env['MARVIS_QIMEI_APPKEY'] ?? '0WIN06Y06DKV1IUQ'
 
-/** SDK 初始化版本；与 Marvis 1.60.3400.x 客户端一致。 */
-const MARVIS_BEACON_APP_VERSION = process.env['MARVIS_APP_VERSION'] ?? '1.60.3400.35'
+/** SDK 初始化版本；与当前 Marvis 1.60.3800.x 客户端一致。旧客户端可用 MARVIS_APP_VERSION 覆盖。 */
+const MARVIS_BEACON_APP_VERSION = process.env['MARVIS_APP_VERSION'] ?? '1.60.3800.92'
 
 /** `getUskey` 的业务 id —— **不是** `/v3` 的 `marvis_client`，两者不是一回事。 */
 const MARVIS_BUS_ID = process.env['MARVIS_USKEY_BUSID'] ?? 'marvis'
@@ -133,25 +162,22 @@ export interface MarvisDeviceIdentity {
 /**
  * uskey 生成模式。
  *
- *   - `auto`（默认）：只用原生组件；不可用时在发请求前给出明确诊断并中止。
- *     **不会**自动启用未经上游验证的 `local`。
+ *   - `auto`（默认）：优先原生组件；原生不可用时，若配置了 `MARVIS_USKEY_URL` 则使用
+ *     外部签名服务；两者都没有时在发请求前给出明确诊断并中止。**不会**自动启用
+ *     未经上游验证的 `local`。
  *   - `native`：只用原生组件；不可用时在发请求前抛错，绝不退回随机票。
+ *   - `external`：只用 `MARVIS_USKEY_URL` 指向的外部签名服务（跨平台路径）。
  *   - `local`：显式选择时才使用的实验性本地生成；不加载原生组件。
  *
  * 模式只决定**请求怎么出票**；上游回 4100404 风控时绝不因为模式不同而换一种方式重试。
  */
-export type MarvisUskeyMode = 'auto' | 'native' | 'local'
-
 /** 合法的模式值。 */
-export const MARVIS_USKEY_MODES: readonly MarvisUskeyMode[] = ['auto', 'native', 'local']
+export const MARVIS_USKEY_MODES: readonly MarvisUskeyMode[] = ['auto', 'native', 'local', 'external']
 
-/** 任意来源（旧配置 / 请求体 / 环境）→ 三选一；认不出来的一律 `auto`。 */
+/** 任意来源（旧配置 / 请求体 / 环境）→ 四选一；认不出来的一律 `auto`。 */
 export function normalizeMarvisUskeyMode(raw: unknown): MarvisUskeyMode {
-  return raw === 'native' || raw === 'local' || raw === 'auto' ? raw : 'auto'
+  return raw === 'native' || raw === 'local' || raw === 'external' || raw === 'auto' ? raw : 'auto'
 }
-
-/** 一张 uskey 的实际来源。 */
-export type MarvisUskeySource = 'native' | 'local'
 
 /** 一次出票的结果与来源说明（诊断、日志、错误文案共用）。 */
 export interface MarvisUskeyTicket {
@@ -161,6 +187,8 @@ export interface MarvisUskeyTicket {
   dir?: string
   /** 为什么用这个来源；本地生成时写明原生为什么不可用。 */
   reason: string
+  /** 外部签名服务返回的设备 qimei36（可选）；ext 用它补上 qimei。 */
+  qimei36?: string
 }
 
 let marvisBeacon: MarvisBeacon | null | undefined
@@ -175,6 +203,15 @@ let marvisBeaconLoader: (() => MarvisBeacon | null) | undefined
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * `node:child_process` is only needed by the Windows native discovery (registry, signature
+ * check). Requiring it lazily keeps the Android/DSH-Go process from loading a desktop-only
+ * module at import time — the general protocol code stays platform-neutral.
+ */
+function childProcessSync(): typeof import('node:child_process') {
+  return createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process')
 }
 
 /** 允许加载的那个目录：显式环境变量优先，否则只认缓存目录。 */
@@ -213,7 +250,7 @@ function loadMarvisBeacon(): MarvisBeacon | null {
    * 意义：这里**不**去 existsSync 缓存目录、不 require 原生模块、更不调 init —— 一次都不碰。
    * 这样 Linux / macOS 上失败的原因会直接是「平台不支持」，而不是含糊的「缺少组件」。
    */
-  if (process.platform !== 'win32') {
+  if (!isWindowsPlatform()) {
     marvisBeaconError = MARVIS_NATIVE_PLATFORM_REASON
     marvisBeacon = null
     return null
@@ -411,7 +448,7 @@ function registryInstallRoots(): string[] {
   const merged: Record<string, Record<string, string>> = {}
   for (const hive of hives) {
     try {
-      const output = execFileSync('reg', ['query', hive, '/s'], {
+      const output = childProcessSync().execFileSync('reg', ['query', hive, '/s'], {
         encoding: 'utf8',
         windowsHide: true,
         timeout: 15_000,
@@ -592,7 +629,7 @@ export function windowsPowerShellEnv(env: NodeJS.ProcessEnv = process.env): Node
  * 默认永远验签。
  */
 function verifySourceSignatures(dir: string): { ok: boolean; reason: string } {
-  if (process.platform !== 'win32') return { ok: true, reason: '' }
+  if (!isWindowsPlatform()) return { ok: true, reason: '' }
   if (process.env['MARVIS_SKIP_SIGNATURE_CHECK'] === '1') return { ok: true, reason: '' }
   const env = windowsPowerShellEnv()
   const files = MARVIS_BEACON_FILES.map(name => join(dir, name))
@@ -616,7 +653,7 @@ function verifySourceSignatures(dir: string): { ok: boolean; reason: string } {
   ].join('\n')
   let raw = ''
   try {
-    raw = execFileSync('powershell.exe', [
+    raw = childProcessSync().execFileSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
     ], { encoding: 'utf8', windowsHide: true, timeout: 30_000, env })
   } catch (error: unknown) {
@@ -628,7 +665,7 @@ function verifySourceSignatures(dir: string): { ok: boolean; reason: string } {
 /** 现在能不能用 —— 只看缓存目录，不触发任何扫描。 */
 export function marvisNativeStatus(): MarvisNativeStatus {
   const dir = nativeLoadDir()
-  if (process.platform !== 'win32') {
+  if (!isWindowsPlatform()) {
     return {
       ready: false,
       dir,
@@ -716,7 +753,11 @@ const USKEY_BYTES = 376
 function marvisQimei36(identity: MarvisDeviceIdentity, mode: MarvisUskeyMode = 'auto'): string {
   const fromEnv = (process.env['MARVIS_QIMEI36'] ?? '').trim()
   if (fromEnv !== '') return fromEnv
-  if (process.platform !== 'win32') return ''
+  const normalized = normalizeMarvisUskeyMode(mode)
+  // local / external never load the native SDK just to read qimei. External may return its
+  // own qimei36 with the ticket, and local has no official signature to bind anyway.
+  if (normalized === 'local' || normalized === 'external') return ''
+  if (!isWindowsPlatform()) return ''
   const { dir } = nativeDir()
   for (const name of ['qimei36.txt', 'qimei.txt']) {
     try {
@@ -724,7 +765,6 @@ function marvisQimei36(identity: MarvisDeviceIdentity, mode: MarvisUskeyMode = '
       if (value !== '') return value
     } catch { /* 文件不存在就继续 */ }
   }
-  if (normalizeMarvisUskeyMode(mode) === 'local') return ''
   const mod = loadMarvisBeacon()
   if (mod === null || typeof mod.getQimei !== 'function') return ''
   try {
@@ -798,27 +838,39 @@ export function selectMarvisUskeyBackend(mode: MarvisUskeyMode = 'auto'): {
   reason: string
 } {
   const normalized = normalizeMarvisUskeyMode(mode)
-  if (normalized === 'local') {
-    return { source: 'local', reason: 'local 模式（实验性）：只使用本地生成，不加载原生组件' }
+  const externalUrl = resolvedExternalSignerUrl()
+  if (normalized === 'local' || normalized === 'external') {
+    return chooseMarvisUskeyBackend({
+      mode: normalized,
+      nativeAvailable: false,
+      nativeReason: '',
+      externalUrl,
+    })
   }
   const mod = loadMarvisBeacon()
-  if (mod !== null) {
+  const nativeAvailable = mod !== null
+  const why = nativeAvailable
+    ? `原生组件可用（目录 ${nativeDir().dir}）`
+    : (marvisBeaconError === '' ? '原生组件未能加载' : marvisBeaconError)
+  const choice = chooseMarvisUskeyBackend({
+    mode: normalized,
+    nativeAvailable,
+    nativeReason: why,
+    externalUrl,
+  })
+  if (choice.source === 'native') {
     return { source: 'native', reason: `原生组件可用（目录 ${nativeDir().dir}）` }
   }
-  const why = marvisBeaconError === '' ? '原生组件未能加载' : marvisBeaconError
-  if (normalized === 'native') return { source: null, reason: why }
-  return {
-    source: null,
-    reason: `auto 模式：原生组件不可用（${why}）；auto 不会自动改用未经验证的 local，请安装原生组件或显式选择 local（实验性）`,
-  }
+  return choice
 }
 
 /**
  * 出一张 uskey，并返回来源。
  *
- * 原生与本地两条实现都收在这个入口后面：调用方只拿 `MarvisUskeyTicket`，不需要知道票是
- * 怎么来的。`auto` / `native` 在原生不可用时直接抛 `MarvisSignatureError`；`auto` 不会自动
- * 启用实验性的 `local`。原生已经加载但 `getUskey` 抛错或返回空票时同样中止，不会悄悄换票。
+ * 同步入口只覆盖原生与本地两条实现；外部签名服务是异步的，聊天路径用
+ * `marvisUskeyTicketAsync`。`auto` / `native` 在原生不可用时直接抛
+ * `MarvisSignatureError`；`auto` 不会自动启用实验性的 `local`。原生已经加载但
+ * `getUskey` 抛错或返回空票时同样中止，不会悄悄换票。
  */
 export function marvisUskeyTicket(
   busInfo: string,
@@ -830,18 +882,27 @@ export function marvisUskeyTicket(
   if (choice.source === 'local') {
     return { uskey: localUskey(), source: 'local', reason: choice.reason }
   }
+  if (choice.source === 'external') {
+    throw new MarvisSignatureError(
+      'external 模式需要异步出票路径；聊天请求会使用 marvisUskeyTicketAsync，'
+        + '同步调用不会伪造或复用票据。',
+    )
+  }
   if (choice.source === null) {
     /**
      * 平台闸门在 `loadMarvisBeacon()` 里：非 Windows 根本不会去探目录、require 或 init。
      * 这里的文案要区分两种「不可用」—— 平台本身不支持，和 Windows 上没装/没缓存组件。
      */
-    const detail = process.platform !== 'win32'
+    const detail = !isWindowsPlatform()
       ? `${MARVIS_NATIVE_PLATFORM_REASON}：聊天请求需要 Windows 上安装的 Marvis 客户端提供签名组件，当前平台不会扫描或加载它。`
       : `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
     const guidance = normalized === 'auto'
       ? 'auto 模式不会自动改用未经验证的 local（实验性）；请安装或修复 Marvis 客户端，'
-        + '或在账号卡里显式选择 local（实验性，可能被上游以 4100404 拒绝）。'
-      : '当前为 native 模式。'
+        + '或配置 MARVIS_USKEY_URL 使用外部签名服务，或在账号卡里显式选择 local'
+        + '（实验性，可能被上游以 4100404 拒绝）。'
+      : normalized === 'external'
+        ? '当前为 external 模式，但没有配置 MARVIS_USKEY_URL。'
+        : '当前为 native 模式。'
     throw new MarvisSignatureError(`${detail}${guidance}已中止请求，不会用随机票去撞 4100404。`)
   }
   const mod = loadMarvisBeacon()
@@ -859,6 +920,47 @@ export function marvisUskeyTicket(
     throw new MarvisSignatureError('Beacon getUskey 返回空票；已中止请求，不会回退随机票。')
   }
   return { uskey: signed, source: 'native', dir: nativeDir().dir, reason: choice.reason }
+}
+
+/**
+ * 异步出票入口：聊天路径用它，这样外部签名服务（HTTP）与原生/本地两条同步后端共用同一套
+ * 选择逻辑与失败语义。
+ */
+export async function marvisUskeyTicketAsync(
+  busInfo: string,
+  identity: MarvisDeviceIdentity,
+  mode: MarvisUskeyMode = 'auto',
+): Promise<MarvisUskeyTicket> {
+  const normalized = normalizeMarvisUskeyMode(mode)
+  const choice = selectMarvisUskeyBackend(normalized)
+  if (choice.source !== 'external') {
+    return marvisUskeyTicket(busInfo, identity, normalized)
+  }
+  const url = resolvedExternalSignerUrl()
+  if (url === '') {
+    throw new MarvisSignatureError('external 模式没有配置 MARVIS_USKEY_URL；已中止请求。')
+  }
+  try {
+    const ticket = await signWithExternalUskey({
+      url,
+      busInfo,
+      identity: {
+        guid: identity.guid,
+        ...(identity.openid === undefined ? {} : { openid: identity.openid }),
+        ...(identity.loginType === undefined ? {} : { loginType: identity.loginType }),
+      },
+    })
+    return {
+      uskey: ticket.uskey,
+      source: 'external',
+      reason: choice.reason,
+      ...(ticket.qimei36 === undefined ? {} : { qimei36: ticket.qimei36 }),
+    }
+  } catch (error: unknown) {
+    throw new MarvisSignatureError(
+      `外部签名服务出票失败：${reasonOf(error)}；已中止请求，不会回退随机票。`,
+    )
+  }
 }
 
 /**
@@ -887,6 +989,8 @@ export interface MarvisUskeyStatus {
   nativeSource?: string
   nativeProblem?: string
   platform: string
+  /** 是否配置了 MARVIS_USKEY_URL（不暴露地址内容）。 */
+  externalConfigured: boolean
   /** 本地生成票的字符长度（base64）。 */
   localTicketLength: number
 }
@@ -906,6 +1010,7 @@ export function marvisUskeyStatus(mode: MarvisUskeyMode = 'auto'): MarvisUskeySt
     ...(native.source === undefined ? {} : { nativeSource: native.source }),
     ...(marvisNativeProblem === '' ? {} : { nativeProblem: marvisNativeProblem }),
     platform: native.platform,
+    externalConfigured: resolvedExternalSignerUrl() !== '',
     localTicketLength: Math.ceil(USKEY_BYTES / 3) * 4,
   }
 }
@@ -977,6 +1082,28 @@ export interface MarvisExtOptions {
  *
  * 登录窗口还没有 openid，只传 `{ guid }`：这时出的是随机票，够登录页用。
  */
+function marvisExtValue(
+  account: MarvisDeviceIdentity,
+  ctx: MarvisRequestContext | undefined,
+  uskey: string,
+  qimei: string,
+): string {
+  const body: Record<string, unknown> = {
+    osVersion: process.env['MARVIS_OS_VERSION'] ?? 'Windows-10-10.0.26200',
+    guid: account.guid,
+    uskey,
+    nonce: ctx === undefined ? randomUUID() : ctx.nonce,
+    reqScene: Number(process.env['MARVIS_REQ_SCENE'] ?? 0),
+    taskType: 'user',
+    clientVersion: process.env['MARVIS_CLIENT_VERSION'] ?? '1.60.3800.870',
+    clientPlatform: process.env['MARVIS_CLIENT_PLATFORM'] ?? 'Windows',
+    clientPlatformVersion:
+      process.env['MARVIS_CLIENT_PLATFORM_VERSION'] ?? process.env['MARVIS_APP_VERSION'] ?? '1.60.3800.92',
+    isIoa: false,
+  }
+  return JSON.stringify(qimei === '' ? body : { qimei36: qimei, ...body })
+}
+
 export function marvisExt(
   account: MarvisDeviceIdentity,
   ctx?: MarvisRequestContext,
@@ -995,20 +1122,27 @@ export function marvisExt(
     options.onTicket?.(ticket)
     uskey = ticket.uskey
   }
-  const body: Record<string, unknown> = {
-    osVersion: process.env['MARVIS_OS_VERSION'] ?? 'Windows-10-10.0.26100',
-    guid: account.guid,
-    uskey,
-    nonce: ctx === undefined ? randomUUID() : ctx.nonce,
-    reqScene: 1,
-    taskType: 'user',
-    clientVersion: process.env['MARVIS_CLIENT_VERSION'] ?? '1.60.3400.795',
-    clientPlatform: 'Windows',
-    clientPlatformVersion: process.env['MARVIS_CLIENT_PLATFORM_VERSION'] ?? '1.60.3400.35',
-    isIoa: false,
+  return marvisExtValue(account, ctx, uskey, marvisQimei36(account, mode))
+}
+
+/** `marvisExt` 的异步版本：外部签名服务走这里。 */
+export async function marvisExtAsync(
+  account: MarvisDeviceIdentity,
+  ctx?: MarvisRequestContext,
+  options: MarvisExtOptions = {},
+): Promise<string> {
+  const mode = normalizeMarvisUskeyMode(options.uskeyMode)
+  if (ctx === undefined) {
+    return marvisExtValue(account, ctx, randomUskeyPlaceholder(), marvisQimei36(account, mode))
   }
-  const qimei = marvisQimei36(account, mode)
-  return JSON.stringify(qimei === '' ? body : { qimei36: qimei, ...body })
+  const ticket = await marvisUskeyTicketAsync(marvisBusInfo(account, ctx), account, mode)
+  options.onTicket?.(ticket)
+  return marvisExtValue(
+    account,
+    ctx,
+    ticket.uskey,
+    ticket.qimei36 ?? marvisQimei36(account, mode),
+  )
 }
 
 /** The headers a chat request needs. */
@@ -1042,10 +1176,45 @@ export function chatHeaders(
     'Marvis-Conversation-ID': ctx.conversationId,
     'Marvis-Response-ID': ctx.responseId,
     'Marvis-Scene': ctx.scene,
-    'Marvis-Model-Level': '1',
     'Marvis-Protocol-Version': '1000',
     'X-Device-GUID': account.guid,
     'Ual-Access-MarvisExt': marvisExt(account, ctx, options),
+  }
+}
+
+/** The headers a chat request needs when the ticket comes from an async backend. */
+export async function chatHeadersAsync(
+  account: MarvisAccount,
+  ctx: MarvisRequestContext,
+  options: MarvisExtOptions = {},
+): Promise<Record<string, string>> {
+  return {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'User-Agent': MARVIS_UA,
+    'X-Stainless-Lang': 'python',
+    'X-Stainless-Package-Version': '2.32.0',
+    'X-Stainless-OS': 'Windows',
+    'X-Stainless-Arch': 'other:amd64',
+    'X-Stainless-Runtime': 'CPython',
+    'X-Stainless-Runtime-Version': '3.11.9',
+    'X-Stainless-Async': 'async:asyncio',
+    'X-Stainless-Raw-Response': 'true',
+    'X-Stainless-Read-Timeout': '600.0',
+    'X-Stainless-Retry-Count': '0',
+    Authorization: 'Bearer placeholder',
+    'Ual-Access-Openid': account.openid,
+    'Ual-Access-Access-Token': account.accessToken,
+    'Ual-Access-Login-Type': account.loginType,
+    'Ual-Access-Guid': account.guid,
+    'Ual-Access-Requestid': ctx.responseId,
+    'Marvis-AgentTag': ctx.agentTag,
+    'Marvis-Conversation-ID': ctx.conversationId,
+    'Marvis-Response-ID': ctx.responseId,
+    'Marvis-Scene': ctx.scene,
+    'Marvis-Protocol-Version': '1000',
+    'X-Device-GUID': account.guid,
+    'Ual-Access-MarvisExt': await marvisExtAsync(account, ctx, options),
   }
 }
 

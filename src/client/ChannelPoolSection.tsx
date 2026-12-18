@@ -872,13 +872,13 @@ async function readMarvisNative(force = false): Promise<MarvisNativeState | unde
  * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
  * `always` 每个请求都换首行，`off` 一个字节都不改。
  */
-type MarvisUskeyModeValue = 'auto' | 'native' | 'local'
+type MarvisUskeyModeValue = 'auto' | 'native' | 'local' | 'external'
 
 /** 后端算好的 uskey 出票状态（只用于展示诊断，不参与出票）。 */
 interface MarvisUskeyState {
   mode: MarvisUskeyModeValue
   /** 当前模式下这次请求会用哪个来源；native 不可用时为 null。 */
-  active: 'native' | 'local' | null
+  active: 'native' | 'local' | 'external' | null
   reason: string
   nativeReady: boolean
   nativeDir: string
@@ -899,14 +899,16 @@ interface MarvisFirstLineSettings {
 }
 
 function marvisUskeyModeOf(raw: unknown): MarvisUskeyModeValue {
-  return raw === 'native' || raw === 'local' ? raw : 'auto'
+  return raw === 'native' || raw === 'local' || raw === 'external' ? raw : 'auto'
 }
 
 function marvisUskeyStateOf(body: Record<string, unknown>): MarvisUskeyState | undefined {
   const raw = body['uskey']
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const record = raw as Record<string, unknown>
-  const active = record['active'] === 'native' || record['active'] === 'local' ? record['active'] : null
+  const active = record['active'] === 'native' || record['active'] === 'local' || record['active'] === 'external'
+    ? record['active']
+    : null
   return {
     mode: marvisUskeyModeOf(record['mode']),
     active,
@@ -4243,7 +4245,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   disabled={isBusy}
                   onChange={(event) => {
                     const uskeyMode = event.target.value
-                    if (uskeyMode !== 'auto' && uskeyMode !== 'native' && uskeyMode !== 'local') return
+                    if (uskeyMode !== 'auto' && uskeyMode !== 'native' && uskeyMode !== 'local' && uskeyMode !== 'external') return
                     setMarvisFirstLine({ ...marvisFirstLine, uskeyMode })
                     void saveMarvisFirstLine({ uskeyMode }).then((next) => {
                       if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
@@ -4254,6 +4256,9 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                     {t?.('channelpool.marvisUskeyAuto') ?? '自动（仅原生组件；缺失时中止并诊断）'}
                   </option>
                   <option value="native">{t?.('channelpool.marvisUskeyNative') ?? '仅原生组件'}</option>
+                  <option value="external">
+                    {t?.('channelpool.marvisUskeyExternal') ?? '仅外部签名服务（MARVIS_USKEY_URL）'}
+                  </option>
                   <option value="local">{t?.('channelpool.marvisUskeyLocal') ?? '仅本地生成（实验性）'}</option>
                 </select>
                 {marvisFirstLine.uskey === undefined ? null : marvisFirstLine.uskey.active === 'native' ? (
@@ -4268,6 +4273,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                     {' '}
                     {t?.('channelpool.marvisUskeyLocalWarning')
                       ?? '实验性功能：本地生成只保证格式一致，不含官方签名，上游通常会以 4100404 拒绝；仅在明确接受该风险时使用。'}
+                  </span>
+                ) : marvisFirstLine.uskey.active === 'external' ? (
+                  <span>
+                    {t?.('channelpool.marvisUskeyActiveExternal', { reason: marvisFirstLine.uskey.reason })
+                      ?? `当前：外部签名服务（${marvisFirstLine.uskey.reason}）`}
                   </span>
                 ) : (
                   <span>

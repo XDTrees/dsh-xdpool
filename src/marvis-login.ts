@@ -30,12 +30,14 @@
 import { createServer } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { spawn, spawnSync } from 'node:child_process'
 import { MARVIS_UA, marvisExt, QQ_APP_ID, WX_APP_ID, MARVIS_BASE } from './marvis-protocol.ts'
 import { deviceGuid } from './marvis-device.ts'
-import { chromiumCandidates, defaultBrowser } from './default-browser.ts'
+import { isAndroidRuntime } from './marvis-platform.ts'
+
+export { isAndroidRuntime }
 
 /** The fixed callback the service registered. Its query decides which app the code belongs to. */
 const REDIRECT = `${MARVIS_BASE}/marvis_client_login/marvis_oauth`
@@ -80,11 +82,6 @@ export interface MarvisLoginResult {
   expiresAt?: number
 }
 
-/** The shared candidate list — see default-browser.ts for why it is not local. */
-function candidates(): readonly Browser[] {
-  return chromiumCandidates()
-}
-
 /**
  * The browser to drive: the user's own default first, then the fixed list.
  *
@@ -92,10 +89,13 @@ function candidates(): readonly Browser[] {
  * the user actually uses. A lane that drives one itself must do the same, or the same user gets
  * Edge for thirteen channels and Chrome for the two this plugin owns — for no reason they can see.
  */
-function findBrowser(): Browser | undefined {
+async function findBrowser(): Promise<Browser | undefined> {
+  // Loaded lazily: on Android/DSH-Go there is no desktop browser to drive, and the discovery
+  // module itself must not be imported into that process at all.
+  const { chromiumCandidates, defaultBrowser } = await import('./default-browser.ts')
   const preferred = defaultBrowser()
   if (preferred !== undefined) return preferred
-  return candidates()[0]
+  return chromiumCandidates()[0]
 }
 
 /** An unused local port, so two sign-ins do not fight over one. */
@@ -178,23 +178,6 @@ export function stateOf(url: string): string | undefined {
   } catch {
     return undefined
   }
-}
-
-/**
- * Whether this process is the DSH-Go Android runtime.
- *
- * DSH-Go starts the DSH web process under proot and sets `ANDROID_ROOT` /
- * `ANDROID_DATA` (`DshProcess.kt`), while Node reports the guest platform as Linux.
- * Those markers are the reliable signal that no desktop Chromium can be driven.
- */
-export function isAndroidRuntime(
-  env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (platform === 'android') return true
-  const root = (env['ANDROID_ROOT'] ?? '').trim()
-  const data = (env['ANDROID_DATA'] ?? '').trim()
-  return root !== '' || data !== ''
 }
 
 /** How long a system-browser attempt stays valid. */
@@ -384,7 +367,7 @@ export async function browserLogin(options: {
       'Android / DSH-Go 没有可驱动的桌面 Chromium；已准备系统浏览器授权，完成后粘贴回调地址。',
     )
   }
-  const browser = findBrowser()
+  const browser = await findBrowser()
   if (browser === undefined) {
     // 桌面端没有 Chromium 时同样可用：交给系统浏览器授权，回来粘贴回调地址。
     return manualLoginResult(
@@ -398,6 +381,7 @@ export async function browserLogin(options: {
   const timeoutMs = options.timeoutMs ?? 5 * 60_000
   const profile = mkdtempSync(join(tmpdir(), 'xdpool-marvis-login-'))
   const port = await freePort()
+  const { spawn, spawnSync } = createRequire(import.meta.url)('node:child_process') as typeof import('node:child_process')
 
   const child = spawn(browser.path, [
     `--remote-debugging-port=${String(port)}`,
@@ -416,10 +400,14 @@ export async function browserLogin(options: {
   ], { stdio: 'ignore', windowsHide: false })
 
   const cleanup = (): void => {
-    try {
-      // Windows leaves renderer children behind, which keeps the profile locked.
-      spawnSync('taskkill', ['/PID', String(child.pid ?? 0), '/T', '/F'], { stdio: 'ignore' })
-    } catch {
+    if (process.platform === 'win32') {
+      try {
+        // Windows leaves renderer children behind, which keeps the profile locked.
+        spawnSync('taskkill', ['/PID', String(child.pid ?? 0), '/T', '/F'], { stdio: 'ignore' })
+      } catch {
+        try { child.kill() } catch { /* already gone */ }
+      }
+    } else {
       try { child.kill() } catch { /* already gone */ }
     }
     try {

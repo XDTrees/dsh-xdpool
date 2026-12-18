@@ -86,6 +86,24 @@ describe('system-browser authorization', () => {
     expect(findManualLogin(one.id, one.expiresAt)).toBeUndefined()
   })
 
+  it('prepares a WeChat system-browser attempt with the client appid and guid state', () => {
+    const entry = prepareManualLogin('WX')
+    expect(entry.loginType).toBe('WX')
+    // 微信的 state 就是设备 guid；回调必须一字不差地带回来。
+    expect(entry.state).toMatch(/^[0-9a-f]{32}$/u)
+    const url = new URL(entry.url)
+    expect(url.hostname).toBe('open.weixin.qq.com')
+    expect(url.searchParams.get('appid')).toBe('wxb650708317d56f88')
+    expect(url.searchParams.get('scope')).toBe('snsapi_login')
+    expect(url.searchParams.get('state')).toBe(entry.state)
+    expect(url.searchParams.get('redirect_uri')).toContain('login_type=WX')
+
+    const callback = `${CALLBACK}?login_type=WX&code=AUTH-CODE-WX&state=${encodeURIComponent(entry.state)}`
+    expect(manualCallbackOf(entry, callback)).toEqual({ ok: true, code: 'AUTH-CODE-WX', state: entry.state })
+    expect(claimManualLogin(entry.id)?.loginType).toBe('WX')
+    expect(claimManualLogin(entry.id)).toBeUndefined()
+  })
+
   it('requires a full callback URL whose state matches the attempt', () => {
     const entry = prepareManualLogin('QC')
     const good = manualCallbackOf(entry, callbackFor(entry.state))

@@ -5406,11 +5406,11 @@ export interface Config {
   /**
    * Marvis uskey 生成模式。
    *
-   * `auto`（默认）只用原生组件；不可用时在发请求前中止并给出诊断，**不会**自动启用
-   * 实验性的 `local`。`native` 同义（只强调原生）；`local` 是显式选择的实验性本地生成。
-   * 旧配置没有这个键时按 `auto` 处理。
+   * `auto`（默认）优先原生组件；原生不可用时自动使用已配置的 `MARVIS_USKEY_URL` 外部签名
+   * 服务，两者都没有时在发请求前中止并给出诊断。`native` / `external` 分别强制单一后端；
+   * `local` 是显式选择的实验性本地生成。旧配置没有这个键时按 `auto` 处理。
    */
-  marvisUskeyMode?: 'auto' | 'native' | 'local';
+  marvisUskeyMode?: 'auto' | 'native' | 'local' | 'external';
   /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and

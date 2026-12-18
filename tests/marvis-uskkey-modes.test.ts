@@ -86,7 +86,7 @@ afterEach(() => {
 
 describe('mode normalization and backwards compatibility', () => {
   it('accepts only auto/native/local and treats missing or unknown values as auto', () => {
-    expect(MARVIS_USKEY_MODES).toEqual(['auto', 'native', 'local'])
+    expect(MARVIS_USKEY_MODES).toEqual(['auto', 'native', 'local', 'external'])
     expect(normalizeMarvisUskeyMode('auto')).toBe('auto')
     expect(normalizeMarvisUskeyMode('native')).toBe('native')
     expect(normalizeMarvisUskeyMode('local')).toBe('local')
@@ -117,8 +117,8 @@ describe('mode normalization and backwards compatibility', () => {
   it('keeps the setting optional in Config with an auto default', () => {
     // 旧配置里没有这个键；Config 必须保持可选并默认 auto（只用原生，不自动降级）。
     const source = readFileSync('src/index.ts', 'utf8')
-    expect(source).toContain("marvisUskeyMode?: 'auto' | 'native' | 'local'")
-    expect(source).toMatch(/marvisUskeyMode: asVolatile\(\s*z\.union\(\['auto', 'native', 'local'\]\)\.default\('auto'\)/u)
+    expect(source).toContain("marvisUskeyMode?: 'auto' | 'native' | 'local' | 'external'")
+    expect(source).toMatch(/marvisUskeyMode: asVolatile\(\s*z\.union\(\['auto', 'native', 'local', 'external'\]\)\.default\('auto'\)/u)
   })
 })
 
@@ -234,7 +234,7 @@ describe('diagnostics', () => {
     setMarvisBeaconLoaderForTesting(() => null)
     expect(marvisUskeyStatus('auto').active).toBeNull()
     expect(marvisUskeyStatus('auto').reason).toContain('auto')
-    expect(marvisUskeyStatus('auto').reason).toContain('不会自动改用未经验证的 local')
+    expect(marvisUskeyStatus('auto').reason).toContain('MARVIS_USKEY_URL')
     expect(marvisUskeyStatus('native').active).toBeNull()
     expect(marvisUskeyStatus('native').reason).toBeTruthy()
     expect(marvisUskeyStatus('local').active).toBe('local')
