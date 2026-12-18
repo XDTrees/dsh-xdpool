@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.4.5](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.4...dsh-xdpool-v3.4.5) (2026-12-18)
+
+
+### Bug Fixes
+
+* **lane:** 修复 WorkBuddy/Buddy 账号测试报不存在、删除无效的问题 ([#304](https://github.com/XDTrees/dsh-xdpool/issues/304)) ([3a5b636](https://github.com/XDTrees/dsh-xdpool/commit/3a5b636d4a975f95f085e94f69a15415310770d3))
+
 ## [3.4.4](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.3...dsh-xdpool-v3.4.4) (2026-12-17)
 
 

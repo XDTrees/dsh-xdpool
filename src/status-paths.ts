@@ -64,6 +64,8 @@ export const POOL_CHECKIN_PATH = '/dsh-xdpool/checkin'
 export const POOL_MODELS_SAVE_PATH = '/dsh-xdpool/models/save'
 /** Switch one account in or out of the pool (card toggle). */
 export const POOL_ACCOUNT_DISABLE_PATH = '/dsh-xdpool/accounts/disabled'
+/** Force-renew one account's sign-in (card refresh). */
+export const POOL_ACCOUNT_REFRESH_PATH = '/dsh-xdpool/accounts/refresh'
 /**
  * Throw one account out of the pool for good, or take it back.
  *

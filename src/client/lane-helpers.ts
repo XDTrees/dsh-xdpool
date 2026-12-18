@@ -38,7 +38,7 @@ export const POOL_LANE_NONE_ID = '__none__'
 const laneSelectionCache = new Map<string, PoolWebModelSelection>()
 
 /** Read one lane status document (also refreshes the cached selection). */
-async function readLaneStatus(region: string): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
+export async function readLaneStatus(region: string): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
   try {
     const response = await fetch(`${POOL_STATUS_PATH}?region=${region}`, {
       headers: { accept: 'application/json' },
