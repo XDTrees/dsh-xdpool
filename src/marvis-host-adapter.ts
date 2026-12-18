@@ -78,8 +78,11 @@ export interface MarvisHostAdapterOptions {
    * 以 getter 传入而不是值：设置页改完立刻生效，不必重启宿主 —— 与账号读取同一个理由。
    */
   firstLine?: () => MarvisFirstLineOption
-  /** uskey 生成模式；缺省 auto。每次请求现读，改设置立刻生效。 */
-  uskeyMode?: () => MarvisUskeyMode
+  /**
+   * uskey 生成模式；缺省 auto。每次请求现读，改设置立刻生效。
+   * `local` 是旧设置里的已移除模式，仍允许透传，进入请求前会被归一为 auto。
+   */
+  uskeyMode?: () => MarvisUskeyMode | 'local'
   /** 诊断日志：原生签名失败时调用，由宿主接到自己的 logger。 */
   log?: (message: string) => void
 }

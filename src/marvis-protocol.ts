@@ -133,25 +133,29 @@ export interface MarvisDeviceIdentity {
 /**
  * uskey 生成模式。
  *
- *   - `auto`（默认）：只用原生组件；不可用时在发请求前给出明确诊断并中止。
- *     **不会**自动启用未经上游验证的 `local`。
- *   - `native`：只用原生组件；不可用时在发请求前抛错，绝不退回随机票。
- *   - `local`：显式选择时才使用的实验性本地生成；不加载原生组件。
+ *   - `auto`（默认）：只用官方 Windows 原生组件；不可用时在发请求前给出明确诊断并中止。
+ *   - `native`：同 auto，只强调原生；不可用时在发请求前抛错，绝不退回随机票。
  *
+ * 旧的 `local`（随机占位）已移除：旧配置仍可读取，但按 `auto` 处理并失败闭合。
  * 模式只决定**请求怎么出票**；上游回 4100404 风控时绝不因为模式不同而换一种方式重试。
  */
-export type MarvisUskeyMode = 'auto' | 'native' | 'local'
+export type MarvisUskeyMode = 'auto' | 'native'
 
-/** 合法的模式值。 */
-export const MARVIS_USKEY_MODES: readonly MarvisUskeyMode[] = ['auto', 'native', 'local']
+/** 当前可选的模式值（UI 与诊断用）。 */
+export const MARVIS_USKEY_MODES: readonly MarvisUskeyMode[] = ['auto', 'native']
 
-/** 任意来源（旧配置 / 请求体 / 环境）→ 三选一；认不出来的一律 `auto`。 */
+/**
+ * 任意来源（旧配置 / 请求体 / 环境）→ 当前模式。
+ *
+ * `local` 是已移除的实验性随机票模式：保留识别以兼容旧设置，但一律映射到 `auto`
+ * （原生可用则原生，否则失败闭合）。未知值同样映射到 `auto`。
+ */
 export function normalizeMarvisUskeyMode(raw: unknown): MarvisUskeyMode {
-  return raw === 'native' || raw === 'local' || raw === 'auto' ? raw : 'auto'
+  return raw === 'native' ? 'native' : 'auto'
 }
 
-/** 一张 uskey 的实际来源。 */
-export type MarvisUskeySource = 'native' | 'local'
+/** 一张 uskey 的实际来源。主线只剩官方原生组件。 */
+export type MarvisUskeySource = 'native'
 
 /** 一次出票的结果与来源说明（诊断、日志、错误文案共用）。 */
 export interface MarvisUskeyTicket {
@@ -704,16 +708,15 @@ export function marvisBeaconProblem(): string {
   return loadMarvisBeacon() === null ? marvisBeaconError : ''
 }
 
-/** 随机占位票的字节长度。 */
-const USKEY_BYTES = 376
+/** 登录页占位票的字节长度；只用于登录窗口，不参与聊天鉴权。 */
+const LOGIN_PLACEHOLDER_BYTES = 376
 
 /**
  * 设备 qimei36；拿不到就是空串，调用方据此决定要不要带这个字段。
  *
- * `local` 模式只用本地来源（环境变量 / 缓存目录里的文本），不加载 SDK；非 Windows 平台
- * 除了环境变量之外不探任何目录 —— 与原生组件的平台闸门保持一致。
+ * 非 Windows 平台除了环境变量之外不探任何目录 —— 与原生组件的平台闸门保持一致。
  */
-function marvisQimei36(identity: MarvisDeviceIdentity, mode: MarvisUskeyMode = 'auto'): string {
+function marvisQimei36(identity: MarvisDeviceIdentity): string {
   const fromEnv = (process.env['MARVIS_QIMEI36'] ?? '').trim()
   if (fromEnv !== '') return fromEnv
   if (process.platform !== 'win32') return ''
@@ -724,7 +727,6 @@ function marvisQimei36(identity: MarvisDeviceIdentity, mode: MarvisUskeyMode = '
       if (value !== '') return value
     } catch { /* 文件不存在就继续 */ }
   }
-  if (normalizeMarvisUskeyMode(mode) === 'local') return ''
   const mod = loadMarvisBeacon()
   if (mod === null || typeof mod.getQimei !== 'function') return ''
   try {
@@ -767,40 +769,25 @@ function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): v
 }
 
 /**
- * 纯本地生成的 uskey：376 字节随机数的 base64（504 字符），与上游要求的形状一致。
+ * 登录页占位票：376 字节随机数的 base64（504 字符）。
  *
- * **实验性功能**：不依赖任何原生组件，也不含官方 Beacon/Qimei SDK 的签名。上游收紧校验后
- * 随机票会被 `4100404` 拒绝。只有用户显式选择 `local` 才会走到这里；`auto` / `native`
- * 永远不会自动退到本地生成。
+ * 登录窗口在拿到 openid 之前没有 busInfo，无法让 Beacon 现签；官方客户端在同一位置也只需要
+ * 一个形状正确的占位值。它**只**用于登录页的 `Ual-Access-MarvisExt`，聊天路径不会调用它，
+ * 也不会因为聊天出票失败而退到这里。聊天出票失败一律明确报错。
  */
-export function localUskey(): string {
-  return randomBytes(USKEY_BYTES).toString('base64')
-}
-
-/**
- * 显式随机占位票。
- *
- * 只给**确实不需要真指纹**的旧路径用：登录窗口在拿到 openid 之前没有 busInfo，签名也无从谈起。
- * 聊天路径不会无条件调用它 —— 只有显式选择 `local`（实验性）时才用。
- */
-export function randomUskeyPlaceholder(): string {
-  return localUskey()
+export function loginPlaceholderUskey(): string {
+  return randomBytes(LOGIN_PLACEHOLDER_BYTES).toString('base64')
 }
 
 /**
  * 当前模式下这次出票会选哪个来源；不抛错、不出票，供诊断与错误归因。
- *
- * `local` 连 `loadMarvisBeacon()` 都不调用；非 Windows 上 `auto` / `native` 的探测只走平台闸门，
- * 不碰文件系统。
+ * 非 Windows 上探测只走平台闸门，不碰文件系统。
  */
 export function selectMarvisUskeyBackend(mode: MarvisUskeyMode = 'auto'): {
   source: MarvisUskeySource | null
   reason: string
 } {
   const normalized = normalizeMarvisUskeyMode(mode)
-  if (normalized === 'local') {
-    return { source: 'local', reason: 'local 模式（实验性）：只使用本地生成，不加载原生组件' }
-  }
   const mod = loadMarvisBeacon()
   if (mod !== null) {
     return { source: 'native', reason: `原生组件可用（目录 ${nativeDir().dir}）` }
@@ -809,16 +796,16 @@ export function selectMarvisUskeyBackend(mode: MarvisUskeyMode = 'auto'): {
   if (normalized === 'native') return { source: null, reason: why }
   return {
     source: null,
-    reason: `auto 模式：原生组件不可用（${why}）；auto 不会自动改用未经验证的 local，请安装原生组件或显式选择 local（实验性）`,
+    reason: `auto 模式：原生组件不可用（${why}）；不会使用随机票或未验证的本地生成`,
   }
 }
 
 /**
  * 出一张 uskey，并返回来源。
  *
- * 原生与本地两条实现都收在这个入口后面：调用方只拿 `MarvisUskeyTicket`，不需要知道票是
- * 怎么来的。`auto` / `native` 在原生不可用时直接抛 `MarvisSignatureError`；`auto` 不会自动
- * 启用实验性的 `local`。原生已经加载但 `getUskey` 抛错或返回空票时同样中止，不会悄悄换票。
+ * 主线只剩官方原生组件一条出票实现。`auto` / `native` 在原生不可用时直接抛
+ * `MarvisSignatureError`；原生已经加载但 `getUskey` 抛错或返回空票时同样中止，
+ * 不会悄悄换票，也不会退回随机票。
  */
 export function marvisUskeyTicket(
   busInfo: string,
@@ -827,9 +814,6 @@ export function marvisUskeyTicket(
 ): MarvisUskeyTicket {
   const normalized = normalizeMarvisUskeyMode(mode)
   const choice = selectMarvisUskeyBackend(normalized)
-  if (choice.source === 'local') {
-    return { uskey: localUskey(), source: 'local', reason: choice.reason }
-  }
   if (choice.source === null) {
     /**
      * 平台闸门在 `loadMarvisBeacon()` 里：非 Windows 根本不会去探目录、require 或 init。
@@ -839,8 +823,7 @@ export function marvisUskeyTicket(
       ? `${MARVIS_NATIVE_PLATFORM_REASON}：聊天请求需要 Windows 上安装的 Marvis 客户端提供签名组件，当前平台不会扫描或加载它。`
       : `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
     const guidance = normalized === 'auto'
-      ? 'auto 模式不会自动改用未经验证的 local（实验性）；请安装或修复 Marvis 客户端，'
-        + '或在账号卡里显式选择 local（实验性，可能被上游以 4100404 拒绝）。'
+      ? 'auto 模式不会使用随机票或未验证的本地生成；请安装或修复 Windows 上的 Marvis 客户端。'
       : '当前为 native 模式。'
     throw new MarvisSignatureError(`${detail}${guidance}已中止请求，不会用随机票去撞 4100404。`)
   }
@@ -876,7 +859,7 @@ export function uskeyForChat(
 /** 出票状态：给卡片与诊断接口看，不产生 uskey、不改配置。 */
 export interface MarvisUskeyStatus {
   mode: MarvisUskeyMode
-  /** 按当前模式这次请求会用的来源；`native` 模式下组件不可用时为 null。 */
+  /** 按当前模式这次请求会用的来源；组件不可用时为 null。 */
   active: MarvisUskeySource | null
   /** 选择依据 / 不可用原因。 */
   reason: string
@@ -887,8 +870,6 @@ export interface MarvisUskeyStatus {
   nativeSource?: string
   nativeProblem?: string
   platform: string
-  /** 本地生成票的字符长度（base64）。 */
-  localTicketLength: number
 }
 
 /** 当前模式下的出票状态（诊断用）。 */
@@ -906,7 +887,6 @@ export function marvisUskeyStatus(mode: MarvisUskeyMode = 'auto'): MarvisUskeySt
     ...(native.source === undefined ? {} : { nativeSource: native.source }),
     ...(marvisNativeProblem === '' ? {} : { nativeProblem: marvisNativeProblem }),
     platform: native.platform,
-    localTicketLength: Math.ceil(USKEY_BYTES / 3) * 4,
   }
 }
 
@@ -989,7 +969,7 @@ export function marvisExt(
   */
   let uskey: string
   if (ctx === undefined) {
-    uskey = randomUskeyPlaceholder()
+    uskey = loginPlaceholderUskey()
   } else {
     const ticket = marvisUskeyTicket(marvisBusInfo(account, ctx), account, mode)
     options.onTicket?.(ticket)
@@ -1007,7 +987,7 @@ export function marvisExt(
     clientPlatformVersion: process.env['MARVIS_CLIENT_PLATFORM_VERSION'] ?? '1.60.3400.35',
     isIoa: false,
   }
-  const qimei = marvisQimei36(account, mode)
+  const qimei = marvisQimei36(account)
   return JSON.stringify(qimei === '' ? body : { qimei36: qimei, ...body })
 }
 
