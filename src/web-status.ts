@@ -40,6 +40,7 @@ import {
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_IGNORE_PATH,
   POOL_ACCOUNT_PREFER_PATH,
+  POOL_ACCOUNT_REFRESH_PATH,
   POOL_AGGREGATE_DISCOVER_PATH,
   POOL_AGGREGATE_PATH,
   POOL_AGGREGATE_SAVE_PATH,
@@ -108,7 +109,7 @@ import { validateGroupSubmission } from './group-routing.ts'
  * a new field added to the aggregate row has to appear in one place.
  */
 type PoolWebAggregateModelRow = PoolWebAggregateStatus['models'][number]
-export { POOL_ACCOUNT_DISABLE_PATH, POOL_CHECKIN_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
+export { POOL_ACCOUNT_DISABLE_PATH, POOL_ACCOUNT_REFRESH_PATH, POOL_CHECKIN_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
 export type { PoolWebStatus }
 /** Constructor dependencies — a narrow slice of the pool runtime. */
 export interface PoolStatusRouteOptions {
@@ -1624,6 +1625,28 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
+    // 强制刷新单个账号的登录态。凭据来自桌面端实时文件，刷新可能失败，
+    // 返回 refreshed 让卡片知道是真刷新还是只重载了视图。
+    const disposeAccountRefresh = register({
+      kind: 'exact',
+      path: POOL_ACCOUNT_REFRESH_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        try {
+          const body = await readJsonBody(req)
+          const accountId = typeof body['accountId'] === 'string' ? body['accountId'] : ''
+          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
+          if (!deps.pool.list().some(account => account.id === accountId)) {
+            return json(res, 404, { error: 'unknown account' })
+          }
+          const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
+          json(res, 200, { ok: true, refreshed, accountId })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
     const disposeAccountPrefer = register({
       kind: 'exact',
       path: POOL_ACCOUNT_PREFER_PATH,
@@ -2248,6 +2271,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeAutomationSet()
       disposeCreditReserve()
       disposeAccountIgnore()
+      disposeAccountRefresh()
       disposeAccountPrefer()
       disposeCatalogRefresh()
       disposeCheckin()

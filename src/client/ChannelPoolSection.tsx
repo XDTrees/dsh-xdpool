@@ -84,7 +84,8 @@ import {
 } from './pool-health.ts'
 import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
-import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
+import { formatResetDuration } from './quota-indicator.ts'
+import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -106,6 +107,9 @@ import {
   POOL_MAGICREW_CN_WALLET_PATH,
   POOL_MAGICREW_INTL_WALLET_PATH,
   POOL_ACCOUNT_PREFER_PATH,
+  POOL_ACCOUNT_IGNORE_PATH,
+  POOL_ACCOUNT_DISABLE_PATH,
+  POOL_ACCOUNT_REFRESH_PATH,
   POOL_CHANNEL_USAGE_PATH,
 } from '../status-paths.ts'
 
@@ -3186,6 +3190,103 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       }
       const entry = entries.find(item => item.channel.id === provider)
       const enabledNow = entry?.accounts.find(account => account.id === accountId)?.enabled !== false
+      // lane 账号用的是本插件账号池的 16 位 id，channel-pack 只认 buddy-xxxx，
+      // 所以 test/delete 得走插件自己的 HTTP 路由，不能发给 pack。
+      const laneRegion = laneRegionOf(provider)
+      if (laneRegion !== undefined) {
+        try {
+          if (action === 'delete') {
+            const response = await fetch(POOL_ACCOUNT_IGNORE_PATH, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ accountId, ignored: true }),
+            })
+            if (!mountedRef.current) return
+            if (!response.ok) {
+              const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+              setNotice(`没能移除账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
+              return
+            }
+            setNotice('已移除账号')
+            invalidatePoolSnapshot()
+            await load()
+            return
+          }
+          if (action === 'toggle') {
+            const response = await fetch(POOL_ACCOUNT_DISABLE_PATH, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ accountId, disabled: enabledNow }),
+            })
+            if (!mountedRef.current) return
+            if (!response.ok) {
+              const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+              setNotice(`没能切换账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
+              return
+            }
+            setNotice(enabledNow ? '已停用账号' : '已启用账号')
+            invalidatePoolSnapshot()
+            await load()
+            return
+          }
+          if (action === 'test') {
+            const status = await readLaneStatus(laneRegion)
+            if (!mountedRef.current) return
+            if (!status.ok) {
+              setNotice(`测试失败：${status.error?.message ?? '无法读取账号状态'}`)
+              return
+            }
+            const row = status.value?.accounts?.find(account => account.id === accountId)
+            if (row === undefined) {
+              setNotice('账号已不在账号池中')
+              invalidatePoolSnapshot()
+              await load()
+              return
+            }
+            if (row.credentialDead === true) {
+              setNotice('测试未通过：登录已失效，请在 WorkBuddy 桌面端重新登录该账号')
+            } else if (row.cooling === true) {
+              // 冷却账号不查积分，没有 credits/creditsError，单独识别避免误报可用。
+              const until = row.cooldownUntil !== undefined ? Date.parse(row.cooldownUntil) : Number.NaN
+              const suffix = !Number.isNaN(until) && until > Date.now()
+                ? `，约 ${formatResetDuration(until - Date.now())} 后恢复`
+                : ''
+              setNotice(`账号冷却中${suffix}`)
+            } else if (typeof row.creditsError === 'string' && row.creditsError !== '') {
+              setNotice(`测试未通过：${row.creditsError}`)
+            } else if (typeof row.credits?.total === 'number') {
+              setNotice(`账号可用，剩余积分 ${String(row.credits.total)}`)
+            } else {
+              setNotice('账号可用（未返回积分信息）')
+            }
+            return
+          }
+          // refresh：强制刷新该账号凭据，再重载卡片。
+          const response = await fetch(POOL_ACCOUNT_REFRESH_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          })
+          if (!mountedRef.current) return
+          if (!response.ok) {
+            const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+            setNotice(`刷新失败：${body?.error ?? `HTTP ${String(response.status)}`}`)
+            return
+          }
+          const refreshBody = await response.json().catch(() => undefined) as { refreshed?: boolean } | undefined
+          invalidatePoolSnapshot()
+          await load()
+          if (mountedRef.current) setNotice(refreshBody?.refreshed === true ? '已刷新登录状态' : '已刷新')
+          return
+        } catch (cause: unknown) {
+          if (!mountedRef.current) return
+          setNotice(`${action} 失败：${cause instanceof Error ? cause.message : String(cause)}`)
+          return
+        }
+      }
       const method = action === 'refresh' ? 'account.refresh'
         : action === 'test' ? 'account.test'
         : action === 'delete' ? 'account.delete'
