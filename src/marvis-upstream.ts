@@ -712,10 +712,7 @@ function marvisFailure(
      * 无论哪种来源，都不在这里换一种生成方式重发：那只会把服务端限制伪装成一次新请求。
      */
     let cause: string
-    if (ticket?.source === 'local') {
-      cause = `本次请求使用的是实验性的本地生成 uskey（非官方 SDK 现签，模式 ${uskeyMode}），`
-        + '上游可能因此拒绝；请安装或修复 Marvis 客户端后改用 auto / native 模式。'
-    } else if (ticket?.source === 'native') {
+    if (ticket?.source === 'native') {
       cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
         + '可能是请求节奏或环境触发了风控，也可能是组件版本已失效。'
     } else {

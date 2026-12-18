@@ -55,13 +55,16 @@ export interface MarvisRouteOptions {
   accounts: () => Promise<readonly { openid: string; nickname?: string; loginType: string }[]>
   /** Called after a successful sign-in, so the adapter sees it without a restart. */
   adopted: () => void
-  /** 当前的首行改写与 uskey 模式配置。 */
-  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode }>
+  /**
+   * 当前的首行改写与 uskey 模式配置。
+   * `local` 是旧设置里的已移除模式，仍允许读出/写入，但响应与下一次请求都按 auto 处理。
+   */
+  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode | 'local' }>
   /** 写入配置；只带了的字段才改。 */
   saveOptions: (patch: {
     mode?: MarvisFirstLineMode
     text?: string
-    uskeyMode?: MarvisUskeyMode
+    uskeyMode?: MarvisUskeyMode | 'local'
   }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }

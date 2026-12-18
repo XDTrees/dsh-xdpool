@@ -15,12 +15,12 @@ import { MarvisError, marvisChat } from '../src/marvis-upstream.ts'
 import { marvisLlmFailure } from '../src/marvis-host-adapter.ts'
 
 /**
- * uskey 三模式（auto / native / local）与失败归因。
+ * uskey 两模式（auto / native）与失败归因。
  *
  * 这里守的边界：
- *   1. auto 只用原生组件；不可用时在 fetch 前中止，**不会**自动启用实验性的 local。
+ *   1. auto 只用原生组件；不可用时在 fetch 前中止，**不会**发随机票。
  *   2. native 不可用时同样中止，绝不发随机票。
- *   3. local 是显式选择的实验性路径，不加载原生组件；即使本机原生可用。
+ *   3. 旧设置里的 local 已移除：仍可读取，但按 auto 失败闭合，不再生成随机票。
  *   4. 4100404 风控 / 4100403 登录过期 / 配额限制各归各类；风控绝不自动换一种
  *      生成方式重发。普通 HTTP 403 只有正文明确写风控才算 risk。
  */
@@ -85,11 +85,12 @@ afterEach(() => {
 })
 
 describe('mode normalization and backwards compatibility', () => {
-  it('accepts only auto/native/local and treats missing or unknown values as auto', () => {
-    expect(MARVIS_USKEY_MODES).toEqual(['auto', 'native', 'local'])
+  it('accepts auto/native and treats legacy local, missing, or unknown values as auto', () => {
+    expect(MARVIS_USKEY_MODES).toEqual(['auto', 'native'])
     expect(normalizeMarvisUskeyMode('auto')).toBe('auto')
     expect(normalizeMarvisUskeyMode('native')).toBe('native')
-    expect(normalizeMarvisUskeyMode('local')).toBe('local')
+    // 旧设置仍可读取，但 local 已移除，一律按 auto 失败闭合。
+    expect(normalizeMarvisUskeyMode('local')).toBe('auto')
     // 旧配置没有 marvisUskeyMode 这个键，读出来是 undefined → auto（只用原生，不自动降级）。
     expect(normalizeMarvisUskeyMode(undefined)).toBe('auto')
     expect(normalizeMarvisUskeyMode(null)).toBe('auto')
@@ -114,11 +115,25 @@ describe('mode normalization and backwards compatibility', () => {
     ])
   })
 
-  it('keeps the setting optional in Config with an auto default', () => {
-    // 旧配置里没有这个键；Config 必须保持可选并默认 auto（只用原生，不自动降级）。
+  it('keeps the setting optional in Config, with legacy local still accepted', () => {
+    // 旧配置里没有这个键；Config 必须保持可选并默认 auto。
+    // 旧 local 值也必须能读出来（运行时映射 auto），不能因为删模式而让旧设置解析失败。
     const source = readFileSync('src/index.ts', 'utf8')
     expect(source).toContain("marvisUskeyMode?: 'auto' | 'native' | 'local'")
     expect(source).toMatch(/marvisUskeyMode: asVolatile\(\s*z\.union\(\['auto', 'native', 'local'\]\)\.default\('auto'\)/u)
+  })
+
+  it('does not offer the removed local mode in the card or locales', () => {
+    const client = readFileSync('src/client/ChannelPoolSection.tsx', 'utf8')
+    const locales = readFileSync('src/client/locales.ts', 'utf8')
+    expect(client).not.toContain('value="local"')
+    expect(client).not.toContain('marvisUskeyLocal')
+    expect(client).not.toContain('marvisUskeyActiveLocal')
+    expect(client).not.toContain('marvisUskeyLocalWarning')
+    expect(client).toContain("return raw === 'native' ? 'native' : 'auto'")
+    expect(locales).not.toContain("'channelpool.marvisUskeyLocal'")
+    expect(locales).not.toContain("'channelpool.marvisUskeyActiveLocal'")
+    expect(locales).not.toContain("'channelpool.marvisUskeyLocalWarning'")
   })
 })
 
@@ -142,18 +157,18 @@ describe('auto mode', () => {
     expect(signed[0]).toContain(`originOpenID=${QQ.openid}`)
   })
 
-  it('stops with a diagnosis instead of silently using the experimental local mode', () => {
+  it('stops with a diagnosis instead of silently using a random ticket', () => {
     setMarvisBeaconLoaderForTesting(() => null)
-    expect(() => marvisUskeyTicket('bus', QQ, 'auto')).toThrow(/不会自动改用未经验证的 local/u)
-    expect(() => marvisUskeyTicket('bus', QQ, 'auto')).toThrow(/实验性/u)
+    expect(() => marvisUskeyTicket('bus', QQ, 'auto')).toThrow(/不会使用随机票/u)
+    expect(() => marvisUskeyTicket('bus', QQ, 'auto')).toThrow(/已中止请求/u)
     // 默认不传模式 = auto，同样不降级。
-    expect(() => marvisUskeyTicket('bus', QQ)).toThrow(/不会自动改用未经验证的 local/u)
+    expect(() => marvisUskeyTicket('bus', QQ)).toThrow(/不会使用随机票/u)
   })
 
   it('aborts a chat request before fetch when the native SDK is unavailable', async () => {
     const calls = recordFetch([])
     setMarvisBeaconLoaderForTesting(() => null)
-    await expect(chat()).rejects.toThrow(/不会自动改用未经验证的 local/u)
+    await expect(chat()).rejects.toThrow(/不会使用随机票/u)
     expect(calls).toHaveLength(0)
   })
 
@@ -201,27 +216,18 @@ describe('native mode', () => {
   })
 })
 
-describe('local mode (experimental)', () => {
-  it('never loads or calls the native SDK even when it is available', async () => {
-    const loader = vi.fn(() => fakeBeacon('NATIVE-TICKET'))
-    setMarvisBeaconLoaderForTesting(loader)
-    const ticket = marvisUskeyTicket('bus', QQ, 'local')
-    expect(ticket.source).toBe('local')
-    expect(ticket.uskey).not.toBe('NATIVE-TICKET')
-    expect(ticket.uskey).toHaveLength(504)
-    expect(ticket.reason).toContain('实验性')
-    expect(loader).not.toHaveBeenCalled()
-
-    const calls = recordFetch([okStream()])
-    const result = await chat({ uskeyMode: 'local' })
-    expect(result.text).toBe('ok')
-    expect(extOf(calls[0]!.headers)['uskey']).not.toBe('NATIVE-TICKET')
-    expect(extOf(calls[0]!.headers)['uskey']).toHaveLength(504)
-    expect(loader).not.toHaveBeenCalled()
+describe('legacy local settings', () => {
+  it('maps to auto and fails closed instead of generating a random ticket', () => {
+    setMarvisBeaconLoaderForTesting(() => null)
+    expect(() => marvisUskeyTicket('bus', QQ, 'local' as never)).toThrow(/不会使用随机票/u)
+    const status = marvisUskeyStatus('local' as never)
+    expect(status.mode).toBe('auto')
+    expect(status.active).toBeNull()
+    expect(status.reason).toContain('不会使用随机票')
   })
 
   it('still generates a random placeholder for the login window', () => {
-    // 登录窗口没有 busInfo；这条旧路径与聊天模式无关，保持原样。
+    // 登录窗口没有 busInfo；占位票只用于登录页，不参与聊天鉴权。
     const a = JSON.parse(marvisExt({ guid: 'g'.repeat(32) })) as Record<string, unknown>
     const b = JSON.parse(marvisExt({ guid: 'g'.repeat(32) })) as Record<string, unknown>
     expect(a['uskey']).toHaveLength(504)
@@ -234,19 +240,17 @@ describe('diagnostics', () => {
     setMarvisBeaconLoaderForTesting(() => null)
     expect(marvisUskeyStatus('auto').active).toBeNull()
     expect(marvisUskeyStatus('auto').reason).toContain('auto')
-    expect(marvisUskeyStatus('auto').reason).toContain('不会自动改用未经验证的 local')
+    expect(marvisUskeyStatus('auto').reason).toContain('不会使用随机票')
     expect(marvisUskeyStatus('native').active).toBeNull()
     expect(marvisUskeyStatus('native').reason).toBeTruthy()
-    expect(marvisUskeyStatus('local').active).toBe('local')
-    expect(marvisUskeyStatus('local').reason).toContain('实验性')
-    // 未知值按 auto 处理。
+    // 旧 local 与未知值都按 auto 处理。
+    expect(marvisUskeyStatus('local' as never).mode).toBe('auto')
     expect(marvisUskeyStatus('bogus' as never).mode).toBe('auto')
 
     setMarvisBeaconLoaderForTesting(() => fakeBeacon())
     expect(marvisUskeyStatus('auto').active).toBe('native')
     expect(marvisUskeyStatus('native').active).toBe('native')
-    expect(marvisUskeyStatus('local').active).toBe('local')
-    expect(marvisUskeyStatus('auto').localTicketLength).toBe(504)
+    expect(marvisUskeyStatus('local' as never).mode).toBe('auto')
   })
 })
 
@@ -276,19 +280,6 @@ describe('error attribution', () => {
     // 没有因为风控改用本地生成重发，也没有二次签名。
     expect(calls).toHaveLength(1)
     expect(signed).toHaveLength(1)
-  })
-
-  it('classifies 4100404 under local mode as risk, names the experimental source, and never switches to native', async () => {
-    const loader = vi.fn(() => fakeBeacon('NATIVE-TICKET'))
-    setMarvisBeaconLoaderForTesting(loader)
-    const calls = recordFetch([jsonError(403, { code: 4100404, msg: '请求被风控拦截' })])
-    const error = await chat({ uskeyMode: 'local' }).catch((caught: unknown) => caught)
-    expect((error as MarvisError).kind).toBe('risk')
-    expect((error as Error).message).toContain('实验性')
-    expect((error as Error).message).toContain('本地生成')
-    expect((error as Error).message).toContain('不会自动切换')
-    expect(calls).toHaveLength(1)
-    expect(loader).not.toHaveBeenCalled()
   })
 
   it('does not classify a plain HTTP 403 as risk', async () => {

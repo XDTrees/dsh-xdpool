@@ -568,9 +568,9 @@ export interface Config {
   /**
    * Marvis uskey 生成模式。
    *
-   * `auto`（默认）只用原生组件；不可用时在发请求前中止并给出诊断，**不会**自动启用
-   * 实验性的 `local`。`native` 同义（只强调原生）；`local` 是显式选择的实验性本地生成。
-   * 旧配置没有这个键时按 `auto` 处理。
+   * `auto`（默认）只用 Windows 原生组件；不可用时在发请求前中止并给出诊断。
+   * `native` 同义（只强调原生）。旧配置里的 `local`（随机占位）已移除，仍可读取但按
+   * `auto` 处理并失败闭合。旧配置没有这个键时同样按 `auto` 处理。
    */
   marvisUskeyMode?: 'auto' | 'native' | 'local'
   /**
@@ -825,13 +825,13 @@ export const Config: z<Config> = z.object({
       .description('Marvis first-line replacement; empty uses the built-in "You are Marvis, Tencent AI assistant."'),
   ),
   /**
-   * Marvis uskey 生成方式：auto / native / local。
+   * Marvis uskey 生成方式：auto / native；旧 local 读取后按 auto 处理。
    *
    * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。缺省 auto，旧设置自动兼容。
    */
   marvisUskeyMode: asVolatile(
     z.union(['auto', 'native', 'local']).default('auto')
-      .description('Marvis uskey generation: auto (native SDK only; stop with a diagnosis when unavailable), native (same, explicit), or local (experimental format-compatible generation only)'),
+      .description('Marvis uskey generation: auto (Windows native SDK only; stop with a diagnosis when unavailable) or native (same, explicit). Legacy "local" is still accepted for old settings but maps to auto and never generates random tickets.'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the

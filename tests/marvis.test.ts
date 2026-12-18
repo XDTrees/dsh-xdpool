@@ -6,7 +6,7 @@ import {
   chatHeaders,
   marvisContext,
   marvisExt,
-  randomUskeyPlaceholder,
+  loginPlaceholderUskey,
   setMarvisBeaconLoaderForTesting,
   ualSignature,
 } from '../src/marvis-protocol.ts'
@@ -33,7 +33,7 @@ describe('the fingerprint', () => {
   it('mints a fresh uskey each time', () => {
     // The upstream allows two requests per uskey and answers 403 from the third, so one is made
     // per request rather than cached.
-    expect(randomUskeyPlaceholder()).not.toBe(randomUskeyPlaceholder())
+    expect(loginPlaceholderUskey()).not.toBe(loginPlaceholderUskey())
   })
 
   it('is a compact JSON object with no spaces', () => {
