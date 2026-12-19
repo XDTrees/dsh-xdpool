@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 40 处，均由 `tools/patch-pack-*.mjs` 写入。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 66 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 26 处由 PR #296 直接原地修改（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 66 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -35,6 +35,16 @@
 | 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
+
+### PR #296 直接补丁（26 处 `[xdpool-local]` 标记）
+
+以下三组修复由 PR #296 直接修改 `pack.js` 写入（未新增 `tools/patch-pack-*.mjs` 脚本）；回归由 `tests/codearts-tool-result-270.test.ts`、`tests/raccoon-headers-280.test.ts`、`tests/trae-rotation-271.test.ts`、`tests/qoder-rotation-271.test.ts` 守护：
+
+| Issue | 改动 |
+| --- | --- |
+| #270 | CodeArts `serializeMessages` 删除引用未声明 `imageUrls` 与不存在的 `codeArtsContentParts` 的不可达分支；含 `tool-result` 的历史不再抛 `ReferenceError`，工具结果回退纯文本 |
+| #280 | Raccoon 对话、积分、`user_info`、模型目录统一请求头构造器，补齐 `User-Agent`、`X-Client-Platform`、`X-Client-Version`；`X-Client-Device-ID` 按账号稳定字段派生 |
+| #271 | TRAE 换号按 `tried` 集合自然收敛，HTTP 与 SSE 共用一套轮转；Qoder 解包保留信封 `statusCodeValue`，业务码 `110` / `112` 触发换号；两者换号全部失败时列出已试账号与各自原因 |
 
 ## 宿主依赖
 
