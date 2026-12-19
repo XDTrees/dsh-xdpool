@@ -31356,6 +31356,46 @@ function nextUtc8DayStartMs(nowMs = Date.now()) {
 function looksLikeBillingError(text) {
   return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error/i.test(text);
 }
+// [xdpool-local] issue #271: 「无订阅/无权限」业务码（112）同样是账号级失败。
+// 加密推理通道的 HTTP 层恒为 200，真实结果（statusCodeValue=403 + 业务 code=112）
+// 藏在 SSE 信封 body JSON 里；旧判定只认 110 与明文 billing 文案，112 会被包成
+// 一句 provider_error/model_error 直接抛给会话，不触发换号。
+var QODER_NO_SUBSCRIPTION_BUSINESS_CODE = "112";
+function isNoSubscriptionBusinessCode(code) {
+  return code === QODER_NO_SUBSCRIPTION_BUSINESS_CODE || code === Number(QODER_NO_SUBSCRIPTION_BUSINESS_CODE);
+}
+function isQoderAccountLevelBusinessCode(code) {
+  return isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code);
+}
+// [xdpool-local] issue #271: 从（可能是 JSON 的）错误正文提取业务码，供 HTTP
+// 层判定使用 —— 明文 403 的响应体直接带 code=112；加密通道的非 200 响应体
+// 则可能是 SSE 信封（业务码在 body 字符串/对象里）。
+function qoderBusinessCodeOf(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return void 0;
+  }
+  if (data === null || typeof data !== "object" || Array.isArray(data)) return void 0;
+  if (data.code !== void 0) return String(data.code);
+  if (data.body === void 0) return void 0;
+  let inner = data.body;
+  if (typeof inner === "string") {
+    try {
+      inner = JSON.parse(inner);
+    } catch {
+      return void 0;
+    }
+  }
+  if (inner === null || typeof inner !== "object" || Array.isArray(inner)) return void 0;
+  return inner.code === void 0 ? void 0 : String(inner.code);
+}
+// [xdpool-local] issue #271: 换号全部失败时列出已试账号与各自原因。
+function qoderRotateFailureSuffix(notes) {
+  if (notes.length === 0) return "";
+  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
+}
 var QUEUE_MAX_DELAY_MS = 1e4;
 var QUEUE_MAX_ATTEMPTS = 180;
 function readFiniteNumber(value) {
@@ -33037,14 +33077,13 @@ async function serializeMessages(messages, readImage) {
     } else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
-      let resultText = contentToText(result.content) || "(no output)";
-      if (imageUrls !== void 0 && Array.isArray(result.content)) {
-        const resultParts = codeArtsContentParts(result.content, imageUrls);
-        if (resultParts !== void 0) {
-          const joined = resultParts.filter((part) => part.type === "text").map((part) => String(part.text)).join("");
-          if (joined.length > 0) resultText = joined;
-        }
-      }
+      // [xdpool-local] issue #270: 上游残留分支引用了两个从未声明的标识符
+      // （`imageUrls` 与根本不存在的 `codeArtsContentParts`）—— 本适配器没有
+      // id→URL 映射（用户消息图片按块内联读图），该分支不可达；但 ESM 严格
+      // 模式下只要历史里有 tool-result 块就会先抛
+      // `ReferenceError: imageUrls is not defined`，整个渠道不可用。
+      // 工具结果一律回退纯文本（与无图时行为一致）。
+      const resultText = contentToText(result.content) || "(no output)";
       wire.push({
         role: "tool",
         tool_call_id: String(result.toolCallId),
@@ -38379,6 +38418,59 @@ function innerTextOf(payload) {
   if (envelope.body === void 0) return null;
   return typeof envelope.body === "string" ? envelope.body : JSON.stringify(envelope.body);
 }
+// [xdpool-local] issue #271: 加密通道的真实状态码在**外层信封**（`statusCodeValue`），
+// 不在 body 里。旧流程只取 body 改写，403 随信封一起被丢掉，换号判定就只看得见
+// HTTP 200。这里把外层状态码读出来，改写后的帧继续携带它。
+function envelopeStatusOf(payload) {
+  let envelope;
+  try {
+    envelope = JSON.parse(payload);
+  } catch {
+    return void 0;
+  }
+  if (envelope === null || typeof envelope !== "object" || Array.isArray(envelope)) return void 0;
+  const raw = envelope.statusCodeValue;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return void 0;
+}
+// [xdpool-local] issue #271: 把信封内的错误体统一改写成「一行、带 type=model_error、
+// 保留业务 code 与外层状态码」的帧。transform 与 flush（无尾随换行的最后一帧）共用，
+// 否则尾帧里的 112 会以原始 body 漏过判定。
+function qoderErrorFrame(inner, envelopeStatus) {
+  let code;
+  let message2 = inner;
+  let pricingUrl;
+  let hasMessage = false;
+  try {
+    const probe = JSON.parse(inner);
+    if (typeof probe?.pricingUrl === "string") pricingUrl = probe.pricingUrl;
+    hasMessage = typeof probe?.message === "string";
+  } catch {
+  }
+  try {
+    const parsed = JSON.parse(inner);
+    if (parsed.code !== void 0) code = parsed.code;
+    if (typeof parsed.message === "string") message2 = parsed.message;
+  } catch {
+  }
+  const quotaRefusal = pricingUrl !== void 0 && !hasMessage;
+  return JSON.stringify({
+    ...quotaRefusal ? {
+      code: QUOTA_EXCEEDED_CODE,
+      message: "qoder: out of quota — upstream pointed at its pricing page",
+      detail: pricingUrl
+    } : {
+      ...code === void 0 ? {} : { code },
+      message: message2
+    },
+    type: "model_error",
+    ...envelopeStatus === void 0 ? {} : { statusCodeValue: envelopeStatus }
+  });
+}
 function classifyInner(inner) {
   const trimmed = inner.trim();
   if (trimmed.length === 0) return "heartbeat";
@@ -38436,8 +38528,6 @@ function unwrapQoderEnvelopeStream(response, label) {
         }
         if (classifyInner(inner) === "heartbeat") continue;
         if (classifyInner(inner) === "error") {
-          let code;
-          let message2 = inner;
           // [xdpool-local] benefitNotFound / pricingUrl — see
           // tools/patch-pack-error-kinds.mjs
           //
@@ -38446,32 +38536,10 @@ function unwrapQoderEnvelopeStream(response, label) {
           // fallback (message2 = the whole inner JSON) showed the user a bare URL
           // next to "(112/model_error)", saying nothing about quota (#118). The
           // URL moves to detail so it stays diagnosable.
-          let pricingUrl;
-          let hasMessage = false;
-          try {
-            const probe = JSON.parse(inner);
-            if (typeof probe?.pricingUrl === "string") pricingUrl = probe.pricingUrl;
-            hasMessage = typeof probe?.message === "string";
-          } catch {
-          }
-          try {
-            const parsed = JSON.parse(inner);
-            if (parsed.code !== void 0) code = parsed.code;
-            if (typeof parsed.message === "string") message2 = parsed.message;
-          } catch {
-          }
-          const quotaRefusal = pricingUrl !== void 0 && !hasMessage;
+          // [xdpool-local] issue #271: 改写同时保留外层 statusCodeValue，并抽成
+          // `qoderErrorFrame` 供尾帧路径复用。
           controller.enqueue(
-            encoder2.encode(`data: ${JSON.stringify(quotaRefusal ? {
-              code: QUOTA_EXCEEDED_CODE,
-              message: "qoder: out of quota — upstream pointed at its pricing page",
-              detail: pricingUrl,
-              type: "model_error"
-            } : {
-              ...code === void 0 ? {} : { code },
-              message: message2,
-              type: "model_error"
-            })}
+            encoder2.encode(`data: ${qoderErrorFrame(inner, envelopeStatusOf(payload))}
 `)
           );
           continue;
@@ -38482,13 +38550,22 @@ function unwrapQoderEnvelopeStream(response, label) {
     },
     flush(controller) {
       const rest = buffer.trim();
-      if (rest.length > 0) {
-        const inner = rest.startsWith("data:") ? innerTextOf(rest.slice(5).trim()) : null;
-        if (inner !== null && classifyInner(inner) !== "heartbeat") {
-          controller.enqueue(encoder2.encode(`data: ${inner}
-`));
-        }
+      if (rest.length === 0) return;
+      const payload = rest.startsWith("data:") ? rest.slice(5).trim() : null;
+      if (payload === null) return;
+      if (payload === "[DONE]") {
+        controller.enqueue(encoder2.encode("data: [DONE]\n"));
+        return;
       }
+      const inner = innerTextOf(payload);
+      if (inner === null) return;
+      const kind = classifyInner(inner);
+      if (kind === "heartbeat") return;
+      // [xdpool-local] issue #271: 尾帧同样要走错误改写 —— 上游把 112 放在
+      // 最后一帧且不带换行时，旧实现把原始 body 直接放行，换号判定看不到业务码。
+      const out = kind === "error" ? qoderErrorFrame(inner, envelopeStatusOf(payload)) : inner;
+      controller.enqueue(encoder2.encode(`data: ${out}
+`));
     }
   });
   return new Response(upstream.pipeThrough(transform), {
@@ -39067,11 +39144,15 @@ async function* consumeOpenAiSse(response, options, config) {
               }
             );
           }
-          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message)) {
+          // [xdpool-local] issue #271: qoder 的 112（无订阅）与信封改写的
+          // QUOTA 码（pricingUrl 拒答）也算账号级失败，抛 QUOTA_EXCEEDED 让
+          // 适配器换号；其它渠道语义不变。
+          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message) || label.startsWith("qoder") && (isQoderAccountLevelBusinessCode(data.code) || data.code === QUOTA_EXCEEDED_CODE)) {
+            const envelopeStatus = typeof data.statusCodeValue === "number" ? data.statusCodeValue : void 0;
             throw new LlmError6(
-              `${label}: ${data.message}`,
+              `${label}: ${data.message}${envelopeStatus === void 0 ? "" : ` (status=${envelopeStatus})`}`,
               "QUOTA_EXCEEDED",
-              { ...typeof data.code === "number" ? { status: data.code } : {} }
+              { ...envelopeStatus !== void 0 ? { status: envelopeStatus } : typeof data.code === "number" ? { status: data.code } : {} }
             );
           }
           const detail = [String(data.code), data.type].filter(Boolean).join("/");
@@ -39095,8 +39176,11 @@ async function* consumeOpenAiSse(response, options, config) {
                 }
               );
             }
-            if (looksLikeBillingError(data.message)) {
-              throw new LlmError6(`${label}: ${data.message}`, "QUOTA_EXCEEDED", {
+            // [xdpool-local] issue #271: 信封里的 statusCodeValue >= 403 或
+            // message JSON 内的业务码 110/112 → 账号级失败，触发换号。
+            const qoderAccountLevel = label.startsWith("qoder") && (status === 403 || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(data.message)));
+            if (looksLikeBillingError(data.message) || qoderAccountLevel) {
+              throw new LlmError6(`${label}: ${data.message}${status === void 0 ? "" : ` (status=${status})`}`, "QUOTA_EXCEEDED", {
                 ...status === void 0 ? {} : { status }
               });
             }
@@ -39637,6 +39721,14 @@ var QoderAdapter = class extends LlmAdapter4 {
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
       triedAccounts.add(activeAccountId);
     }
+    // [xdpool-local] issue #271: 记录每个试过的账号与其失败原因；全部换号
+    // 失败时随错误抛出，不再吞成一句笼统的 provider_error/model_error。
+    const accountFailures = [];
+    const noteQoderFailure = (reason) => {
+      if (activeAccountId === void 0 || activeAccountId.length === 0) return;
+      if (accountFailures.some((note) => note.startsWith(`${activeAccountId}:`))) return;
+      accountFailures.push(`${activeAccountId}: ${reason}`);
+    };
     for (; ; ) {
       response = await this.sendEncrypted(await buildRequest(credential), options);
       if (!response.ok && (response.status === 401 || response.status === 403)) {
@@ -39646,7 +39738,10 @@ var QoderAdapter = class extends LlmAdapter4 {
           await this.waitForQueue(queueInfo, ++queueAttempts, queueDeadline, options);
           continue;
         }
-        if (isBillingBusinessCode(response.status) || looksLikeBillingError(errorText)) {
+        // [xdpool-local] issue #271: HTTP 层也认业务码 —— 明文 403 + code=112
+        //（无订阅）此前落到下面的 authRefreshed 分支或直接抛错，不换号。
+        if (isBillingBusinessCode(response.status) || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(errorText)) || looksLikeBillingError(errorText)) {
+          noteQoderFailure(errorDetail4(errorText) || `HTTP_${response.status}`);
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
           if (switched !== void 0) {
             credential = switched.credential;
@@ -39654,7 +39749,11 @@ var QoderAdapter = class extends LlmAdapter4 {
             authRefreshed = false;
             continue;
           }
-          throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, "QUOTA_EXCEEDED", { status: response.status });
+          throw new LlmError7(
+            `qoder: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${qoderRotateFailureSuffix(accountFailures)}`,
+            "QUOTA_EXCEEDED",
+            { status: response.status }
+          );
         }
         if (!authRefreshed) {
           authRefreshed = true;
@@ -39704,6 +39803,7 @@ var QoderAdapter = class extends LlmAdapter4 {
             break;
           }
           if (isQuotaExceededError2(error)) {
+            noteQoderFailure(error.message);
             const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
             if (switched !== void 0) {
               credential = switched.credential;
@@ -39711,7 +39811,12 @@ var QoderAdapter = class extends LlmAdapter4 {
               queued = true;
               break;
             }
-            throw error;
+            // [xdpool-local] issue #271: 换号耗尽时保留原错误信息并追加已试
+            // 账号清单，便于定位（缺额度 / 没订阅 / 渠道故障）。
+            throw new LlmError7(
+              `${error.message}${qoderRotateFailureSuffix(accountFailures)}`,
+              error.code === void 0 ? "QUOTA_EXCEEDED" : error.code
+            );
           }
           throw error;
         }
@@ -40820,7 +40925,30 @@ function resolveChunkTimeoutMs5() {
   return Number.parseInt(process.env.DSH_TRAE_SSE_CHUNK_TIMEOUT_MS ?? "", 10) || 12e4;
 }
 var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
-var TRAE_MAX_ROTATE = 3;
+// [xdpool-local] issue #271: 换号不再按「固定次数」截断，而是按 tried 集合自然收敛：
+// 每一轮只认池对 tried 返回的**新**账号，池返回 null / undefined / 重复候选即停。
+// 原先的固定上限减一 = 只额外试 2 个账号：9 个号的池里第 4 个之后的账号永远
+// 试不到，4008/1005/4011 直接抛给会话；初版补丁的「池大小 + cap 64」预算同样不反映
+// 真实可用池（冷却 / 停用 / 限流让可用数小于账号数，池大小不可知时又退回 3 次）。
+// DSH_TRAE_MAX_ROTATE 仅在显式设置时作为换号次数的防御上限，不设置即按 tried 穷尽。
+function traeRotateLimit() {
+  const override = Number.parseInt(process.env.DSH_TRAE_MAX_ROTATE ?? "", 10);
+  return Number.isFinite(override) && override > 0 ? override : void 0;
+}
+// [xdpool-local] issue #271: 换号全部失败时列出「试过哪些账号、各自失败原因」，
+// 不再只留最后一个账号的报错。HTTP 失败记状态 / 类别 / 正文，SSE 失败记事件里的业务码。
+function traeRotateFailureNote(accountId, status, errorText) {
+  const kind = classifyTraeError(status, errorText);
+  const detail = errorDetail5(errorText) || "(empty body)";
+  return `${accountId || "(unknown account)"}: HTTP_${status}/${kind} ${detail}`;
+}
+function traeStreamFailureNote(accountId, error) {
+  return `${accountId || "(unknown account)"}: ${error instanceof Error ? error.message : String(error)}`;
+}
+function traeRotateFailureSuffix(notes) {
+  if (notes.length === 0) return "";
+  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
+}
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
   return code === 1005 || code === 4008 || code === 4011;
@@ -41332,105 +41460,104 @@ var TraeAdapter = class extends LlmAdapter5 {
       credential = refreshed;
       response = await this.send(credential, body, options);
     }
-    if (!response.ok) {
-      let errorText = await response.text().catch(() => "");
-      let lastStatus = response.status;
-      let lastKind = classifyTraeError(response.status, errorText);
-      if (this.options.accountPool && shouldRotateTraeAccount(lastKind)) {
-        const tried = /* @__PURE__ */ new Set();
-        if (currentAccountId) tried.add(currentAccountId);
-        const maxRotate = TRAE_MAX_ROTATE - 1;
-        for (let round = 0; round < maxRotate; round++) {
-          if (currentAccountId && recordsTraeRateLimit(lastKind)) {
-            await this.options.accountPool.updateModelRateLimit(
-              currentAccountId,
-              options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
-            );
-          }
-          const next = await this.options.accountPool.getAvailableAccount(
-            this.product.id,
-            options.model,
-            tried
-          );
-          if (!next || tried.has(next.entry.id)) break;
-          tried.add(next.entry.id);
-          credential = next.credential;
-          currentAccountId = next.entry.id;
-          response = await this.send(credential, body, options);
-          if (response.ok) {
-            yield* this.consumeSse(response, options);
-            return;
-          }
-          errorText = await response.text().catch(() => "");
-          lastStatus = response.status;
-          lastKind = classifyTraeError(response.status, errorText);
-          if (!shouldRotateTraeAccount(lastKind)) break;
-        }
-        throw new LlmError8(
-          `trae: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528\uFF08${errorDetail5(errorText)}\uFF09`,
-          lastKind === "quota-exceeded" ? "QUOTA_EXCEEDED" : httpErrorCode5(lastStatus),
-          { status: lastStatus }
-        );
+    // [xdpool-local] issue #271: HTTP 层与 SSE 层共用**一套**换号循环（此前两条路径各写
+    // 各的，修一处漏一处）：
+    //  - HTTP 失败且类别可换号 → 记下该账号的原因 → 换下一个未试过的账号重发。
+    //    换到的账号 HTTP 成功后进入同一个 SSE 消费分支，其 SSE 再报 4008/1005/4011
+    //    仍继续换号（此前 HTTP 换号成功后直接 consumeSse 并 return，绕过了 SSE 轮转）。
+    //  - SSE 报可换号错误 → 记下原因 → 换号重发；换到的账号 HTTP 失败时在本循环里按
+    //    HTTP 分支处理，**不再把已读完 body 的失败响应交回 SSE 消费**。
+    //  - 终止条件只有一个：池对 tried 不再给出新账号（null / undefined / 重复候选），
+    //    或失败类别不可换号；不再按固定次数截断，DSH_TRAE_MAX_ROTATE 显式设置时才设上限。
+    //  - 已向会话输出过内容 / 请求已取消 → 不换号、不重放，原错误如实抛出。
+    const triedAccounts = /* @__PURE__ */ new Set();
+    if (currentAccountId) triedAccounts.add(currentAccountId);
+    const failures = [];
+    const rotateLimit = traeRotateLimit();
+    let rotations = 0;
+    const canRotate = () => rotateLimit === void 0 || rotations < rotateLimit;
+    let emptyRetried = false;
+    let lastStatus = response.status;
+    let lastErrorText = "";
+    let lastKind = "none";
+    for (; ; ) {
+      if (!response.ok) {
+        lastErrorText = await response.text().catch(() => "");
+        lastStatus = response.status;
+        lastKind = classifyTraeError(response.status, lastErrorText);
+        if (this.options.accountPool === void 0 || !shouldRotateTraeAccount(lastKind)) break;
+        failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));
+        const switched = canRotate()
+          ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, recordsTraeRateLimit(lastKind))
+          : void 0;
+        if (switched === void 0) break;
+        rotations += 1;
+        credential = switched.credential;
+        currentAccountId = switched.accountId;
+        response = await this.send(credential, body, options);
+        continue;
       }
-      if (lastKind === "quota-exceeded") {
-        throw new LlmError8(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(errorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
-      }
-      throw new LlmError8(`trae: ${errorDetail5(errorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
-    }
-    const triedStreamAccounts = /* @__PURE__ */ new Set();
-    if (currentAccountId.length > 0) triedStreamAccounts.add(currentAccountId);
-    let rotateBudget = TRAE_MAX_ROTATE - 1;
-    for (let attempt = 0; ; attempt++) {
       try {
         yield* this.consumeSse(response, options);
         return;
       } catch (error) {
+        if (options.signal?.aborted) throw error;
         if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {
-          if (this.options.accountPool === void 0 || rotateBudget <= 0) {
-            throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          if (this.options.accountPool === void 0) throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          failures.push(traeStreamFailureNote(currentAccountId, error));
+          const switched = canRotate()
+            ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, true)
+            : void 0;
+          if (switched === void 0) {
+            throw new LlmError8(`${error.message}${traeRotateFailureSuffix(failures)}`, "QUOTA_EXCEEDED");
           }
-          if (options.signal?.aborted) throw error;
-          rotateBudget -= 1;
-          if (currentAccountId.length > 0) {
-            await this.options.accountPool.updateModelRateLimit(
-              currentAccountId,
-              options.model,
-              Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS
-            );
-          }
-          const next = await this.options.accountPool.getAvailableAccount(
-            this.product.id,
-            options.model,
-            triedStreamAccounts
-          );
-          if (next === null || next === void 0 || triedStreamAccounts.has(next.entry.id)) {
-            throw new LlmError8(error.message, "QUOTA_EXCEEDED");
-          }
-          triedStreamAccounts.add(next.entry.id);
-          credential = next.credential;
-          currentAccountId = next.entry.id;
+          rotations += 1;
+          credential = switched.credential;
+          currentAccountId = switched.accountId;
           response = await this.send(credential, body, options);
-          if (!response.ok) {
-            const text = await response.text().catch(() => "");
-            const kind = classifyTraeError(response.status, text);
-            if (!shouldRotateTraeAccount(kind)) {
-              throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
-            }
-            continue;
-          }
           continue;
         }
         const empty = error instanceof LlmError8 && error.message.includes("upstream returned no events");
-        if (!empty || attempt >= 1) throw error;
-        if (options.signal?.aborted) throw error;
+        if (!empty || emptyRetried) throw error;
+        emptyRetried = true;
         response = await this.send(credential, body, options);
-        if (!response.ok) {
-          const text = await response.text().catch(() => "");
-          throw new LlmError8(`trae: ${errorDetail5(text)}`, httpErrorCode5(response.status), { status: response.status });
-        }
+        continue;
       }
     }
+    if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {
+      throw new LlmError8(
+        `trae: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${traeRotateFailureSuffix(failures)}`,
+        lastKind === "quota-exceeded" ? "QUOTA_EXCEEDED" : httpErrorCode5(lastStatus),
+        { status: lastStatus }
+      );
+    }
+    if (lastKind === "quota-exceeded") {
+      throw new LlmError8(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(lastErrorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
+    }
+    throw new LlmError8(`trae: ${errorDetail5(lastErrorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
+  }
+  /**
+   * [xdpool-local] issue #271: 换到下一个**未试过**的账号（HTTP 层与 SSE 层共用）。
+   *
+   * - 先把当前账号记入 tried（它刚失败，池若仍把它排第一就跳过）；
+   * - `markRateLimit` 为真时给当前账号的该模型写一个兜底冷却（4008/1005/4011 这类
+   *   账号级失败，与原 HTTP / SSE 两条路径各自的写法一致）；
+   * - 池返回 null / undefined、或返回的候选已在 tried 里（池不尊重 excludeAccountIds
+   *   时的「重复候选」）都视为**可用池已穷尽** → 返回 `undefined`，调用方停止换号并列出
+   *   每个账号的失败原因，绝不原地打转。
+   * @returns `{ credential, accountId }`；无新账号时 `undefined`。
+   */
+  async rotateTraeAccount(options, tried, currentAccountId, markRateLimit) {
+    const pool = this.options.accountPool;
+    if (pool === void 0) return void 0;
+    if (currentAccountId) tried.add(currentAccountId);
+    if (markRateLimit && currentAccountId) {
+      await pool.updateModelRateLimit(currentAccountId, options.model, Date.now() + TRAE_RATE_LIMIT_FALLBACK_MS);
+    }
+    const next = await pool.getAvailableAccount(this.product.id, options.model, tried);
+    if (next === null || next === void 0 || tried.has(next.entry.id)) return void 0;
+    tried.add(next.entry.id);
+    return { credential: next.credential, accountId: next.entry.id };
   }
   /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
   async send(credential, body, options) {
@@ -41502,7 +41629,11 @@ var TraeAdapter = class extends LlmAdapter5 {
     let finishReason2;
     let currentEvent = "";
     let currentData = "";
-    let gotAnyContent = false;
+    // [xdpool-local] issue #271: 只要向会话 yield 过任何块（正文 / 思考 / 工具调用）
+    // 就算「已有输出」—— 之后再来的 4008/1005/4011 不再换号重发，避免失败账号的
+    // 半截输出与新账号的输出拼在一起（块索引从头再来，宿主侧会错位 / 重放）。
+    // 原先只看正文 `gotAnyContent`，只吐了思考就被换号时会重放一遍思考。
+    let emittedAnyOutput = false;
     let sawAnyUpstreamEvent = false;
     const reader = response.body.getReader();
     const decoder2 = new TextDecoder();
@@ -41556,6 +41687,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                       if (block === void 0) {
                         block = { index: nextIndex++, kind: "text", text: "" };
                         blocks.push(block);
+                        emittedAnyOutput = true;
                         yield { type: "block-start", index: block.index, blockType: "text" };
                       }
                       if (proseLoopGuard !== void 0) {
@@ -41577,6 +41709,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                           if (block === void 0) {
                             block = { index: nextIndex++, kind: "reasoning", text: "" };
                             blocks.push(block);
+                            emittedAnyOutput = true;
                             yield { type: "block-start", index: block.index, blockType: "reasoning" };
                           }
                           block.text = suppressor.text();
@@ -41607,6 +41740,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                           if (!hasUsableToolName(block.name)) continue;
                           block.announced = true;
                           toolOrder.push(block.index);
+                          emittedAnyOutput = true;
                           yield { type: "block-start", index: block.index, blockType: "tool-call" };
                           yield {
                             type: "tool-call-delta",
@@ -41654,7 +41788,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                 case "error": {
                   if (ev.errorCode !== void 0 && ev.errorMessage !== void 0) {
                     const message2 = traeStreamErrorMessage(ev.errorCode, ev.errorMessage, options.model);
-                    if (isRotatableStreamError(ev.errorCode) && !gotAnyContent) {
+                    if (isRotatableStreamError(ev.errorCode) && !emittedAnyOutput) {
                       throw new LlmError8(message2, TRAE_ROTATABLE_STREAM_ERROR);
                     }
                     throw new LlmError8(
@@ -43415,7 +43549,7 @@ function registerLoomyLlm(ctx, options) {
 import { LlmAdapter as LlmAdapter8, LlmError as LlmError11, ReasoningEffortId as ReasoningEffortId8 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/raccoon.ts
-import { createCipheriv, randomBytes as randomBytes2 } from "node:crypto";
+import { createCipheriv, createHash as createHashRaccoon, randomBytes as randomBytes2 } from "node:crypto";
 var RACCOON_API_BASE = "https://xiaohuanxiong.com";
 var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
 var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
@@ -43480,23 +43614,70 @@ function raccoonDisplayName(model) {
   }
   return `${name2} \xB7 x${formatMultiplier(effective)}`;
 }
-function raccoonHeaders(credential, opts = {}) {
+// [xdpool-local] issue #280: 商汤官方客户端总是发送 User-Agent / X-Client-Platform /
+// X-Client-Version / X-Client-Device-ID，而上游从未发送 —— Node fetch 缺省 UA 是
+// "node"，且登录不写入 device_id，设备号头恒不发出。这里按账号的**稳定**字段派生
+// 设备号，优先级：user_id（服务端唯一 id）→ phone（登录时专门为多账号消歧而存）
+// → access_token（兜底；只有裸 token 凭据会走到，token 轮换后设备号会变）。
+// ⚠️ 空串视同缺失（`"" ?? x` 不会回退，旧写法让 user_id="" 的账号直接没有设备号）。
+// ⚠️ **不用 nickname**：远端 `name` 是自动生成的默认名（实测 `RaccoonAva`），多账号
+// 会重名；两个账号派生出同一设备号等于替风控把「同设备多账号」关联起来，比没有更糟。
+function raccoonStableAccountSeed(credential) {
+  for (const field of ["user_id", "phone", "access_token"]) {
+    const raw = credential?.[field];
+    if (typeof raw !== "string") continue;
+    const value = raw.trim();
+    if (value.length > 0) return value;
+  }
+  return void 0;
+}
+function raccoonDeviceId(credential) {
+  const seed = raccoonStableAccountSeed(credential);
+  if (seed === void 0) return void 0;
+  return createHashRaccoon("sha256").update(`raccoon-device:${seed}`, "utf8").digest("hex").slice(0, 32);
+}
+// [xdpool-local] issue #280: 这里曾有一版「同账号请求最小间隔 600ms」节流
+//（由一个环境变量开关控制），已整体移除，不要加回来 —— 测试会钉住它不复发：
+//   1. 实现有三处硬缺陷 —— 以裸 access_token 为 key 的 Map 永不清理（token 轮换
+//      即无界内存）；30s 硬顶把高并发排队的时刻压到同一点（反而制造突发）；
+//      setTimeout 等待不响应 signal（违背本包 SerialQueue 一贯的「等待期间中断
+//      必须生效」）。
+//   2. 它要防的「打满按账号速率窗口」从未被证实；#280 的症状是缺客户端头被风控
+//      识别，修法是补齐头而不是降速。顺序调用（agent 工具循环）之间天然隔着响应
+//      耗时；签到/领取自动化在 src/scheduler.ts 已有 6s±6s 的账号间节流；真正的
+//      并发由上游 429 与账号池故障转移兜底。
+//   3. 每个请求平白 +600~800ms 是确定的热路径成本，换一个猜测性的收益不划算。
+// [xdpool-local] issue #280: 凭据里显式写过的 device_id 优先（手动配置代表用户
+// 意图），其余按账号稳定字段派生。
+function raccoonEffectiveDeviceId(credential) {
+  const explicit = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
+  if (explicit.length > 0) return explicit;
+  return raccoonDeviceId(credential);
+}
+// [xdpool-local] issue #280: 统一的认证请求头构造器 —— 对话（SSE）、积分、
+// user_info、模型目录四条路径共用，保证 UA / 平台 / 版本 / 设备号完全一致。
+// 每次发送时重新调用：401 刷新替换 credential 后，下一跳自动带新 token 与同一
+// 设备号（续期原样保留 user_id / phone）。
+function raccoonHeaders(credential, product, opts = {}) {
   const headers = {
-    Accept: "application/json",
+    Accept: opts.accept ?? "application/json",
     "Content-Type": "application/json",
+    // [xdpool-local] issue #280: 积分 / 模型目录路径此前也不带 UA。
+    "User-Agent": typeof product.userAgent === "string" && product.userAgent.length > 0 ? product.userAgent : RACCOON.userAgent,
     Authorization: `Bearer ${credential.access_token}`,
     // 个人账号为空串；客户端总是发送该头
     "X-Org-Code": credential.office_identity ?? "",
     "X-Raccoon-Language": "zh"
   };
-  if (opts.platform !== void 0 && opts.platform.length > 0) {
-    headers["X-Client-Platform"] = opts.platform;
+  if (typeof product.clientPlatform === "string" && product.clientPlatform.length > 0) {
+    headers["X-Client-Platform"] = product.clientPlatform;
   }
-  if (opts.version !== void 0 && opts.version.length > 0) {
-    headers["X-Client-Version"] = opts.version;
+  if (typeof product.clientVersion === "string" && product.clientVersion.length > 0) {
+    headers["X-Client-Version"] = product.clientVersion;
   }
-  if (credential.device_id !== void 0 && credential.device_id.length > 0) {
-    headers["X-Client-Device-ID"] = credential.device_id;
+  const deviceId = raccoonEffectiveDeviceId(credential);
+  if (deviceId !== void 0) {
+    headers["X-Client-Device-ID"] = deviceId;
   }
   return headers;
 }
@@ -43796,21 +43977,18 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
       ...thinking !== void 0 ? { extra_body: thinking } : {}
     });
-    const headers = () => ({
-      Accept: "text/event-stream",
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${credential?.access_token ?? ""}`,
-      "X-Org-Code": credential?.office_identity ?? "",
-      "X-Raccoon-Language": "zh",
-      "X-Client-Platform": this.product.clientPlatform
-    });
+    // [xdpool-local] issue #280: 对话路径此前不发 UA / 客户端平台版本 / 设备号 ——
+    // Node fetch 缺省 UA 是 "node"，是上游风控可识别的特征之一。请求头统一走
+    // raccoonHeaders（与积分 / user_info / 模型目录同一份构造器），且在**每次
+    // send 时重建**：401 刷新后 credential 已被替换，重发自动带新 token；设备号由
+    // user_id / phone 派生，续期原样保留这两个字段，故不随 token 轮换漂移。
     const send = async () => {
       try {
         return await this.fetchImpl(
           `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
           {
             method: "POST",
-            headers: headers(),
+            headers: raccoonHeaders(credential, this.product, { accept: "text/event-stream" }),
             body: buildBody(),
             signal: options.signal
           }
@@ -49096,12 +49274,11 @@ function readNumber2(value) {
 }
 async function requestJson(url, credential, product, init, fetcher) {
   try {
+    // [xdpool-local] issue #280: 积分路径与对话共用 raccoonHeaders（UA / 平台 /
+    // 版本 / 设备号一致）。
     const response = await fetcher(url, {
       method: init.method,
-      headers: raccoonHeaders(credential, {
-        platform: product.clientPlatform,
-        version: product.clientVersion
-      }),
+      headers: raccoonHeaders(credential, product),
       ...init.body === void 0 ? {} : { body: init.body },
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
     });
@@ -49360,7 +49537,7 @@ async function fetchRaccoonUserInfo(product, credential, fetcher = fetch) {
   try {
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: "GET",
-      headers: raccoonHeaders(credential),
+      headers: raccoonHeaders(credential, product),
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
     });
     if (!response.ok) return {};
@@ -50458,12 +50635,8 @@ var RaccoonAuth = class extends Service8 {
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,
         {
           method: "GET",
-          headers: {
-            Accept: "application/json",
-            Authorization: `Bearer ${credential.access_token}`,
-            "X-Org-Code": credential.office_identity ?? "",
-            "X-Raccoon-Language": "zh"
-          },
+          // [xdpool-local] issue #280: 模型目录同样带客户端头（此前连 UA 都没有）。
+          headers: raccoonHeaders(credential, this.product),
           signal: AbortSignal.timeout(2e4)
         }
       );

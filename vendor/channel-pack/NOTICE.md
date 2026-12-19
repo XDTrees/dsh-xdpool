@@ -41,6 +41,18 @@ OFM_ESBUILD_DIR=/tmp/ofm-channel-build npm run channel-pack
 rm -rf vendor/channel-pack/node_modules
 ```
 
+## xdpool 本地补丁（原地修改 `pack.js`，标记 `[xdpool-local]`）
+
+以下修复直接作用于受版本管理的 `pack.js`。上游 `src/` 未入库，重新 vendor
+前请先对照 `tests/` 中的回归测试，避免补丁被覆盖后静默复发：
+
+- **#270**：CodeArts `serializeMessages` 删除引用未声明 `imageUrls`（及不存在的
+  `codeArtsContentParts`）的不可达分支，含 `tool-result` 历史不再抛 `ReferenceError`。
+- **#280**：Raccoon 对话与积分路径补 `User-Agent` / `X-Client-Version`，
+  `X-Client-Device-ID` 按账号字段稳定派生，同账号连续请求带抖动最小间隔。
+- **#271**：TRAE 换号预算按池内可用账号收敛；Qoder 识别 SSE 信封内的
+  `statusCodeValue` 与业务码 `110` / `112` 触发换号；全部换号失败时列出各账号及原因。
+
 ## OFM 本地适配
 
 - `src/index.ts`：增加可选 `disableOpencode` 挂载配置；OFM 开启它时跳过重复 OpenCode adapter、默认匿名账号和能力表预热，保留历史账号及凭据。省略时维持上游行为。
