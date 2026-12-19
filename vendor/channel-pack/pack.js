@@ -41731,7 +41731,6 @@ var TraeAdapter = class extends LlmAdapter5 {
                   const delta = {};
                   if (ev.response !== void 0 && ev.response.length > 0) {
                     delta.content = ev.response;
-                    gotAnyContent = true;
                   }
                   if (ev.reasoningContent !== void 0 && ev.reasoningContent.length > 0) {
                     delta.reasoning_content = ev.reasoningContent;

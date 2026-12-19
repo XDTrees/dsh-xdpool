@@ -39,10 +39,15 @@ import { brandKey, brandName } from './ledger-charts.tsx'
 import { balanceAmount, balancePackages, balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
 import { baseName, multiplierOf } from './model-facts.ts'
 import {
+  composerScopeOf,
   modelKey,
+  observeSelectedModel,
   publishesExact as modelsPublishExact,
   readActiveModelContext,
+  readSelectedCaption,
+  readSelectedProvider,
   sameModel,
+  type SelectedCaption,
 } from './credit-dot-match.ts'
 import {
   detectFreeRecoveries,
@@ -304,107 +309,6 @@ function channelsOf(value: unknown): RegionBalance[] {
       accountItems: value2.items,
     }))
     .sort((a, b) => b.total - a.total)
-}
-
-/**
- * 输入框里当前选中的模型名。
- *
- * 账号池状态里没有「当前模型」字段（`selection` 是启用的模型列表，取第一个永远是
- * hy4-preview）。宿主把当前选择渲染在输入框那一行的按钮上 ——
- * `DeepSeek-V4.1-Flash · x0.11 High`，读它就和输入框永远一致。
- */
-function readSelectedModel(): string {
-  return readSelectedCaption()?.model ?? ''
-}
-
-/** 当前模型的按钮文字，拆成「模型名」和「倍率」。 */
-function readSelectedCaption(): { model: string; multiplier: number | undefined } | undefined {
-  if (typeof document !== 'undefined') {
-    // 只在输入框那一块找，免得把聊天记录里的模型名当成当前选择
-    const roots = document.querySelectorAll('[data-composer-seat], [data-composer-dock]')
-    for (const root of roots) {
-      for (const button of root.querySelectorAll('button')) {
-        const text = (button.textContent ?? '').trim()
-        if (text === '') continue
-        // 模型按钮的文字带倍率后缀，这是它和返回、发送按钮的区别
-        const priced = /·\s*x\d/u.test(text)
-        // 登录渠道的免费模型写的是「· 免费」而不是倍率
-        const free = /·\s*(?:限时)?免费/u.test(text)
-        if (!priced && !free) continue
-        const model = text.split('·')[0]?.trim() ?? ''
-        if (model === '') continue
-        const mult = /·\s*x\s*([\d.]+)/u.exec(text)?.[1]
-        const multiplier = free ? 0 : mult === undefined ? undefined : Number(mult)
-        return { model, multiplier: multiplier !== undefined && Number.isFinite(multiplier) ? multiplier : undefined }
-      }
-    }
-  }
-  // 非 WorkBuddy 渠道（如 TRAE / CodeArts / Doubao / Marvis / 聚合模型等）按钮往往不带倍率后缀：
-  // 依次从宿主 DOM 的 [data-model-id] / 触发按钮、再从 localStorage 读取当前模型。
-  const domCtx = readActiveModelContext()
-  if (domCtx.modelId !== '') {
-    return { model: domCtx.modelId, multiplier: undefined }
-  }
-  if (domCtx.labelText !== '') {
-    const first = domCtx.labelText.split('·')[0]?.trim() ?? ''
-    if (first !== '') return { model: first, multiplier: undefined }
-  }
-  const choice = readSelectedChoice()
-  if (choice !== undefined && choice.model !== '') {
-    return { model: choice.model, multiplier: undefined }
-  }
-  return undefined
-}
-
-/**
- * 宿主自己存的当前选择（provider + model）。
- *
- * 宿主的模型选择存在 localStorage 里，但键名和结构插件拿不到正式说明，所以这里只做
- * 宽松的查找：键名带 model、值是 JSON、里面某层有 current / selected / active 对象。
- */
-function readSelectedChoice(): { provider: string; model: string } | undefined {
-  try {
-    const store = globalThis.localStorage
-    if (store === undefined || store === null) return undefined
-    for (let i = 0; i < store.length; i += 1) {
-      const key = store.key(i)
-      if (key === null || !/model/iu.test(key) || key.startsWith('dsh-xdpool')) continue
-      const raw = store.getItem(key)
-      if (raw === null || raw.length > 50_000 || !raw.trimStart().startsWith('{')) continue
-      const found = findSelectedChoice(JSON.parse(raw) as unknown, 0)
-      if (found !== undefined) return found
-    }
-  } catch {
-    // 读不了就算了
-  }
-  return undefined
-}
-
-function readSelectedProvider(): string | undefined {
-  const fromDom = readActiveModelContext().providerId
-  if (fromDom !== '') return fromDom
-  return readSelectedChoice()?.provider
-}
-
-function findSelectedChoice(node: unknown, depth: number): { provider: string; model: string } | undefined {
-  if (depth > 4 || node === null || typeof node !== 'object' || Array.isArray(node)) return undefined
-  const record = node as Record<string, unknown>
-  for (const slot of ['current', 'selected', 'active']) {
-    const value = record[slot]
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      const row = value as Record<string, unknown>
-      const provider = row['providerId'] ?? row['provider']
-      const model = row['modelId'] ?? row['model']
-      if (typeof provider === 'string' && provider !== '' && typeof model === 'string' && model !== '') {
-        return { provider, model }
-      }
-    }
-  }
-  for (const value of Object.values(record)) {
-    const found = findSelectedChoice(value, depth + 1)
-    if (found !== undefined) return found
-  }
-  return undefined
 }
 
 /** 本机快照里的一家渠道。 */
@@ -723,13 +627,44 @@ export function pickLane(
   multiplier: number | undefined,
   raw: Raw,
   lanes: ReadonlyMap<string, Lane>,
+  scope?: ParentNode,
 ): { lane: Lane | undefined; why: string; candidates: readonly Lane[] } {
   const key = modelKey(selected)
   const candidates = [...lanes.values()].filter(lane => publishes(lane, key))
   if (key === '') return { lane: undefined, why: '', candidates: [] }
 
-  /* 1. 宿主当前选择里的 provider（含 DOM [data-model-id] 前缀与触发按钮名称） */
-  const provider = readSelectedProvider()
+  const syntheticLane = (id: string): Lane => ({
+    id,
+    name: brandName(id),
+    total: undefined,
+    unit: '',
+    metered: false,
+    accounts: 0,
+    accountItems: [],
+    spent: undefined,
+    tokensToday: 0,
+    served: false,
+    models: [],
+  })
+
+  /* 1. 宿主明确渲染的 data-provider-id 是权威归属。
+   *    目录快照可能滞后（没有列出新模型，或 models 仍是旧的非空列表），不能因此
+   *    把宿主明确指定的渠道改判给最近 usage / 余额更高的另一家。渠道记录缺失时
+   *    也只返回该 provider 的空壳，不借用别家的余额。 */
+  const domCtx = readActiveModelContext(scope)
+  if (domCtx.providerId !== '') {
+    const normalized = normalizeProviderId(domCtx.providerId)
+    const direct = lanes.get(domCtx.providerId) ?? lanes.get(normalized)
+    return {
+      lane: direct ?? syntheticLane(normalized),
+      why: '当前选择',
+      candidates,
+    }
+  }
+
+  /* 没有 DOM 权威信号时才看 localStorage 的 provider；它不是宿主当前渲染的事实，
+   * 仍要求该渠道确实发布了当前模型（或目录尚未填充）。 */
+  const provider = readSelectedProvider(scope)
   if (provider !== undefined) {
     const normalized = normalizeProviderId(provider)
     const direct = lanes.get(provider) ?? lanes.get(normalized)
@@ -737,7 +672,6 @@ export function pickLane(
       return { lane: direct, why: '当前选择', candidates }
     }
   }
-  const domCtx = readActiveModelContext()
   const modelPrefix = (domCtx.modelId || selected).split('/')[0]?.toLowerCase() ?? ''
   if (modelPrefix !== '' && (domCtx.modelId.includes('/') || selected.includes('/'))) {
     const byPrefix = lanes.get(normalizeProviderId(modelPrefix))
@@ -753,18 +687,20 @@ export function pickLane(
       }
     }
   }
-  /* 2. 本次启动以来最近一次调用这个模型的渠道 */
-  const latest = [...raw.usage]
-    .filter(row => sameModel(modelKey(row.model), key))
-    .sort((a, b) => (Number(modelKey(b.model) === key) - Number(modelKey(a.model) === key)) || b.at - a.at)[0]
+  /* 2. 本次启动以来最近一次调用这个模型的渠道。
+   *    先在整个宽松匹配集合里挑出精确 model id；只有完全不存在精确记录时才看
+   *    dated/前缀兜底，且精确记录内部再按时间取最近。 */
+  const usageMatches = raw.usage.filter(row => sameModel(modelKey(row.model), key))
+  const exactUsage = usageMatches.filter(row => modelKey(row.model) === key)
+  const latest = [...(exactUsage.length > 0 ? exactUsage : usageMatches)].sort((a, b) => b.at - a.at)[0]
   if (latest !== undefined) {
     const lane = lanes.get(brandKey(latest.channel, latest.region))
     if (lane !== undefined) return { lane, why: '最近一次调用', candidates }
   }
-  /* 3. 今天账本里调这个模型最多的渠道 */
-  const busiest = [...raw.spendRows]
-    .filter(row => row.requests > 0 && sameModel(modelKey(row.model), key))
-    .sort((a, b) => (Number(modelKey(b.model) === key) - Number(modelKey(a.model) === key)) || b.requests - a.requests)[0]
+  /* 3. 今天账本里调这个模型最多的渠道：同样先在全量宽松匹配中只保留精确 model id。 */
+  const spendMatches = raw.spendRows.filter(row => row.requests > 0 && sameModel(modelKey(row.model), key))
+  const exactSpend = spendMatches.filter(row => modelKey(row.model) === key)
+  const busiest = [...(exactSpend.length > 0 ? exactSpend : spendMatches)].sort((a, b) => b.requests - a.requests)[0]
   if (busiest !== undefined) {
     const lane = lanes.get(busiest.channel)
     if (lane !== undefined) return { lane, why: '今天的调用记录', candidates }
@@ -800,23 +736,7 @@ export function pickLane(
     const why = raw.sessionRoute?.known === true && raw.sessionRoute.channel !== '' ? '本会话归属' : '当前选择'
     const existing = lanes.get(fallbackChannelId)
     if (existing !== undefined) return { lane: existing, why, candidates }
-    return {
-      lane: {
-        id: fallbackChannelId,
-        name: brandName(fallbackChannelId),
-        total: undefined,
-        unit: '',
-        metered: false,
-        accounts: 0,
-        accountItems: [],
-        spent: undefined,
-        tokensToday: 0,
-        served: false,
-        models: [],
-      },
-      why,
-      candidates,
-    }
+    return { lane: syntheticLane(fallbackChannelId), why, candidates }
   }
   return { lane: undefined, why: '', candidates }
 }
@@ -825,14 +745,16 @@ export function pickLane(
 function compose(
   raw: Raw,
   live: ReadonlyMap<string, number>,
-  caption: { model: string; multiplier: number | undefined } | undefined,
+  caption: SelectedCaption | undefined,
   poolMultiplier: number | undefined,
   liveBalances?: ReadonlyMap<string, readonly PackBalance[]>,
+  scope?: ParentNode,
 ): Snapshot {
   const lanes = buildLanes(raw, live, liveBalances)
   const model = caption?.model || (raw.sessionRoute?.known === true ? raw.sessionRoute.model : '')
+  const matchModel = caption?.matchModel || model
   const multiplier = caption?.multiplier ?? poolMultiplier
-  const { lane, why, candidates } = pickLane(model, multiplier, raw, lanes)
+  const { lane, why, candidates } = pickLane(matchModel, multiplier, raw, lanes, scope)
   const all = candidates.filter(row => row.id !== lane?.id && (row.accounts > 0 || row.total !== undefined))
   const usedChannels = [...lanes.values()].filter(row => row.served)
   const baseline = lane === undefined
@@ -1085,13 +1007,17 @@ export function CreditDot(input: {
   const recompose = useCallback((): void => {
     const raw = rawRef.current
     if (raw === undefined || !mounted.current) return
-    const caption = readSelectedCaption()
+    const scope = composerScopeOf(anchorRef.current)
+    const caption = readSelectedCaption(scope)
     const statusModels = raw.status?.['models']
     const models = Array.isArray(statusModels) ? statusModels as Record<string, unknown>[] : []
-    const chosen = caption?.model ?? ''
-    const row = chosen === '' ? undefined : models.find(candidate => candidate['id'] === chosen || candidate['name'] === chosen)
+    const chosen = caption?.matchModel ?? caption?.model ?? ''
+    const shown = caption?.model ?? ''
+    const row = chosen === '' ? undefined : models.find(candidate =>
+      candidate['id'] === chosen || candidate['name'] === chosen
+      || (shown !== '' && (candidate['id'] === shown || candidate['name'] === shown)))
     const poolMultiplier = typeof row?.['multiplier'] === 'number' ? row['multiplier'] as number : undefined
-    const next = compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current)
+    const next = compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current, scope)
     setSnapshot(next)
     /*
      * The lane total is authoritative from the status document itself. When it
@@ -1104,7 +1030,7 @@ export function CreditDot(input: {
     if (creditLane !== undefined && creditLane.metered && creditLane.total !== undefined
       && creditKey !== undefined && liveRef.current.get(creditKey) !== creditLane.total) {
       liveRef.current.set(creditKey, creditLane.total)
-      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current))
+      setSnapshot(compose(raw, liveRef.current, caption, poolMultiplier, liveBalancesRef.current, scope))
     }
     /* 当前渠道是走 pack 的登录渠道：现读一次它的余额（45 秒内不重复） */
     const lane = next.channel
@@ -1460,36 +1386,17 @@ export function CreditDot(input: {
   }, [open, load])
 
   /**
-   * 跟着输入框里的模型变。
+   * 跟着当前 composer 里的选择变。
    *
-   * 余额 45 秒轮询一次就够，模型却是用户一选就变。MutationObserver 在按钮文字变化时
-   * 触发，用手上的数据重新认渠道，不发网络请求；合并到下一帧，一次重渲染只算一次。
+   * 余额 45 秒轮询一次就够，模型/provider/倍率却是用户一选就变。MutationObserver
+   * 只在当前 composer 根内监听；比较键包含模型 id、data-provider-id 与倍率，避免
+   * 同名模型切渠道时被当成“没变化”。合并到下一帧，一次重渲染只算一次。
    */
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined
-    let scheduled = false
-    let lastModel = readSelectedModel()
-    const sync = (): void => {
-      scheduled = false
-      if (!mounted.current) return
-      const next = readSelectedModel()
-      if (next === '' || next === lastModel) return
-      lastModel = next
-      recompose()
-    }
-    const observer = new MutationObserver(() => {
-      if (scheduled) return
-      scheduled = true
-      window.requestAnimationFrame(sync)
+    const scope = composerScopeOf(anchorRef.current)
+    return observeSelectedModel(scope, () => {
+      if (mounted.current) recompose()
     })
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['data-model-id', 'title'],
-    })
-    return () => { observer.disconnect() }
   }, [recompose])
 
   /**

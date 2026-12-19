@@ -13,6 +13,7 @@ import {
 } from '../src/client/credit-dot-match.ts'
 
 const source = readFileSync(new URL('../src/client/CreditDot.tsx', import.meta.url), 'utf8')
+const matchSource = readFileSync(new URL('../src/client/credit-dot-match.ts', import.meta.url), 'utf8')
 
 afterEach(() => {
   delete (globalThis as Record<string, unknown>).document
@@ -60,13 +61,13 @@ describe('#274 DOM data-provider-id 是当前选择的权威来源', () => {
   })
 
   it('readSelectedProvider 先取 DOM provider，再回退 localStorage 的当前选择', () => {
-    const body = source.slice(source.indexOf('function readSelectedProvider'), source.indexOf('function findSelectedChoice'))
-    expect(body).toContain('readActiveModelContext().providerId')
-    expect(body.indexOf('readActiveModelContext().providerId')).toBeLessThan(body.indexOf('readSelectedChoice()'))
+    const body = matchSource.slice(matchSource.indexOf('export function readSelectedProvider'), matchSource.indexOf('export function readSelectionIdentity'))
+    expect(body).toContain('readActiveModelContext(scope).providerId')
+    expect(body.indexOf('readActiveModelContext(scope).providerId')).toBeLessThan(body.indexOf('readSelectedChoice()'))
   })
 
   it('pickLane 的当前选择分支使用 readSelectedProvider（provider 经 normalizeProviderId 映射到 lane）', () => {
-    expect(source).toContain('const provider = readSelectedProvider()')
+    expect(source).toContain('const provider = readSelectedProvider(scope)')
     expect(source).toContain('const direct = lanes.get(provider) ?? lanes.get(normalized)')
   })
 })
@@ -90,8 +91,9 @@ describe('#274 目录打分：精确命中优先于余额/账号数', () => {
   })
 
   it('最近调用/今日调用记录也先按精确模型命中排序，再按时间或次数', () => {
-    expect(source).toContain('Number(modelKey(b.model) === key) - Number(modelKey(a.model) === key)')
-    expect(source).toContain('|| b.at - a.at')
-    expect(source).toContain('|| b.requests - a.requests')
+    expect(source).toContain('const exactUsage = usageMatches.filter(row => modelKey(row.model) === key)')
+    expect(source).toContain('const latest = [...(exactUsage.length > 0 ? exactUsage : usageMatches)].sort((a, b) => b.at - a.at)[0]')
+    expect(source).toContain('const exactSpend = spendMatches.filter(row => modelKey(row.model) === key)')
+    expect(source).toContain('const busiest = [...(exactSpend.length > 0 ? exactSpend : spendMatches)].sort((a, b) => b.requests - a.requests)[0]')
   })
 })
