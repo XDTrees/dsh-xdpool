@@ -36,6 +36,7 @@ const FakePool = new Function(
     constructor(rows, orphans) {
       this.cache = rows;
       this.orphanCache = orphans;
+      this.orphanSeed = JSON.parse(JSON.stringify(orphans));
       this.loaded = true;
       this.store = { kind: 'file' };
       this.saved = [];
@@ -46,6 +47,18 @@ const FakePool = new Function(
       this.unsetRefs = [];
     }
     ensureLoaded() { this.loaded = true; }
+    ensureOrphansLoaded() {
+      this.ensureLoaded();
+      if (this.orphanCache === void 0) this.orphanCache = this.collectOrphanAccounts();
+      return this.orphanCache;
+    }
+    collectOrphanAccounts() {
+      const persistedIds = new Set(this.cache.map((entry) => entry.id));
+      const persistedRefs = new Set(this.cache.map((entry) => entry.credentialRef));
+      return this.orphanSeed
+        .filter((entry) => !persistedIds.has(entry.id) && !persistedRefs.has(entry.credentialRef))
+        .map((entry) => JSON.parse(JSON.stringify(entry)));
+    }
     async queueStoreSave() { this.saved = JSON.parse(JSON.stringify(this.cache)); }
     ${method('writeAccounts')}
     ${method('addAccount')}

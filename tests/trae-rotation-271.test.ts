@@ -286,3 +286,40 @@ describe('换号循环是 HTTP 与 SSE 共用的一套', () => {
     expect(httpBranch).toContain('continue')
   })
 })
+
+describe('TRAE SSE 正文与换号边界', () => {
+  // 执行实际解析器和异步生成器，流只来自内存中的 Response。
+  const adapter = sliceBetween('var TraeAdapter = class extends', 'function registerTraeLlm(')
+  const start = adapter.indexOf('async *consumeSse(')
+  if (start < 0) throw new Error('missing TRAE consumeSse')
+  const consume = new Function('isRotatableStreamError', `
+    "use strict";
+    ${sliceBetween('function parseTraeSSELine(', 'function normalizeTraeToolCalls(')}
+    const isReasoningLoopGuardEnabled = () => false;
+    const createBlankReasoningSuppressor = () => ({});
+    const resolveChunkTimeoutMs5 = () => 0, resolveFirstTokenTimeoutMs5 = () => 0;
+    const readWithIdleTimeout = reader => reader.read();
+    const traeStreamErrorMessage = (_, message) => message;
+    const TRAE_ROTATABLE_STREAM_ERROR = 'ROTATE';
+    class LlmError8 extends Error {
+      constructor(message, code) { super(message); this.code = code; }
+    }
+    return (new class { ${adapter.slice(start, adapter.lastIndexOf('};'))} }).consumeSse;
+  `)(trae.isRotatableStreamError) as (response: Response, options: object) => AsyncGenerator<unknown>
+
+  const quota = 'event:error\ndata:{"code":4008,"message":"quota exceeded"}\n\n'
+  const output = (text: string) => 'event:output\ndata:' + JSON.stringify({ response: text }) + '\n\n'
+
+  it('连续正文正常送出，之后额度耗尽不得换号重放', async () => {
+    const stream = consume(new Response(output('你') + output('好') + quota), {})
+    expect((await stream.next()).value).toMatchObject({ type: 'block-start', blockType: 'text' })
+    expect((await stream.next()).value).toMatchObject({ type: 'text-delta', text: '你' })
+    expect((await stream.next()).value).toMatchObject({ type: 'text-delta', text: '好' })
+    await expect(stream.next()).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' })
+  })
+
+  it('空正文不阻止首次输出前的换号', async () => {
+    const stream = consume(new Response(output('') + quota), {})
+    await expect(stream.next()).rejects.toMatchObject({ code: 'ROTATE' })
+  })
+})

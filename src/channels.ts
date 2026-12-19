@@ -263,7 +263,11 @@ export function channelPackFilesPresent(): boolean {
  * Returns a handle whose `state()` reports what happened. A silently absent
  * channel list is the one failure mode a user cannot diagnose for themselves.
  */
-export function mountChannelPack(ctx: unknown, logger?: ChannelPackLogger): MountedChannelPack {
+export function mountChannelPack(
+  ctx: unknown,
+  logger?: ChannelPackLogger,
+  pool: () => string = () => 'priority',
+): MountedChannelPack {
   let state: ChannelPackState = { state: 'pending' }
   if (!channelPackFilesPresent()) {
     state = {
@@ -310,7 +314,7 @@ export function mountChannelPack(ctx: unknown, logger?: ChannelPackLogger): Moun
        * them when it picks an account. Passing them through the environment is what lets the
        * pane work on the accounts the pack holds — which, for a scan login, is all of them.
        */
-      publishChannelUsage()
+      publishChannelUsage(pool())
       pack.apply(ctx, { disableOpencode: true })
       state = { state: 'ready', providers: REGISTERED_CHANNELS.length }
       logger?.info?.(`[xdpool] free-channel pack mounted (${REGISTERED_CHANNELS.length} login channels)`)

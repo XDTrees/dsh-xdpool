@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3059109 | `89e30218174648326e04e63f2f50ebdad6b8c8b3c8aa0ed8fe4839c71476b353` |
+| `pack.js` | 3068584 | `7f4be764fa9c033c926534dfbf1ec83766fbb50720bac63ae6db5e4d122b3ed3` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 71 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 31 处为直接原地修改——PR #296 26 处、PR #307 5 处（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 71 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 72 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 32 处为直接修改（PR #296 26 处、PR #317 1 处、PR #318 5 处）（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 66 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -46,13 +46,18 @@
 | #280 | Raccoon 对话、积分、`user_info`、模型目录统一请求头构造器，补齐 `User-Agent`、`X-Client-Platform`、`X-Client-Version`；`X-Client-Device-ID` 按账号稳定字段派生 |
 | #271 | TRAE 换号按 `tried` 集合自然收敛，HTTP 与 SSE 共用一套轮转；Qoder 解包保留信封 `statusCodeValue`，业务码 `110` / `112` 触发换号；两者换号全部失败时列出已试账号与各自原因 |
 
-### PR #307 直接补丁（5 处 `[xdpool-local]` 标记）
+### PR #317（Issue #277） 直接补丁（1 处 `[xdpool-local]` 标记）
+
+`AccountPool.getAvailableAccount` 现在真正消费宿主发布的 `DSH_XDPOOL_CHANNEL_USAGE` 与 `DSH_XDPOOL_CHANNEL_USAGE_POOL`：显式 per-channel override 优先，缺失 override 时与 UI 一样继承池默认；`priority` 保持池顺序，`round-robin` 按 provider 稳定账号顺序轮换并在成功选中后推进游标（排除/禁用候选只跳过，不因过滤后下标偏移），`balanced` 随机洗牌，`sticky` 粘住最近成功账号直到被排除/失败后切换，`expiry` 按真实账号条目的毫秒 `expiresAt` 最快到期优先（未知到期排最后）；未知/非法配置安全降级。回归由 `tests/channel-usage-consumer-277.test.ts` 与 `tests/channel-usage-r2-runtime-317.test.ts` 守护。
+
+### PR #318（Issue #307） 直接补丁（5 处 `[xdpool-local]` 标记）
 
 - `sanitizeAccounts` 按 `credentialRef` 去重，保留 `createdAt` 最新的一条，清除历史累积的重复 `cred-*`；
-- `writeAccounts` 永不持久化未落盘的合成孤儿（只把其限流等内存更新反映回 `orphanCache`）；
-- `addAccount` 基于持久 `cache` 并按 id / `credentialRef` 合并替换，不再追加重复行；
-- `updateAccount` 对孤儿只更新内存；`removeAccount` 只写回持久账号并清理孤儿缓存。
-- 回归：`tests/pack-account-persistence-307.test.ts`。
+- `writeAccounts` 永不持久化未落盘的合成孤儿（只把其限流等内存更新反映回 `orphanCache`）；持久行变化后重建合成视图，真号以同 id 或同 `credentialRef` 接管后立即移除过时 synthetic；
+- `addAccount` 基于持久 `cache` 并按 id / `credentialRef` 合并替换，不再追加重复行；真号复用 synthetic 的 id/ref 时提升为真实持久行并保留真号 id；
+- `ensureOrphansLoaded` 让冷启动或缓存失效后的 `updateAccount` / `removeAccount` / `writeAccounts` 与 `readAccounts` 看到同一合成视图；`updateAccount` 对孤儿只更新内存；`removeAccount` 只写回持久账号并清理孤儿缓存，且共享 `credentialRef` 仍有真号时绝不 `unset` 真号凭据；`replaceAll` 同步失效合成缓存；
+- R2 续修：`collectOrphanAccounts` 为每条 synthetic 记录仅驻内存的 provider / `credentialRef` / 凭据源摘要；`writeAccounts` 在持久行变更重建视图时，仅当 fresh synthetic 仍是同 id/provider/ref 且摘要一致才继承旧内存元数据，并在同一门槛内应用本次 mutation；真号接管、孤儿删除、凭据真实变更或源不可读时使用 fresh 默认值，元数据与摘要从不写入 `state.json`；
+- 回归：`tests/pack-account-persistence-307.test.ts`、`tests/pack-account-cache-r2-318.test.ts`。
 
 ## 宿主依赖
 

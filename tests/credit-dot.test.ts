@@ -21,6 +21,7 @@ import {
 } from '../src/client/free-recovery.ts'
 
 const dot = readFileSync(new URL('../src/client/CreditDot.tsx', import.meta.url), 'utf8')
+const match = readFileSync(new URL('../src/client/credit-dot-match.ts', import.meta.url), 'utf8')
 const styles = readFileSync(new URL('../src/client/styles.ts', import.meta.url), 'utf8')
 const dotCss = readFileSync(new URL('../src/client/credit-dot-css.ts', import.meta.url), 'utf8')
 const enLocales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
@@ -65,18 +66,22 @@ describe('the credit dot', () => {
     // Checked as an ACCESS (`selection['enabledModelIds']` / `.enabledModelIds`), which a
     // prose mention cannot match.
     expect(dot).not.toMatch(/selection\??\.\[?['"]?enabledModelIds/iu)
-    expect(dot).toContain('readSelectedModel()')
+    expect(dot).toContain('readSelectedCaption(scope)')
+    expect(dot).toContain('matchModel')
+    expect(match).toContain('export function readSelectedCaption')
     // Read from the composer's own caption: a plugin cannot reach the host's
     // model-selection service, but the trigger it renders is right beside this dot.
-    expect(dot).toContain('data-composer-seat')
-    expect(dot).toMatch(/·\\s\*x\\d/u)
+    expect(match).toContain('data-composer-seat')
+    expect(match).toMatch(/·\\s\*x\\d/u)
   })
 
   it('follows a model change without waiting for the next poll', () => {
     // The 60s poll is right for a balance and wrong for the model, which changes the
     // moment the user picks another one.
-    expect(dot).toContain('MutationObserver')
-    expect(dot).toContain('requestAnimationFrame')
+    expect(dot).toContain('observeSelectedModel')
+    expect(match).toContain('MutationObserver')
+    expect(match).toContain('requestAnimationFrame')
+    expect(match).toContain("'data-provider-id'")
   })
 
   it('shows only channels that actually served today', () => {
@@ -174,14 +179,15 @@ describe('the credit dot', () => {
     expect(dot).toContain('function pickLane(')
     // 认渠道的四个依据都在，而且按这个顺序
     const pick = dot.slice(dot.indexOf('function pickLane('))
-    const order = ['readSelectedProvider()', 'raw.usage', 'raw.spendRows', '4. 模型目录']
+    const order = ['readSelectedProvider(scope)', 'raw.usage', 'raw.spendRows', '4. 模型目录']
     let last = -1
     for (const step of order) {
       const at = pick.indexOf(step)
       expect(at, step).toBeGreaterThan(last)
       last = at
     }
-    // 宿主那条只在那家渠道真的发布了当前模型时才采用
+    // DOM 明确 provider 是权威；只有 localStorage 回退才要求目录校验
+    expect(pick).toContain('domCtx.providerId !== \'\'')
     expect(pick).toContain('publishes(direct, key)')
     // 依据写在卡片上
     expect(dot).toContain('`依据：${snapshot.why}`')

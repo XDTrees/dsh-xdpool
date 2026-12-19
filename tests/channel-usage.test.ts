@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -22,6 +22,11 @@ beforeEach(() => {
   store = mkdtempSync(join(tmpdir(), 'xdpool-usage-'))
   process.env['DSH_HOME'] = store
   delete process.env['DSH_XDPOOL_CHANNEL_USAGE']
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']
+})
+afterEach(() => {
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE']
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']
 })
 
 describe('the stored overrides', () => {
@@ -67,6 +72,7 @@ describe('what the pack receives', () => {
   it('publishes nothing when no channel has an override', () => {
     publishChannelUsage()
     expect(process.env['DSH_XDPOOL_CHANNEL_USAGE']).toBeUndefined()
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('priority')
   })
 
   it('publishes a JSON map the pack can parse', () => {
@@ -86,6 +92,25 @@ describe('what the pack receives', () => {
       codearts: 'balanced',
       qoder: 'expiry',
     })
+  })
+
+  it('publishes the pool default separately so clearing the last override still follows it', () => {
+    publishChannelUsage('round-robin')
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE']).toBeUndefined()
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('round-robin')
+    expect(writeChannelUsage('codearts', 'sticky', 'round-robin')).toBe(true)
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('round-robin')
+    expect(JSON.parse(process.env['DSH_XDPOOL_CHANNEL_USAGE'] ?? '{}')).toEqual({ codearts: 'sticky' })
+    expect(writeChannelUsage('codearts', undefined, 'expiry')).toBe(true)
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE']).toBeUndefined()
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('expiry')
+  })
+
+  it('an unknown pool value falls back to priority without touching overrides', () => {
+    writeChannelUsage('qoder', 'balanced')
+    publishChannelUsage('not-a-strategy')
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('priority')
+    expect(JSON.parse(process.env['DSH_XDPOOL_CHANNEL_USAGE'] ?? '{}')).toEqual({ qoder: 'balanced' })
   })
 })
 
