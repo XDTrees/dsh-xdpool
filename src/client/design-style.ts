@@ -14,7 +14,7 @@
 import { DESIGN_DETAIL_CSS, DESIGN_TOKENS_CSS } from './design-css.ts'
 import { RESPONSIVE_CSS } from './responsive-css.ts'
 import { CREDIT_DOT_CSS } from './credit-dot-css.ts'
-import { ACCENT_FG_CSS, HOST_THEME_CSS, LIGHT_THEME_CSS, SWITCH_CSS } from './theme-css.ts'
+import { ACCENT_FG_CSS, HOST_THEME_CSS, LIGHT_THEME_CSS, SWITCH_CSS, UI_POLISH_CSS } from './theme-css.ts'
 import { ACCOUNT_CARD_CSS } from './account-card.tsx'
 import { MAGPIE_CONSOLE_CSS } from './magpie-console-css.ts'
 import { QUOTA_CENTER_CSS } from './quota-center-css.ts'
@@ -29,7 +29,7 @@ const STYLE_ID = 'dsh-xdpool/design.css'
 // （选择器权重也比 `.app` 高一层）。放最后是为了将来某份样式表也写了同名变量时，
 // 仍然是它说话。ACCENT_FG_CSS / SWITCH_CSS 再往后：主按钮文字色和开关两态要压过
 // 前面所有主题规则。
-const FULL_CSS = `${DESIGN_TOKENS_CSS}\n${DESIGN_DETAIL_CSS}\n${RESPONSIVE_CSS}\n${CREDIT_DOT_CSS}\n${ACCOUNT_CARD_CSS}\n${MAGPIE_CONSOLE_CSS}\n${QUOTA_CENTER_CSS}\n${INFO_CENTER_CSS}\n${HOST_THEME_CSS}\n${LIGHT_THEME_CSS}\n${ACCENT_FG_CSS}\n${SWITCH_CSS}`
+const FULL_CSS = `${DESIGN_TOKENS_CSS}\n${DESIGN_DETAIL_CSS}\n${RESPONSIVE_CSS}\n${CREDIT_DOT_CSS}\n${ACCOUNT_CARD_CSS}\n${MAGPIE_CONSOLE_CSS}\n${QUOTA_CENTER_CSS}\n${INFO_CENTER_CSS}\n${HOST_THEME_CSS}\n${LIGHT_THEME_CSS}\n${UI_POLISH_CSS}\n${ACCENT_FG_CSS}\n${SWITCH_CSS}`
 
 /**
  * 装一次。重复调用不会重复插入。

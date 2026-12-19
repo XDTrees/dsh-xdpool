@@ -25,7 +25,17 @@ import {
   type MarvisUskeyTicket,
 } from './marvis-protocol.ts'
 import { failureMessage } from './error-body.ts'
+import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
+import { saveMarvisAccount } from './marvis-store.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
+
+/** Optional listener invoked whenever a live Marvis wallet read succeeds. */
+let marvisWalletObserver: ((openid: string, wallet: MarvisWallet) => void) | undefined
+
+/** Subscribe a single runtime observer (used by MarvisHostAdapter usage tracker). */
+export function setMarvisWalletObserver(fn: ((openid: string, wallet: MarvisWallet) => void) | undefined): void {
+  marvisWalletObserver = fn
+}
 
 /**
  * One content chunk as this lane reports it.
@@ -1083,13 +1093,34 @@ export interface MarvisWallet {
   error?: string
 }
 
+const MARVIS_WALLET_REFRESH_MARGIN_MS = 5 * 60_000
+
 /**
  * Read the wallet.
  *
  * The endpoint is a `/v3` business route, so it needs the md5 signature — and it must NOT carry
  * `Ual-Access-MarvisExt`, which belongs to the model gateway only.
  */
-export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal): Promise<MarvisWallet> {
+export async function marvisWallet(
+  account: MarvisAccount,
+  signal?: AbortSignal,
+  retried = false,
+): Promise<MarvisWallet> {
+  let current = account
+  if (
+    !retried
+    && typeof current.refreshToken === 'string'
+    && current.refreshToken !== ''
+    && current.expiresAt > 0
+    && Date.now() >= current.expiresAt - MARVIS_WALLET_REFRESH_MARGIN_MS
+  ) {
+    try {
+      current = await refreshMarvisAccount(current)
+      await saveMarvisAccount(current)
+    } catch {
+      // Keep original account and let the wallet call report the real status.
+    }
+  }
   const query = JSON.stringify({})
   try {
     /**
@@ -1101,11 +1132,22 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
      */
     const response = await fetch(`${MARVIS_BASE}${MARVIS_WALLET_PATH}`, {
       method: 'POST',
-      headers: businessHeaders(account, query),
+      headers: businessHeaders(current, query),
       body: query,
       signal: signal ?? AbortSignal.timeout(15_000),
     })
     if (!response.ok) {
+      if (response.status === 401 && !retried && typeof current.refreshToken === 'string' && current.refreshToken !== '') {
+        try {
+          const renewed = await refreshMarvisAccount(current)
+          await saveMarvisAccount(renewed)
+          return await marvisWallet(renewed, signal, true)
+        } catch (err: unknown) {
+          if (err instanceof MarvisRefreshExpiredError) {
+            return { total: 0, used: 0, available: 0, frozen: 0, error: err.message }
+          }
+        }
+      }
       return { total: 0, used: 0, available: 0, frozen: 0, error: `HTTP ${String(response.status)}` }
     }
     const payload = await response.json() as {
@@ -1123,15 +1165,32 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
      * 一并当失败。失败时把上游给的那句话带出来，卡片才能说清楚为什么读不到。
      */
     const bizCode = codeOf(payload.code)
-    if (payload.ok === false || (bizCode !== undefined && bizCode !== 0)) {
-      const detail = typeof payload.msg === 'string'
-        ? payload.msg
-        : typeof payload.message === 'string' ? payload.message : ''
-      const label = bizCode === undefined ? '业务失败' : `code=${String(bizCode)}`
-      return { total: 0, used: 0, available: 0, frozen: 0, error: detail === '' ? label : `${label}：${detail}` }
-    }
+    const bizFailed = payload.ok === false || (bizCode !== undefined && bizCode !== 0)
     const data = payload.data
-    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+    const invalidData = data === null || data === undefined || typeof data !== 'object' || Array.isArray(data)
+    if (bizFailed || invalidData) {
+      const canRetryRefresh = !retried
+        && typeof current.refreshToken === 'string'
+        && current.refreshToken !== ''
+        && (bizCode === 4100403 || bizCode === -107 || bizCode === -101 || invalidData)
+      if (canRetryRefresh) {
+        try {
+          const renewed = await refreshMarvisAccount(current)
+          await saveMarvisAccount(renewed)
+          return await marvisWallet(renewed, signal, true)
+        } catch (err: unknown) {
+          if (err instanceof MarvisRefreshExpiredError) {
+            return { total: 0, used: 0, available: 0, frozen: 0, error: err.message }
+          }
+        }
+      }
+      if (bizFailed) {
+        const detail = typeof payload.msg === 'string'
+          ? payload.msg
+          : typeof payload.message === 'string' ? payload.message : ''
+        const label = bizCode === undefined ? '业务失败' : `code=${String(bizCode)}`
+        return { total: 0, used: 0, available: 0, frozen: 0, error: detail === '' ? label : `${label}：${detail}` }
+      }
       return { total: 0, used: 0, available: 0, frozen: 0, error: '返回体没有可用的 data' }
     }
     const num = (key: string): number => {
@@ -1147,7 +1206,7 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
     const used = num('used_tokens')
     const available = num('avail_tokens') || Math.max(0, total - used)
     const announced = resetFrom(data)
-    return {
+    const result: MarvisWallet = {
       total,
       used,
       available,
@@ -1155,6 +1214,12 @@ export async function marvisWallet(account: MarvisAccount, signal?: AbortSignal)
       resetAt: announced ?? nextBeijingMidnight(),
       resetEstimated: announced === undefined,
     }
+    try {
+      marvisWalletObserver?.(current.openid, result)
+    } catch {
+      // Observer failure must never break wallet display.
+    }
+    return result
   } catch (error: unknown) {
     return {
       total: 0,

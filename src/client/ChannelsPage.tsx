@@ -44,7 +44,10 @@ import {
   POOL_MARVIS_LOGIN_PATH,
   POOL_MARVIS_PASTE_PATH,
   POOL_MARVIS_SESSION_PATH,
+  POOL_MAGPIE_FUSION_ACTION_PATH,
+  POOL_MAGPIE_FUSION_STATUS_PATH,
 } from '../status-paths.ts'
+import type { FusionStatusDoc } from './MagpieFusionPage.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   POOL_CHANNELS_PATH,
@@ -257,6 +260,11 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
   const [ui, setUi] = useState<Record<string, ChannelUiState>>({})
   /** 渠道搜索：只过滤显示，不改数据。 */
   const [query, setQuery] = useState('')
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'native' | 'magpie'>('all')
+  const [magpieDoc, setMagpieDoc] = useState<FusionStatusDoc | undefined>(undefined)
+  const [magpieBusy, setMagpieBusy] = useState(false)
+  const [magpieNotice, setMagpieNotice] = useState<string | undefined>(undefined)
+  const [magpieError, setMagpieError] = useState<string | undefined>(undefined)
   const [connected, setConnected] = useState<readonly ChannelAccount[]>([])
   /**
    * Channels this browser has added an account to, and when.
@@ -870,6 +878,84 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     })
   }, [channels, query])
 
+  const loadMagpie = useCallback(async (): Promise<void> => {
+    if (embeddedChannel !== undefined) return
+    try {
+      const res = await fetch(POOL_MAGPIE_FUSION_STATUS_PATH, {
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+      })
+      const body = await res.json().catch(() => undefined) as FusionStatusDoc | undefined
+      if (mounted.current && body?.ok === true) setMagpieDoc(body)
+    } catch {
+      // Non-fatal: native channels remain usable even if Magpie Fusion route is unavailable.
+    }
+  }, [embeddedChannel])
+
+  useEffect(() => {
+    if (embeddedChannel !== undefined) return
+    void loadMagpie()
+  }, [embeddedChannel, loadMagpie])
+
+  const startMagpieLogin = useCallback(async (kind: 'subscription' | 'plugin', provider: string, label: string): Promise<void> => {
+    setMagpieBusy(true)
+    setMagpieError(undefined)
+    try {
+      const res = await fetch(POOL_MAGPIE_FUSION_ACTION_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          action: kind === 'subscription' ? 'login-subscription' : 'login-plugin',
+          provider,
+          label,
+        }),
+      })
+      const body = await res.json().catch(() => undefined) as { ok?: boolean; error?: string; message?: string; status?: FusionStatusDoc } | undefined
+      if (!mounted.current) return
+      if (body?.status?.ok === true) setMagpieDoc(body.status)
+      if (body?.ok === true) {
+        setMagpieNotice(`已发起 ${label} 的 Magpie 登录流程，请在浏览器完成授权或前往「Magpie 融合」页查看进度。`)
+      } else {
+        setMagpieError(body?.error ?? body?.message ?? '启动 Magpie 登录失败')
+      }
+    } catch (cause: unknown) {
+      if (!mounted.current) return
+      setMagpieError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (mounted.current) setMagpieBusy(false)
+    }
+  }, [])
+
+  /* 严格置于所有提前 return 之前，避免点击原生渠道登录时触发 React Hooks 数量不匹配（Error #310）。 */
+  const magpieChannels = useMemo(() => {
+    const out: { kind: 'subscription' | 'plugin'; id: string; name: string; org: string }[] = []
+    const seen = new Set<string>()
+    for (const ag of magpieDoc?.subscriptionAgents ?? []) {
+      const key = ag.id.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ kind: 'subscription', id: ag.id, name: ag.nameZh || ag.name, org: 'Magpie 官方订阅' })
+    }
+    for (const p of magpieDoc?.pluginCatalog ?? []) {
+      const key = p.id.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ kind: 'plugin', id: p.id, name: p.nameZh ?? p.name, org: 'Magpie 插件' })
+    }
+    return out
+  }, [magpieDoc])
+
+  const filteredMagpie = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    if (needle === '') return magpieChannels
+    return magpieChannels.filter(c =>
+      c.name.toLowerCase().includes(needle)
+      || c.id.toLowerCase().includes(needle)
+      || c.org.toLowerCase().includes(needle),
+    )
+  }, [magpieChannels, query])
+
   const ownedElsewhere = status?.reason === ROUTE_OWNED_ELSEWHERE
   const activeChannel = embeddedChannel ?? (active === undefined ? undefined : channels.find(c => c.id === active))
   const activeUi = activeChannel === undefined ? IDLE : (ui[activeChannel.id] ?? IDLE)
@@ -1229,6 +1315,31 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
           </span>
         </div>
         <div className="mhead-actions">
+          {magpieChannels.length > 0 && (
+            <>
+              <button
+                type="button"
+                className={sourceFilter === 'all' ? 'tiny tiny-primary' : 'tiny'}
+                onClick={() => { setSourceFilter('all') }}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                className={sourceFilter === 'native' ? 'tiny tiny-primary' : 'tiny'}
+                onClick={() => { setSourceFilter('native') }}
+              >
+                {`原生 (${String(channels.length)})`}
+              </button>
+              <button
+                type="button"
+                className={sourceFilter === 'magpie' ? 'tiny tiny-primary' : 'tiny'}
+                onClick={() => { setSourceFilter('magpie') }}
+              >
+                {`Magpie 融合 (${String(magpieChannels.length)})`}
+              </button>
+            </>
+          )}
           <input
             className="search"
             type="search"
@@ -1241,6 +1352,8 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
       </header>
       <div className="mbody">
         <p className="note">每个渠道点「登录」都会打开一个浏览器窗口，登录完成后自动接上。凭据只存在本机，不会上传。</p>
+        {magpieNotice !== undefined && <p className="hint" role="status"><b>Magpie 融合</b><span>{magpieNotice}</span></p>}
+        {magpieError !== undefined && <p className="hint" role="alert"><b>Magpie 提示</b><span>{magpieError}</span></p>}
         {error !== undefined && <p className="hint">{error}</p>}
         {state === 'pending' && channels.length === 0 && error === undefined && (
           <p className="hint">正在读取登录通道…</p>
@@ -1254,11 +1367,11 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
           </p>
         )}
         {state === 'ready' && channels.length === 0 && <p className="hint">还没有可用的登录通道。</p>}
-        {query.trim() !== '' && channels.length > 0 && filtered.length === 0 && (
+        {query.trim() !== '' && channels.length > 0 && filtered.length === 0 && filteredMagpie.length === 0 && (
           <p className="hint">{`没有匹配「${query.trim()}」的渠道。`}</p>
         )}
         <div className="groups">
-          {bound.length > 0 && (
+          {(sourceFilter === 'all' || sourceFilter === 'native') && bound.length > 0 && (
             <section>
               <div className="group-head">
                 <span className="group-dot" aria-hidden="true" />
@@ -1269,7 +1382,7 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
               <div className="cards">{bound.map(card)}</div>
             </section>
           )}
-          {unbound.length > 0 && (
+          {(sourceFilter === 'all' || sourceFilter === 'native') && unbound.length > 0 && (
             <section>
               <div className="group-head">
                 <span className="group-dot" data-empty="true" aria-hidden="true" />
@@ -1278,6 +1391,41 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                 <span className="group-hint">点「登录」会打开浏览器窗口</span>
               </div>
               <div className="cards">{unbound.map(card)}</div>
+            </section>
+          )}
+          {(sourceFilter === 'all' || sourceFilter === 'magpie') && filteredMagpie.length > 0 && (
+            <section>
+              <div className="group-head">
+                <span className="group-dot" data-empty={magpieDoc?.installed ? undefined : 'true'} aria-hidden="true" />
+                <span className="group-title">Magpie 融合渠道</span>
+                <span className="group-n num">{String(filteredMagpie.length)}</span>
+                <span className="group-hint">
+                  {magpieDoc?.installed ? '直接发起本地 Magpie 授权登录并自动去重' : '安装 Magpie CLI 后可直接在此登录'}
+                </span>
+              </div>
+              <div className="cards">
+                {filteredMagpie.map(item => (
+                  <article key={`mp-${item.kind}-${item.id}`} className="card-ch">
+                    <div className="ch-head">
+                      <span className="ch-titles">
+                        <span className="ch-title">{item.name}</span>
+                        <span className="ch-org">{item.org}</span>
+                      </span>
+                      <span className="ch-state">{item.kind === 'subscription' ? '订阅' : '插件'}</span>
+                    </div>
+                    <div className="ch-foot">
+                      <button
+                        type="button"
+                        className="tiny tiny-primary"
+                        disabled={magpieBusy || magpieDoc?.installed !== true}
+                        onClick={() => { void startMagpieLogin(item.kind, item.id, item.name) }}
+                      >
+                        登录
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
             </section>
           )}
         </div>

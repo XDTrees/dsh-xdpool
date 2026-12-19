@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3040643 | `58e3b31f628efd110ca3fe733d77ecadb12b0c949fd32afa33b2b8077dbe7382` |
+| `pack.js` | 3043734 | `0a3e1cdb99dcc11500070d7d4e288ad9c6087bc3c98392b0f6f387734209d721` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 3595 | `0d22bfd60f38270a81e910407c3c0869fa271f0490a3879a916c9fc8ab7bcf5c` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -31,6 +31,7 @@
 | CodeArts 请求约定与错误分类（403、过期状态、续期复用、轮换、客户端标识） | `patch-pack-codearts-403.mjs`、`patch-pack-codearts-detail.mjs`、`patch-pack-codearts-heal.mjs`、`patch-pack-codearts-refresh-reuse.mjs`、`patch-pack-codearts-rotate.mjs`、`patch-pack-codearts-ua.mjs` |
 | 权益缺失与 Qoder 嵌套错误的分类文案 | `patch-pack-error-kinds.mjs` |
 | TRAE 国内站设备字段兼容 | `patch-pack-trae-device.mjs` |
+| TRAE 僵尸会话去重（按 uid/user_id/phone 跳过已被真号接管的旧 cred-* 凭证） | `collectOrphanAccounts` 原地补丁 |
 | 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。

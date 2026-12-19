@@ -30123,28 +30123,86 @@ var AccountPool = class {
       } catch {
         return out;
       }
-      var seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
-      var providers = /* @__PURE__ */ new Set(this.cache.map((a) => a.provider));
+      var parseYamlCredValue = (rawLine) => {
+        var colon = rawLine.indexOf(":");
+        if (colon < 0) return void 0;
+        var raw = rawLine.slice(colon + 1).trim();
+        if (raw === "") return void 0;
+        try {
+          if (raw.startsWith('"') && raw.endsWith('"')) raw = JSON.parse(raw);
+          else if (raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).replace(/''/g, "'");
+          var parsed = JSON.parse(raw);
+          return parsed !== null && typeof parsed === "object" ? parsed : void 0;
+        } catch {
+          return void 0;
+        }
+      };
+      var credByRef = /* @__PURE__ */ new Map();
       var lines = text.split(String.fromCharCode(10));
-      for (var i = 0; i < lines.length; i += 1) {
-        var match = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(lines[i]);
-        if (match === null) continue;
-        var ref = match[1];
+      for (var li = 0; li < lines.length; li += 1) {
+        var lm = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(lines[li]);
+        if (lm !== null) credByRef.set(lm[1], parseYamlCredValue(lines[li]));
+      }
+      var seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
+      var seenIds = new Set(this.cache.map((a) => a.id).filter(Boolean));
+      var providers = /* @__PURE__ */ new Set(this.cache.map((a) => a.provider));
+      // Track active user identities (uid / user_id / phone) already owned by REAL non-cred-* rows
+      // so revoked old sessions of the same user are NEVER resurrected as zombie cred-* accounts.
+      var ownedIdentitiesByProvider = /* @__PURE__ */ new Map();
+      for (var ci = 0; ci < this.cache.length; ci += 1) {
+        var existing = this.cache[ci];
+        if (!existing || typeof existing.id !== "string" || existing.id.startsWith("cred-")) continue;
+        var cObj = existing.credentialRef ? credByRef.get(existing.credentialRef) : void 0;
+        if (!cObj) continue;
+        var idSet = ownedIdentitiesByProvider.get(existing.provider);
+        if (!idSet) {
+          idSet = /* @__PURE__ */ new Set();
+          ownedIdentitiesByProvider.set(existing.provider, idSet);
+        }
+        for (var k of ["uid", "user_id", "userId", "phone"]) {
+          var v = typeof cObj[k] === "string" ? cObj[k].trim() : "";
+          if (v !== "") idSet.add(`${k}:${v}`);
+        }
+      }
+      for (var [ref, cObj] of credByRef.entries()) {
         var at = ref.indexOf("_ACCOUNT_");
         if (at <= 0 || seen.has(ref)) continue;
         var provider = ref.slice(0, at).toLowerCase();
-        // Only for providers this pool already knows about: a ref for a vendor the pack has no
-        // adapter for would produce a row nothing can serve.
         if (!providers.has(provider)) continue;
+        var synthId = "cred-" + ref.slice(at + 9).toLowerCase();
+        if (seenIds.has(synthId)) continue;
+        var ownedSet = ownedIdentitiesByProvider.get(provider);
+        if (ownedSet && cObj) {
+          var superseded = false;
+          for (var ik of ["uid", "user_id", "userId", "phone"]) {
+            var iv = typeof cObj[ik] === "string" ? cObj[ik].trim() : "";
+            if (iv !== "" && ownedSet.has(`${ik}:${iv}`)) {
+              superseded = true;
+              break;
+            }
+          }
+          if (superseded) continue;
+        }
+        var expRaw = cObj ? cObj.expires_at ?? cObj.expiresAt : void 0;
+        var expNum = typeof expRaw === "number" ? expRaw : typeof expRaw === "string" && /^\d+$/.test(expRaw) ? Number(expRaw) : Number.NaN;
+        var expiresAt = Number.isFinite(expNum) && expNum > 0 ? (expNum > 1e12 ? expNum : expNum * 1e3) : void 0;
+        var hasRefresh = Boolean(cObj && ((typeof cObj.refresh_token === "string" && cObj.refresh_token.length > 0) || (typeof cObj.refreshToken === "string" && cObj.refreshToken.length > 0)));
+        var nick = cObj && typeof cObj.phone === "string" && cObj.phone.trim() !== ""
+          ? cObj.phone.trim()
+          : cObj && typeof cObj.nickname === "string" && cObj.nickname.trim() !== ""
+            ? cObj.nickname.trim()
+            : provider + " account";
         seen.add(ref);
+        seenIds.add(synthId);
         out.push({
-          id: "cred-" + ref.slice(at + 9).toLowerCase(),
+          id: synthId,
           provider,
           credentialRef: ref,
           enabled: true,
-          refreshable: false,
-          nickname: provider + " account",
-          createdAt: 0
+          refreshable: hasRefresh,
+          nickname: nick,
+          createdAt: 0,
+          ...expiresAt === void 0 ? {} : { expiresAt }
         });
       }
     } catch {

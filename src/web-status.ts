@@ -974,7 +974,7 @@ const AUTOMATABLE_BY_OTHER_JOB: ReadonlySet<string> = new Set<string>([
   'chat_5',
 ])
 
-export const ACCOUNT_PROBE_CONCURRENCY = 4
+export const ACCOUNT_PROBE_CONCURRENCY = 10
 
 /**
  * Run `work` over `items` with at most `limit` in flight, preserving order.
@@ -1196,9 +1196,10 @@ export async function poolWebStatus(
     // "next account" to report. Falls back to the head of the usable list before
     // the first request of the process, when nothing has served yet.
     const lastServed = deps.pool.lastServedId()
-    const firstUsable = lastServed !== undefined
-      ? accounts.find(account => account.id === lastServed)
-      : accounts.find(account => account.cooldownUntilMs <= now)
+    const lastServedHere = lastServed === undefined
+      ? undefined
+      : accounts.find(account => account.id === lastServed)
+    const firstUsable = lastServedHere ?? accounts.find(account => account.cooldownUntilMs <= now)
   let shim: { running: boolean; baseUrl?: string }
   if (deps.shim === undefined) {
     shim = { running: false }

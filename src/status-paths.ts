@@ -44,6 +44,13 @@ export const POOL_MAGPIE_PLUGINS_PATH = '/dsh-xdpool/magpie/plugins'
 export const POOL_MAGPIE_GATEWAY_KEYS_PATH = '/dsh-xdpool/magpie/gateway-keys'
 export const POOL_MAGPIE_ACTION_PATH = '/dsh-xdpool/magpie/action'
 export const POOL_MAGPIE_MIGRATION_PLAN_PATH = '/dsh-xdpool/magpie/migration/plan'
+/** Local Magpie Fusion bridge routes (coexists with magpieMode under a separate prefix). */
+export const POOL_MAGPIE_FUSION_STATUS_PATH = '/dsh-xdpool/magpie-fusion/status'
+export const POOL_MAGPIE_FUSION_ACTION_PATH = '/dsh-xdpool/magpie-fusion/action'
+export const POOL_MAGPIE_FUSION_CONFIG_PATH = '/dsh-xdpool/magpie-fusion/config'
+export const POOL_MAGPIE_FUSION_MARKET_PATH = '/dsh-xdpool/magpie-fusion/market'
+export const POOL_MAGPIE_FUSION_PLUGIN_ACTION_PATH = '/dsh-xdpool/magpie-fusion/plugin-action'
+export const POOL_MAGPIE_FUSION_ICON_PATH = '/dsh-xdpool/magpie-fusion/icon'
 /** Plugin-owned local account rescan endpoint (re-read desktop snapshots). */
 export const POOL_RESCAN_PATH = '/dsh-xdpool/accounts/rescan'
 /**
@@ -100,6 +107,8 @@ export const POOL_MARVIS_PASTE_PATH = '/dsh-xdpool/marvis/paste'
 
 /** The daily token wallet. */
 export const POOL_MARVIS_WALLET_PATH = '/dsh-xdpool/marvis/wallet'
+/** Manually renew one or all Marvis accounts' login tokens. */
+export const POOL_MARVIS_REFRESH_PATH = '/dsh-xdpool/marvis/refresh'
 /** Marvis 的 system 首行改写设置：GET 读当前值，POST 改写。 */
 export const POOL_MARVIS_OPTIONS_PATH = '/dsh-xdpool/marvis/options'
 /** Marvis 的本地签名组件状态：GET 读，POST 强制重新检测并静默拷贝。 */

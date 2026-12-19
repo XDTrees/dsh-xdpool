@@ -104,7 +104,7 @@
 | `doubao` | `/automation` `/campaign` `/claim` `/models` `/quota` `/session` |
 | `magicrew` | `/accounts` `/checkin` `/login` `/session` `/wallet` |
 | `magicrew-intl` | `/accounts` `/checkin` `/login` `/session` `/wallet` |
-| `marvis` | `/login` `/native` `/options` `/paste` `/session` `/wallet` |
+| `marvis` | `/login` `/native` `/options` `/paste` `/refresh` `/session` `/wallet` |
 | `monkeycode` | `/browser-login` `/session` `/wallet` |
 | `monkeycode-intl` | `/browser-login` `/session` `/wallet` |
 
@@ -115,6 +115,14 @@ Magpie 模式在 `/dsh-xdpool/magpie/` 下代理控制面请求，由 `src/backe
 `/status` · `/pair/start` · `/pair/status` · `/unpair` · `/usage` · `/quotas` · `/accounts` · `/catalog` · `/providers` · `/provider/models` · `/groups` · `/plugins` · `/gateway-keys` · `/provider/<id>/test` · `/action`
 
 这些路由只在 Magpie 模式挂载；`local` 模式下访问返回 404。
+
+### 5.2.1 本地 Magpie 融合桥接（`local` 模式可用）
+
+本地 Magpie 融合管理页挂载在独立前缀 `/dsh-xdpool/magpie-fusion/` 下，由 `src/magpie-fusion.ts` 注册，路径常量在 `src/status-paths.ts` 的 `POOL_MAGPIE_FUSION_*`：
+
+`/status`, `/action`, `/config`, `/market`, `/plugin-action`, `/icon`
+
+与 `/dsh-xdpool/magpie/*` 互相隔离，不占用上游 Magpie 模式路径。
 
 ### 5.3 渠道登录/额度路由的通用行为
 
