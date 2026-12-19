@@ -1,6 +1,19 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.5...dsh-xdpool-v3.5.0) (2026-12-19)
+
+
+### Features
+
+* Marvis multi-account soft-cap rotation & save lock, Node 24 safeFetch, TRAE zombie dedup, UI polish v2, and Magpie Fusion bridge ([1b4a32e](https://github.com/XDTrees/dsh-xdpool/commit/1b4a32ef5b09c04173abc8d2fae477e0265c80ac))
+* Marvis 多号轮换与保存锁、Node 24 safeFetch、TRAE 僵尸去重、UI 优化与本地 Magpie 融合 ([6e9e37b](https://github.com/XDTrees/dsh-xdpool/commit/6e9e37b621f97ab281b2f3b7602604a698d5dbd5))
+
+
+### Bug Fixes
+
+* **channel-pack:** 修复 [#270](https://github.com/XDTrees/dsh-xdpool/issues/270) CodeArts imageUrls、[#280](https://github.com/XDTrees/dsh-xdpool/issues/280) Raccoon 请求头、[#271](https://github.com/XDTrees/dsh-xdpool/issues/271) TRAE/Qoder 换号 ([17fb6a4](https://github.com/XDTrees/dsh-xdpool/commit/17fb6a4ccd7466c72450702f1a504e71a863ec31))
+
 ## [3.4.5](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.4...dsh-xdpool-v3.4.5) (2026-12-18)
 
 
