@@ -11,4 +11,4 @@
  *
  * @module dsh-xdpool/version
  */
-export const POOL_VERSION = '3.5.2' // x-release-please-version
+export const POOL_VERSION = '3.5.3' // x-release-please-version

@@ -237,17 +237,6 @@ export class WorkBuddyCatalog {
      * is recoverable in one click whereas "nothing" looks like a broken install.
      */
     const allow = enabled === undefined || enabled.length === 0 ? undefined : new Set(enabled)
-    /**
-     * #179：白名单可能是在 live 目录完整时保存的，而内置 fallback 表覆盖不全。
-     * 若在 fallback 下继续按这份白名单硬裁剪，live 独有的模型 id 全部匹配失败，
-     * 用户会看到模型“静默消失”。只在这种「白名单引用了当前表里不存在的 id」的
-     * 降级场景跳过裁剪，展示完整 fallback 表；全新安装默认 fallback + 仅勾选
-     * fallback 内已知模型的正常筛选行为保持不变。
-     */
-    const degradedWhitelist = this.source === 'fallback'
-      && allow !== undefined
-      && [...allow].some(id => !this.models.some(model => model.id === id))
-    const effectiveAllow = degradedWhitelist ? undefined : allow
     /*
      * Empty is an explicit all-off here. The settings read path uses
      * normalizeModelSelection() to turn an unconfigured [] into `undefined`
@@ -257,7 +246,7 @@ export class WorkBuddyCatalog {
     const imageSet = images === undefined ? undefined : new Set(images)
     const budgets = this.selection.contextBudgets
     return sortFreeFirst(this.models
-      .filter(model => effectiveAllow === undefined || effectiveAllow.has(model.id))
+      .filter(model => allow === undefined || allow.has(model.id))
       .map(model => {
         const next = { ...model }
         if (imageSet !== undefined) next.supportsImages = imageSet.has(model.id)

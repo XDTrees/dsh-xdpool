@@ -54,7 +54,7 @@ export async function readLaneStatus(region: string): Promise<{ ok: true; value:
 }
 
 /** Models of one lane, in the shape the channel card already renders. */
-export async function readLaneModels(region: string): Promise<{ ok: true; value: { models: readonly ChannelModel[] } } | { ok: false; error: { message: string } }> {
+export async function readLaneModels(region: string): Promise<{ ok: true; value: { models: readonly ChannelModel[]; missingSelectedIds?: readonly string[] } } | { ok: false; error: { message: string } }> {
   const status = await readLaneStatus(region)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.models ?? []
@@ -77,7 +77,13 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
       ...row.supportsImages ? { inputModalities: ['text', 'image'] } : {},
     })
   }
-  return { ok: true, value: { models } }
+  // Count the full catalogue, not just visible rows. __none__ is an explicit opt-out.
+  const listed = new Set(models.map(model => model.id))
+  const saved = status.value?.selection?.enabledModelIds
+  const missingSelectedIds = status.value?.catalogSource === 'fallback' && Array.isArray(saved)
+    ? [...new Set(saved.filter(id => typeof id === 'string' && id !== '' && id !== POOL_LANE_NONE_ID && !listed.has(id)))]
+    : []
+  return { ok: true, value: { models, ...(missingSelectedIds.length ? { missingSelectedIds } : {}) } }
 }
 
 /** Accounts of one lane, in the shape `accountsFrom` would produce. */
@@ -132,15 +138,17 @@ async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | 
  * document it already holds, so a switch flip cannot silently drop the user
  * image opt-ins or per-model context caps.
  */
-export async function saveLaneModels(region: string, ids: readonly string[]): Promise<ChannelRpcEnvelope> {
+export async function saveLaneModels(region: string, ids: readonly string[], missing: readonly string[] = []): Promise<ChannelRpcEnvelope> {
   const held = await laneSelectionOf(region)
+  // Only a deliberate bulk disable drops selections outside the current catalogue.
+  const enabled = ids.includes(POOL_LANE_NONE_ID) ? [] : [...new Set([...ids, ...missing])]
   const response = await fetch(POOL_MODELS_SAVE_PATH, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
     credentials: 'same-origin',
     body: JSON.stringify({
       region,
-      enabledModelIds: ids,
+      enabledModelIds: enabled.length ? enabled : [POOL_LANE_NONE_ID],
       ...Array.isArray(held?.imageModelIds) ? { imageModelIds: held.imageModelIds } : {},
       ...held?.contextBudgets !== undefined ? { contextBudgets: held.contextBudgets } : {},
     }),

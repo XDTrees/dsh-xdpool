@@ -1,71 +1,68 @@
-/**
- * #179：live 目录保存的白名单在回退内置表后被静默丢弃。
- * 仅当 fallback 且白名单含当前表不存在的 id 时，跳过白名单裁剪；其它行为不变。
- */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyCatalog, fallbackModelsFor } from '../src/catalog.ts'
+import { POOL_LANE_NONE_ID, readLaneModels, saveLaneModels } from '../src/client/lane-helpers.ts'
 
-function upstreamModel(id: string) {
-  return { id, name: id, credits: 'x0.5 credits', maxInputTokens: 200_000, maxOutputTokens: 64_000, supportsImages: true }
-}
+afterEach(() => vi.unstubAllGlobals())
 
-const fallbackIds = (region: 'cn' | 'global' = 'cn') => fallbackModelsFor(region).map(model => model.id)
-const defaultVisibleIds = (region: 'cn' | 'global' = 'cn') => new WorkBuddyCatalog(region).visible().map(model => model.id)
-
-describe('#179 fallback 遇到 live 白名单不静默丢模型', () => {
-  it('白名单引用 fallback 不存在的 live 模型 id → 展示完整 fallback 表', () => {
-    const catalog = new WorkBuddyCatalog('cn')
-    expect(catalog.currentSource()).toBe('fallback')
-    const all = fallbackIds('cn')
-    catalog.applySelection({ enabledModelIds: ['live-only-free-model', all[0] as string] })
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('cn'))
+describe.each(['cn', 'global'] as const)('#179 %s 目录降级', region => {
+  const id = fallbackModelsFor(region)[0]!.id
+  const extra = 'live-only-model'
+  it.each([
+    { name: '部分命中仍按选择过滤', saved: [id, extra], visible: [id] },
+    { name: '全部未命中不开放未选模型', saved: [extra], visible: [] },
+    { name: '全部关闭', saved: [POOL_LANE_NONE_ID], visible: [] },
+    { name: '仅选目录内已有项', saved: [id], visible: [id] },
+  ])('$name', ({ saved, visible }) => {
+    const catalog = new WorkBuddyCatalog(region)
+    catalog.applySelection({ enabledModelIds: saved })
+    expect(catalog.visible().map(row => row.id)).toEqual(visible)
   })
 
-  it('仅有未知 live id 的白名单同样不裁成空列表', () => {
-    const catalog = new WorkBuddyCatalog('cn')
-    catalog.applySelection({ enabledModelIds: ['live-only-a', 'live-only-b'] })
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('cn'))
-  })
-
-  it('从 live 重置回 fallback 后，旧 live 白名单不再让列表缩水', () => {
-    const catalog = new WorkBuddyCatalog('cn')
-    catalog.updateFromUpstream([upstreamModel('live-only-x'), upstreamModel('live-only-y')] as never)
-    catalog.applySelection({ enabledModelIds: ['live-only-x'] })
-    expect(catalog.currentSource()).toBe('live')
-    expect(catalog.visible().map(model => model.id)).toEqual(['live-only-x'])
-    catalog.reset()
-    expect(catalog.currentSource()).toBe('fallback')
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('cn'))
-  })
-
-  it('国际版 fallback 同样适用', () => {
-    const catalog = new WorkBuddyCatalog('global')
-    catalog.applySelection({ enabledModelIds: ['global-live-only', fallbackIds('global')[0] as string] })
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('global'))
-  })
-})
-
-describe('#179 既有契约保持不变', () => {
-  it('全新 fallback 目录仅勾选表内已知模型时仍严格过滤', () => {
-    const catalog = new WorkBuddyCatalog('cn')
-    const all = fallbackIds('cn')
-    catalog.applySelection({ enabledModelIds: [all[0] as string] })
-    expect(catalog.visible().map(model => model.id)).toEqual([all[0]])
-  })
-
-  it('live 来源仍按 enabledModelIds 过滤（不会因为白名单缺项而放开）', () => {
-    const catalog = new WorkBuddyCatalog('cn')
-    catalog.updateFromUpstream([upstreamModel('live-a'), upstreamModel('live-b')] as never)
-    catalog.applySelection({ enabledModelIds: ['live-a'] })
-    expect(catalog.currentSource()).toBe('live')
-    expect(catalog.visible().map(model => model.id)).toEqual(['live-a'])
-  })
-
-  it('空数组/未设置仍表示全部可用', () => {
-    const catalog = new WorkBuddyCatalog('cn')
+  it('空数组仍按未配置处理', () => {
+    const catalog = new WorkBuddyCatalog(region)
+    const all = catalog.visible()
     catalog.applySelection({ enabledModelIds: [] })
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('cn'))
-    catalog.applySelection({})
-    expect(catalog.visible().map(model => model.id)).toEqual(defaultVisibleIds('cn'))
+    expect(catalog.visible()).toEqual(all)
+  })
+
+  it('线上恢复后继续使用保存的选择', () => {
+    const catalog = new WorkBuddyCatalog(region)
+    const live = [{ id: extra, name: extra, credits: 'x0.5 credits', maxInputTokens: 200000, maxOutputTokens: 64000, supportsImages: true }]
+    catalog.applySelection({ enabledModelIds: [extra] })
+    catalog.updateFromUpstream(live as never)
+    catalog.reset()
+    expect(catalog.visible()).toEqual([])
+    catalog.updateFromUpstream(live as never)
+    expect(catalog.visible().map(row => row.id)).toEqual([extra])
+  })
+
+  it.each([
+    { enabled: [id, extra, extra], count: 1 },
+    { enabled: [extra], count: 1 },
+    { enabled: [POOL_LANE_NONE_ID], count: 0 },
+    { enabled: [id], count: 0 },
+    { enabled: [], count: 0 },
+  ])('提示只计入缺失的已选模型 $enabled', async ({ enabled, count }) => {
+    vi.stubGlobal('fetch', async () => Response.json({
+      catalogSource: 'fallback', models: [{ id }], selection: { enabledModelIds: enabled },
+    }))
+    const answer = await readLaneModels(region)
+    expect(answer.ok && (answer.value.missingSelectedIds ?? []).length).toBe(count)
+  })
+
+  it('单项切换保留缺失项，显式全关仍可覆盖', async () => {
+    const writes: string[][] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        writes.push(JSON.parse(String(init.body)).enabledModelIds)
+        return Response.json({ ok: true })
+      }
+      return Response.json({ catalogSource: 'fallback', models: [{ id }], selection: { enabledModelIds: [extra] } })
+    })
+    const answer = await readLaneModels(region)
+    if (!answer.ok) throw new Error('missing status')
+    await saveLaneModels(region, [id], answer.value.missingSelectedIds)
+    await saveLaneModels(region, [POOL_LANE_NONE_ID])
+    expect(writes).toEqual([[id, extra], [POOL_LANE_NONE_ID]])
   })
 })
