@@ -259,7 +259,8 @@ describe('backend registry', () => {
 describe('DSH Magpie mode', () => {
   it('reuses a Magpie provider registered by another DSH plugin', () => {
     expect(findExistingMagpieProvider([{ id: 'magpie', name: 'Magpie' }])).toBe('magpie')
-    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie', name: 'Magpie' }])).toBeUndefined()
+    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie-groups', name: 'Magpie · 路由组' }])).toBeUndefined()
+    expect(findExistingMagpieProvider([{ id: 'xdpool-magpie-workbuddy', name: 'Magpie' }])).toBeUndefined()
     expect(findExistingMagpieProvider([{ id: 'other', name: 'Other' }])).toBeUndefined()
   })
 
@@ -293,11 +294,81 @@ describe('DSH Magpie mode', () => {
     } as never
     try {
       await applyMagpieMode(ctx, { magpieMode: true })
-      expect(registrations).toEqual([['xdpool-magpie']])
+      // The fixture catalog holds one routing group and no plain model: one group.
+      expect(registrations).toEqual([['xdpool-magpie-groups']])
     } finally {
       for (const dispose of effects.reverse()) {
         try { dispose() } catch {}
       }
+      control.server.close()
+      magpie.server.close()
+      if (oldHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = oldHome
+    }
+  })
+
+  it('R3e：卸载后才完成的目录加载不注册适配器（切换中卸载不残留）', async () => {
+    const magpie = await fakeMagpie()
+    const control = await fakeControl(`http://127.0.0.1:${magpie.port}`)
+    // 代理：/xdpool/catalog 的响应被闸门拦住，其余原样转发
+    let openGate!: () => void
+    const gate = new Promise<void>(resolve => { openGate = resolve })
+    let catalogRequested!: () => void
+    const requested = new Promise<void>(resolve => { catalogRequested = resolve })
+    const proxy = await listen((req, res) => {
+      const delay = new URL(req.url ?? '/', 'http://127.0.0.1').pathname === '/xdpool/catalog'
+      const forward = (): void => {
+        const upstream = http.request({ host: '127.0.0.1', port: control.port, path: req.url, method: req.method, headers: req.headers }, (up) => {
+          res.writeHead(up.statusCode ?? 502, up.headers)
+          up.pipe(res)
+        })
+        req.pipe(upstream)
+      }
+      if (!delay) return forward()
+      catalogRequested()
+      void gate.then(forward)
+    })
+    const base = `http://127.0.0.1:${proxy.port}`
+    const challenge = await request(base, '/xdpool/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
+    await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
+    const status = await request(base, `/xdpool/pair/status?requestId=${challenge.body.requestId}`)
+
+    const oldHome = process.env.DSH_HOME
+    process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'xdpool-magpie-late-'))
+    writePairing({ version: 1, controlUrl: base, token: status.body.token, savedAt: new Date().toISOString() })
+
+    const effects: Array<() => void> = []
+    const registrations: string[][] = []
+    let releases = 0
+    const ctx = {
+      logger: { info() {}, warn() {}, error() {} },
+      effect: (fn: () => (() => void) | void) => { const dispose = fn(); if (typeof dispose === 'function') effects.push(dispose) },
+      inject: (_names: string[], cb: (webCtx: unknown) => void) => cb({ webServer: { register: () => () => {} } }),
+      get: () => undefined,
+      llm: {
+        listProviders: () => [],
+        registerAdapter: (routes: string[]) => {
+          registrations.push(routes)
+          return Object.assign(() => { releases += 1 }, { replace: () => {} })
+        },
+      },
+    } as never
+    try {
+      const applying = applyMagpieMode(ctx, { magpieMode: true })
+      await requested
+      // 目录还没回来时卸载本实例
+      for (const dispose of effects.splice(0).reverse()) {
+        try { dispose() } catch {}
+      }
+      openGate()
+      await applying
+      // 迟到的加载不得留下一个没有人回收的适配器
+      expect(registrations.length).toBe(releases)
+    } finally {
+      for (const dispose of effects.reverse()) {
+        try { dispose() } catch {}
+      }
+      proxy.server.close()
       control.server.close()
       magpie.server.close()
       if (oldHome === undefined) delete process.env.DSH_HOME

@@ -19,18 +19,27 @@
  * These tests need the real Windows registry and a real filesystem, so they are
  * skipped elsewhere rather than faked: a mocked registry would not have the
  * encoding layer that is the entire subject.
+ *
+ * Fixture hygiene (R8a): the fixture directory lives under a fresh `mkdtemp` in
+ * the system temp directory — no drive letter is assumed and nothing is written
+ * at a volume root. Registry keys are created only under the per-user Uninstall
+ * tree and removed in `finally`; when that tree cannot be written (restricted
+ * token, locked-down machine) the affected test is skipped, not failed.
+ * Temp artifacts are sent to the Recycle Bin rather than deleted outright.
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFileSync as execSync } from 'node:child_process'
 import { afterAll, describe, expect, it } from 'vitest'
 import { workbuddyAppExecutableCandidates } from '../src/at-rest.ts'
 
 const isWindows = process.platform === 'win32'
 
-/** A real directory whose path contains Chinese characters. */
-const ROOT = join('D:\\', '_dsh_enc_probe')
+/** A fresh temp root per run; the Chinese sub-directory is what the probe must survive. */
+const ROOT = isWindows ? mkdtempSync(join(tmpdir(), 'xdpool-enc-probe-')) : ''
 const DIR = join(ROOT, '腾讯', 'WorkBuddy')
 const EXE = join(DIR, 'WorkBuddy.exe')
 
@@ -48,6 +57,27 @@ function reg(args: readonly string[]): void {
   execFileSync('reg', [...args], { windowsHide: true, stdio: 'ignore' })
 }
 
+/**
+ * Whether the per-user Uninstall tree accepts writes here. A restricted token or
+ * a locked-down machine makes the registry half of this test impossible, and
+ * that is an environment fact, not a regression.
+ */
+function registryWritable(): boolean {
+  const probe = `${UNINSTALL}\\DSH-Enc-Probe-Check`
+  try {
+    reg(['add', probe, '/v', 'Probe', '/t', 'REG_SZ', '/d', '1', '/f'])
+    reg(['delete', probe, '/f'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+let registryOk = false
+if (isWindows) {
+  try { registryOk = registryWritable() } catch { registryOk = false }
+}
+
 /** The console code page, e.g. 936 on a Chinese system. */
 function consoleCodePage(): number {
   try {
@@ -58,16 +88,29 @@ function consoleCodePage(): number {
   }
 }
 
+/** Send a fixture directory to the Windows Recycle Bin; never a permanent delete. */
+function recycle(path: string): void {
+  if (!isWindows || !existsSync(path)) return
+  const script = `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${path.replaceAll("'", "''")}', 'OnlyErrorDialogs', 'SendToRecycleBin')`
+  try {
+    execSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, stdio: 'ignore' })
+  } catch {
+    // Recycle failed: leave the fixture in place for a human rather than deleting it.
+  }
+}
+
+const registry = registryOk
+
 afterAll(() => {
+  if (!isWindows) return
   for (const key of [KEY, LEGACY_KEY]) {
     try { reg(['delete', key, '/f']) } catch { /* already gone */ }
   }
-  rmSync(ROOT, { recursive: true, force: true })
-})
+  recycle(ROOT)
+}, 60_000)
 
-describe.skipIf(!isWindows)('non-ASCII install paths survive the registry probe', () => {
+describe.skipIf(!isWindows || !registry)('non-ASCII install paths survive the registry probe', () => {
   it('finds a Chinese install path where a UTF-8 read of reg.exe cannot', () => {
-    rmSync(ROOT, { recursive: true, force: true })
     mkdirSync(DIR, { recursive: true })
     writeFileSync(EXE, '')
     expect(existsSync(EXE)).toBe(true)
@@ -101,7 +144,7 @@ describe.skipIf(!isWindows)('non-ASCII install paths survive the registry probe'
       expect(existsSync(EXE)).toBe(true)
     } finally {
       try { reg(['delete', KEY, '/f']) } catch { /* ignore */ }
-      rmSync(ROOT, { recursive: true, force: true })
+      recycle(DIR)
     }
   }, 90_000)
 
@@ -109,7 +152,6 @@ describe.skipIf(!isWindows)('non-ASCII install paths survive the registry probe'
     // End to end at the level that matters: whichever layer produced the path,
     // the candidate list must place a real, existing file where the caller can
     // reach it — otherwise the key fetch is never attempted.
-    rmSync(ROOT, { recursive: true, force: true })
     mkdirSync(DIR, { recursive: true })
     writeFileSync(EXE, '')
     try {
@@ -125,7 +167,7 @@ describe.skipIf(!isWindows)('non-ASCII install paths survive the registry probe'
       expect(candidates.some(candidate => candidate.startsWith(DIR))).toBe(true)
     } finally {
       try { reg(['delete', LEGACY_KEY, '/f']) } catch { /* ignore */ }
-      rmSync(ROOT, { recursive: true, force: true })
+      recycle(DIR)
     }
   }, 90_000)
 })

@@ -24,6 +24,8 @@ import {
   ensureMarvisNative,
   marvisBeaconProblem,
   marvisNativeStatus,
+  marvisUskeyStatus,
+  marvisUskeyTicket,
   resetMarvisNative,
   setMarvisBeaconLoaderForTesting,
   uskeyForChat,
@@ -86,16 +88,45 @@ describe('on a non-Windows platform', () => {
     })
   })
 
-  it('refuses to sign, with a message that names the platform', () => {
+  it('native mode refuses to sign, with a message that names the platform', () => {
     withPlatform('linux', () => {
       counters.existsSync = 0
-      expect(() => uskeyForChat('marvisAgentTag=main', ACCOUNT)).toThrow(/仅支持 Windows/u)
-      expect(() => uskeyForChat('marvisAgentTag=main', ACCOUNT)).toThrow(/不会用随机票/u)
+      expect(() => uskeyForChat('marvisAgentTag=main', ACCOUNT, 'native')).toThrow(/仅支持 Windows/u)
+      expect(() => uskeyForChat('marvisAgentTag=main', ACCOUNT, 'native')).toThrow(/不会用随机票/u)
       expect(counters.existsSync).toBe(0)
     })
   })
 
-  it('surfaces the platform error from a chat request before any fetch', async () => {
+  it('treats legacy local settings as auto and never generates a random ticket', () => {
+    withPlatform('linux', () => {
+      counters.existsSync = 0
+      // 旧设置仍可读取，但 local 已移除：按 auto 处理，原生不可用时失败闭合。
+      expect(() => marvisUskeyTicket('marvisAgentTag=main', ACCOUNT, 'local'))
+        .toThrow(/仅支持 Windows/u)
+      const status = marvisUskeyStatus('local' as never)
+      expect(status.mode).toBe('auto')
+      expect(status.active).toBeNull()
+      expect(counters.existsSync).toBe(0)
+    })
+  })
+
+  it('auto refuses to sign and never falls back to a random ticket', () => {
+    withPlatform('linux', () => {
+      counters.existsSync = 0
+      expect(() => marvisUskeyTicket('marvisAgentTag=main', ACCOUNT, 'auto')).toThrow(/仅支持 Windows/u)
+      expect(() => marvisUskeyTicket('marvisAgentTag=main', ACCOUNT, 'auto'))
+        .toThrow(/不会使用随机票/u)
+      expect(() => uskeyForChat('marvisAgentTag=main', ACCOUNT)).toThrow(/不会用随机票/u)
+      const status = marvisUskeyStatus('auto')
+      expect(status.active).toBeNull()
+      expect(status.nativeReady).toBe(false)
+      expect(status.reason).toContain('仅支持 Windows')
+      expect(status.reason).toContain('不会使用随机票')
+      expect(counters.existsSync).toBe(0)
+    })
+  })
+
+  it('native mode surfaces the platform error from a chat request before any fetch', async () => {
     const fetchSpy = vi.fn()
     vi.stubGlobal('fetch', fetchSpy)
     await withPlatformAsync('linux', async () => {
@@ -104,9 +135,26 @@ describe('on a non-Windows platform', () => {
         account: ACCOUNT,
         model: 'main-auto',
         messages: [{ role: 'user', content: 'hi' }],
-        system: 'You are an AI agent powered by DeepSeek Harness.',
+        system: 'You are an AI agent, powered by DeepSeek Harness.',
+        uskeyMode: 'native',
         signal: new AbortController().signal,
       })).rejects.toThrow(/仅支持 Windows/u)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(counters.existsSync).toBe(0)
+    })
+  })
+
+  it('auto stops a chat request before fetch instead of sending a random ticket', async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    await withPlatformAsync('linux', async () => {
+      counters.existsSync = 0
+      await expect(marvisChat({
+        account: ACCOUNT,
+        model: 'main-auto',
+        messages: [{ role: 'user', content: 'hi' }],
+        signal: new AbortController().signal,
+      })).rejects.toThrow(/不会使用随机票/u)
       expect(fetchSpy).not.toHaveBeenCalled()
       expect(counters.existsSync).toBe(0)
     })

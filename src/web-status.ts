@@ -40,6 +40,7 @@ import {
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_IGNORE_PATH,
   POOL_ACCOUNT_PREFER_PATH,
+  POOL_ACCOUNT_REFRESH_PATH,
   POOL_AGGREGATE_DISCOVER_PATH,
   POOL_AGGREGATE_PATH,
   POOL_AGGREGATE_SAVE_PATH,
@@ -99,6 +100,7 @@ import { updateToLatest } from './update-install.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
+import { validateGroupSubmission } from './group-routing.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -107,7 +109,7 @@ import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
  * a new field added to the aggregate row has to appear in one place.
  */
 type PoolWebAggregateModelRow = PoolWebAggregateStatus['models'][number]
-export { POOL_ACCOUNT_DISABLE_PATH, POOL_CHECKIN_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
+export { POOL_ACCOUNT_DISABLE_PATH, POOL_ACCOUNT_REFRESH_PATH, POOL_CHECKIN_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
 export type { PoolWebStatus }
 /** Constructor dependencies — a narrow slice of the pool runtime. */
 export interface PoolStatusRouteOptions {
@@ -302,7 +304,8 @@ export interface PoolStatusRouteOptions {
    * this plugin already keeps state.
    */
   channelUsage?: () => { pool: string; channels: Record<string, string> }
-  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<void>
+  /** R5d：返回是否写入成功，调用方据此判断设置是否生效。 */
+  setChannelUsage?: (channel: string, strategy: string | undefined) => Promise<boolean>
   /**
    * The chains plus the roster their members are drawn from, built host-side.
    *
@@ -1297,7 +1300,24 @@ export async function poolWebStatus(
  */
 export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptions): void {
   ctx.effect(() => {
-    const disposeChannels = ctx.webServer.register({
+    /**
+     * R3a（复审）：32 条路由逐个注册，任何一条中途抛错都会让前面已注册的路由失去
+     * 归属——cordis 不会为抛错的 effect 登记 disposer，于是它们一直占着路径并返回
+     * 404/旧 handler。这里自己记账，失败时逆序释放已注册的部分再抛出。
+     */
+    const registered: (() => void)[] = []
+    const register = (entry: Parameters<typeof ctx.webServer.register>[0]): (() => void) => {
+      const dispose = ctx.webServer.register(entry)
+      registered.push(dispose)
+      return dispose
+    }
+    const disposeRegistered = (): void => {
+      for (const dispose of registered.splice(0).reverse()) {
+        try { dispose() } catch { /* 单条释放失败不阻断其余 */ }
+      }
+    }
+    try {
+    const disposeChannels = register({
       kind: 'exact',
       path: POOL_CHANNELS_PATH,
       handler: (req: IncomingMessage, res: ServerResponse) => {
@@ -1313,7 +1333,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeStatus = ctx.webServer.register({
+    const disposeStatus = register({
       kind: 'exact',
       path: POOL_STATUS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1338,7 +1358,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * recorder holds counts and timings only, so this document is safe to hand
      * the browser by construction rather than by scrubbing something out of it.
      */
-    const disposeUsage = ctx.webServer.register({
+    const disposeUsage = register({
       kind: 'exact',
       path: POOL_USAGE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1362,7 +1382,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * `available: false` when nothing recorded the day — an observer that has not run
      * must not be reported as a measured zero.
      */
-    const disposeCreditsToday = ctx.webServer.register({
+    const disposeCreditsToday = register({
       kind: 'exact',
       path: POOL_CREDITS_TODAY_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1386,7 +1406,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * rate-limits a burst with a bare 429 — so the host caches, and this handler
      * only forwards the two knobs that decide whether to use that cache.
      */
-    const disposeSpendReport = ctx.webServer.register({
+    const disposeSpendReport = register({
       kind: 'exact',
       path: POOL_SPEND_REPORT_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1418,7 +1438,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * POST only, loopback origin only. Returns the resulting roster size per
      * region so the card can confirm the refresh actually changed something.
      */
-    const disposeCatalogRefresh = ctx.webServer.register({
+    const disposeCatalogRefresh = register({
       kind: 'exact',
       path: POOL_CATALOG_REFRESH_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1435,7 +1455,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeRescan = ctx.webServer.register({
+    const disposeRescan = register({
       kind: 'exact',
       path: POOL_RESCAN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1449,7 +1469,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeReset = ctx.webServer.register({
+    const disposeReset = register({
       kind: 'exact',
       path: POOL_RESET_COOLDOWN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1463,7 +1483,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
     // three axes — POST only, loopback origin only, and an explicit `accountId`
     // body field. An ambiguous request can never claim on the wrong account
     // (and never on every account at once).
-    const disposeCheckin = ctx.webServer.register({
+    const disposeCheckin = register({
       kind: 'exact',
       path: POOL_CHECKIN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1520,7 +1540,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
     // plugin's own settings namespace, and it validates the shape here rather
     // than trusting the browser: ids must be strings and budgets must be
     // positive integers, so a malformed body cannot poison the settings file.
-    const disposeModelsSave = ctx.webServer.register({
+    const disposeModelsSave = register({
       kind: 'exact',
       path: POOL_MODELS_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1545,7 +1565,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
     })
     // Flip one account in or out of rotation. POST only, loopback origin only,
     // and the id must already be a known account — the card cannot invent one.
-    const disposeAccountDisable = ctx.webServer.register({
+    const disposeAccountDisable = register({
       kind: 'exact',
       path: POOL_ACCOUNT_DISABLE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1579,7 +1599,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * even stick, since the app rewrites it on the next sign-in. Ignoring is
      * enforced on the read side instead, which is both reversible and durable.
      */
-    const disposeAccountIgnore = ctx.webServer.register({
+    const disposeAccountIgnore = register({
       kind: 'exact',
       path: POOL_ACCOUNT_IGNORE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1605,7 +1625,29 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeAccountPrefer = ctx.webServer.register({
+    // 强制刷新单个账号的登录态。凭据来自桌面端实时文件，刷新可能失败，
+    // 返回 refreshed 让卡片知道是真刷新还是只重载了视图。
+    const disposeAccountRefresh = register({
+      kind: 'exact',
+      path: POOL_ACCOUNT_REFRESH_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        try {
+          const body = await readJsonBody(req)
+          const accountId = typeof body['accountId'] === 'string' ? body['accountId'] : ''
+          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
+          if (!deps.pool.list().some(account => account.id === accountId)) {
+            return json(res, 404, { error: 'unknown account' })
+          }
+          const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
+          json(res, 200, { ok: true, refreshed, accountId })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    const disposeAccountPrefer = register({
       kind: 'exact',
       path: POOL_ACCOUNT_PREFER_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1639,7 +1681,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * 显示为关，且没有任何错误。这条路由把写入与应用合成一步，回答的是调度器
      * 本身的真实状态；两者不一致就明确报错，而不是回一个成功。
      */
-    const disposeAutomationSet = ctx.webServer.register({
+    const disposeAutomationSet = register({
       kind: 'exact',
       path: POOL_AUTOMATION_SET_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1673,7 +1715,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * real jobs, so the card cannot name an arbitrary job. This exists so the
      * automation is verifiable without waiting for its scheduled hour.
      */
-    const disposeAutomationRun = ctx.webServer.register({
+    const disposeAutomationRun = register({
       kind: 'exact',
       path: POOL_AUTOMATION_RUN_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1713,7 +1755,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * account: the card cannot invent an id, and a stale tab must not leave
      * orphan keys in the settings file.
      */
-    const disposeCreditReserve = ctx.webServer.register({
+    const disposeCreditReserve = register({
       kind: 'exact',
       path: POOL_CREDIT_RESERVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1747,7 +1789,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * and carrying 76 provider records on every poll would make the pool card's
      * refresh cost proportional to a directory nobody is looking at.
      */
-    const disposeAggregate = ctx.webServer.register({
+    const disposeAggregate = register({
       kind: 'exact',
       path: POOL_AGGREGATE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1775,7 +1817,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * offers), and returning it here is what makes a save visible without a
      * second round trip.
      */
-    const disposeAggregateSave = ctx.webServer.register({
+    const disposeAggregateSave = register({
       kind: 'exact',
       path: POOL_AGGREGATE_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1807,7 +1849,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * of the provider's own message, because a 401 body routinely echoes the
      * rejected key back.
      */
-    const disposeAggregateTest = ctx.webServer.register({
+    const disposeAggregateTest = register({
       kind: 'exact',
       path: POOL_AGGREGATE_TEST_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1839,7 +1881,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * card stops a probe mid-flight instead of leaving it streaming against a
      * model the user has already stopped looking at.
      */
-    const disposeModelProbe = ctx.webServer.register({
+    const disposeModelProbe = register({
       kind: 'exact',
       path: POOL_MODEL_PROBE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1888,7 +1930,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * reported empty, because "no adapter" and "publishes nothing" are different
      * things to say to a user staring at a channel card.
      */
-    const disposeChannelModels = ctx.webServer.register({
+    const disposeChannelModels = register({
       kind: 'exact',
       path: POOL_CHANNEL_MODELS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1907,7 +1949,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeAggregateDiscover = ctx.webServer.register({
+    const disposeAggregateDiscover = register({
       kind: 'exact',
       path: POOL_AGGREGATE_DISCOVER_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1937,7 +1979,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * and rebuilding the chain catalog on every one of those polls would resolve
      * members nobody is looking at.
      */
-    const disposeCombos = ctx.webServer.register({
+    const disposeCombos = register({
       kind: 'exact',
       path: POOL_COMBOS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1959,7 +2001,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * 与 combos 同构；空数组是合法「清空全部组」，但 body 里必须真的带了 groups 键，
      * 防止一次格式错误的请求把整张表抹掉。
      */
-    const disposeGroups = ctx.webServer.register({
+    const disposeGroups = register({
       kind: 'exact',
       path: POOL_GROUPS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1975,7 +2017,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
-    const disposeGroupsSave = ctx.webServer.register({
+    const disposeGroupsSave = register({
       kind: 'exact',
       path: POOL_GROUPS_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -1986,10 +2028,14 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
         try {
           const body = await readJsonBody(req)
-          const raw = Array.isArray(body) ? body : body['groups']
+          // R4d（裁决）：只接受 {groups: [...]} 对象格式，不接受裸数组；提示与实际一致。
+          const raw = body['groups']
           if (!Array.isArray(raw)) {
-            return json(res, 400, { error: 'expected {groups: [...]} (or a bare array)' })
+            return json(res, 400, { error: 'expected {groups: [...]}' })
           }
+          // R4d/R4e：保存前整表校验，非法提交不覆盖原表。
+          const checked = validateGroupSubmission(raw)
+          if (checked.error !== undefined) return json(res, 400, { error: checked.error })
           json(res, 200, await deps.saveGroups(raw))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -2000,7 +2046,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * 实时路由决策轨迹（CreditDot 弹窗）：GET 读最近若干次请求怎么路由的。
      * 只含模型 id / 失败类型 / 状态码，不含任何凭据；进程内环形缓冲。
      */
-    const disposeRouteTrace = ctx.webServer.register({
+    const disposeRouteTrace = register({
       kind: 'exact',
       path: POOL_ROUTE_TRACE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2023,7 +2069,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * over a file the pack already keeps, so the strip can refresh on every turn
      * without touching an upstream.
      */
-    const disposeCreditsSpend = ctx.webServer.register({
+    const disposeCreditsSpend = register({
       kind: 'exact',
       path: POOL_CREDITS_SPEND_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2051,7 +2097,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * refreshes the running catalog before answering, so a chain saved here is
      * pickable in the same breath — the same reason the aggregate save does it.
      */
-    const disposeCombosSave = ctx.webServer.register({
+    const disposeCombosSave = register({
       kind: 'exact',
       path: POOL_COMBOS_SAVE_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2095,7 +2141,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * settings form the host renders is a worse place to look for "stop exposing
      * my account pool to the office Wi-Fi".
      */
-    const disposeRelay = ctx.webServer.register({
+    const disposeRelay = register({
       kind: 'exact',
       path: POOL_RELAY_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2124,7 +2170,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * `POST` forces a fresh read — that is the panel's button, and a button that silently
      * returns a cached answer is indistinguishable from one that did nothing.
      */
-    const disposeUpdate = ctx.webServer.register({
+    const disposeUpdate = register({
       kind: 'exact',
       path: POOL_UPDATE_CHECK_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2154,7 +2200,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * shows, never from the caller. An endpoint that writes `package.json` must not take a
      * version string on trust.
      */
-    const disposeInstall = ctx.webServer.register({
+    const disposeInstall = register({
       kind: 'exact',
       path: POOL_UPDATE_INSTALL_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2178,7 +2224,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * 关掉时 client 不再自动开窗，而是把登录链接显示在引导页让用户自己打开 ——
      * 对应 magpie 的 login-preferences 行为。来源校验沿用同源规则。
      */
-    const disposeLoginPreferences = ctx.webServer.register({
+    const disposeLoginPreferences = register({
       kind: 'exact',
       path: POOL_LOGIN_PREFERENCES_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
@@ -2225,6 +2271,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeAutomationSet()
       disposeCreditReserve()
       disposeAccountIgnore()
+      disposeAccountRefresh()
       disposeAccountPrefer()
       disposeCatalogRefresh()
       disposeCheckin()
@@ -2234,6 +2281,17 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeRescan()
       disposeStatus()
       disposeUsage()
+      // R3a（F05）：这两条注册后曾遗漏在清理表之外，卸载后仍占着路径，
+      // 模式重挂时再次注册会被真实注册器以重复路由拒绝。
+      disposeCreditsToday()
+      disposeSpendReport()
+      // 正常卸载时上面已逐条释放；这里只兜底清空记账。
+      disposeRegistered()
+    }
+    } catch (error) {
+      // 注册中途失败：把已经挂上的路由全部撤掉，再把错误交给宿主。
+      disposeRegistered()
+      throw error
     }
   }, 'dsh-xdpool: Web status route')
 }

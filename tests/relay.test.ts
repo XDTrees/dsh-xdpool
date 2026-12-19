@@ -427,7 +427,9 @@ describe('relay route', () => {
   it('is a single loopback-guarded route in the plugin namespace', () => {
     expect(POOL_RELAY_PATH).toBe('/dsh-xdpool/relay')
     const source = readFileSync(new URL('../src/web-status.ts', import.meta.url), 'utf8')
-    const at = source.indexOf('disposeRelay = ctx.webServer.register')
+    // R3a 之后注册统一走本地 `register()` 包装（用于注册中途失败时回滚），
+    // 两种写法都接受，锚点不要写死某一种。
+    const at = source.search(/disposeRelay = (?:ctx\.webServer\.)?register\(/u)
     expect(at).toBeGreaterThan(-1)
     const body = source.slice(at, at + 900)
     expect(body).toContain("req.method !== 'GET' && req.method !== 'POST'")

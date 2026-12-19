@@ -18,8 +18,11 @@ import {
   chatHeaders,
   marvisBeaconProblem,
   marvisContext,
+  normalizeMarvisUskeyMode,
   ualSignature,
   type MarvisAccount,
+  type MarvisUskeyMode,
+  type MarvisUskeyTicket,
 } from './marvis-protocol.ts'
 import { failureMessage } from './error-body.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
@@ -73,9 +76,32 @@ export interface MarvisResult {
   finishReason?: string
 }
 
+/**
+ * 失败归因。
+ *
+ * 登录态过期、配额限制、风控拦截各有不同的修法，混在一起会把用户引到错误的方向：
+ * 登录过期只能重新登录；配额用完只能等重置或换账号；风控不是账号问题，换号重登无效。
+ */
+export type MarvisErrorKind =
+  | 'auth'
+  | 'quota'
+  | 'rate_limit'
+  | 'risk'
+  | 'forbidden'
+  | 'content'
+  | 'model_unavailable'
+  | 'context_window'
+  | 'invalid_request'
+  | 'server'
+
 /** A failure the caller can classify. */
 export class MarvisError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly kind: MarvisErrorKind = 'server',
+  ) {
     super(message)
     this.name = 'MarvisError'
   }
@@ -621,14 +647,32 @@ function bizCodeOf(text: string): number | undefined {
   return undefined
 }
 
+/** 配额 / 余额类文案（中英文）。只用于上游没有专属业务码时的兜底识别。 */
+const MARVIS_QUOTA_PATTERN =
+  /insufficient[\s_-]+(?:quota|balance|credits?)|quota[\s_-]+(?:exceeded|exhausted|reached)|exceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?(?:current[\s_-]+)?quota|balance[\s_-]+(?:exhausted|depleted)|out[\s_-]+of[\s_-]+(?:credits?|budget)|额度|配额|余额不足|用量已用完|已达上限|超出上限/iu
+
+/** 限流类文案（不是配额，也不是风控）。 */
+const MARVIS_RATE_LIMIT_PATTERN = /too many requests|rate[\s_-]+limit|throttl|请求过于频繁|限流|限速/iu
+
+/** 明确的风控文案；只有配合 4100404 或这段文字才把普通 403 归为风控。 */
+const MARVIS_RISK_PATTERN = /风控|风险控制|请求被拦截|risk[\s_-]*(?:control|blocked)|blocked[\s_-]+by[\s_-]+risk/iu
+
+/** 上下文超限类文案 —— 必须先于配额判定，避免 `exceed` 被配额抢走。 */
+const MARVIS_CONTEXT_PATTERN =
+  /context[\s_-]+(?:length|window)|maximum context|too many tokens|input tokens exceed|reduce the length|上下文.{0,4}(?:超限|过长|超过)|超出.{0,6}上下文/iu
+
 /**
  * 把一次失败翻译成带归因的中文错误。
  *
- * 三个业务码各自有唯一修法，混在一起会把人引向错误的方向：
+ * 每类失败各有不同的修法，混在一起会把人引向错误的方向：
  *
- *   `4100403` 登录态过期 —— 只能重新登录。
- *   `4100404` uskey 被拒 —— 换首行、换账号都没有用，问题在设备指纹出票。
+ *   `4100403` / 401 登录态过期 —— 只能重新登录。
+ *   `4100404` 风控拦截 —— 不是配额也不是登录问题；换账号、重登无效。是否本地生成票
+ *               由实际使用的来源（`ticket`）决定文案，且**不会**换一种生成方式重试。
+ *   普通 403 —— 只有正文明确写风控才归 risk，否则归 forbidden（权限 / 请求特征拒绝）。
  *   `4100406` 非法请求 / 内容过滤 —— 首行改写才是它的修法。
+ *   402 / 配额文案 —— 额度用完，等重置或换有额度的账号。
+ *   429 / 限流文案 —— 降低频率后重试。
  */
 function marvisFailure(
   status: number,
@@ -636,25 +680,18 @@ function marvisFailure(
   code: number | undefined,
   mode: MarvisFirstLineMode,
   retried: boolean,
+  ticket?: MarvisUskeyTicket,
+  uskeyMode: MarvisUskeyMode = 'auto',
 ): never {
-  if (code === 4100403) {
-    throw new MarvisError('腾讯 Marvis 登录态已过期，请到「账号池」这个渠道下点「重新登录」，用 QQ / 微信重新登录', 401)
-  }
-  if (code === 4100404) {
-    /**
-     * 4100404 只有一个成因：`uskey` 不是 Beacon 按本次请求上下文现签的。
-     *
-     * 换账号、重登录、等一会儿都不会改变结果 —— 请求头里那张票每次都是新随机串，上游一眼
-     * 就认出来。所以这里必须指向真正的修法，而不是让用户去开一个本机根本没有的官方客户端。
-     */
-    const problem = marvisBeaconProblem()
+  const detail = failureMessage(status, text)
+  const codeLabel = code === undefined ? `HTTP ${String(status)}` : `code=${String(code)}`
+
+  if (code === 4100403 || status === 401) {
     throw new MarvisError(
-      problem === ''
-        ? '腾讯 Marvis 风控拦截（4100404）：本次 uskey 未被上游接受。可稍后重试并降低并发；换账号无效。'
-        : `腾讯 Marvis 风控拦截（4100404）：设备指纹出票不可用（${problem}）。`
-          + '请把 Marvis 客户端的 4 个 native 文件放进 native/（或用 MARVIS_NATIVE_DIR 指向已有目录）。',
-      403,
-      '4100404',
+      '腾讯 Marvis 登录态已过期，请到「账号池」这个渠道下点「重新登录」，用 QQ / 微信重新登录',
+      401,
+      code === undefined ? undefined : String(code),
+      'auth',
     )
   }
   if (code === 4100406) {
@@ -664,9 +701,101 @@ function marvisFailure(
         ? '已按兜底句改写首行并重发一次，上游仍然拒绝 —— 请把替换文本换成一句更普通的开场白。'
         : '这次请求的 system 首行没有可改写的文本，或者设置里仍是「不改写」—— 请到「账号池 → 腾讯 Marvis」'
           + '确认首行改写已开启，并填写一句替换文本。'
-    throw new MarvisError(`腾讯 Marvis 拒绝了这个请求（4100406 非法请求）：${hint}`, 403, '4100406')
+    throw new MarvisError(`腾讯 Marvis 拒绝了这个请求（4100406 非法请求）：${hint}`, 403, '4100406', 'content')
   }
-  throw new MarvisError(failureMessage(status, text), status)
+  if (code === 4100404) {
+    /**
+     * 4100404 是上游的 uskey 门禁 / 风控拦截。它不是配额，也不是登录态问题。
+     *
+     * 2026-11-17 之后随机票会被直接拒绝，但即使使用原生 SDK 现签也可能因请求节奏、
+     * 环境或组件版本被拦 —— 所以文案按**实际使用的来源**区分，而不是一律断言「组件缺失」。
+     * 无论哪种来源，都不在这里换一种生成方式重发：那只会把服务端限制伪装成一次新请求。
+     */
+    let cause: string
+    if (ticket?.source === 'native') {
+      cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
+        + '可能是请求节奏或环境触发了风控，也可能是组件版本已失效。'
+    } else {
+      const problem = marvisBeaconProblem()
+      cause = problem === ''
+        ? '本次 uskey 未被上游接受。'
+        : `设备指纹出票不可用（${problem}）。`
+    }
+    throw new MarvisError(
+      `腾讯 Marvis 风控拦截（4100404）：${cause}换账号或重新登录无效；不会自动切换 uskey 生成方式重试。`,
+      403,
+      '4100404',
+      'risk',
+    )
+  }
+  if (status === 429 || MARVIS_RATE_LIMIT_PATTERN.test(text)) {
+    throw new MarvisError(
+      `腾讯 Marvis 请求过于频繁（${codeLabel}，限流）：${detail}。请降低频率后再试。`,
+      status,
+      code === undefined ? undefined : String(code),
+      'rate_limit',
+    )
+  }
+  if (MARVIS_CONTEXT_PATTERN.test(text)) {
+    throw new MarvisError(
+      `腾讯 Marvis 上下文超出模型窗口（${codeLabel}）：${detail}。请缩短输入或开启新会话。`,
+      status,
+      code === undefined ? undefined : String(code),
+      'context_window',
+    )
+  }
+  if (status === 402 || MARVIS_QUOTA_PATTERN.test(text)) {
+    throw new MarvisError(
+      `腾讯 Marvis 配额/额度已用完（${codeLabel}）：${detail}。请等待额度重置或改用其他有额度的账号；`
+        + '这不是风控拦截，重试不会恢复。',
+      status,
+      code === undefined ? undefined : String(code),
+      'quota',
+    )
+  }
+  if (code === 4130001 || code === 4100402 || status === 404) {
+    throw new MarvisError(
+      `腾讯 Marvis 模型不可用（${codeLabel}）：${detail}。`,
+      status,
+      code === undefined ? undefined : String(code),
+      'model_unavailable',
+    )
+  }
+  if (status === 400 || status === 422) {
+    throw new MarvisError(
+      `腾讯 Marvis 拒绝了请求参数（${codeLabel}）：${detail}。`,
+      status,
+      code === undefined ? undefined : String(code),
+      'invalid_request',
+    )
+  }
+  /**
+   * 普通 403（没有 4100404 业务码）不无条件认定为风控：只有正文明确写风控时才归 risk，
+   * 否则是权限 / 请求特征一类的拒绝，归 forbidden，避免把可诊断的权限问题写成「风控」。
+   */
+  if (status === 403) {
+    if (MARVIS_RISK_PATTERN.test(text)) {
+      throw new MarvisError(
+        `腾讯 Marvis 风控拦截（${codeLabel}）：${detail}。换账号或重新登录无效；不会自动切换 uskey 生成方式重试。`,
+        status,
+        code === undefined ? undefined : String(code),
+        'risk',
+      )
+    }
+    throw new MarvisError(
+      `腾讯 Marvis 拒绝了这次请求（${codeLabel}）：${detail}。这不一定是风控拦截；`
+        + '请检查权限、模型可用性或请求内容后再试。',
+      status,
+      code === undefined ? undefined : String(code),
+      'forbidden',
+    )
+  }
+  throw new MarvisError(
+    detail,
+    status,
+    code === undefined ? undefined : String(code),
+    'server',
+  )
 }
 
 /**
@@ -686,6 +815,8 @@ export async function marvisChat(input: {
   resolveImages?: MarvisImageResolver
   /** 首行改写的当前配置；缺省 = off（一个字节都不改）。 */
   firstLine?: MarvisFirstLineOption
+  /** uskey 生成模式；缺省 auto（只用原生，不可用时中止并诊断）。 */
+  uskeyMode?: MarvisUskeyMode
   temperature?: number
   maxTokens?: number
   stop?: readonly string[]
@@ -701,6 +832,9 @@ export async function marvisChat(input: {
     mode: normalizeFirstLineMode(input.firstLine?.mode),
     text: normalizeFirstLineText(input.firstLine?.text),
   }
+  const uskeyMode = normalizeMarvisUskeyMode(input.uskeyMode)
+  /** 最近一次 send 实际拿到的票；4100404 的归因按它区分本地/原生。 */
+  let lastTicket: MarvisUskeyTicket | undefined
   const baseMessages = serializeMarvisMessages(messages, system, images)
   const forced = firstLine.mode === 'always'
     ? rewriteFirstLineInMessages(baseMessages, firstLine.text)
@@ -731,9 +865,15 @@ export async function marvisChat(input: {
       model,
       input.conversationId === undefined ? {} : { conversationId: input.conversationId },
     )
+    const headers = chatHeaders(account, context, {
+      uskeyMode,
+      onTicket: (ticket) => {
+        lastTicket = ticket
+      },
+    })
     return fetch(MARVIS_CHAT_URL, {
       method: 'POST',
-      headers: chatHeaders(account, context),
+      headers,
       body: JSON.stringify({ ...body, messages: wire }),
       signal,
     })
@@ -898,7 +1038,7 @@ export async function marvisChat(input: {
           continue
         }
       }
-      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine)
+      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
     }
 
     try {
@@ -919,7 +1059,7 @@ export async function marvisChat(input: {
           continue
         }
       }
-      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine)
+      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
     }
   }
 }

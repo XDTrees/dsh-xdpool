@@ -54,6 +54,7 @@ import {
 } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
+import { dataRoots } from './ignored.ts'
 
 /** 本插件发布用的包名。 */
 const PACKAGE = 'dsh-xdpool'
@@ -161,11 +162,11 @@ export function backupSources(
     seen.add(key)
     out.push({ label, from, kind })
   }
+  const roots = dataRoots(env, home)
   const dsh = dshHomeOf(env, home)
-  add('xdpool', join(dsh, '.xdpool'), 'data')
-  // store.ts：`env.DSH_HOME ?? homedir()` —— DSH_HOME 未设置时是 ~/.xdpool，不是 ~/.dsh/.xdpool。
-  const aggregateHome = env['DSH_HOME'] ?? home
-  if (aggregateHome !== '') add('home-xdpool', join(aggregateHome, '.xdpool'), 'data')
+  add('xdpool', roots.pool, 'data')
+  // DSH_HOME 未设置时聚合配置在 ~/.xdpool，不在 ~/.dsh/.xdpool（与 store.ts 的查找一致）。
+  add('home-xdpool', roots.aggregate, 'data')
   add('workbuddy-xdpool', join(dsh, '.workbuddy-xdpool'), 'dir')
   const packOverride = env['DSH_CHANNEL_PACK_STATE_DIR']
   if (typeof packOverride === 'string' && packOverride.trim() !== '') {

@@ -20,16 +20,20 @@
  *
  * @module dsh-xdpool/store
  */
-import { readFile, rename } from 'node:fs/promises'
+import { readFile, rename, unlink } from 'node:fs/promises'
 // The sync reader below needs `readFileSync`, and `node:fs/promises` does not
 // export one. A second import from `node:fs` is the honest way to get it.
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dataRoots } from './ignored.ts'
+import { dirname, join, resolve as resolvePath } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { env } from 'node:process'
 import { ensureSecretDir, writeSecretFile } from './file-perms.ts'
-import { carryUnknownAggregateEntries, preserveUnreadableJson, readRawJson } from './data-guard.ts'
+import { carryUnknownAggregateEntries, readRawJson, rescueUnreadableJson } from './data-guard.ts'
 import { isDistributionStrategy } from './status-paths.ts'
+import { withStoreLock } from './store-lock.ts'
+import { withProcessLock } from './store-process-lock.ts'
 import type { AggregateSettings, ProviderRecord, ProviderSetting } from './providers.ts'
 import { getProvider, listProviderIds, PROVIDERS } from './providers.ts'
 import { normalizeCombos, type ComboSetting } from './combos.ts'
@@ -105,9 +109,28 @@ function text(value: unknown): string {
 }
 /** Where the aggregate settings live; undefined when no home directory resolves. */
 export function aggregateSettingsPath(): string | undefined {
-  const home = env.DSH_HOME ?? homedir()
-  if (typeof home !== 'string' || home === '') return undefined
-  return join(home, '.xdpool', 'aggregate.json')
+  // R5e：路径表来自 ignored.ts 的 dataRoots（空串的 DSH_HOME 视为未设置）。
+  const dir = dataRoots(env, homedir()).aggregate
+  if (dir === '') return undefined
+  // CANONICAL PATH (R1a repair 1): resolve before use — the SAME value is the
+  // lock key, the read target and the write target. `join` alone leaves a
+  // relative DSH_HOME as a cwd-relative string, so `C:\dir` and `dir` (the same
+  // directory from that cwd) produced TWO lock keys for ONE file and the two
+  // queues interleaved (Codex W20 blocker 1). `resolve` normalises against cwd
+  // exactly as every Node fs call would, so both spellings land on one queue.
+  //
+  // Deliberately NOT `realpath`: it would rewrite the string callers were given
+  // (and change behaviour on symlinked homes) and add IO to every call.
+  // Symlinked or case-variant directories that reach the same file but differ
+  // as strings therefore remain two keys — a declared limitation, not
+  // cross-process locking (that is R1c's scope).
+  return resolvePath(join(dir, 'aggregate.json'))
+}
+/** Same as `aggregateSettingsPath`, but throwing when no home resolves: writers need one. */
+function requireAggregateSettingsPath(): string {
+  const path = aggregateSettingsPath()
+  if (path === undefined) throw new Error('no home directory to store the aggregate settings in')
+  return path
 }
 /** One provider's setting, normalised; an unknown id is dropped on read. */
 function normalizeSetting(raw: unknown): ProviderSetting {
@@ -171,6 +194,20 @@ function stringList(value: unknown): string[] {
 export async function readAggregateSettings(): Promise<AggregateStore> {
   const path = aggregateSettingsPath()
   if (path === undefined) return {}
+  return readAggregateStoreAt(path)
+}
+/** Read the store on the synchronous path; same rules, no cache. */
+export function readAggregateSettingsSync(): AggregateStore {
+  const path = aggregateSettingsPath()
+  if (path === undefined) return {}
+  try {
+    return normalizeStore(JSON.parse(readFileSync(path, 'utf8')) as unknown)
+  } catch {
+    return {}
+  }
+}
+/** Read the store from an already-resolved path; same rules, no cache. */
+async function readAggregateStoreAt(path: string): Promise<AggregateStore> {
   let raw: string
   try {
     raw = await readFile(path, 'utf8')
@@ -185,14 +222,36 @@ export async function readAggregateSettings(): Promise<AggregateStore> {
   }
   return normalizeStore(parsed)
 }
-/** Read the store on the synchronous path; same rules, no cache. */
-export function readAggregateSettingsSync(): AggregateStore {
-  const path = aggregateSettingsPath()
-  if (path === undefined) return {}
+/**
+ * 写前读取状态（F02）：五个互斥答案，不再把一切异常折叠成「空」。
+ *   missing    = 文件不存在（正常新建）
+ *   blank      = 存在但只有空白（与 missing 同权：不救援、不声明备份）
+ *   readable   = 存在且是合法 JSON
+ *   unreadable = 存在、非空、解析失败（需要救援）
+ *   readError  = 读取本身失败（EACCES 等）——绝不当成「不存在」覆盖
+ */
+type AggregateDiskState =
+  | { kind: 'missing' }
+  | { kind: 'blank' }
+  | { kind: 'readable' }
+  | { kind: 'unreadable' }
+  | { kind: 'readError'; code: string }
+
+function readAggregateDiskState(path: string): AggregateDiskState {
+  let raw: string
   try {
-    return normalizeStore(JSON.parse(readFileSync(path, 'utf8')) as unknown)
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'readError', code: code ?? 'UNKNOWN' }
+  }
+  if (raw.trim() === '') return { kind: 'blank' }
+  try {
+    JSON.parse(raw)
+    return { kind: 'readable' }
   } catch {
-    return {}
+    return { kind: 'unreadable' }
   }
 }
 /** Shape an untrusted document into the settings type, dropping unknown ids. */
@@ -265,15 +324,79 @@ function normalizeRelayModels(raw: readonly unknown[]): string[] {
   )]
 }
 /**
- * Write the store atomically: a sibling `.tmp` first, then a rename.
- *
- * Same discipline as the ignore list. A process killed mid-write must leave
- * either the old file or the new one — half a credential file is a silent
- * credential loss, which is the one outcome worse than a failed save.
+ * The transaction's own read (R1b / F02). Unlike `readAggregateStoreAt` — a tolerant
+ * reader for callers — a read that FAILS here must stop the write: merging onto `{}`
+ * would silently drop every known field (the providers' API keys included), and the
+ * synchronous pre-write check in `writeAggregateStoreAt` may well succeed a moment
+ * later and never notice. The one tolerated outcome is a missing file: a normal
+ * first write. Unparseable content stays tolerated too — the strict rescue in
+ * `writeAggregateStoreAt` owns that case.
  */
-export async function writeAggregateSettings(settings: AggregateStore): Promise<void> {
-  const path = aggregateSettingsPath()
-  if (path === undefined) throw new Error('no home directory to store the aggregate settings in')
+async function readAggregateStoreForWrite(path: string): Promise<AggregateStore> {
+  let raw: string
+  try {
+    raw = await readFile(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    const code = (error as NodeJS.ErrnoException).code ?? 'UNKNOWN'
+    throw new Error(`aggregate.json 读取失败（${code}），已拒绝写入以保护原件`)
+  }
+  try {
+    return normalizeStore(JSON.parse(raw))
+  } catch {
+    return {}
+  }
+}
+/**
+ * Run one read-modify-write cycle on the aggregate store under the path's lock.
+ *
+ * WHY (F01 / E01, architecture-audit.md): `saveGroups` and `saveCombos` each used
+ * to read the snapshot, merge their own field and write the whole document back,
+ * with no mutual exclusion between the read and the write — and every writer
+ * staged through the SAME `${path}.tmp`. Two successful saves could keep only one
+ * of the two edits (E01: 11 of 12 rounds), or leave the file unparseable when the
+ * writers overwrote each other's staging file mid-rename.
+ *
+ * The transaction contract:
+ *   - the canonical path is resolved ONCE, at entry, so a mid-flight `DSH_HOME`
+ *     change can no longer split one save across two files;
+ *   - the lock spans reading the LATEST snapshot, merging, carrying the unknown
+ *     fields, writing an independent temp file and the final rename;
+ *   - the internal write (`writeAggregateStoreAt`) never re-enters the lock —
+ *     the whole-list write queues through the same chain, but the transaction
+ *     body calls it directly;
+  *   - everything that may wait on the world (model discovery, catalog refresh,
+  *     listener callbacks) stays OUTSIDE: callers do it after the save resolves.
+  *
+  * R1c：进程内队列之外再套一层跨进程互斥（见 store-process-lock.ts）。宿主、
+  * CLI 或第二个实例各自都有独立的进程内队列，单靠 `withStoreLock` 挡不住两个
+  * 进程各读一份旧快照后整体换档。两层锁的覆盖范围相同：从读取最新快照之前
+  * 开始，到合并、坏档救援、写临时文件并换档之后结束。
+ */
+async function withAggregateStoreTransaction(
+  work: (current: AggregateStore) => Promise<AggregateStore>,
+): Promise<AggregateStore> {
+  const path = requireAggregateSettingsPath()
+  return withStoreLock(path, async () => {
+    return withProcessLock(path, async () => {
+      const current = await readAggregateStoreForWrite(path)
+      const next = await work(current)
+      await writeAggregateStoreAt(path, next)
+      return next
+    })
+  })
+}
+/**
+ * The raw write, WITHOUT taking the lock. Callers already hold the path's
+ * transaction: re-entering `withStoreLock` here would deadlock on its own
+ * promise chain.
+ *
+ * The temp file is UNIQUE per write (`aggregate.json.<uuid>.tmp`) instead of the
+ * shared sibling `.tmp` — two writers must never be able to interleave bytes in
+ * one staging file, which is the corruption half of F01. A failed write removes
+ * its own temp (best effort), so a crash leaves either the old file or nothing.
+ */
+async function writeAggregateStoreAt(path: string, settings: AggregateStore): Promise<void> {
   // Owner-only: this document holds every third-party `apiKey` the user pasted.
   // The mode goes on the TEMP file so the rename carries it across, which is the
   // whole reason the write is staged.
@@ -281,17 +404,45 @@ export async function writeAggregateSettings(settings: AggregateStore): Promise<
   const document: AggregateFile = { version: STORE_VERSION, ...settings }
   // 兼容性保护（2.7.x 老用户升级时审计出来的「下一次保存静默抹掉」问题）：
   //   1. 磁盘上的文件读不懂（手改坏了、写到一半断电）时，readAggregateSettings 当它是空的，
-  //      这次保存就会把所有 API Key 盖掉 —— 先原样另存一份 `.unreadable-<时间戳>`。
+  //      这次保存就会把所有 API Key 盖掉 —— R1b 起：写前先判状态，损坏时用严格救援
+  //      （唯一副本 + 逐字节验证 + 不覆盖既有救援文件），救援失败则拒绝本次写入，
+  //      原件逐字节不变；读失败（EACCES 等）绝不当作「不存在」覆盖。
   //   2. 注册表不认识的厂商 id、当前版本不认识的顶层字段，normalize 读的时候跳过了，
   //      这里把它们原样带回去，而不是在这次保存时永久丢掉。认识的字段一律以本次为准。
-  preserveUnreadableJson(path)
+  const diskState = readAggregateDiskState(path)
+  if (diskState.kind === 'readError') {
+    throw new Error(`aggregate.json 读取失败（${diskState.code}），已拒绝写入以保护原件`)
+  }
+  if (diskState.kind === 'unreadable') {
+    const rescue = rescueUnreadableJson(path)
+    if (!rescue.ok) {
+      throw new Error(`aggregate.json 原文损坏且救援失败，已拒绝写入以保护原件：${rescue.reason}`)
+    }
+  }
   const file = carryUnknownAggregateEntries(
     readRawJson(path),
     document as unknown as Record<string, unknown>,
     id => Boolean(getProvider(id)),
   )
-  await writeSecretFile(`${path}.tmp`, `${JSON.stringify(file, null, 2)}\n`)
-  await rename(`${path}.tmp`, path)
+  const temp = `${path}.${randomUUID()}.tmp`
+  try {
+    await writeSecretFile(temp, `${JSON.stringify(file, null, 2)}\n`)
+    await rename(temp, path)
+  } catch (error) {
+    // 换档失败时清掉自己那份临时文件（可能已写入一部分）；原件未动，错误照常传播。
+    try { await unlink(temp) } catch { /* 目标不存在或不可删，都不改变本次失败 */ }
+    throw error
+  }
+}
+/**
+ * Replace the whole store. Queues on the same per-path lock as every other
+ * writer (so a concurrent `saveGroups` merges on top of THIS document rather
+ * than racing it), while keeping the explicit-replacement contract: fields the
+ * caller omitted are gone afterwards — a whole-list write is not a merge.
+ */
+export async function writeAggregateSettings(settings: AggregateStore): Promise<void> {
+  const path = requireAggregateSettingsPath()
+  await withStoreLock(path, () => withProcessLock(path, () => writeAggregateStoreAt(path, settings)))
 }
 /**
  * Merge one provider's patch into the store and write it back.
@@ -316,106 +467,104 @@ export async function updateProviderSetting(
 ): Promise<AggregateStore> {
   const provider = getProvider(providerId)
   if (provider === null) throw new Error(`unknown provider: ${providerId}`)
-  const current = await readAggregateSettings()
-  const providers = { ...current.providers }
-  const before = providers[providerId] ?? {}
-  const after: ProviderSetting = { ...before }
-  if (patch.enabled !== undefined) after.enabled = patch.enabled
-  if (patch.baseUrl !== undefined) {
-    const baseUrl = text(patch.baseUrl).replace(/\/+$/, '')
-    if (baseUrl === '') delete after.baseUrl
-    else after.baseUrl = baseUrl
-  }
-  if (patch.appendApiKey !== undefined) {
-    // APPEND, not replace. The card cannot send the stored list (keys never leave
-    // the host), so the only instruction it can give is "add this one". A
-    // duplicate is dropped rather than stored twice: the same key listed twice
-    // would make the retry loop spend two attempts on one credential and report
-    // a rotation that never happened.
-    const added = text(patch.appendApiKey)
-    if (added !== '') {
-      const existing = [...new Set([...providerApiKeys(after)])]
-      if (!existing.includes(added)) existing.push(added)
-      const first = existing[0]
-      if (first !== undefined) {
+  // Merge INSIDE the transaction so the patch lands on the latest snapshot
+  // (another writer may have touched this very provider while we waited).
+  return withAggregateStoreTransaction(async current => {
+    const providers = { ...current.providers }
+    const before = providers[providerId] ?? {}
+    const after: ProviderSetting = { ...before }
+    if (patch.enabled !== undefined) after.enabled = patch.enabled
+    if (patch.baseUrl !== undefined) {
+      const baseUrl = text(patch.baseUrl).replace(/\/+$/, '')
+      if (baseUrl === '') delete after.baseUrl
+      else after.baseUrl = baseUrl
+    }
+    if (patch.appendApiKey !== undefined) {
+      // APPEND, not replace. The card cannot send the stored list (keys never leave
+      // the host), so the only instruction it can give is "add this one". A
+      // duplicate is dropped rather than stored twice: the same key listed twice
+      // would make the retry loop spend two attempts on one credential and report
+      // a rotation that never happened.
+      const added = text(patch.appendApiKey)
+      if (added !== '') {
+        const existing = [...new Set([...providerApiKeys(after)])]
+        if (!existing.includes(added)) existing.push(added)
+        const first = existing[0]
+        if (first !== undefined) {
+          after.apiKey = first
+          if (existing.length > 1) after.apiKeys = existing
+          else delete after.apiKeys
+        }
+      }
+    }
+    // KEYS: two spellings, one stored truth.
+    //
+    // `apiKeys` wins when both are supplied, because it is the newer field and the
+    // only one that can express alternates. Whichever arrives, the pair is kept
+    // consistent afterwards: `apiKey` mirrors entry 0 (so an older reader, and the
+    // redaction helper, still see a key) and `apiKeys` is dropped when it would be
+    // a single entry, so a one-key provider keeps the plain shape on disk.
+    //
+    // An empty value CLEARS, in both spellings: a stored `''` would look like a
+    // configured key to anything that only tests for presence.
+    if (patch.apiKeys !== undefined || patch.apiKey !== undefined) {
+      const incoming = patch.apiKeys !== undefined ? patch.apiKeys : [patch.apiKey ?? '']
+      const keys = [...new Set(incoming.map(entry => text(entry)).filter(key => key !== ''))]
+      const first = keys[0]
+      if (first === undefined) {
+        delete after.apiKey
+        delete after.apiKeys
+      } else {
         after.apiKey = first
-        if (existing.length > 1) after.apiKeys = existing
+        if (keys.length > 1) after.apiKeys = keys
         else delete after.apiKeys
       }
     }
-  }
-  // KEYS: two spellings, one stored truth.
-  //
-  // `apiKeys` wins when both are supplied, because it is the newer field and the
-  // only one that can express alternates. Whichever arrives, the pair is kept
-  // consistent afterwards: `apiKey` mirrors entry 0 (so an older reader, and the
-  // redaction helper, still see a key) and `apiKeys` is dropped when it would be
-  // a single entry, so a one-key provider keeps the plain shape on disk.
-  //
-  // An empty value CLEARS, in both spellings: a stored `''` would look like a
-  // configured key to anything that only tests for presence.
-  if (patch.apiKeys !== undefined || patch.apiKey !== undefined) {
-    const incoming = patch.apiKeys !== undefined ? patch.apiKeys : [patch.apiKey ?? '']
-    const keys = [...new Set(incoming.map(entry => text(entry)).filter(key => key !== ''))]
-    const first = keys[0]
-    if (first === undefined) {
-      delete after.apiKey
-      delete after.apiKeys
-    } else {
-      after.apiKey = first
-      if (keys.length > 1) after.apiKeys = keys
-      else delete after.apiKeys
+    if (patch.models !== undefined) {
+      const models = stringList(patch.models)
+      if (models.length === 0) delete after.models
+      else after.models = models
     }
-  }
-  if (patch.models !== undefined) {
-    const models = stringList(patch.models)
-    if (models.length === 0) delete after.models
-    else after.models = models
-  }
-  if (patch.distribution !== undefined) {
-    // Validated at the route, so anything arriving here either names a strategy or
-    // is being cleared. An empty string clears it back to the documented default
-    // rather than storing a value nothing reads.
-    const strategy = text(patch.distribution)
-    if (strategy === '') delete after.distribution
-    else after.distribution = strategy
-  }
-  if (patch.discovered !== undefined) {
-    const discovered = stringList(patch.discovered)
-    if (discovered.length === 0) delete after.discovered
-    else after.discovered = discovered
-  }
-  // The first time a provider is touched it is stamped, so the settings page can
-  // show when it joined without asking the user to fill in a date.
-  if (after.addedAt === undefined) after.addedAt = new Date().toISOString()
-  // A provider that ends up carrying nothing but its timestamp is REMOVED
-  // instead of stored as a near-empty object. `configuredProviderIds` is what
-  // the card's "已接入" list reads, and a key the user cleared would otherwise
-  // keep its row on screen forever — the same failure as a removed account
-  // staying in the pool.
-  const meaningful = Object.keys(after).filter(key => key !== 'addedAt')
-  if (meaningful.length === 0) delete providers[providerId]
-  else providers[providerId] = after
-  const next: AggregateStore = { ...current, providers }
-  await writeAggregateSettings(next)
-  return next
+    if (patch.distribution !== undefined) {
+      // Validated at the route, so anything arriving here either names a strategy or
+      // is being cleared. An empty string clears it back to the documented default
+      // rather than storing a value nothing reads.
+      const strategy = text(patch.distribution)
+      if (strategy === '') delete after.distribution
+      else after.distribution = strategy
+    }
+    if (patch.discovered !== undefined) {
+      const discovered = stringList(patch.discovered)
+      if (discovered.length === 0) delete after.discovered
+      else after.discovered = discovered
+    }
+    // The first time a provider is touched it is stamped, so the settings page can
+    // show when it joined without asking the user to fill in a date.
+    if (after.addedAt === undefined) after.addedAt = new Date().toISOString()
+    // A provider that ends up carrying nothing but its timestamp is REMOVED
+    // instead of stored as a near-empty object. `configuredProviderIds` is what
+    // the card's "已接入" list reads, and a key the user cleared would otherwise
+    // keep its row on screen forever — the same failure as a removed account
+    // staying in the pool.
+    const meaningful = Object.keys(after).filter(key => key !== 'addedAt')
+    if (meaningful.length === 0) delete providers[providerId]
+    else providers[providerId] = after
+    return { ...current, providers }
+  })
 }
 /** Remove one provider's setting entirely (the card's "forget this key"). */
 export async function clearProviderSetting(providerId: string): Promise<AggregateStore> {
-  const current = await readAggregateSettings()
-  const providers = { ...current.providers }
-  delete providers[providerId]
-  const next: AggregateStore = { ...current, providers }
-  if (Object.keys(providers).length === 0) delete next.providers
-  await writeAggregateSettings(next)
-  return next
+  return withAggregateStoreTransaction(async current => {
+    const providers = { ...current.providers }
+    delete providers[providerId]
+    const next: AggregateStore = { ...current, providers }
+    if (Object.keys(providers).length === 0) delete next.providers
+    return next
+  })
 }
 /** Flip the lane's own master switch. */
 export async function setAggregateEnabled(enabled: boolean): Promise<AggregateStore> {
-  const current = await readAggregateSettings()
-  const next: AggregateStore = { ...current, enabled }
-  await writeAggregateSettings(next)
-  return next
+  return withAggregateStoreTransaction(async current => ({ ...current, enabled }))
 }
 /**
  * Replace the whole chain list.
@@ -428,13 +577,13 @@ export async function setAggregateEnabled(enabled: boolean): Promise<AggregateSt
  * is simply not written back.
  */
 export async function saveCombos(raw: unknown): Promise<AggregateStore> {
-  const current = await readAggregateSettings()
-  const combos = normalizeCombos(raw)
-  const next: AggregateStore = { ...current }
-  if (combos.length === 0) delete next.combos
-  else next.combos = combos
-  await writeAggregateSettings(next)
-  return next
+  return withAggregateStoreTransaction(async current => {
+    const combos = normalizeCombos(raw)
+    const next: AggregateStore = { ...current }
+    if (combos.length === 0) delete next.combos
+    else next.combos = combos
+    return next
+  })
 }
 /** The stored chains, normalised; empty when the file has none. */
 export function combosOf(store: AggregateStore): ComboSetting[] {
@@ -442,13 +591,13 @@ export function combosOf(store: AggregateStore): ComboSetting[] {
 }
 /** Save the routing groups; normalised the same way as combos (阶段 B4). */
 export async function saveGroups(raw: unknown): Promise<AggregateStore> {
-  const current = await readAggregateSettings()
-  const groups = normalizeGroups(raw)
-  const next: AggregateStore = { ...current }
-  if (groups.length === 0) delete next.groups
-  else next.groups = groups
-  await writeAggregateSettings(next)
-  return next
+  return withAggregateStoreTransaction(async current => {
+    const groups = normalizeGroups(raw)
+    const next: AggregateStore = { ...current }
+    if (groups.length === 0) delete next.groups
+    else next.groups = groups
+    return next
+  })
 }
 
 /** The stored groups, normalised; empty when the file has none. */
@@ -468,46 +617,46 @@ export function relayOf(store: AggregateStore): RelaySetting | undefined {
  * no key must refuse every request rather than accept them.
  */
 export async function updateRelaySetting(patch: Partial<RelaySetting>): Promise<AggregateStore> {
-  const current = await readAggregateSettings()
-  const before = current.relay ?? {}
-  const after: RelaySetting = { ...before }
-  if (patch.enabled !== undefined) after.enabled = patch.enabled
-  if (patch.host !== undefined) {
-    const host = text(patch.host)
-    if (host === '') delete after.host
-    else after.host = host
-  }
-  if (patch.port !== undefined) {
-    const port = patch.port
-    // Three distinct cases, deliberately not one range check. A port out of
-    // range is a typo and is IGNORED, so one bad field cannot move the listener
-    // away from the address the user configured; `0` is not a typo but the card's
-    // "forget my settings" value and CLEARS the field, which drops back to the
-    // default rather than to whatever it happened to be before.
-    if (Number.isInteger(port) && port > 0 && port < 65_536) after.port = port
-    else if (port === 0) delete after.port
-  }
-  if (patch.key !== undefined) {
-    const key = text(patch.key)
-    if (key === '') delete after.key
-    else after.key = key
-  }
-  if (patch.models !== undefined) {
-    // Stored as written, INCLUDING `[]`: an empty list is the user unticking
-    // everything, and the gateway reads the same absent-vs-empty rule back. An
-    // absent field leaves the stored list alone, so a save of the address or the
-    // key never reopens a closed gateway.
-    after.models = normalizeRelayModels(patch.models)
-  }
-  if (patch.modelsMode === 'pool' || patch.modelsMode === 'custom') after.modelsMode = patch.modelsMode
-  const next: AggregateStore = { ...current }
-  // A section that carries nothing is removed instead of saved as `{}`: the card
-  // reads presence to decide whether the relay has ever been configured, and an
-  // empty object would leave that row on screen forever.
-  if (Object.keys(after).length === 0) delete next.relay
-  else next.relay = after
-  await writeAggregateSettings(next)
-  return next
+  return withAggregateStoreTransaction(async current => {
+    const before = current.relay ?? {}
+    const after: RelaySetting = { ...before }
+    if (patch.enabled !== undefined) after.enabled = patch.enabled
+    if (patch.host !== undefined) {
+      const host = text(patch.host)
+      if (host === '') delete after.host
+      else after.host = host
+    }
+    if (patch.port !== undefined) {
+      const port = patch.port
+      // Three distinct cases, deliberately not one range check. A port out of
+      // range is a typo and is IGNORED, so one bad field cannot move the listener
+      // away from the address the user configured; `0` is not a typo but the card's
+      // "forget my settings" value and CLEARS the field, which drops back to the
+      // default rather than to whatever it happened to be before.
+      if (Number.isInteger(port) && port > 0 && port < 65_536) after.port = port
+      else if (port === 0) delete after.port
+    }
+    if (patch.key !== undefined) {
+      const key = text(patch.key)
+      if (key === '') delete after.key
+      else after.key = key
+    }
+    if (patch.models !== undefined) {
+      // Stored as written, INCLUDING `[]`: an empty list is the user unticking
+      // everything, and the gateway reads the same absent-vs-empty rule back. An
+      // absent field leaves the stored list alone, so a save of the address or the
+      // key never reopens a closed gateway.
+      after.models = normalizeRelayModels(patch.models)
+    }
+    if (patch.modelsMode === 'pool' || patch.modelsMode === 'custom') after.modelsMode = patch.modelsMode
+    const next: AggregateStore = { ...current }
+    // A section that carries nothing is removed instead of saved as `{}`: the card
+    // reads presence to decide whether the relay has ever been configured, and an
+    // empty object would leave that row on screen forever.
+    if (Object.keys(after).length === 0) delete next.relay
+    else next.relay = after
+    return next
+  })
 }
 /** One provider's saved setting, or `{}`. */
 export function providerSettingOf(store: AggregateStore, providerId: string): ProviderSetting {

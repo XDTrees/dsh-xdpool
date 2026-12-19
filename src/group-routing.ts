@@ -166,6 +166,41 @@ export function validateGroup(group: GroupSetting, all: readonly GroupSetting[])
   return visit(group.id, new Set())
 }
 
+/**
+ * 保存前的整表校验（R4d/R4e）。读取路径不受影响：已落盘的旧数据照常加载，
+ * 只有新提交会被拒绝，被拒绝的提交不会覆盖原表。
+ *
+ * 规则（用户裁决）：
+ *   - 每个组自身的规则见 {@link validateGroup}；
+ *   - 引用的嵌套组必须存在；
+ *   - 嵌套深度最多一层：被引用的组不能再引用别的组；
+ *   - 被父组引用的组不能是停用或隐藏的。
+ */
+export function validateGroupSubmission(raw: unknown): { groups: GroupSetting[]; error?: undefined } | { groups: undefined; error: string } {
+  const groups = normalizeGroups(raw)
+  if (!Array.isArray(raw)) return { groups: undefined, error: 'expected {groups: [...]}' }
+  const byId = new Map(groups.map(group => [group.id, group]))
+  for (const group of groups) {
+    const own = validateGroup(group, groups)
+    if (own !== undefined) return { groups: undefined, error: `路由组 ${group.id}：${own}` }
+    for (const member of group.members) {
+      const nested = parseGroupMember(member)?.nestedGroup
+      if (nested === undefined) continue
+      const target = byId.get(nested)
+      if (target === undefined) {
+        return { groups: undefined, error: `路由组 ${group.id} 引用了不存在的路由组 ${nested}。` }
+      }
+      if (target.enabled === false || target.hidden === true) {
+        return { groups: undefined, error: `路由组 ${group.id} 引用了已停用或隐藏的路由组 ${nested}，请先恢复该组或移除引用。` }
+      }
+      if (target.members.some(candidate => parseGroupMember(candidate)?.nestedGroup !== undefined)) {
+        return { groups: undefined, error: `路由组 ${group.id} 引用的 ${nested} 又引用了其他路由组；路由组最多嵌套一层。` }
+      }
+    }
+  }
+  return { groups }
+}
+
 /** 组的对外虚拟模型 id。 */
 export function groupModelId(group: GroupSetting): string {
   return `${GROUP_PREFIX}${group.id}`

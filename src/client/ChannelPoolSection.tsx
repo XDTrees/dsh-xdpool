@@ -84,7 +84,8 @@ import {
 } from './pool-health.ts'
 import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
-import { laneRegionOf, readLaneAccounts, readLaneModels, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
+import { formatResetDuration } from './quota-indicator.ts'
+import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -106,6 +107,9 @@ import {
   POOL_MAGICREW_CN_WALLET_PATH,
   POOL_MAGICREW_INTL_WALLET_PATH,
   POOL_ACCOUNT_PREFER_PATH,
+  POOL_ACCOUNT_IGNORE_PATH,
+  POOL_ACCOUNT_DISABLE_PATH,
+  POOL_ACCOUNT_REFRESH_PATH,
   POOL_CHANNEL_USAGE_PATH,
 } from '../status-paths.ts'
 
@@ -872,21 +876,65 @@ async function readMarvisNative(force = false): Promise<MarvisNativeState | unde
  * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
  * `always` 每个请求都换首行，`off` 一个字节都不改。
  */
+type MarvisUskeyModeValue = 'auto' | 'native'
+
+/** 后端算好的 uskey 出票状态（只用于展示诊断，不参与出票）。 */
+interface MarvisUskeyState {
+  mode: MarvisUskeyModeValue
+  /** 当前模式下这次请求会用哪个来源；native 不可用时为 null。 */
+  active: 'native' | null
+  reason: string
+  nativeReady: boolean
+  nativeDir: string
+  nativeMissing: readonly string[]
+  platform: string
+}
+
 interface MarvisFirstLineSettings {
   mode: 'off' | 'blocked' | 'always'
   /** 用户填的原文；空串表示用内置兜底句。 */
   text: string
   /** 真正会写进请求的那一行（后端算好的；留空时就是内置句）。 */
   effective: string
+  /** uskey 生成方式；旧后端没有这个字段时按 auto。 */
+  uskeyMode: MarvisUskeyModeValue
+  /** 出票状态；旧后端没有这个字段时不画。 */
+  uskey?: MarvisUskeyState
+}
+
+function marvisUskeyModeOf(raw: unknown): MarvisUskeyModeValue {
+  // 旧设置里的 local 已移除；按 auto 显示，后端也会按 auto 失败闭合。
+  return raw === 'native' ? 'native' : 'auto'
+}
+
+function marvisUskeyStateOf(body: Record<string, unknown>): MarvisUskeyState | undefined {
+  const raw = body['uskey']
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as Record<string, unknown>
+  const active = record['active'] === 'native' ? 'native' : null
+  return {
+    mode: marvisUskeyModeOf(record['mode']),
+    active,
+    reason: typeof record['reason'] === 'string' ? record['reason'] : '',
+    nativeReady: record['nativeReady'] === true,
+    nativeDir: typeof record['nativeDir'] === 'string' ? record['nativeDir'] : '',
+    nativeMissing: Array.isArray(record['nativeMissing'])
+      ? record['nativeMissing'].filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    platform: typeof record['platform'] === 'string' ? record['platform'] : '',
+  }
 }
 
 /** 把一个未校验的响应体收成设置；形状不认识就当不存在。 */
 function marvisFirstLineOf(body: Record<string, unknown>): MarvisFirstLineSettings {
   const mode = body['mode']
+  const uskey = marvisUskeyStateOf(body)
   return {
     mode: mode === 'always' || mode === 'off' || mode === 'blocked' ? mode : 'blocked',
     text: typeof body['text'] === 'string' ? body['text'] : '',
     effective: typeof body['effective'] === 'string' ? body['effective'] : '',
+    uskeyMode: marvisUskeyModeOf(body['uskeyMode']),
+    ...(uskey === undefined ? {} : { uskey }),
   }
 }
 
@@ -903,7 +951,11 @@ async function readMarvisFirstLine(): Promise<MarvisFirstLineSettings | undefine
 
 /** 写回一次；答后端算好的新值，失败答 undefined（卡片保留旧值）。 */
 async function saveMarvisFirstLine(
-  patch: { mode?: MarvisFirstLineSettings['mode']; text?: string },
+  patch: {
+    mode?: MarvisFirstLineSettings['mode']
+    text?: string
+    uskeyMode?: MarvisUskeyModeValue
+  },
 ): Promise<MarvisFirstLineSettings | undefined> {
   try {
     const response = await fetch(POOL_MARVIS_OPTIONS_PATH, {
@@ -3139,6 +3191,103 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       }
       const entry = entries.find(item => item.channel.id === provider)
       const enabledNow = entry?.accounts.find(account => account.id === accountId)?.enabled !== false
+      // lane 账号用的是本插件账号池的 16 位 id，channel-pack 只认 buddy-xxxx，
+      // 所以 test/delete 得走插件自己的 HTTP 路由，不能发给 pack。
+      const laneRegion = laneRegionOf(provider)
+      if (laneRegion !== undefined) {
+        try {
+          if (action === 'delete') {
+            const response = await fetch(POOL_ACCOUNT_IGNORE_PATH, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ accountId, ignored: true }),
+            })
+            if (!mountedRef.current) return
+            if (!response.ok) {
+              const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+              setNotice(`没能移除账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
+              return
+            }
+            setNotice('已移除账号')
+            invalidatePoolSnapshot()
+            await load()
+            return
+          }
+          if (action === 'toggle') {
+            const response = await fetch(POOL_ACCOUNT_DISABLE_PATH, {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ accountId, disabled: enabledNow }),
+            })
+            if (!mountedRef.current) return
+            if (!response.ok) {
+              const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+              setNotice(`没能切换账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
+              return
+            }
+            setNotice(enabledNow ? '已停用账号' : '已启用账号')
+            invalidatePoolSnapshot()
+            await load()
+            return
+          }
+          if (action === 'test') {
+            const status = await readLaneStatus(laneRegion)
+            if (!mountedRef.current) return
+            if (!status.ok) {
+              setNotice(`测试失败：${status.error?.message ?? '无法读取账号状态'}`)
+              return
+            }
+            const row = status.value?.accounts?.find(account => account.id === accountId)
+            if (row === undefined) {
+              setNotice('账号已不在账号池中')
+              invalidatePoolSnapshot()
+              await load()
+              return
+            }
+            if (row.credentialDead === true) {
+              setNotice('测试未通过：登录已失效，请在 WorkBuddy 桌面端重新登录该账号')
+            } else if (row.cooling === true) {
+              // 冷却账号不查积分，没有 credits/creditsError，单独识别避免误报可用。
+              const until = row.cooldownUntil !== undefined ? Date.parse(row.cooldownUntil) : Number.NaN
+              const suffix = !Number.isNaN(until) && until > Date.now()
+                ? `，约 ${formatResetDuration(until - Date.now())} 后恢复`
+                : ''
+              setNotice(`账号冷却中${suffix}`)
+            } else if (typeof row.creditsError === 'string' && row.creditsError !== '') {
+              setNotice(`测试未通过：${row.creditsError}`)
+            } else if (typeof row.credits?.total === 'number') {
+              setNotice(`账号可用，剩余积分 ${String(row.credits.total)}`)
+            } else {
+              setNotice('账号可用（未返回积分信息）')
+            }
+            return
+          }
+          // refresh：强制刷新该账号凭据，再重载卡片。
+          const response = await fetch(POOL_ACCOUNT_REFRESH_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accountId }),
+          })
+          if (!mountedRef.current) return
+          if (!response.ok) {
+            const body = await response.json().catch(() => undefined) as { error?: string } | undefined
+            setNotice(`刷新失败：${body?.error ?? `HTTP ${String(response.status)}`}`)
+            return
+          }
+          const refreshBody = await response.json().catch(() => undefined) as { refreshed?: boolean } | undefined
+          invalidatePoolSnapshot()
+          await load()
+          if (mountedRef.current) setNotice(refreshBody?.refreshed === true ? '已刷新登录状态' : '已刷新')
+          return
+        } catch (cause: unknown) {
+          if (!mountedRef.current) return
+          setNotice(`${action} 失败：${cause instanceof Error ? cause.message : String(cause)}`)
+          return
+        }
+      }
       const method = action === 'refresh' ? 'account.refresh'
         : action === 'test' ? 'account.test'
         : action === 'delete' ? 'account.delete'
@@ -4083,7 +4232,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               {marvisNative.ready ? null : (
                 <span className="banner-d">
                   {marvisNative.platform !== 'win32'
-                    ? '非 Windows 端暂不适配：这个渠道会用随机指纹，可能被上游以 4100404 拒绝。'
+                    ? '非 Windows 端没有原生组件：auto / native 会在发出前中止并提示；不会使用随机票。'
                     : (t?.('channelpool.marvisNativeMissing')
                       ?? '请先安装一次腾讯 Marvis 客户端（无需打开）。本插件登录并缓存组件后，即可把它卸载。')}
                 </span>
@@ -4178,6 +4327,47 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               <span className="banner-d">
                 {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
                   ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
+              </span>
+              {/*
+                uskey 生成方式：auto / native；旧设置里的 local 按 auto 处理。
+                状态文字来自后端实际探测结果；本地生成会明确提示「上游通常会以 4100404 拒绝」，
+                不让用户误以为本地票等同于官方 SDK 现签。
+              */}
+              <span
+                className="banner-d"
+                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+              >
+                <span>{t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}</span>
+                <select
+                  className="tiny"
+                  aria-label={t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}
+                  value={marvisFirstLine.uskeyMode}
+                  disabled={isBusy}
+                  onChange={(event) => {
+                    const uskeyMode = event.target.value
+                    if (uskeyMode !== 'auto' && uskeyMode !== 'native') return
+                    setMarvisFirstLine({ ...marvisFirstLine, uskeyMode })
+                    void saveMarvisFirstLine({ uskeyMode }).then((next) => {
+                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                    })
+                  }}
+                >
+                  <option value="auto">
+                    {t?.('channelpool.marvisUskeyAuto') ?? '自动（仅原生组件；缺失时中止并诊断）'}
+                  </option>
+                  <option value="native">{t?.('channelpool.marvisUskeyNative') ?? '仅原生组件'}</option>
+                </select>
+                {marvisFirstLine.uskey === undefined ? null : marvisFirstLine.uskey.active === 'native' ? (
+                  <span>
+                    {t?.('channelpool.marvisUskeyActiveNative', { dir: marvisFirstLine.uskey.nativeDir })
+                      ?? `当前：原生组件现签（${marvisFirstLine.uskey.nativeDir}）`}
+                  </span>
+                ) : (
+                  <span>
+                    {t?.('channelpool.marvisUskeyUnavailable', { reason: marvisFirstLine.uskey.reason })
+                      ?? `当前：无法使用原生出票（${marvisFirstLine.uskey.reason}），请求会在发出前中止`}
+                  </span>
+                )}
               </span>
             </span>
           </div>

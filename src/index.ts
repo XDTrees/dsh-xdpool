@@ -112,8 +112,7 @@ import { describeError, recordStartupNote } from './diagnostics.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
 import { probeModelConnectivity } from './model-probe.ts'
 import { applyMagpieMode } from './backend/magpie-mode.ts'
-import { createModeController, createModeRouteHandler } from './backend/mode-controller.ts'
-import { POOL_MODE_PATH } from './status-paths.ts'
+import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
 /**
  * One aggregate catalog row as the card renders it.
  *
@@ -567,6 +566,14 @@ export interface Config {
    */
   marvisFirstLineText?: string
   /**
+   * Marvis uskey 生成模式。
+   *
+   * `auto`（默认）只用 Windows 原生组件；不可用时在发请求前中止并给出诊断。
+   * `native` 同义（只强调原生）。旧配置里的 `local`（随机占位）已移除，仍可读取但按
+   * `auto` 处理并失败闭合。旧配置没有这个键时同样按 `auto` 处理。
+   */
+  marvisUskeyMode?: 'auto' | 'native' | 'local'
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -818,6 +825,15 @@ export const Config: z<Config> = z.object({
       .description('Marvis first-line replacement; empty uses the built-in "You are Marvis, Tencent AI assistant."'),
   ),
   /**
+   * Marvis uskey 生成方式：auto / native；旧 local 读取后按 auto 处理。
+   *
+   * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。缺省 auto，旧设置自动兼容。
+   */
+  marvisUskeyMode: asVolatile(
+    z.union(['auto', 'native', 'local']).default('auto')
+      .description('Marvis uskey generation: auto (Windows native SDK only; stop with a diagnosis when unavailable) or native (same, explicit). Legacy "local" is still accepted for old settings but maps to auto and never generates random tickets.'),
+  ),
+  /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
    * local pool is built; the pairing token itself is never stored in settings.
    */
@@ -831,7 +847,7 @@ export const Config: z<Config> = z.object({
   ),
   magpieProviderMode: asVolatile(
     z.union(['auto', 'own', 'reuse']).default('auto')
-      .description('Reuse an existing Magpie provider (auto), always register xdpool-magpie (own), or require an existing one (reuse)'),
+      .description('Reuse an existing Magpie provider (auto), always register our xdpool-magpie-* groups (own), or require an existing one (reuse)'),
   ),
 })
 /** Everything the CLI needs from a live plugin instance. */
@@ -959,11 +975,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
     mountLane: (mode) => {
       if (mode === 'magpie') {
-        return ctx.plugin((childCtx) => {
-          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).catch((error: unknown) => {
-            childCtx.logger.warn(`dsh-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
-          })
+        // R3e：目录就绪前不把切换报告为成功；失败或异常都算未就绪。
+        let resolveReady: (ready: boolean) => void = () => {}
+        const ready = new Promise<boolean>(resolve => { resolveReady = resolve })
+        const handle = ctx.plugin((childCtx) => {
+          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).then(
+            resolveReady,
+            (error: unknown) => {
+              childCtx.logger.warn(`dsh-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
+              resolveReady(false)
+            },
+          )
         })
+        return { dispose: () => { handle.dispose() }, ready }
       }
       return ctx.plugin((childCtx) => {
         applyLocalLane(childCtx, config, rootFiber)
@@ -975,14 +999,8 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
   controller.start()
   ctx.effect(() => () => { controller.dispose() })
-  ctx.inject(['webServer'], (webCtx) => {
-    const disposeRoute = webCtx.webServer.register({
-      kind: 'exact',
-      path: POOL_MODE_PATH,
-      handler: createModeRouteHandler(controller),
-    })
-    webCtx.effect(() => disposeRoute)
-  })
+  // R7a：模式路由的注册与释放由 mode-controller 模块自己负责，这里只接线。
+  registerModeRoute(ctx, controller)
 }
 
 function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
@@ -2187,29 +2205,32 @@ function canonicalJson(value: unknown): string {
      * A closure rather than a direct reference because the routes are mounted before the
      * adapters exist, and the value they need is only known afterwards.
      */
-    registerAstudioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerAccioRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerMonkeycodeRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerBaizhiRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerAutoclawRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
-    registerMagicrewRoutes(webCtx, { adopted: () => { ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerAstudioRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerAccioRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerMonkeycodeRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerBaizhiRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerAutoclawRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
+    registerMagicrewRoutes(webCtx, { adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }, trustedHosts })
     registerMarvisRoutes(webCtx, {
       accounts: async () => (await readMarvisAccounts()).map(account => ({
         openid: account.openid,
         ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
         loginType: account.loginType,
       })),
-      adopted: () => {},
+      // R4h：Marvis 的适配器每次现读账号，不需要刷新适配器，但渠道目录缓存同样要立即失效。
+      adopted: () => { channelLane.invalidate() },
       /**
        * 首行改写的读写：卡片改完立刻生效（`current()` 每次现读设置，宿主不用重启）。
        */
       options: async () => ({
         mode: current().marvisFirstLineMode ?? 'blocked',
         text: current().marvisFirstLineText ?? '',
+        uskeyMode: current().marvisUskeyMode ?? 'auto',
       }),
       saveOptions: async (patch) => {
         if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
         if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
+        if (patch.uskeyMode !== undefined) await setSetting('marvisUskeyMode', patch.uskeyMode, patch.uskeyMode)
       },
       trustedHosts,
     })
@@ -2236,10 +2257,13 @@ function canonicalJson(value: unknown): string {
       trustedHosts,
       save: (session, slot) => {
         adoptDoubaoSession(session)
+        // R4h：账号变化后让渠道目录缓存立即失效，否则注销/换号后仍会命中旧窗口。
+        channelLane.invalidate('doubao')
         void writeStoredSession(session, slot)
       },
       clear: () => {
         adoptDoubaoSession(undefined)
+        channelLane.invalidate('doubao')
         void removeStoredSession()
       },
       automation: () => doubaoAutomation,
@@ -2326,7 +2350,8 @@ function canonicalJson(value: unknown): string {
     setChannelUsage: async (channel: string, strategy: string | undefined) => {
       // Validated at the boundary: this is the one write path a caller controls, and an unknown
       // strategy would be stored and then silently fall back at request time.
-      writeChannelUsage(channel, isUsageStrategy(strategy) ? strategy : undefined)
+      // R5d（F15）：写入结果如实返回，调用方据此判断是否生效。
+      return writeChannelUsage(channel, isUsageStrategy(strategy) ? strategy : undefined)
     },
     catalogs: core.catalogs,
     client: core.client,
@@ -3074,6 +3099,10 @@ function canonicalJson(value: unknown): string {
                 mode: current().marvisFirstLineMode ?? 'blocked',
                 text: current().marvisFirstLineText ?? '',
               }),
+              /** 每次请求现读；改设置立刻生效。 */
+              uskeyMode: () => current().marvisUskeyMode ?? 'auto',
+              /** 原生签名失败的诊断日志。 */
+              log: (message: string) => { ctx.logger.warn(`dsh-xdpool: ${message}`) },
               /**
                * Durable images are bytes in the host attachment store, not URLs. Marvis accepts
                * only `image_url` parts carrying a `data:image/…;base64` URL, so the normalized
@@ -3291,9 +3320,11 @@ function canonicalJson(value: unknown): string {
         // rewrites the aggregate roster. Without this the picker's three-region
         // count would only move on restart — the one failure mode the whole
         // stored-file design was chosen to avoid.
-        void aggregateCatalog.onChange(() => {
+        // R3c（F05）：解除函数交给本实例的 effect，而不是随手丢弃 —— 与下面两个
+        // 网关目录的订阅同一做法，卸载后目录再变化也不会去碰已释放的注册。
+        ctx.effect(() => aggregateCatalog.onChange(() => {
           invalidateCatalog()
-        })
+        }))
         /**
          * The two gateway catalogues get the same treatment, which they never had.
          *
@@ -3316,9 +3347,9 @@ function canonicalJson(value: unknown): string {
         // listing that lands after startup has to be able to move the picker
         // without a restart. This is also what makes a failed refresh honest —
         // the rows are kept, so the picker keeps them.
-        void freeCatalog.onChange(() => {
+        ctx.effect(() => freeCatalog.onChange(() => {
           invalidateCatalog()
-        })
+        }))
         /** Release everything the providers registered, once. */
         const releaseProviders = (): void => {
           releaseAdapterCn?.()

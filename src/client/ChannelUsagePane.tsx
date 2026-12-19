@@ -49,6 +49,7 @@ export function ChannelUsagePane(input: {
   const [open, setOpen] = useState(false)
   const [state, setState] = useState<UsageState | undefined>(undefined)
   const [busy, setBusy] = useState(false)
+  const [writeError, setWriteError] = useState<string | undefined>(undefined)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -80,8 +81,16 @@ export function ChannelUsagePane(input: {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ channel, strategy: next }),
       })
-      const body = await response.json().catch(() => undefined) as UsageState | undefined
-      if (mounted.current && body !== undefined) setState(body)
+      const body = await response.json().catch(() => undefined) as (UsageState & { error?: string }) | undefined
+      // R5d（F15）：写失败时服务端回非 2xx；保留旧值并显示原因，不假装生效。
+      if (!response.ok) {
+        if (mounted.current) setWriteError(body?.error ?? `HTTP ${String(response.status)}`)
+        return
+      }
+      if (mounted.current && body !== undefined) {
+        setState(body)
+        setWriteError(undefined)
+      }
     } catch {
       // Left as it was; a failed write must not look like a successful one.
     } finally {
@@ -137,6 +146,9 @@ export function ChannelUsagePane(input: {
           ))}
         </div>
         <p className="hint">{distHint(effective, t as never)}</p>
+        {writeError === undefined ? null : (
+          <p className="hint" role="alert">{`账号使用方式没保存上：${writeError}`}</p>
+        )}
         {own ? (
           <button
             type="button"

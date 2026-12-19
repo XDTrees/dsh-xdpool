@@ -185,6 +185,8 @@ export function QuotaCenter({
         setModeErr(res.error ?? '切换到 Local 模式失败，已保留 Magpie 模式。')
         return
       }
+      // R3f：运行时已切换；偏好没存上时沿用同一消息区提示。
+      if (res.warning !== undefined) setModeErr(res.warning)
       setConfirmLocal(false)
       onModeSwitched?.()
     } finally {

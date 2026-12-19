@@ -1,0 +1,63 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+
+// lane 账号用本插件账号池的 id，test/delete 必须走插件自己的 HTTP 路由。
+const section = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
+const laneHelpers = readFileSync(new URL('../src/client/lane-helpers.ts', import.meta.url), 'utf8')
+
+const start = section.indexOf('const accountAction = async')
+expect(start).toBeGreaterThan(-1)
+const body = section.slice(start)
+
+describe('lane account actions are routed to the plugin pool', () => {
+  it('detect the lane by region before falling back to the pack', () => {
+    expect(body).toContain('const laneRegion = laneRegionOf(provider)')
+    expect(body).toContain('if (laneRegion !== undefined) {')
+    expect(body).toContain("const method = action === 'refresh' ? 'account.refresh'")
+  })
+
+  it('delete ignores the account (durable removal, credential file untouched)', () => {
+    expect(body).toContain("if (action === 'delete') {")
+    expect(body).toContain('fetch(POOL_ACCOUNT_IGNORE_PATH')
+    expect(body).toContain('JSON.stringify({ accountId, ignored: true })')
+    expect(body).toContain("setNotice('已移除账号')")
+  })
+
+  it('toggle sends the desired state, which is the inverse of enabledNow', () => {
+    expect(body).toContain("if (action === 'toggle') {")
+    expect(body).toContain('fetch(POOL_ACCOUNT_DISABLE_PATH')
+    expect(body).toContain('JSON.stringify({ accountId, disabled: enabledNow })')
+    expect(body).toContain('const enabledNow = entry?.accounts.find(account => account.id === accountId)?.enabled !== false')
+  })
+
+  it('test re-reads the live status row instead of calling the pack', () => {
+    expect(body).toContain("if (action === 'test') {")
+    expect(body).toContain('const status = await readLaneStatus(laneRegion)')
+    expect(body).toContain('status.value?.accounts?.find(account => account.id === accountId)')
+    expect(body).toContain('row.credentialDead === true')
+    expect(body).toContain('登录已失效')
+    expect(body).toContain('row.creditsError')
+    expect(body).toContain('row.credits?.total')
+  })
+
+  it('recognizes a cooling account instead of reporting it available', () => {
+    expect(body).toContain('row.cooling === true')
+    expect(body).toContain('账号冷却中')
+    expect(body).toContain('formatResetDuration(until - Date.now())')
+  })
+
+  it('refresh force-renews the sign-in through the plugin route', () => {
+    expect(body).toContain('fetch(POOL_ACCOUNT_REFRESH_PATH')
+    expect(body).toContain("method: 'POST'")
+    expect(body).toContain('JSON.stringify({ accountId })')
+    expect(body).toContain('refreshed === true')
+    expect(body).toContain("'已刷新登录状态'")
+  })
+})
+
+describe('readLaneStatus is reusable by the actions', () => {
+  it('is exported so test can probe the card status source', () => {
+    expect(laneHelpers).toContain('export async function readLaneStatus(region: string)')
+    expect(section).toContain('readLaneStatus,')
+  })
+})

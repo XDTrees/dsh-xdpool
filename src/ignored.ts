@@ -48,7 +48,30 @@ export function dshHome(env: NodeJS.ProcessEnv = process.env): string {
 
 /** This plugin's own state directory. */
 export function pluginDataDir(env: NodeJS.ProcessEnv = process.env): string {
-  return join(dshHome(env), PLUGIN_DATA_DIR_NAME)
+  return dataRoots(env, homedir()).pool
+}
+
+/**
+ * R5e（F16）：查找、写回、备份三张路径表的唯一来源。
+ *
+ * 两个根的历史分叉保持原样，不合并、不搬迁：
+ *   - `pool`：账号池、忽略清单等所在，`<DSH home>/.xdpool`，未设置时是 `~/.dsh/.xdpool`；
+ *   - `aggregate`：聚合配置所在，`DSH_HOME` 显式指定时与 `pool` 相同，未设置时是 `~/.xdpool`。
+ * `DSH_HOME` 为空串或纯空白一律视为未设置 —— 之前聚合路径会变成“无路径”，
+ * 备份也会漏掉它，而账号池早已按未设置处理。
+ */
+export interface DataRoots {
+  pool: string
+  aggregate: string
+}
+
+export function dataRoots(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): DataRoots {
+  const fromEnv = env['DSH_HOME']
+  const explicit = typeof fromEnv === 'string' && fromEnv.trim() !== '' ? fromEnv.trim() : undefined
+  return {
+    pool: join(explicit ?? join(home, '.dsh'), '.xdpool'),
+    aggregate: join(explicit ?? home, '.xdpool'),
+  }
 }
 
 /** Absolute path of the ignore list. */

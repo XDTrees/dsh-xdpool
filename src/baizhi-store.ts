@@ -7,6 +7,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
 import { withStoreLock } from './store-lock.ts'
+import { protectJsonFileBeforeWrite } from './data-guard.ts'
 import type { BaizhiCredential } from './baizhi-protocol.ts'
 
 /** The file the credentials live in. */
@@ -45,6 +46,7 @@ export async function readBaizhiCredentials(): Promise<readonly BaizhiCredential
 /** Write the whole list atomically, readable only by its owner. */
 async function writeCredentials(credentials: readonly BaizhiCredential[]): Promise<void> {
   const target = baizhiAccountsPath()
+  protectJsonFileBeforeWrite(target, '百智云账号文件')
   await mkdir(dirname(target), { recursive: true })
   const temporary = `${target}.tmp`
   await writeFile(temporary, JSON.stringify(credentials, null, 2), { encoding: 'utf8', mode: 0o600 })
@@ -61,19 +63,23 @@ export async function saveBaizhiCredential(credential: BaizhiCredential): Promis
   })
 }
 
-/** Forget one key. */
+/** Forget one key. R5c（F04）：与保存共用同一路径锁，读改写整体串行。 */
 export async function removeBaizhiCredential(apiKey: string): Promise<void> {
-  const existing = await readBaizhiCredentials()
-  await writeCredentials(existing.filter(entry => entry.apiKey !== apiKey))
+  await withStoreLock(baizhiAccountsPath(), async () => {
+    const existing = await readBaizhiCredentials()
+    await writeCredentials(existing.filter(entry => entry.apiKey !== apiKey))
+  })
 }
 
-/** Forget everything. */
+/** Forget everything. R5c：清空也必须在同一路径锁内，避免与进行中的读改写交错。 */
 export async function removeAllBaizhiCredentials(): Promise<void> {
-  try {
-    await unlink(baizhiAccountsPath())
-  } catch {
-    // Nothing to remove is the state the caller wanted.
-  }
+  await withStoreLock(baizhiAccountsPath(), async () => {
+    try {
+      await unlink(baizhiAccountsPath())
+    } catch {
+      // Nothing to remove is the state the caller wanted.
+    }
+  })
 }
 
 /** The key a request should use. */

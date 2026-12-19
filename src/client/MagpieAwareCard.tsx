@@ -24,6 +24,7 @@ import { displayAuthSummary } from './privacy-mask.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
+import { isMagpieRouteGroupId, MAGPIE_ROUTE_GROUP_LABEL } from '../backend/magpie-model-name.ts'
 import {
   POOL_MAGPIE_ACTION_PATH,
   POOL_MAGPIE_CATALOG_PATH,
@@ -259,6 +260,8 @@ export function MagpieAwareCard(props: PoolCardProps) {
         setLocalSwitchError(result.error ?? '无法切换到 Magpie 模式，已保留 Local 模式。')
         return
       }
+      // R3f：运行时已切换；偏好没存上时沿用同一消息区提示，不改成失败。
+      if (result.warning !== undefined) setLocalSwitchError(result.warning)
       await probe(true)
     } finally {
       if (mounted.current) setLocalSwitchBusy(false)
@@ -816,6 +819,12 @@ function MagpieModePanel({
                           if (!res.ok) {
                             setConfirmSwitchLocal(false)
                             setFeedback({ tone: 'err', text: res.error ?? '切换到 Local 模式失败，已保留 Magpie 模式。' })
+                            return
+                          }
+                          if (res.warning !== undefined) {
+                            setConfirmSwitchLocal(false)
+                            setFeedback({ tone: 'err', text: res.warning })
+                            await onRefresh()
                             return
                           }
                           setConfirmSwitchLocal(false)
@@ -1494,6 +1503,7 @@ function MagpieModePanel({
                           <span className="mono note" style={{ fontSize: 11 }}>{m.id}</span>
                         </div>
                         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                          {isMagpieRouteGroupId(m.id) && <span className="mp-badge" data-tone="accent">{MAGPIE_ROUTE_GROUP_LABEL}</span>}
                           <span className="mp-badge">{m.provider}</span>
                           {m.contextWindow !== null && <span className="mp-badge">{fmtTokens(m.contextWindow)} ctx</span>}
                           {m.reasoning && <span className="mp-badge" data-tone="accent">推理{m.reasoningLevels.length > 0 ? ` (${m.reasoningLevels.join('/')})` : ''}</span>}

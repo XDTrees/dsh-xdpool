@@ -1,0 +1,58 @@
+# vendor/channel-pack 来源清单（R6d）
+
+本清单只记录“当前仓库里的渠道包是什么、从哪来、被改过什么”，**不替换现有渠道包，也不执行任何历史补丁**。再构建的前提（上游源码树与补丁顺序）在当前检出中不可得，见文末“不能照此重建”。
+
+## 上游与版本
+
+| 项 | 值 |
+| --- | --- |
+| 上游仓库 | `https://gitee.com/iJetLi/deepseek-harness-codearts` |
+| 吸收的提交 | `345f0a07b22713c0ae189ca7d8b97ec4f64626c6`（2026-10-06，见 `NOTICE.md`） |
+| 许可证 | MIT（`LICENSE`） |
+
+## 当前文件与摘要（SHA-256）
+
+| 文件 | 字节数 | SHA-256 |
+| --- | ---: | --- |
+| `pack.js` | 3053947 | `e5534107aee31539c67402b91e46ef3fe4e5f07d1cdac73d74b854d48049b5c4` |
+| `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
+| `NOTICE.md` | 4450 | `65c4f44fc8ff9063069d5ffc6190c8f4b8b5e770b3c5834aa9d72b827ba28f09` |
+| `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
+
+`tests/channel-pack-provenance.test.ts` 核对以上摘要；渠道包任何变动都必须同时更新本表并经人工验收，不能只改测试。
+
+## 本地补丁
+
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 66 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 26 处由 PR #296 直接原地修改（见下）。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+
+| 用途 | 脚本 |
+| --- | --- |
+| 把池卡片的模型选择接入渠道包，并修正“允许集合/禁用集合”极性 | `patch-pack-lane-selection.mjs`、`patch-pack-lane-polarity.mjs`、`patch-pack-lane-name.mjs` |
+| CodeArts 请求约定与错误分类（403、过期状态、续期复用、轮换、客户端标识） | `patch-pack-codearts-403.mjs`、`patch-pack-codearts-detail.mjs`、`patch-pack-codearts-heal.mjs`、`patch-pack-codearts-refresh-reuse.mjs`、`patch-pack-codearts-rotate.mjs`、`patch-pack-codearts-ua.mjs` |
+| 权益缺失与 Qoder 嵌套错误的分类文案 | `patch-pack-error-kinds.mjs` |
+| TRAE 国内站设备字段兼容 | `patch-pack-trae-device.mjs` |
+| 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
+
+每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
+
+### PR #296 直接补丁（26 处 `[xdpool-local]` 标记）
+
+以下三组修复由 PR #296 直接修改 `pack.js` 写入（未新增 `tools/patch-pack-*.mjs` 脚本），叠加在主线 CRLF 字节版本之上；回归由 `tests/codearts-tool-result-270.test.ts`、`tests/raccoon-headers-280.test.ts`、`tests/trae-rotation-271.test.ts`、`tests/qoder-rotation-271.test.ts` 守护：
+
+| Issue | 改动 |
+| --- | --- |
+| #270 | CodeArts `serializeMessages` 删除引用未声明 `imageUrls` 与不存在的 `codeArtsContentParts` 的不可达分支；含 `tool-result` 的历史不再抛 `ReferenceError`，工具结果回退纯文本 |
+| #280 | Raccoon 对话、积分、`user_info`、模型目录统一请求头构造器，补齐 `User-Agent`、`X-Client-Platform`、`X-Client-Version`；`X-Client-Device-ID` 按账号稳定字段派生 |
+| #271 | TRAE 换号按 `tried` 集合自然收敛，HTTP 与 SSE 共用一套轮转；Qoder 解包保留信封 `statusCodeValue`，业务码 `110` / `112` 触发换号；两者换号全部失败时列出已试账号与各自原因 |
+
+## 宿主依赖
+
+`pack.js` 运行时由宿主提供 `@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-credentials`、`@deepseek-ai/cordis`、`@deepseek-ai/schemastery`，不在此目录内。
+
+## 不能照此重建
+
+`NOTICE.md` 描述的 `src/`、`scripts/`、`locale/`、`tsconfig.json`、`package.json` 在当前检出中都不存在，只有 `pack.js`、`qoder-auth-wasm.wasm`、`NOTICE.md` 与 `LICENSE`。因此：
+
+- 无法从本目录重新生成 `pack.js`；
+- 替换渠道包必须另获批准，并以匹配的上游源码、同版 WASM 与完整补丁顺序记录为前提；
+- 在此之前，本清单加摘要就是渠道包的全部可核实来源。

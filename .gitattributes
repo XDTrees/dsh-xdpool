@@ -1,0 +1,13 @@
+# Keep the AOCI documents stable without changing the product checkout.
+/aoci.txt text eol=lf
+/aoci.*.txt text eol=lf
+/.aoci/*.json text eol=lf
+/.aoci/.gitignore text eol=lf
+/tools/aoci/* text eol=lf
+/tools/aoci/bin/*.exe binary
+
+# 渠道包是外部构建产物，字节必须原样保存。
+# 否则 `core.autocrlf=true` 的机器提交时会把文本转成 LF，而本地工作区仍是 CRLF：
+# 本地测试读到的哈希与 PROVENANCE.md 一致、CI 的全新检出却不一致（PR #297 的
+# channel-pack-provenance 失败就是这么来的）。`-text` 表示不做任何换行转换。
+/vendor/channel-pack/** -text
