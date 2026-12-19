@@ -18,7 +18,7 @@ import {
 } from './quota-aggregate.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
-import { POOL_MAGPIE_STATUS_PATH } from '../status-paths.ts'
+import { probeMagpieStatus } from './magpie-status-probe.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -56,10 +56,8 @@ export function MagpieAwareCreditDot(input: {
 
   const probe = useCallback(async () => {
     try {
-      const response = await fetch(POOL_MAGPIE_STATUS_PATH, { cache: 'no-store' })
-      if (!response.ok) { setStatus(null); return }
-      const body = await response.json() as { ok?: boolean; magpieMode?: MagpieStatus }
-      setStatus(body.ok === true && body.magpieMode !== undefined ? body.magpieMode : null)
+      const body = await probeMagpieStatus()
+      setStatus(body?.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieStatus : null)
     } catch {
       setStatus(null)
     }
@@ -103,12 +101,9 @@ function MagpieCreditDot({
 
   const refreshStatus = useCallback(async (forceRefresh = true) => {
     try {
-      const url = forceRefresh ? `${POOL_MAGPIE_STATUS_PATH}?refresh=1` : POOL_MAGPIE_STATUS_PATH
-      const response = await fetch(url, { cache: 'no-store' })
-      if (!response.ok) return
-      const body = await response.json() as { ok?: boolean; magpieMode?: MagpieStatus }
-      if (body.ok === true && body.magpieMode !== undefined) {
-        setStatus(body.magpieMode)
+      const body = await probeMagpieStatus(forceRefresh)
+      if (body?.ok === true && body.magpieMode !== undefined) {
+        setStatus(body.magpieMode as MagpieStatus)
       }
     } catch {}
   }, [])
