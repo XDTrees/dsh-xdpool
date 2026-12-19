@@ -39,6 +39,12 @@ import { brandKey, brandName } from './ledger-charts.tsx'
 import { balanceAmount, balancePackages, balancesFrom, balancesTotal, callPack, type ChannelBalance as PackBalance } from './channel-rpc.ts'
 import { baseName, multiplierOf } from './model-facts.ts'
 import {
+  modelKey,
+  publishesExact as modelsPublishExact,
+  readActiveModelContext,
+  sameModel,
+} from './credit-dot-match.ts'
+import {
   detectFreeRecoveries,
   freeCooldownSnapshotOf,
   type FreeCooldownSnapshot,
@@ -300,24 +306,6 @@ function channelsOf(value: unknown): RegionBalance[] {
     .sort((a, b) => b.total - a.total)
 }
 
-/** 嗅探 DSH 宿主当前选中的模型 id 与触发按钮文本（兼容非 WorkBuddy 渠道）。 */
-function readActiveModelContext(): { modelId: string; labelText: string } {
-  if (typeof document === 'undefined') return { modelId: '', labelText: '' }
-  let modelId = ''
-  let labelText = ''
-  const modelSpan = document.querySelector('[data-model-id]')
-  if (modelSpan !== null) {
-    modelId = (modelSpan.getAttribute('data-model-id') ?? '').trim()
-  }
-  const triggerBtn = document.querySelector('button[aria-haspopup="menu"][title*="·"]')
-    ?? document.querySelector('button[data-selection-focus]')
-    ?? document.querySelector('[class*="trigger"][title*="·"]')
-  if (triggerBtn !== null) {
-    labelText = `${triggerBtn.getAttribute('title') ?? ''} ${triggerBtn.textContent ?? ''}`.trim()
-  }
-  return { modelId, labelText }
-}
-
 /**
  * 输入框里当前选中的模型名。
  *
@@ -393,6 +381,8 @@ function readSelectedChoice(): { provider: string; model: string } | undefined {
 }
 
 function readSelectedProvider(): string | undefined {
+  const fromDom = readActiveModelContext().providerId
+  if (fromDom !== '') return fromDom
   return readSelectedChoice()?.provider
 }
 
@@ -415,25 +405,6 @@ function findSelectedChoice(node: unknown, depth: number): { provider: string; m
     if (found !== undefined) return found
   }
   return undefined
-}
-
-/**
- * 模型名的比较键：去掉倍率后缀、渠道前缀和标点，只留小写字母数字。
- * `DeepSeek-V4.1-Flash · x0.11`、`deepseek-v4.1-flash`、`trae:deepseek-v4.1-flash`
- * 都是 `deepseekv41flash`。
- */
-function modelKey(text: string): string {
-  const bare = baseName(text).toLowerCase()
-  const last = bare.split('/').pop() ?? bare
-  return last.replace(/^[a-z0-9-]+:(?=.)/u, '').replace(/[^a-z0-9]/gu, '')
-}
-
-/** 两个模型是不是同一个：完全相同，或只差一个日期 / 版本号尾巴（`…flash` 和 `…flash1017`）。 */
-function sameModel(a: string, b: string): boolean {
-  if (a === '' || b === '') return false
-  if (a === b) return true
-  const [short, long] = a.length < b.length ? [a, b] : [b, a]
-  return short.length >= 5 && long.startsWith(short) && /^(?:\d+|free|batch)+$/u.test(long.slice(short.length))
 }
 
 /** 本机快照里的一家渠道。 */
@@ -741,8 +712,13 @@ function publishes(lane: Lane, key: string): boolean {
   return lane.models.some(model => sameModel(modelKey(model.id), key) || sameModel(modelKey(model.name), key))
 }
 
+/** 发布列表里是否有归一化后与 key 完全相等的模型（区别于 sameModel 的日期尾巴宽松命中）。 */
+export function publishesExact(lane: Pick<Lane, 'models'>, key: string): boolean {
+  return modelsPublishExact(lane.models, key)
+}
+
 /** 认出当前模型走的是哪家。 */
-function pickLane(
+export function pickLane(
   selected: string,
   multiplier: number | undefined,
   raw: Raw,
@@ -780,7 +756,7 @@ function pickLane(
   /* 2. 本次启动以来最近一次调用这个模型的渠道 */
   const latest = [...raw.usage]
     .filter(row => sameModel(modelKey(row.model), key))
-    .sort((a, b) => b.at - a.at)[0]
+    .sort((a, b) => (Number(modelKey(b.model) === key) - Number(modelKey(a.model) === key)) || b.at - a.at)[0]
   if (latest !== undefined) {
     const lane = lanes.get(brandKey(latest.channel, latest.region))
     if (lane !== undefined) return { lane, why: '最近一次调用', candidates }
@@ -788,16 +764,19 @@ function pickLane(
   /* 3. 今天账本里调这个模型最多的渠道 */
   const busiest = [...raw.spendRows]
     .filter(row => row.requests > 0 && sameModel(modelKey(row.model), key))
-    .sort((a, b) => b.requests - a.requests)[0]
+    .sort((a, b) => (Number(modelKey(b.model) === key) - Number(modelKey(a.model) === key)) || b.requests - a.requests)[0]
   if (busiest !== undefined) {
     const lane = lanes.get(busiest.channel)
     if (lane !== undefined) return { lane, why: '今天的调用记录', candidates }
   }
-  /* 4. 模型目录：倍率对得上的优先，有余额的优先，有账号的优先 */
+  /* 4. 模型目录：精确命中优先，其次倍率对得上的，再有余额的、有账号的。
+   *    宽松前缀只作候选兜底，不能让 dated 尾巴的别家模型压过精确命中的渠道（#274）。 */
   const score = (lane: Lane): number => {
     let points = 0
+    if (publishesExact(lane, key)) points += 8
     if (multiplier !== undefined) {
-      const hit = lane.models.find(model => sameModel(modelKey(model.name), key) || sameModel(modelKey(model.id), key))
+      const hit = lane.models.find(model => modelKey(model.id) === key)
+        ?? lane.models.find(model => sameModel(modelKey(model.name), key) || sameModel(modelKey(model.id), key))
       const text = hit === undefined ? undefined : multiplierOf(hit.name)
       const value = text === undefined ? undefined : /免费/u.test(text) ? 0 : Number(/[\d.]+/u.exec(text.split('→').pop() ?? '')?.[0])
       if (value !== undefined && Number.isFinite(value) && Math.abs(value - multiplier) < 0.005) points += 4
