@@ -17,7 +17,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { registerChannelUsageRoute } from '../src/channel-usage-route.ts'
 
 let store: string
@@ -25,6 +25,11 @@ beforeEach(() => {
   store = mkdtempSync(join(tmpdir(), 'xdpool-usage-route-'))
   process.env['DSH_HOME'] = store
   delete process.env['DSH_XDPOOL_CHANNEL_USAGE']
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']
+})
+afterEach(() => {
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE']
+  delete process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']
 })
 
 interface Captured {
@@ -121,6 +126,23 @@ describe('写', () => {
     const cleared = await call(handle.captured, 'POST', { body: { channel: 'codearts', strategy: '' } })
     expect(cleared.status).toBe(200)
     expect(cleared.body['channels']).toEqual({})
+  })
+
+  it('写/清 override 都把当前池默认交给 pack，清空后仍保留池默认', async () => {
+    let pool = 'round-robin'
+    const handle = fakeCtx()
+    registerChannelUsageRoute(handle.ctx, { pool: () => pool })
+    const saved = await call(handle.captured, 'POST', { body: { channel: 'trae', strategy: 'priority' } })
+    expect(saved.status).toBe(200)
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('round-robin')
+    expect(JSON.parse(process.env['DSH_XDPOOL_CHANNEL_USAGE'] ?? '{}')).toEqual({ trae: 'priority' })
+    pool = 'expiry'
+    const cleared = await call(handle.captured, 'POST', { body: { channel: 'trae', strategy: '' } })
+    expect(cleared.status).toBe(200)
+    expect(cleared.body['pool']).toBe('expiry')
+    expect(cleared.body['channels']).toEqual({})
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE']).toBeUndefined()
+    expect(process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL']).toBe('expiry')
   })
 
   it('不认识的策略拒绝，且什么都没写', async () => {

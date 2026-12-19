@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3056465 | `5b8eeed95d54c94eeaa1f9403858506798deac63a81989c88d36788081bd44dc` |
+| `pack.js` | 3061166 | `1023c13c4fc68da61e57aba7909611373e4a6c665c35e17d99308144eb8f243d` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 66 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 26 处由 PR #296 直接原地修改（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 66 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 67 处：其中 40 处由 `tools/patch-pack-*.mjs` 写入，其余 27 处为直接修改（PR #296 26 处、PR #317 1 处）（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 66 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -45,6 +45,10 @@
 | #270 | CodeArts `serializeMessages` 删除引用未声明 `imageUrls` 与不存在的 `codeArtsContentParts` 的不可达分支；含 `tool-result` 的历史不再抛 `ReferenceError`，工具结果回退纯文本 |
 | #280 | Raccoon 对话、积分、`user_info`、模型目录统一请求头构造器，补齐 `User-Agent`、`X-Client-Platform`、`X-Client-Version`；`X-Client-Device-ID` 按账号稳定字段派生 |
 | #271 | TRAE 换号按 `tried` 集合自然收敛，HTTP 与 SSE 共用一套轮转；Qoder 解包保留信封 `statusCodeValue`，业务码 `110` / `112` 触发换号；两者换号全部失败时列出已试账号与各自原因 |
+
+### PR #317（Issue #277） 直接补丁（1 处 `[xdpool-local]` 标记）
+
+`AccountPool.getAvailableAccount` 现在真正消费宿主发布的 `DSH_XDPOOL_CHANNEL_USAGE` 与 `DSH_XDPOOL_CHANNEL_USAGE_POOL`：显式 per-channel override 优先，缺失 override 时与 UI 一样继承池默认；`priority` 保持池顺序，`round-robin` 按 provider 稳定账号顺序轮换并在成功选中后推进游标（排除/禁用候选只跳过，不因过滤后下标偏移），`balanced` 随机洗牌，`sticky` 粘住最近成功账号直到被排除/失败后切换，`expiry` 按真实账号条目的毫秒 `expiresAt` 最快到期优先（未知到期排最后）；未知/非法配置安全降级。回归由 `tests/channel-usage-consumer-277.test.ts` 与 `tests/channel-usage-r2-runtime-317.test.ts` 守护。
 
 ## 宿主依赖
 

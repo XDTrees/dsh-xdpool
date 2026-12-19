@@ -13,7 +13,7 @@ import { registerDoubaoRoutes } from './doubao-routes.ts'
 import { registerChannelUsageRoute } from './channel-usage-route.ts'
 import { registerSessionRoute } from './session-route-handler.ts'
 import { createDoubaoAutomation } from './doubao-automation.ts'
-import { isUsageStrategy, readChannelUsage, writeChannelUsage } from './channel-usage.ts'
+import { isUsageStrategy, publishChannelUsage, readChannelUsage, writeChannelUsage } from './channel-usage.ts'
 import { DoubaoHostAdapter, DOUBAO_PROVIDER_ID } from './doubao-host-adapter.ts'
 import { MarvisHostAdapter, MARVIS_PROVIDER_ID } from './marvis-host-adapter.ts'
 import { registerMarvisRoutes } from './marvis-routes.ts'
@@ -1198,6 +1198,8 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
       // excluded when a job runs.
       ...automation?.exhaustCooldownMs === undefined ? {} : { exhaustCooldownMs: automation.exhaustCooldownMs },
     })
+    // 渠道 pack 的「跟随全局」也必须随设置热更新；只写 WorkBuddy 池会让 pack 继续用旧默认值。
+    publishChannelUsage(distribution ?? 'priority')
     // The model selection travels the same settings path as the pool options:
     // the card writes it through the settings section and each catalog filters
     // its own picker from it. Invalidating the adapter here is what makes a save
@@ -2387,14 +2389,18 @@ function canonicalJson(value: unknown): string {
      * the effective value is computed the same way either way.
      */
     channelUsage: () => ({
-      pool: config.distribution ?? 'priority',
+      pool: core.pool.currentDistribution(),
       channels: readChannelUsage(),
     }),
     setChannelUsage: async (channel: string, strategy: string | undefined) => {
       // Validated at the boundary: this is the one write path a caller controls, and an unknown
       // strategy would be stored and then silently fall back at request time.
       // R5d（F15）：写入结果如实返回，调用方据此判断是否生效。
-      return writeChannelUsage(channel, isUsageStrategy(strategy) ? strategy : undefined)
+      return writeChannelUsage(
+        channel,
+        isUsageStrategy(strategy) ? strategy : undefined,
+        current().distribution ?? 'priority',
+      )
     },
     catalogs: core.catalogs,
     client: core.client,
@@ -2933,7 +2939,11 @@ function canonicalJson(value: unknown): string {
     // synchronous and installs its own effects on the fiber, so mounting after
     // teardown would leave thirteen adapters running with nothing to unhook them.
     const mount = async (): Promise<void> => {
-      const mounted = await mountChannelPack(scoped, ctx.logger)
+      const mounted = await mountChannelPack(
+        scoped,
+        ctx.logger,
+        () => current().distribution ?? 'priority',
+      )
       if (stopped) return
       channels = mounted
     }
