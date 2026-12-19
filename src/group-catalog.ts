@@ -46,7 +46,12 @@ export function buildGroupRow(
       // 嵌套组：展开成它的成员（一层；更深的嵌套在递归里处理，限深防环）。
       if (parsed?.nestedGroup !== undefined) {
         const nested = all.find(g => g.id === parsed.nestedGroup)
-        if (nested !== undefined && nested.id !== group.id) {
+        /**
+         * R4e（执行侧）：保存校验会拒绝「引用已停用或隐藏的组」，但磁盘上的旧数据
+         * 或直接写文件仍可能绕过保存路径。展开时必须自己再判一次，否则一个停用的
+         * 子组仍会把成员带进父组。
+         */
+        if (nested !== undefined && nested.id !== group.id && nested.enabled !== false && nested.hidden !== true) {
           for (const nestedRaw of nested.members) {
             if (resolveComboMember(nestedRaw, sources) !== undefined) memberIds.push(nestedRaw)
           }

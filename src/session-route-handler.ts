@@ -1,5 +1,5 @@
 /**
- * `GET /plugins/dsh-xdpool/session?sessionId=<id>` —— 一个会话当前的归属。
+ * `GET /dsh-xdpool/session?sessionId=<id>` —— 一个会话当前的归属。
  *
  * WHY IT IS ITS OWN ROUTE
  *
@@ -83,7 +83,7 @@ async function readPinBody(req: IncomingMessage): Promise<Record<string, unknown
   }
 }
 
-/** Register `GET /plugins/dsh-xdpool/session` and `POST /session/pin`. */
+/** Register `GET /dsh-xdpool/session` and `POST /dsh-xdpool/session/pin`. */
 export function registerSessionRoute(ctx: Context, deps: SessionRouteOptions): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',

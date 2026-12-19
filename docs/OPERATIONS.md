@@ -80,7 +80,7 @@ free lane ready rows=N live=true
 | 签到失败「登录失效 / 401」 | 该账号的 `expiresAtMs` / `refreshExpiresAtMs` | refresh 也过期 → 回 WorkBuddy 桌面端重新登录该账号，再点「重新检测账号」 |
 | 领取显示「今日已签」但连登不涨 | 是否只做了 checkin、没做 report | 连登需要 activity report；自动化 10:00 的 report 必须成功（scheduler 顺序：report 早于 tasks） |
 | 账号表突然空了 | `channel-pack/state.json` 与备份 | 3.0.7 的 pack.js 有空表覆盖保护；若已发生，从 pre-update 备份恢复 |
-| 某一渠道登录失败 | 对应 `/plugins/dsh-xdpool/<channel>/session` POST 的 `reason` | 路由用 `200 {ok:false,reason}` 表业务失败；看 reason 原文 |
+| 某一渠道登录失败 | 对应 `/dsh-xdpool/<channel>/session` POST 的 `reason` | 路由用 `200 {ok:false,reason}` 表业务失败；看 reason 原文 |
 | TRAE CN 模型一直失败，上游 `4011`（界面显示 429） | 这个账号是不是在修复前登录的 | 旧设备形状（16 位 `device_id` / 32 hex `machine_id`）会被 `llm_utils_chat` 拒绝；修复后新登录为 15 位 / 64 hex。旧凭证不会自动登出、也不会原地改绑，**重新登录该账号一次**即可。`4011` 也可能对应账号级风控 `ABNORMAL_ACCOUNT_LIMIT`，与设备形状无关 |
 | 更新面板「连不上插件后台」 | `GET /update` 是否 200 | headless profile 没有 webServer，或路由层 404；看 startup.log |
 
@@ -91,7 +91,7 @@ free lane ready rows=N live=true
 tail -30 "$DSH_HOME/.xdpool/startup.log"
 
 # 看插件状态（端口从 startup.log 的 shim 端口附近或宿主 GUI 端口取）
-curl -s "http://127.0.0.1:<GUI_PORT>/plugins/dsh-xdpool/status?region=cn" | head -c 500
+curl -s "http://127.0.0.1:<GUI_PORT>/dsh-xdpool/status?region=cn" | head -c 500
 
 # 看 profile 的版本约束
 grep '"dsh-xdpool"' "$DSH_HOME/profiles/desktop/package.json"
@@ -100,11 +100,13 @@ grep -A1 '^      dsh-xdpool:' "$DSH_HOME/profiles/desktop/pnpm-lock.yaml"
 # 实测某个账号签到（accountId 从 status 的 accounts[].id 取）
 curl -s -X POST -H 'Content-Type: application/json' \
   -d '{"accountId":"<id>"}' \
-  "http://127.0.0.1:<GUI_PORT>/plugins/dsh-xdpool/checkin"
+  "http://127.0.0.1:<GUI_PORT>/dsh-xdpool/checkin"
 ```
 
 ## 6. 数据安全
 
 - 所有账号凭据存盘时 owner-only 权限（`writeSecretFile`），但 `aggregate.json` 里的第三方 API key 是明文。
-- 备份 `backups/` 是浏览器端加密后交给 Node 存的，Node 侧只见密文。
+- 备份面板走浏览器 IndexedDB（`src/client/backup-history.ts`）。服务端 `src/backup-store.ts` 里的
+  `backups/` 实现**没有接线**：`handleBackupsRequest` 未被任何入口注册，`/dsh-xdpool/backups` 实际返回 404。
+  两者互不相通，不要以为删掉浏览器数据还能从 Node 侧找回。
 - HTTP 路由没有用户认证，只有 `originTrusted` 来源检查，且无 `Origin` 头的请求默认放行 —— **DSH Web 服务仅应在可信本机/代理环境使用，不要暴露到公网**。

@@ -23,7 +23,7 @@
  */
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { UsageCall } from './stats.ts'
+import { BACKFILL_TURN_PREFIX, type UsageCall } from './stats.ts'
 import { creditsOf, ratesFor, rateFromModelName, totalsByChannel, type CreditChannelTotal, type CreditRates, type CreditSpendRow } from './credits.ts'
 
 /** One ledger entry: the token counts the pack recorded for a model on a day. */
@@ -285,11 +285,13 @@ export { rateFromModelName }
  * recent-calls list stays empty — inventing timestamps to fill a list would be worse than
  * an empty list.
  *
- * Returns how many rows were restored, so a startup note can say whether it worked.
+ * Returns how many rows were handed to the recorder, so a startup note can say whether it
+ * worked. R5b（F12）：不再清空内存 —— 账本是异步读取的，读取期间新到的实时样本必须
+ * 保留；同一 (channel, model) 已有实时样本时账本行无法区分是否包含它，由 recorder 跳过。
  */
 export async function backfillUsageFromLedger(
   home: string,
-  recorder: { record(call: UsageCall): void; reset(): void },
+  recorder: { backfill(calls: readonly UsageCall[]): void },
   logger?: { info?(...args: unknown[]): void; warn?(...args: unknown[]): void },
 ): Promise<number> {
   let text: string
@@ -332,7 +334,7 @@ export async function backfillUsageFromLedger(
       region: named.channel === 'workbuddy' ? 'global' : named.channel === 'buddy' ? 'cn' : '',
       model: named.model,
       account: '',
-      turnId: `backfill:${today}:${named.channel}:${named.model}`,
+      turnId: `${BACKFILL_TURN_PREFIX}${today}:${named.channel}:${named.model}`,
       // Midnight local, because the ledger's resolution is the day; a per-call timestamp
       // does not exist to restore.
       at: startOfLocalDay(new Date()).getTime(),
@@ -348,8 +350,7 @@ export async function backfillUsageFromLedger(
     })
   }
   if (calls.length === 0) return 0
-  recorder.reset()
-  for (const call of calls) recorder.record(call)
+  recorder.backfill(calls)
   logger?.info?.(`dsh-xdpool: restored ${String(calls.length)} usage row(s) for ${today} from the ledger`)
   return calls.length
 }

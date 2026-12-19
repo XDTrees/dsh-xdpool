@@ -18,9 +18,17 @@
  *      `-109 RC_PARAMS_INVALID`, which reads like a bad parameter and is actually a rejected
  *      caller.
  *
+ * WHEN NO DESKTOP CHROMIUM EXISTS (Android / DSH-Go, a bare host)
+ *
+ * Driving CDP is impossible. The client opens the same authorization page in the system
+ * browser (DSH-Go turns a cross-origin main-frame navigation into `launchUrl`), then pastes
+ * the callback address back. This module keeps that attempt's `state` and `guid` in memory,
+ * accepts exactly one callback for it, and exposes the result as a `manual` login descriptor.
+ *
  * @module dsh-xdpool/marvis-login
  */
 import { createServer } from 'node:net'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -59,6 +67,17 @@ export interface MarvisLoginResult {
   state?: string
   /** Whether the callback was stopped before the browser sent it. */
   intercepted?: boolean
+  /**
+   * 无桌面 Chromium 时改走系统浏览器：调用方把 `loginUrl` 交给系统浏览器，
+   * 完成后用 `loginId` 把回调地址提交回 `/marvis/paste`。
+   */
+  manual?: boolean
+  /** 本轮手动登录的 id；回调提交时带回。 */
+  loginId?: string
+  /** 系统浏览器要打开的授权页。 */
+  loginUrl?: string
+  /** 本轮手动登录的过期时刻（epoch ms）。 */
+  expiresAt?: number
 }
 
 /** The shared candidate list — see default-browser.ts for why it is not local. */
@@ -104,8 +123,14 @@ export function isCallbackUrl(url: string): boolean {
   }
 }
 
-/** The authorization page for one login type. */
-export function authorizeUrl(loginType: 'QC' | 'WX', guid: string): string {
+/**
+ * The authorization page for one login type.
+ *
+ * `state` is supplied by the manual-login flow so the callback can be checked against the
+ * exact attempt it belongs to. Omitted, it keeps the historical values (WeChat: the guid,
+ * QQ: a random decimal) for the browser-driven flow.
+ */
+export function authorizeUrl(loginType: 'QC' | 'WX', guid: string, state?: string): string {
   if (loginType === 'WX') {
     const params = new URLSearchParams({
       appid: WX_APP_ID,
@@ -114,7 +139,7 @@ export function authorizeUrl(loginType: 'QC' | 'WX', guid: string): string {
       redirect_uri: `${REDIRECT}?login_type=${loginType}`,
       response_type: 'code',
       scope: 'snsapi_login',
-      state: guid,
+      state: state ?? guid,
     })
     return `https://open.weixin.qq.com/connect/qrconnect?${params.toString()}`
   }
@@ -130,7 +155,7 @@ export function authorizeUrl(loginType: 'QC' | 'WX', guid: string): string {
      * The client sends `Math.random()*100` (e.g. `31.1177412`) and the service compares it
      * verbatim. Rounding it to an integer is answered as an invalid parameter.
      */
-    state: String(Math.random() * 100),
+    state: state ?? String(Math.random() * 100),
   })
   return `https://graph.qq.com/oauth2.0/authorize?${params.toString()}`
 }
@@ -152,6 +177,175 @@ export function stateOf(url: string): string | undefined {
     return state !== null && state !== '' ? state : undefined
   } catch {
     return undefined
+  }
+}
+
+/**
+ * Whether this process is the DSH-Go Android runtime.
+ *
+ * DSH-Go starts the DSH web process under proot and sets `ANDROID_ROOT` /
+ * `ANDROID_DATA` (`DshProcess.kt`), while Node reports the guest platform as Linux.
+ * Those markers are the reliable signal that no desktop Chromium can be driven.
+ */
+export function isAndroidRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === 'android') return true
+  const root = (env['ANDROID_ROOT'] ?? '').trim()
+  const data = (env['ANDROID_DATA'] ?? '').trim()
+  return root !== '' || data !== ''
+}
+
+/** How long a system-browser attempt stays valid. */
+export const MANUAL_LOGIN_TTL_MS = 30 * 60_000
+
+/** At most this many attempts are kept; older ones are dropped first. */
+const MANUAL_LOGIN_LIMIT = 20
+
+/**
+ * One system-browser login attempt.
+ *
+ * This is deliberately in memory only: it holds the expected OAuth `state` and the device
+ * `guid` the code must be exchanged with. A host restart invalidates the attempt, which is
+ * the safe direction — the user simply starts again.
+ */
+export interface MarvisManualLogin {
+  /** Unguessable id returned to the same-origin client. */
+  id: string
+  loginType: 'QC' | 'WX'
+  guid: string
+  /** The exact `state` the authorization page was opened with. */
+  state: string
+  /** The authorization page for the system browser. */
+  url: string
+  /** Epoch ms. */
+  expiresAt: number
+  /** A callback has been accepted for exchange; a second one is refused. */
+  claimed: boolean
+}
+
+const manualLogins = new Map<string, MarvisManualLogin>()
+
+/** Drop expired attempts, then the oldest if over the cap. */
+function pruneManualLogins(now: number): void {
+  for (const [id, entry] of manualLogins) {
+    if (entry.expiresAt <= now) manualLogins.delete(id)
+  }
+  while (manualLogins.size >= MANUAL_LOGIN_LIMIT) {
+    const oldest = manualLogins.keys().next().value
+    if (oldest === undefined) break
+    manualLogins.delete(oldest)
+  }
+}
+
+/**
+ * Prepare one system-browser login without starting any process.
+ *
+ * `now` is injectable so expiry can be tested without waiting.
+ */
+export function prepareManualLogin(loginType: 'QC' | 'WX', now = Date.now()): MarvisManualLogin {
+  pruneManualLogins(now)
+  const guid = deviceGuid()
+  // 微信的 state 用 guid（参考实现与官方渲染层一致）；QQ 用 0–100 的随机小数。
+  const state = loginType === 'WX' ? guid : String(Math.random() * 100)
+  const entry: MarvisManualLogin = {
+    id: randomBytes(24).toString('base64url'),
+    loginType,
+    guid,
+    state,
+    url: authorizeUrl(loginType, guid, state),
+    expiresAt: now + MANUAL_LOGIN_TTL_MS,
+    claimed: false,
+  }
+  manualLogins.set(entry.id, entry)
+  return entry
+}
+
+/** Look one attempt up; expired attempts are treated as absent. */
+export function findManualLogin(id: string, now = Date.now()): MarvisManualLogin | undefined {
+  pruneManualLogins(now)
+  return manualLogins.get(id)
+}
+
+/**
+ * Claim an attempt for one callback exchange.
+ *
+ * The claim is what makes the pasted flow single-use: a second submit with the same
+ * `loginId` cannot exchange another code, whether the first one succeeded or failed.
+ */
+export function claimManualLogin(id: string, now = Date.now()): MarvisManualLogin | undefined {
+  const entry = findManualLogin(id, now)
+  if (entry === undefined || entry.claimed) return undefined
+  entry.claimed = true
+  return entry
+}
+
+/** Forget an attempt after it has been exchanged (or its exchange failed). */
+export function finishManualLogin(id: string): void {
+  manualLogins.delete(id)
+}
+
+/** Test seam: forget every pending attempt. */
+export function resetManualLoginsForTesting(): void {
+  manualLogins.clear()
+}
+
+/** What a pasted callback means for one attempt. */
+export type ManualCallback =
+  | { ok: true; code: string; state: string }
+  | { ok: false; reason: string }
+
+/**
+ * Validate a pasted callback against the attempt it claims to belong to.
+ *
+ * A full URL is required here: the code alone carries no `state`, and accepting it would
+ * let a code from another attempt through. The exchange itself is left to the caller.
+ */
+export function manualCallbackOf(entry: MarvisManualLogin, raw: string): ManualCallback {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return { ok: false, reason: '这不是一条完整地址。请复制浏览器地址栏里以 http:// 或 https:// 开头的整条链接。' }
+  }
+  const expected = new URL(REDIRECT)
+  if (parsed.protocol !== 'https:' || parsed.hostname !== expected.hostname || parsed.pathname !== expected.pathname) {
+    return { ok: false, reason: '这不是腾讯 Marvis 的登录回调地址，已拒绝。请复制浏览器最后跳转的那条地址。' }
+  }
+  const state = stateOf(raw)
+  if (state === undefined) {
+    return {
+      ok: false,
+      reason: '这条地址里没有 state。请把浏览器最后跳转的整条地址复制回来，不要只复制 code。',
+    }
+  }
+  if (state !== entry.state) {
+    return {
+      ok: false,
+      reason: '这条回调地址的 state 与本次登录不一致，已拒绝。请重新发起登录后再试。',
+    }
+  }
+  const code = codeOf(raw)
+  if (code === undefined) {
+    return {
+      ok: false,
+      reason: '这条地址里找不到授权码。请复制地址栏里 …/marvis_oauth?code=… 的整条链接。',
+    }
+  }
+  return { ok: true, code, state }
+}
+
+/** A result the client can act on: no process started, callback expected from a paste. */
+export function manualLoginResult(loginType: 'QC' | 'WX', reason?: string): MarvisLoginResult {
+  const entry = prepareManualLogin(loginType)
+  return {
+    ok: false,
+    manual: true,
+    loginId: entry.id,
+    loginUrl: entry.url,
+    expiresAt: entry.expiresAt,
+    ...(reason === undefined ? {} : { reason }),
   }
 }
 
@@ -183,15 +377,24 @@ export async function browserLogin(options: {
   onProgress?: (message: string) => void
 }): Promise<MarvisLoginResult> {
   const say = options.onProgress ?? (() => {})
+  if (isAndroidRuntime()) {
+    // Android/DSH-Go has no desktop Chromium to drive; don't probe PATH or spawn.
+    return manualLoginResult(
+      options.loginType,
+      'Android / DSH-Go 没有可驱动的桌面 Chromium；已准备系统浏览器授权，完成后粘贴回调地址。',
+    )
+  }
   const browser = findBrowser()
   if (browser === undefined) {
-    return {
-      ok: false,
-      reason: '没找到可用的 Chromium 内核浏览器（Chrome / Edge / 360 / QQ 浏览器都行）',
-    }
+    // 桌面端没有 Chromium 时同样可用：交给系统浏览器授权，回来粘贴回调地址。
+    return manualLoginResult(
+      options.loginType,
+      '没找到可驱动的 Chromium 内核浏览器；已切换为系统浏览器授权 + 粘贴回调地址。',
+    )
   }
   const guid = deviceGuid()
-  const url = authorizeUrl(options.loginType, guid)
+  const state = options.loginType === 'WX' ? guid : String(Math.random() * 100)
+  const url = authorizeUrl(options.loginType, guid, state)
   const timeoutMs = options.timeoutMs ?? 5 * 60_000
   const profile = mkdtempSync(join(tmpdir(), 'xdpool-marvis-login-'))
   const port = await freePort()
@@ -372,11 +575,17 @@ export async function browserLogin(options: {
           // Let the completion page paint before the window closes.
           await sleep(700)
           const code = codeOf(hit)
-          const state = stateOf(hit)
+          const returnedState = stateOf(hit)
+          if (returnedState !== undefined && returnedState !== state) {
+            return {
+              ok: false,
+              reason: '授权回调的 state 与本次登录不一致，已中止。请重新发起登录。',
+            }
+          }
           return {
             ok: true,
             ...(code === undefined ? {} : { code }),
-            ...(state === undefined ? {} : { state }),
+            state: returnedState ?? state,
             intercepted: true,
           }
         }

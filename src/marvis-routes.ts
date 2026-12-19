@@ -21,9 +21,22 @@ import {
   POOL_MARVIS_SESSION_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from './status-paths.ts'
-import { ensureMarvisNative, marvisNativeStatus } from './marvis-protocol.ts'
+import {
+  ensureMarvisNative,
+  marvisNativeStatus,
+  marvisUskeyStatus,
+  normalizeMarvisUskeyMode,
+  type MarvisUskeyMode,
+} from './marvis-protocol.ts'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
-import { browserLogin } from './marvis-login.ts'
+import {
+  browserLogin,
+  claimManualLogin,
+  findManualLogin,
+  finishManualLogin,
+  manualCallbackOf,
+  manualLoginResult,
+} from './marvis-login.ts'
 import { deviceGuid } from './marvis-device.ts'
 import { exchangeCode, extractCode } from './marvis-session.ts'
 import { readMarvisAccounts, removeAllMarvisAccounts, removeMarvisAccount, saveMarvisAccount } from './marvis-store.ts'
@@ -42,10 +55,17 @@ export interface MarvisRouteOptions {
   accounts: () => Promise<readonly { openid: string; nickname?: string; loginType: string }[]>
   /** Called after a successful sign-in, so the adapter sees it without a restart. */
   adopted: () => void
-  /** 当前的首行改写配置。 */
-  options: () => Promise<MarvisFirstLineOption>
-  /** 写入首行改写配置；只带了的字段才改。 */
-  saveOptions: (patch: { mode?: MarvisFirstLineMode; text?: string }) => Promise<void>
+  /**
+   * 当前的首行改写与 uskey 模式配置。
+   * `local` 是旧设置里的已移除模式，仍允许读出/写入，但响应与下一次请求都按 auto 处理。
+   */
+  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode | 'local' }>
+  /** 写入配置；只带了的字段才改。 */
+  saveOptions: (patch: {
+    mode?: MarvisFirstLineMode
+    text?: string
+    uskeyMode?: MarvisUskeyMode | 'local'
+  }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }
 
@@ -117,14 +137,34 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
         try {
+          const body = await readBody(req)
+          const loginType = body['loginType'] === 'WX' ? 'WX' : 'QC'
+          /**
+           * 系统浏览器这条路不启动任何进程，也不探测桌面 Chromium：Android / DSH-Go
+           * 明确请求时直接返回授权页，由客户端交给系统浏览器，回来粘贴回调地址。
+           */
+          if (body['mode'] === 'manual') {
+            return json(res, 200, manualLoginResult(
+              loginType,
+              '已准备系统浏览器登录：授权完成后，把浏览器最后跳转的整条地址粘贴回来。',
+            ))
+          }
           /**
            * 登录前后各静默检测一次：出票组件是客户端自带的二进制，先把它们缓存到本地，
            * 之后用户卸掉客户端也不影响。失败不阻断登录 —— 只是拿不到真指纹。
            */
           ensureMarvisNative()
-          const body = await readBody(req)
-          const loginType = body['loginType'] === 'WX' ? 'WX' : 'QC'
-          const result = await browserLogin({ loginType })
+          let result: Awaited<ReturnType<typeof browserLogin>>
+          try {
+            result = await browserLogin({ loginType })
+          } catch (error: unknown) {
+            // 启动浏览器失败（无临时目录、被安全软件拦、spawn 报错）同样退回系统浏览器。
+            return json(res, 200, manualLoginResult(
+              loginType,
+              `浏览器登录启动失败：${messageOf(error)}。已切换为系统浏览器授权，完成后粘贴回调地址。`,
+            ))
+          }
+          if (result.manual === true) return json(res, 200, result)
           if (!result.ok || result.code === undefined) {
             return json(res, 200, { ok: false, reason: result.reason ?? '没有拿到授权码' })
           }
@@ -160,7 +200,57 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
           ensureMarvisNative()
           const body = await readBody(req)
           const raw = typeof body['callback'] === 'string' ? body['callback'] : ''
-          const loginType = body['loginType'] === 'WX' ? 'WX' : 'QC'
+          const requestedType = body['loginType'] === 'WX' ? 'WX' : body['loginType'] === 'QC' ? 'QC' : undefined
+          const loginType = requestedType ?? 'QC'
+          const loginId = typeof body['loginId'] === 'string' ? body['loginId'].trim() : ''
+
+          /**
+           * 系统浏览器流程：必须先拿到本轮登录的 loginId，并校验回调里的 state 与这次
+           * 登录一致，再兑换一次。旧客户端不带 loginId 的请求仍走下面的兼容路径。
+           */
+          if (loginId !== '') {
+            const pending = findManualLogin(loginId)
+            if (pending === undefined) {
+              return json(res, 200, {
+                ok: false,
+                reason: '这次系统浏览器登录已过期或已完成，请重新发起登录。',
+              })
+            }
+            if (requestedType !== undefined && requestedType !== pending.loginType) {
+              return json(res, 200, {
+                ok: false,
+                reason: '登录方式与本次会话不一致，请重新发起登录。',
+              })
+            }
+            const checked = manualCallbackOf(pending, raw)
+            if (!checked.ok) return json(res, 200, { ok: false, reason: checked.reason })
+            const claimed = claimManualLogin(loginId)
+            if (claimed === undefined) {
+              return json(res, 200, {
+                ok: false,
+                reason: '这次登录已经提交过回调，请重新发起登录。',
+              })
+            }
+            try {
+              const account = await exchangeCode({
+                code: checked.code,
+                loginType: pending.loginType,
+                guid: pending.guid,
+                state: checked.state,
+              })
+              await saveMarvisAccount(account)
+              deps.adopted()
+              return json(res, 200, {
+                ok: true,
+                signedIn: true,
+                ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
+                accounts: await deps.accounts(),
+              })
+            } finally {
+              finishManualLogin(loginId)
+            }
+          }
+
           const code = extractCode(raw)
           if (code === undefined) {
             return json(res, 200, {
@@ -246,11 +336,14 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
         try {
           if (req.method === 'GET') {
             const current = await deps.options()
+            const uskeyMode = normalizeMarvisUskeyMode(current.uskeyMode)
             return json(res, 200, {
               ok: true,
               mode: normalizeFirstLineMode(current.mode),
               text: current.text,
               effective: normalizeFirstLineText(current.text),
+              uskeyMode,
+              uskey: marvisUskeyStatus(uskeyMode),
             })
           }
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
@@ -258,13 +351,17 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
           await deps.saveOptions({
             ...(typeof body['mode'] === 'string' ? { mode: normalizeFirstLineMode(body['mode']) } : {}),
             ...(typeof body['text'] === 'string' ? { text: body['text'] } : {}),
+            ...(body['uskeyMode'] !== undefined ? { uskeyMode: normalizeMarvisUskeyMode(body['uskeyMode']) } : {}),
           })
           const next = await deps.options()
+          const uskeyMode = normalizeMarvisUskeyMode(next.uskeyMode)
           return json(res, 200, {
             ok: true,
             mode: normalizeFirstLineMode(next.mode),
             text: next.text,
             effective: normalizeFirstLineText(next.text),
+            uskeyMode,
+            uskey: marvisUskeyStatus(uskeyMode),
           })
         } catch (error: unknown) {
           return json(res, 500, { error: messageOf(error) })

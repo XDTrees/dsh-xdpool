@@ -890,7 +890,9 @@ export class WorkBuddyScheduler {
    * per-account delays and interleave two runs into one status document.
    */
   startRun(kind: 'all' | AutomationJobKind, force = false): boolean {
-    if (this.runInFlight) return false
+    // R5a（F11）：与 startRunNow 同一准入 —— 手动在途或定时任务进行中（busy）
+    // 都不再启动，两种到达顺序下最多只有一个工作函数。
+    if (this.runInFlight || this.busy) return false
     /*
      * A second press inside the same hour used to answer `true` while `runNow`
      * immediately short-circuited: the card flashed "started", the row spun for

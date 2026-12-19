@@ -492,6 +492,9 @@ export class AggregateCatalog {
   }
   /** Re-read the store and notify listeners when the roster actually changed. */
   async refresh(): Promise<readonly (AggregateModelRow | ComboModelRow)[]> {
+    // R4b（F07）：每次刷新领一个递增序号；读配置要等宿主列表，较早发起的一次
+    // 可能较晚完成，那时已有更新的快照发布，旧结果不得再覆盖它。
+    const seq = ++this.refreshSeq
     const store = await this.read()
     const next = buildAggregateCatalog(store)
     const sources = {
@@ -507,10 +510,19 @@ export class AggregateCatalog {
      */
     const groups = buildGroupCatalog(store.groups, sources)
     const allChains = [...chains, ...groups]
-    pruneRotation(combosOf(store))
     // IDs alone miss edited members, model limits and modality changes (#191/#219).
+    // R4a（F07）：比较与发布必须是同一份完整行集合 —— 缓存里存的是含路由组的
+    // allChains，之前却只比较普通组合，只有组变化时会漏发，已有组时又重复发。
     const same = JSON.stringify(next) === JSON.stringify(this.rows)
-      && JSON.stringify(chains) === JSON.stringify(this.chainRows)
+      && JSON.stringify(allChains) === JSON.stringify(this.chainRows)
+    /**
+     * R4b（F07）：较早发起、较晚完成的一次刷新不得覆盖已发布的更新快照。
+     * 取舍：如果较新的那次刷新失败（读取抛错），较早的这次成功结果同样被丢弃，
+     * 目录停留在上一次发布的快照，等下一次刷新再恢复。宁可暂时保留旧目录，
+     * 也不让一次晚到的读取决定当前目录。
+     */
+    if (seq !== this.refreshSeq) return this.current()
+    pruneRotation(combosOf(store), (store.groups ?? []).map(group => group.id).filter((id): id is string => typeof id === 'string'))
     if (same) return this.current()
     this.rows = next
     this.chainRows = allChains
@@ -518,6 +530,7 @@ export class AggregateCatalog {
     return this.current()
   }
   private listeners = new Set<() => void>()
+  private refreshSeq = 0
   onChange(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => {

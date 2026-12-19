@@ -1,0 +1,7 @@
+#AOCI-ROOT-MANIFEST: 1
+#Format-Version: cognition-volumes/v1
+#Locale: zh-CN
+#Project: DSH-XDPool 是 DeepSeek Harness 的多渠道模型与账号管理插件，提供本地及 Magpie 模式、账号调度与额度管理、聚合和组合路由、OpenAI 兼容网关、积分自动化、管理界面与命令行。
+#Global-Invariants: 宿主、独立 CLI、浏览器客户端分入口构建，宿主注入依赖与浏览器代码隔离。保留原有模型标识、地区与渠道边界、配置兼容和旧数据，按字段区分未配置与显式清空。账号停用、过期、冷却和保留额约束贯穿选号，配额单位分开统计，默认不输出敏感数据。切换模式或卸载应释放本实例资源。页面沿用 xdpool-design 的结构与提取样式，不手改 design-css.ts。AOCI 仅用于研发，不进入运行时和发布包。
+#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
+#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled

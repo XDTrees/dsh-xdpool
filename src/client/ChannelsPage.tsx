@@ -18,6 +18,8 @@
  *   - pack 渠道：account.create 拿登录页 → 新标签页打开 → login.poll 轮询；
  *   - 插件自己开窗口的渠道（豆包 / Marvis / AStudio / MonkeyCode / 百智云）：POST 一次，
  *     后端开独立浏览器窗口，登录完成或超时才返回；
+ *     Marvis 在 Android / DSH-Go（无桌面 Chromium）改用系统浏览器 + 粘贴回调地址，
+ *     其它渠道仍走原来的开窗流程；
  *   - 只能粘贴凭据的渠道（Accio / AutoClaw）：粘贴框提交到各自的会话路由。
  *
  * @module dsh-xdpool/client/ChannelsPage
@@ -40,6 +42,7 @@ import {
   POOL_AUTOCLAW_INTL_SESSION_PATH,
   POOL_AUTOCLAW_CN_SESSION_PATH,
   POOL_MARVIS_LOGIN_PATH,
+  POOL_MARVIS_PASTE_PATH,
   POOL_MARVIS_SESSION_PATH,
 } from '../status-paths.ts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -57,6 +60,7 @@ import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberCha
 import { laneRegionOf } from './lane-helpers.ts'
 /* 登录路由表抽到共享模块了 —— 账号池那边也要用它直接发起登录 */
 import { PASTE_ROUTES, WINDOW_LOGIN_ROUTES } from './login-routes.ts'
+import { copyText } from './clipboard.ts'
 /* magpie 式回调粘贴引导：纯前端校验 + 可操作文案（阶段 A3） */
 import { callbackReasonText, checkManualCallback } from '../manual-callback.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
@@ -110,6 +114,8 @@ interface ChannelUiState {
   startCount?: number | undefined
   /** 腾讯 Marvis 用哪条登录路：QQ 还是微信。 */
   loginType?: 'QC' | 'WX' | undefined
+  /** 腾讯 Marvis 系统浏览器登录的会话 id（粘贴回调时带回）。 */
+  loginId?: string | undefined
 }
 const IDLE: ChannelUiState = { phase: 'idle' }
 
@@ -117,6 +123,39 @@ const IDLE: ChannelUiState = { phase: 'idle' }
 const CJK = /[\u4e00-\u9fff]/u
 function zh(message: string | undefined, fallback: string): string {
   return message !== undefined && CJK.test(message) ? message : fallback
+}
+
+/**
+ * 是否在 DSH-Go 的 Android WebView 里。
+ *
+ * `wv` 是 Android WebView 的 UA 标记。DSH-Go 的 WebView 会把跨源主框架导航交给系统
+ * 浏览器（`app/lib/ui/web/web_navigation.dart` 在 `onNavigationRequest` 里 `launchUrl`），
+ * 所以这里用 `location.assign` 触发系统浏览器，页面本身留在登录引导上。
+ */
+function inAndroidWebView(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /\bAndroid\b/iu.test(ua) && /;\s*wv[;)]/iu.test(ua)
+}
+
+/**
+ * 是否在 DSH-Go 的 WebView 里（`dsh_web_phone.js` 注入的 `window.__dshApp`）。
+ *
+ * 这个标记比 UA 稳：DSH-Go 每次页面加载后都会注入，而 UA 可能被定制。
+ */
+function inDshGoWebView(): boolean {
+  if (typeof window === 'undefined') return false
+  const host = window as unknown as { __dshApp?: unknown }
+  return host.__dshApp !== undefined || inAndroidWebView()
+}
+
+/** 打开系统浏览器：DSH-Go 走主框架导航；普通桌面/手机浏览器开新标签页。 */
+function openLoginInBrowser(url: string): void {
+  if (inDshGoWebView()) {
+    window.location.assign(url)
+    return
+  }
+  window.open(url, '_blank', 'noopener')
 }
 
 /**
@@ -402,7 +441,8 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     onExit?.()
   }, [onExit, onSignedIn])
   const fail = useCallback((channelId: string, message: string, via?: ChannelUiState['via']): void => {
-    setUi(prev => ({ ...prev, [channelId]: { phase: 'failed', message, via } }))
+    // 保留上一步的 loginType / loginId 等：失败页的「改用系统浏览器登录」要用它们。
+    setUi(prev => ({ ...prev, [channelId]: { ...(prev[channelId] ?? IDLE), phase: 'failed', message, via } }))
   }, [])
   /**
    * Watch one pack login until it lands, gives up, or times out.
@@ -450,7 +490,12 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     [fail, finishDone, refresh, stopPolling],
   )
   const signIn = useCallback(
-    async (channel: PoolWebChannel, startCount: number, loginType?: 'QC' | 'WX'): Promise<void> => {
+    async (
+      channel: PoolWebChannel,
+      startCount: number,
+      loginType?: 'QC' | 'WX',
+      manual = false,
+    ): Promise<void> => {
       setActive(channel.id)
       const token = bump(channel.id)
       const windowRoute = WINDOW_LOGIN_ROUTES[channel.id]
@@ -459,7 +504,15 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
           插件自己开窗口：请求要等用户登完才返回（可能几分钟），
           所以先把引导页放出来，告诉用户去弹出的窗口里登录。
         */
-        setUi(prev => ({ ...prev, [channel.id]: { phase: 'signing-in', via: 'window', startCount } }))
+        setUi(prev => ({
+          ...prev,
+          [channel.id]: {
+            phase: 'signing-in',
+            via: 'window',
+            startCount,
+            ...(loginType === undefined ? {} : { loginType }),
+          },
+        }))
         try {
           const response = await fetch(windowRoute, {
             method: 'POST',
@@ -468,17 +521,52 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
               ? {
                   headers: { 'content-type': 'application/json' },
                   /* 用用户选的那条路；没选过就按 QQ —— 它与微信都能登，QQ 是国内默认 */
-                  body: JSON.stringify({ loginType: loginType ?? 'QC' }),
+                  body: JSON.stringify({
+                    loginType: loginType ?? 'QC',
+                    ...(manual || inAndroidWebView() ? { mode: 'manual' } : {}),
+                  }),
                 }
               : {},
           })
           const body = await response.json().catch(() => undefined) as
-            | { ok?: boolean; signedIn?: boolean; reason?: string; message?: string; warning?: string }
+            | {
+              ok?: boolean
+              signedIn?: boolean
+              reason?: string
+              message?: string
+              warning?: string
+              manual?: boolean
+              loginId?: string
+              loginUrl?: string
+            }
             | undefined
           if (!mounted.current) return
           // 不管这一次还算不算数，账号可能已经存进去了：数字先刷新。
           refresh()
           if (attempts.current.get(channel.id) !== token) return
+          /*
+            无桌面 Chromium / Android DSH-Go：服务端已经准备好授权页，没有启动任何进程。
+            切到粘贴态，由用户用系统浏览器完成授权，再把回调地址交回来。
+          */
+          if (
+            body?.manual === true
+            && typeof body.loginUrl === 'string'
+            && typeof body.loginId === 'string'
+          ) {
+            setUi(prev => ({
+              ...prev,
+              [channel.id]: {
+                phase: 'paste-credential',
+                via: 'paste',
+                loginType: loginType ?? 'QC',
+                loginUrl: body.loginUrl,
+                loginId: body.loginId,
+                paste: '',
+                ...(typeof body.reason === 'string' && body.reason !== '' ? { message: body.reason } : {}),
+              },
+            }))
+            return
+          }
           if (body?.signedIn === true || body?.ok === true) {
             const warning = body?.warning
             finishDone(channel.id, warning !== undefined && CJK.test(warning) ? warning : undefined)
@@ -654,6 +742,53 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     if (route === undefined) return
     const value = (ui[channelId]?.paste ?? '').trim()
     if (value === '') return
+    /*
+      腾讯 Marvis：粘贴的是 OAuth 回调地址，不是凭据。服务端用本轮 loginId 校验
+      state 后一次性兑换；不能走下面「回调地址没好」的通用拒绝分支。
+    */
+    if (channelId === 'marvis') {
+      const current = ui[channelId] ?? IDLE
+      if (current.loginId === undefined) {
+        fail(channelId, '这次系统浏览器登录已过期，请重新发起登录。', 'paste')
+        return
+      }
+      const token = bump(channelId)
+      setUi(prev => ({
+        ...prev,
+        [channelId]: { ...(prev[channelId] ?? IDLE), phase: 'signing-in', via: 'paste' },
+      }))
+      try {
+        const response = await fetch(POOL_MARVIS_PASTE_PATH, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            callback: value,
+            loginId: current.loginId,
+            loginType: current.loginType ?? 'QC',
+          }),
+        })
+        const body = await response.json().catch(() => undefined) as
+          | { ok?: boolean; signedIn?: boolean; reason?: string; error?: string }
+          | undefined
+        if (!mounted.current || attempts.current.get(channelId) !== token) return
+        if (body?.ok === false || (body?.signedIn !== true && body?.ok !== true) || !response.ok) {
+          fail(
+            channelId,
+            zh(body?.reason ?? body?.error, '回调地址没被接受，请重新复制浏览器最后跳转的那条地址。'),
+            'paste',
+          )
+          return
+        }
+        finishDone(channelId)
+        refresh()
+        void load()
+      } catch (cause: unknown) {
+        if (!mounted.current || attempts.current.get(channelId) !== token) return
+        fail(channelId, zh(cause instanceof Error ? cause.message : undefined, '提交失败，可以再试一次。'), 'paste')
+      }
+      return
+    }
     /**
      * magpie 式引导（阶段 A3）：用户可能粘的是「回调地址」而不是凭据。
      * 这类地址交给凭据接口只会被当成无效 token，报一句看不懂的错。先在前端
@@ -884,22 +1019,37 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                   </svg>
                 </span>
                 <span className="banner-body">
-                  <span className="banner-t">这个渠道要粘贴凭据</span>
-                  <span className="banner-d">它的登录要过验证码或桌面流程，本页接不住。凭据只留在这台机器上，不会上传。</span>
+                  <span className="banner-t">
+                    {channel.id === 'marvis' ? '用系统浏览器完成 Marvis 登录' : '这个渠道要粘贴凭据'}
+                  </span>
+                  <span className="banner-d">
+                    {channel.id === 'marvis'
+                      ? '先在系统浏览器里完成 QQ / 微信授权，再把浏览器最后跳转的整条地址粘贴回来。授权码只在本机换取登录态，不会上传。'
+                      : '它的登录要过验证码或桌面流程，本页接不住。凭据只留在这台机器上，不会上传。'}
+                  </span>
                 </span>
               </div>
               <div className="steps">
                 <div className="step">
                   <span className="step-n">1</span>
                   <span className="step-b">
-                    <span className="step-t">{`打开${channel.name}官方控制台并登录`}</span>
+                    <span className="step-t">
+                      {channel.id === 'marvis' ? '在系统浏览器里登录' : `打开${channel.name}官方控制台并登录`}
+                    </span>
+                    {channel.id === 'marvis' ? (
+                      <span className="step-d">点下面的按钮打开授权页；页面报错也先不要关，地址栏里的 code 仍然可用。</span>
+                    ) : null}
                   </span>
                 </div>
                 <div className="step">
                   <span className="step-n">2</span>
                   <span className="step-b">
-                    <span className="step-t">复制凭据</span>
-                    <span className="step-d">bearer、cookie 串、整份文档都可以，后端会自己解析。</span>
+                    <span className="step-t">{channel.id === 'marvis' ? '复制回调地址' : '复制凭据'}</span>
+                    <span className="step-d">
+                      {channel.id === 'marvis'
+                        ? '复制以 …/marvis_oauth?code=…&state=… 结尾的整条地址；页面跳走了就按返回键回到带 code 的那一页。'
+                        : 'bearer、cookie 串、整份文档都可以，后端会自己解析。'}
+                    </span>
                   </span>
                 </div>
                 <div className="step">
@@ -909,16 +1059,56 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                   </span>
                 </div>
               </div>
+              {channel.id === 'marvis' && activeUi.loginUrl !== undefined && (
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => { openLoginInBrowser(activeUi.loginUrl as string) }}
+                  >
+                    打开系统浏览器登录
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void copyText(activeUi.loginUrl as string).then((ok) => {
+                        if (!mounted.current) return
+                        setUi(prev => ({
+                          ...prev,
+                          [channel.id]: {
+                            ...(prev[channel.id] ?? IDLE),
+                            message: ok
+                              ? '登录链接已复制，可以粘贴到系统浏览器打开。'
+                              : '复制失败，请点「打开系统浏览器登录」重试。',
+                          },
+                        }))
+                      })
+                    }}
+                  >
+                    复制登录链接
+                  </button>
+                </div>
+              )}
               <input
                 className="search"
-                type="password"
+                type={channel.id === 'marvis' ? 'text' : 'password'}
                 style={{ width: '100%' }}
-                placeholder="粘贴凭据（bearer / cookie / 整份文档）"
-                aria-label="粘贴凭据"
+                placeholder={channel.id === 'marvis'
+                  ? '粘贴浏览器最后跳转的完整地址（含 code=…）'
+                  : '粘贴凭据（bearer / cookie / 整份文档）'}
+                aria-label={channel.id === 'marvis' ? '粘贴授权回调地址' : '粘贴凭据'}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 value={pasteValue}
                 onChange={(event) => {
                   const value = event.currentTarget.value
-                  setUi(prev => ({ ...prev, [channel.id]: { phase: 'paste-credential', paste: value } }))
+                  setUi(prev => ({
+                    ...prev,
+                    [channel.id]: { ...(prev[channel.id] ?? IDLE), phase: 'paste-credential', paste: value },
+                  }))
                 }}
                 onKeyDown={(event) => { if (event.key === 'Enter') void submitPaste(channel.id) }}
               />
@@ -932,6 +1122,13 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                   提交
                 </button>
               </div>
+              {channel.id === 'marvis' ? (
+                <p className="hint">
+                  页面报错没关系：只要地址栏里还有 code=… 和 state=…，整条复制回来即可。
+                  登录链接 30 分钟内有效；过期或重复提交后请重新发起。
+                </p>
+              ) : null}
+              {activeUi.message !== undefined ? <p className="hint">{activeUi.message}</p> : null}
             </>
           )}
           {phase === 'failed' && (
@@ -948,12 +1145,26 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                   type="button"
                   className="btn btn-primary"
                   onClick={() => {
-                    if (activeUi.via === 'paste') startPaste(channel)
-                    else start(channel)
+                    if (activeUi.via === 'paste') {
+                      // Marvis 的粘贴态属于一轮系统浏览器登录；重试要重新拿 loginId。
+                      if (channel.id === 'marvis') void signIn(channel, countFor(channel), activeUi.loginType, true)
+                      else startPaste(channel)
+                    } else {
+                      start(channel)
+                    }
                   }}
                 >
                   重试
                 </button>
+                {channel.id === 'marvis' && activeUi.via !== 'paste' && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => { void signIn(channel, countFor(channel), activeUi.loginType, true) }}
+                  >
+                    改用系统浏览器登录
+                  </button>
+                )}
                 {activeUi.via !== 'paste' && canPaste(channel) && PASTE_ROUTES[channel.id] !== undefined && (
                   <button type="button" className="btn" onClick={() => { startPaste(channel) }}>改为粘贴凭据</button>
                 )}

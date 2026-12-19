@@ -6,7 +6,9 @@ import {
   expandNativeDirs,
   marvisInstallRoots,
   marvisNativeStatus,
+  marvisRootFromIcon,
   parseRegistryQuery,
+  windowsPowerShellEnv,
 } from '../src/marvis-protocol.ts'
 import { join } from 'node:path'
 
@@ -69,15 +71,34 @@ HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\U
       .toEqual(['C:\\Program Files\\Tencent\\Marvis'])
   })
 
-  it('falls back to DisplayIcon when InstallLocation is missing', () => {
+  it('uses DisplayIcon when InstallLocation is missing', () => {
     const output = `
 HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Something
 
     DisplayName    REG_SZ    Tencent Marvis
     DisplayIcon    REG_SZ    D:\\Apps\\Marvis\\Marvis.exe
 `
-    // 没有 InstallLocation 就没有根目录可用，但这条不能被误判成别的应用。
-    expect(marvisInstallRoots(parseRegistryQuery(output))).toEqual([])
+    // 有的安装项只写 DisplayIcon；图标所在目录就是安装根目录（参考项目实测踩到的漏扫）。
+    expect(marvisInstallRoots(parseRegistryQuery(output))).toEqual(['D:\\Apps\\Marvis'])
+  })
+
+  it('derives the install root from the official Application\\Uninstall.exe icon', () => {
+    expect(marvisRootFromIcon('D:\\Apps\\Marvis\\Application\\Uninstall.exe')).toBe('D:\\Apps\\Marvis')
+    expect(marvisRootFromIcon('"D:\\Apps\\Marvis\\Application\\Uninstall.exe",0')).toBe('D:\\Apps\\Marvis')
+    expect(marvisRootFromIcon('D:\\Apps\\Marvis\\Application\\1.60.3400.408\\Marvis.exe')).toBe('D:\\Apps\\Marvis')
+    expect(marvisRootFromIcon('"D:\\Apps\\Marvis\\Marvis.exe"')).toBe('D:\\Apps\\Marvis')
+    expect(marvisRootFromIcon('')).toBe('')
+  })
+
+  it('prefers InstallLocation over DisplayIcon when both exist', () => {
+    const output = `
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Marvis
+
+    DisplayName    REG_SZ    Tencent Marvis
+    InstallLocation    REG_SZ    E:\\Marvis
+    DisplayIcon    REG_SZ    D:\\Other\\Marvis\\Marvis.exe
+`
+    expect(marvisInstallRoots(parseRegistryQuery(output))).toEqual(['E:\\Marvis'])
   })
 })
 
@@ -121,5 +142,20 @@ describe('the platform gate', () => {
     } finally {
       Object.defineProperty(process, 'platform', { value: original, configurable: true })
     }
+  })
+})
+
+describe('the signature check environment', () => {
+  it('drops an inherited PowerShell 7 module path so Windows PowerShell 5.1 can autoload its own', () => {
+    // 实测：PS7 的 PSModulePath 在前时，5.1 的 Microsoft.PowerShell.Security 加载失败，
+    // Get-AuthenticodeSignature 变成 Unavailable，官方签名文件也会被拒绝。
+    const env = windowsPowerShellEnv({
+      PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules',
+      PATH: 'C:\\Windows\\System32',
+      SystemRoot: 'C:\\Windows',
+    })
+    expect(env['PSModulePath']).toBeUndefined()
+    expect(env['PATH']).toBe('C:\\Windows\\System32')
+    expect(env['SystemRoot']).toBe('C:\\Windows')
   })
 })
