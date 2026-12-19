@@ -525,6 +525,7 @@ interface ChannelEntry {
    * for a channel that in fact publishes a full catalogue.
    */
   modelError?: string | undefined
+  missingSelectedIds?: readonly string[] | undefined
   /** The counts the pack reports, for the numbers row. */
   status?: ChannelProviderStatus | undefined
 }
@@ -2271,6 +2272,9 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             // returns each vendor's own chronology, which is not the order a
             // reader answers "which one do I pick?" in.
             models: sortChannelModels(modelRows),
+            missingSelectedIds: laneRegionOf(provider) !== undefined && models.ok === true
+              ? (models.value as { missingSelectedIds?: readonly string[] } | undefined)?.missingSelectedIds
+              : undefined,
             facts: new Map<string, PoolWebChannelModel>(),
             // Filled by wave 2. `balancePending` is what makes the renderer
             // print "…" instead of "—" while it waits — that branch already
@@ -2307,6 +2311,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         balancePending: false,
         balanceError: undefined as string | undefined,
         modelError: undefined as string | undefined,
+        missingSelectedIds: undefined as readonly string[] | undefined,
       }
       /*
         名册是编译期常量，后端没答也照样列出来。
@@ -2380,6 +2385,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             ...fresh,
             models: keepModels ? realModels(previous) : fresh.models,
             modelError: keepModels ? undefined : fresh.modelError,
+            missingSelectedIds: keepModels ? previous?.missingSelectedIds : fresh.missingSelectedIds,
             facts: previous !== undefined && previous.facts.size > 0 ? previous.facts : fresh.facts,
             balances: previous?.balances ?? fresh.balances,
             /*
@@ -2567,7 +2573,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const laneRegion = laneRegionOf(provider)
       if (laneRegion !== undefined) {
         const ids = entry.models.map(model => model.id).filter(id => next.has(id))
-        const saved = await saveLaneModels(laneRegion, ids.length === 0 ? [POOL_LANE_NONE_ID] : ids)
+        const saved = await saveLaneModels(laneRegion, ids, entry.missingSelectedIds)
         if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
       } else {
         /**
@@ -2669,7 +2675,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const laneRegion = laneRegionOf(provider)
       if (laneRegion !== undefined) {
         const ids = on ? entry.models.map(model => model.id) : [POOL_LANE_NONE_ID]
-        const saved = await saveLaneModels(laneRegion, ids)
+        const saved = await saveLaneModels(laneRegion, ids, on ? entry.missingSelectedIds : [])
         if (!saved.ok) throw new Error(saved.error?.message ?? 'model selection refused')
       } else {
         /**
@@ -4939,6 +4945,12 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               </span>
             )}
           </div>
+          {chosenEntry.missingSelectedIds?.length ? (
+            <p className="hint" role="status">
+              {t?.('channelpool.missingSelected', { count: String(chosenEntry.missingSelectedIds.length) })
+                ?? `当前使用内置目录，${chosenEntry.missingSelectedIds.length} 个已选模型暂不可用。已保留选择，在线目录恢复后自动生效。`}
+            </p>
+          ) : null}
           {models.length === 0 ? (
             <p className="hint">
               {chosenEntry.modelError === undefined
