@@ -34,9 +34,9 @@ import {
   POOL_MAGPIE_PAIR_STATUS_PATH,
   POOL_MAGPIE_PROVIDER_MODELS_PATH,
   POOL_MAGPIE_PROVIDERS_PATH,
-  POOL_MAGPIE_STATUS_PATH,
   POOL_MAGPIE_UNPAIR_PATH,
 } from '../status-paths.ts'
+import { probeMagpieStatus } from './magpie-status-probe.ts'
 
 interface MagpieModeStatus {
   controlUrl?: string
@@ -196,16 +196,13 @@ export function MagpieAwareCard(props: PoolCardProps) {
   const probe = useCallback(async (forceRefresh = false) => {
     setProbing(true)
     try {
-      const url = forceRefresh ? `${POOL_MAGPIE_STATUS_PATH}?refresh=1` : POOL_MAGPIE_STATUS_PATH
-      const response = await fetch(url, { cache: 'no-store' })
+      const body = await probeMagpieStatus(forceRefresh)
       if (!mounted.current) return
-      if (!response.ok) {
+      if (body === null) {
         setStatus(null)
         return
       }
-      const body = await response.json() as { ok?: boolean; magpieMode?: MagpieModeStatus }
-      if (!mounted.current) return
-      setStatus(body.ok && body.magpieMode !== undefined ? body.magpieMode : null)
+      setStatus(body.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieModeStatus : null)
       setLastSyncedAt(Date.now())
     } catch {
       if (!mounted.current) return
