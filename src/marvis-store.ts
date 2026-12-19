@@ -6,6 +6,7 @@
  *
  * @module dsh-xdpool/marvis-store
  */
+import { randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { pluginDataDir } from './ignored.ts'
@@ -54,29 +55,40 @@ export async function readMarvisAccounts(): Promise<readonly MarvisAccount[]> {
   }
 }
 
-/** Write the whole list atomically. */
+/** Write the whole list atomically with a unique temp filename and failure cleanup. */
 async function writeAccounts(accounts: readonly MarvisAccount[]): Promise<void> {
   const target = marvisAccountsPath()
   protectJsonFileBeforeWrite(target, 'Marvis 账号文件')
   await mkdir(dirname(target), { recursive: true })
-  const temporary = `${target}.tmp`
-  await writeFile(temporary, JSON.stringify(accounts, null, 2), { encoding: 'utf8', mode: 0o600 })
-  await rename(temporary, target)
+  const temporary = `${target}.${String(process.pid)}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    await writeFile(temporary, JSON.stringify(accounts, null, 2), { encoding: 'utf8', mode: 0o600 })
+    await rename(temporary, target)
+  } catch (error: unknown) {
+    try {
+      await unlink(temporary)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
 }
 
 /**
- * Add or replace one account.
+ * Add or replace one account in place.
  *
- * Keyed by `openid`, so signing into the same account again refreshes its token instead of
- * appending a duplicate — which is what a user does when a session expires.
+ * Keyed by `openid`, so signing into or refreshing the same account updates its slot
+ * without pushing it to the tail and scrambling the card order.
  *
  * R5c（F04）：保存与删除共用同一路径锁，读改写整体串行。
  */
 export async function saveMarvisAccount(account: MarvisAccount): Promise<void> {
   await withStoreLock(marvisAccountsPath(), async () => {
     const existing = await readMarvisAccounts()
-    const next = existing.filter(entry => entry.openid !== account.openid)
-    next.push(account)
+    const next = existing.slice()
+    const idx = next.findIndex(entry => entry.openid === account.openid)
+    if (idx >= 0) next[idx] = account
+    else next.push(account)
     await writeAccounts(next)
   })
 }

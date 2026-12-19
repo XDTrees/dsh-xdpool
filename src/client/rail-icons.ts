@@ -15,6 +15,7 @@ export const RAIL_ICONS = {
   channels: LOGIN_ICON,
   login: LOGIN_ICON,
   aggregate: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+  magpie: '<path d="M12 3l3 6 6 1-4.5 4.2 1.2 6.3L12 17.6 6.3 20.5l1.2-6.3L3 10l6-1z"/>',
   ledger: '<path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/>',
   routing: '<path d="M6 3v18M18 3v18M6 8h12M6 16h12"/>',
   gateway: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/>',

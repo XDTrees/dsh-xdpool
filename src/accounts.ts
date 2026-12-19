@@ -1415,12 +1415,28 @@ export class WorkBuddyAccountPool {
           }
           continue
         }
+        const restoreNow = Date.now()
+        const restoredModels: Record<string, number> = {}
+        if (entry.modelCooldowns !== undefined && typeof entry.modelCooldowns === 'object') {
+          for (const [m, until] of Object.entries(entry.modelCooldowns)) {
+            if (typeof until === 'number' && Number.isFinite(until) && until > restoreNow) {
+              restoredModels[m] = until
+            }
+          }
+        }
+        const restoredCooldown = typeof entry.cooldownUntilMs === 'number' && entry.cooldownUntilMs > restoreNow
+          ? entry.cooldownUntilMs
+          : 0
+        const restoredDead = typeof entry.credentialDeadUntilMs === 'number' && entry.credentialDeadUntilMs > restoreNow
+          ? entry.credentialDeadUntilMs
+          : 0
         byId.set(entry.id, {
           id: entry.id,
           label: entry.label,
           credential: entry.credential,
-          cooldownUntilMs: 0,
-          modelCooldowns: {},
+          cooldownUntilMs: restoredCooldown,
+          modelCooldowns: restoredModels,
+          ...(restoredDead > 0 ? { credentialDeadUntilMs: restoredDead } : {}),
           rateLimitHits: 0,
         })
       }
@@ -2678,6 +2694,16 @@ ${new Date(until).toISOString()}
     )
   }
 
+  /** Persist active cooldown/dead-credential state so restarts do not retry already rate-limited accounts. */
+  private persistCooldowns(): void {
+    if (!this.persistent || this.accounts.length === 0) return
+    void withAccountStoreTransaction(this.storePath, async () => {
+      await saveStoredAccounts(this.storePath, this.accounts)
+    }).catch((error: unknown) => {
+      this.logger?.warn(`dsh-xdpool: failed to persist cooldown state: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
   /**
    * Mark an account (or one of its models) rate-limited.
    *
@@ -2697,12 +2723,14 @@ ${new Date(until).toISOString()}
         `dsh-xdpool: ${account.label} rate-limited on model ${modelId}; ` +
           `cooling that model until ${new Date(until).toISOString()}`,
       )
+      this.persistCooldowns()
       return
     }
     account.cooldownUntilMs = Math.max(account.cooldownUntilMs, until)
     this.logger?.warn(
       `dsh-xdpool: account ${account.label} rate-limited; cooling until ${new Date(until).toISOString()}`,
     )
+    this.persistCooldowns()
   }
 
   /** Clear all cooldowns (account-wide and per-model), e.g. from a reset command. */
@@ -2717,6 +2745,7 @@ ${new Date(until).toISOString()}
       // and the benefit is that a working account is never hidden by a stale mark.
       account.credentialDeadUntilMs = 0
     }
+    this.persistCooldowns()
   }
 
   /** Diagnostics snapshot. Account-wide cooling count (per-model cooling excluded:
