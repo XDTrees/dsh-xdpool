@@ -1,6 +1,18 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.4](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.3...dsh-xdpool-v3.5.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **catalog:** fallback 不再按 live 白名单静默裁掉模型 ([#179](https://github.com/XDTrees/dsh-xdpool/issues/179)) ([16e4b7b](https://github.com/XDTrees/dsh-xdpool/commit/16e4b7be2b36119f20e84829b093e468eb22138c))
+* **catalog:** 内置目录提示缺失模型并保留用户的白名单和全关选择 ([#179](https://github.com/XDTrees/dsh-xdpool/issues/179)) ([0b5df06](https://github.com/XDTrees/dsh-xdpool/commit/0b5df062af60035895f840576f65b6397d66cd6f))
+* **channel-pack:** 继承全局选号策略并修正轮询顺序 ([#277](https://github.com/XDTrees/dsh-xdpool/issues/277)) ([ffb38a8](https://github.com/XDTrees/dsh-xdpool/commit/ffb38a844a4bd248f15d5ad18cec632585c8a49f))
+* **channel-pack:** 让 getAvailableAccount 真正消费每渠道使用策略 ([#277](https://github.com/XDTrees/dsh-xdpool/issues/277)) ([d793d19](https://github.com/XDTrees/dsh-xdpool/commit/d793d19f1e274c63cb782d53fe1a55c78998230b))
+* **creditdot:** 以宿主 data-provider-id 与精确模型 id 认定当前渠道 ([#274](https://github.com/XDTrees/dsh-xdpool/issues/274)) ([1a8db1e](https://github.com/XDTrees/dsh-xdpool/commit/1a8db1ea1e2fa1428089154b7b168727d30d1d6f))
+* **creditdot:** 监听当前输入框的渠道变更，纠正同名模型额度归属 ([#274](https://github.com/XDTrees/dsh-xdpool/issues/274)) ([b945bf4](https://github.com/XDTrees/dsh-xdpool/commit/b945bf4221188417babaf98be67925aac03806ea))
+
 ## [3.5.3](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.2...dsh-xdpool-v3.5.3) (2026-12-19)
 
 
