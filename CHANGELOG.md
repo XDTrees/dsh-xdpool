@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.0...dsh-xdpool-v3.5.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **doubao:** 映射 window_type=4 月度套餐并兜底未知/过期窗口 ([#301](https://github.com/XDTrees/dsh-xdpool/issues/301)) ([#311](https://github.com/XDTrees/dsh-xdpool/issues/311)) ([091f155](https://github.com/XDTrees/dsh-xdpool/commit/091f15542e4881f51b03d05a49066ace00dc24d1))
+
 ## [3.5.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.4.5...dsh-xdpool-v3.5.0) (2026-12-19)
 
 
