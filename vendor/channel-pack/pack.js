@@ -29560,22 +29560,26 @@ function sanitizeSelectionTouched(raw) {
 }
 function sanitizeAccounts(raw) {
   if (!Array.isArray(raw)) return [];
-  const accounts = [];
+  // [xdpool-local] issue #307: same credentialRef accumulated as duplicate rows
+  // (cred-* written back from synthetic orphans). Keep one row per ref, newest createdAt.
+  const byRef = /* @__PURE__ */ new Map();
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const candidate = entry;
     if (typeof candidate.id !== "string" || candidate.id.length === 0) continue;
     if (typeof candidate.provider !== "string" || candidate.provider.length === 0) continue;
     if (typeof candidate.credentialRef !== "string" || candidate.credentialRef.length === 0) continue;
-    accounts.push({
+    const normalized = {
       ...candidate,
       enabled: candidate.enabled !== false,
       refreshable: candidate.refreshable !== false,
       nickname: typeof candidate.nickname === "string" ? candidate.nickname : candidate.id,
       createdAt: typeof candidate.createdAt === "number" ? candidate.createdAt : Date.now()
-    });
+    };
+    const previous = byRef.get(normalized.credentialRef);
+    if (previous === void 0 || normalized.createdAt >= previous.createdAt) byRef.set(normalized.credentialRef, normalized);
   }
-  return accounts;
+  return [...byRef.values()];
 }
 var SettingsStore = class {
   constructor(scope) {
@@ -30273,6 +30277,21 @@ var AccountPool = class {
    * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
    */
   async writeAccounts(accounts, options = {}) {
+    this.ensureLoaded();
+    // [xdpool-local] issue #307: readAccounts() merges synthetic cred-* orphans that are not
+    // persisted rows. Mutators that started from readAccounts() then wrote the whole merged
+    // array back, duplicating orphans into state.json on every login/refresh. Never persist a
+    // synthetic row; reflect its in-memory updates (rate limits etc.) back into orphanCache.
+    if (Array.isArray(this.orphanCache) && this.orphanCache.length > 0) {
+      const persistedIds = new Set((this.cache ?? []).map((entry) => entry.id));
+      const syntheticIds = new Set(this.orphanCache.map((entry) => entry.id));
+      for (const row of accounts) {
+        if (!syntheticIds.has(row.id) || persistedIds.has(row.id)) continue;
+        const oi = this.orphanCache.findIndex((entry) => entry.id === row.id);
+        if (oi !== -1) this.orphanCache[oi] = row;
+      }
+      accounts = accounts.filter((entry) => !syntheticIds.has(entry.id) || persistedIds.has(entry.id));
+    }
     /**
      * [xdpool-local] 空表保护 —— issue #200。
      *
@@ -30736,30 +30755,51 @@ var AccountPool = class {
   }
   /** 添加新账号（登录成功后调用） */
   async addAccount(entry) {
-    const accounts = [...this.readAccounts(), entry];
+    this.ensureLoaded();
+    const accounts = this.cache.slice();
+    const entryRef = typeof entry?.credentialRef === "string" ? entry.credentialRef : "";
+    // [xdpool-local] issue #307: merge by id/credentialRef instead of appending a duplicate.
+    const idx = accounts.findIndex((a) => a.id === entry.id || entryRef !== "" && a.credentialRef === entryRef);
+    if (idx === -1) accounts.push(entry);
+    else accounts[idx] = { ...accounts[idx], ...entry, id: accounts[idx].id };
     await this.writeAccounts(accounts);
   }
   /** 更新账号部分字段 */
   async updateAccount(id, patch) {
-    const accounts = this.readAccounts();
+    this.ensureLoaded();
+    const accounts = this.cache;
     const idx = accounts.findIndex((a) => a.id === id);
-    if (idx === -1) throw new Error(`Account ${id} not found`);
+    if (idx === -1) {
+      // [xdpool-local] issue #307: synthetic orphans are not pool-document rows; keep their
+      // metadata updates in memory only instead of materialising them into state.json.
+      const oi = Array.isArray(this.orphanCache) ? this.orphanCache.findIndex((a) => a.id === id) : -1;
+      if (oi !== -1) {
+        this.orphanCache[oi] = { ...this.orphanCache[oi], ...patch };
+        return;
+      }
+      throw new Error(`Account ${id} not found`);
+    }
     const next = [...accounts];
     next[idx] = { ...next[idx], ...patch };
     await this.writeAccounts(next);
   }
   /** 删除账号（同时清理凭据） */
   async removeAccount(id) {
-    const entry = this.readAccounts().find((a) => a.id === id);
+    this.ensureLoaded();
+    const entry = this.cache.find((a) => a.id === id)
+      ?? (Array.isArray(this.orphanCache) ? this.orphanCache.find((a) => a.id === id) : void 0);
     if (!entry) return;
     try {
       await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
     } catch {
     }
-    // 显式删除：可以删到空，带上 allowEmpty。
-    await this.writeAccounts(this.readAccounts().filter((a) => a.id !== id), { allowEmpty: true });
-  }
-  /**
+    const orphanIdx = Array.isArray(this.orphanCache) ? this.orphanCache.findIndex((a) => a.id === id) : -1;
+    if (orphanIdx !== -1) this.orphanCache = this.orphanCache.filter((a) => a.id !== id);
+    // [xdpool-local] issue #307: only persisted rows are written back (synthetic orphans never are).
+    if (this.cache.some((a) => a.id === id)) {
+      await this.writeAccounts(this.cache.filter((a) => a.id !== id), { allowEmpty: true });
+    }
+  }  /**
    * 重排某 provider 下账号的顺序（Channel Pack 拖拽排序）。
    *
    * ## 为什么顺序有实际意义
