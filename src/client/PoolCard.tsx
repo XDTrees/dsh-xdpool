@@ -52,6 +52,7 @@ import { POOL_CARD_AVATAR } from './avatar.ts'
 import { PoolShell, PageHero, initialShellTab, rememberedShellTab } from './shell.tsx'
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
+import { MagpieFusionPage } from './MagpieFusionPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
 import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
@@ -567,6 +568,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    */
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
+    { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
     { id: 'routing', label: t?.('shell.tabRouting') ?? 'Routing' },
@@ -1622,6 +1624,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
+        : page === 'magpie' ? <MagpieFusionPage t={t} />
         : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />

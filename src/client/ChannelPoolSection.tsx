@@ -124,6 +124,7 @@ import {
   POOL_MARVIS_SESSION_PATH,
   POOL_MARVIS_OPTIONS_PATH,
   POOL_MARVIS_NATIVE_PATH,
+  POOL_MARVIS_REFRESH_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from '../status-paths.ts'
 // The DATA module, not `doubao-llm.ts`: the latter reaches `node:fs`/`node:child_process`
@@ -900,6 +901,8 @@ interface MarvisFirstLineSettings {
   uskeyMode: MarvisUskeyModeValue
   /** 出票状态；旧后端没有这个字段时不画。 */
   uskey?: MarvisUskeyState
+  /** 单号软上限切换阈值（0 = 关闭；如 4000000 表示用满 400 万切下个号）。 */
+  softCapTokens: number
 }
 
 function marvisUskeyModeOf(raw: unknown): MarvisUskeyModeValue {
@@ -929,11 +932,14 @@ function marvisUskeyStateOf(body: Record<string, unknown>): MarvisUskeyState | u
 function marvisFirstLineOf(body: Record<string, unknown>): MarvisFirstLineSettings {
   const mode = body['mode']
   const uskey = marvisUskeyStateOf(body)
+  const rawCap = Number(body['softCapTokens'] ?? 0)
+  const softCapTokens = Number.isFinite(rawCap) && rawCap > 0 ? Math.min(10_000_000, Math.floor(rawCap)) : 0
   return {
     mode: mode === 'always' || mode === 'off' || mode === 'blocked' ? mode : 'blocked',
     text: typeof body['text'] === 'string' ? body['text'] : '',
     effective: typeof body['effective'] === 'string' ? body['effective'] : '',
     uskeyMode: marvisUskeyModeOf(body['uskeyMode']),
+    softCapTokens,
     ...(uskey === undefined ? {} : { uskey }),
   }
 }
@@ -955,6 +961,7 @@ async function saveMarvisFirstLine(
     mode?: MarvisFirstLineSettings['mode']
     text?: string
     uskeyMode?: MarvisUskeyModeValue
+    softCapTokens?: number
   },
 ): Promise<MarvisFirstLineSettings | undefined> {
   try {
@@ -3119,7 +3126,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     accountId: string,
     // `claim` is Doubao's own: its credits come from campaign tasks, which the generic pack
     // actions know nothing about.
-    action: 'refresh' | 'test' | 'toggle' | 'delete' | 'claim',
+    action: 'refresh' | 'refreshToken' | 'test' | 'toggle' | 'delete' | 'claim',
   ): Promise<void> => {
     markBusy(provider, true)
     try {
@@ -3183,6 +3190,23 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           invalidatePoolSnapshot()
           await load()
           setNotice('已删除这个 Marvis 账号')
+          return
+        }
+        if (action === 'refreshToken') {
+          const response = await fetch(POOL_MARVIS_REFRESH_PATH, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ openid: accountId }),
+          })
+          const body = await response.json().catch(() => undefined) as { ok?: boolean; reason?: string } | undefined
+          if (!mountedRef.current) return
+          if (body?.ok === true) {
+            await refreshBalances(provider, true, true)
+            if (mountedRef.current) setNotice('登录态续期成功')
+            return
+          }
+          setNotice(body?.reason ?? '登录态续期失败，请重新登录该账号')
           return
         }
         await refreshBalances(provider, true, true)
@@ -4369,6 +4393,37 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   </span>
                 )}
               </span>
+              <span
+                className="banner-d"
+                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+              >
+                <span>单号软上限轮换</span>
+                <select
+                  className="tiny"
+                  aria-label="Marvis 单号软上限轮换阈值"
+                  value={String(marvisFirstLine.softCapTokens)}
+                  disabled={isBusy}
+                  onChange={(event) => {
+                    const nextCap = Number(event.target.value)
+                    if (!Number.isFinite(nextCap) || nextCap < 0) return
+                    setMarvisFirstLine({ ...marvisFirstLine, softCapTokens: nextCap })
+                    void saveMarvisFirstLine({ softCapTokens: nextCap }).then((next) => {
+                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                    })
+                  }}
+                >
+                  <option value="0">关闭（按顺序故障转移）</option>
+                  <option value="2000000">200 万 token 后切换</option>
+                  <option value="4000000">400 万 token 后切换</option>
+                  <option value="6000000">600 万 token 后切换</option>
+                  <option value="8000000">800 万 token 后切换</option>
+                </select>
+                <span>
+                  {marvisFirstLine.softCapTokens > 0
+                    ? `单号用满 ${wanDigits(marvisFirstLine.softCapTokens)} 万 token 自动切下一个，全员达标后轮询剩余额度`
+                    : '未设置软上限，多账号按顺序使用并在限流/风控/满额时自动切换'}
+                </span>
+              </span>
             </span>
           </div>
         ) : null}
@@ -4555,6 +4610,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                           </span>
                         )}
                         <span className="login-kind">Marvis 令牌</span>
+                        {quota !== undefined && quota.error === undefined && total > 0 && quota.used >= total ? (
+                          <span className="pill" data-tone="err">今日已满</span>
+                        ) : quota !== undefined && quota.error === undefined && (marvisFirstLine?.softCapTokens ?? 0) > 0 && quota.used >= (marvisFirstLine?.softCapTokens ?? 0) ? (
+                          <span className="pill" data-tone="ok">{`已满 ${wanDigits(marvisFirstLine?.softCapTokens ?? 0)} 万`}</span>
+                        ) : null}
                       </div>
                       <div className="quota">
                         <div className="quota-bar" data-low={low ? 'true' : undefined}>
@@ -4583,6 +4643,10 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                         <button type="button" className="tiny" disabled={isBusy}
                           onClick={() => { void accountAction(channel.id, account.id, 'refresh') }}>
                           刷新用量
+                        </button>
+                        <button type="button" className="tiny" disabled={isBusy}
+                          onClick={() => { void accountAction(channel.id, account.id, 'refreshToken') }}>
+                          刷新登录态
                         </button>
                         <button type="button" className="tiny ic-delete-btn"
                           data-delete-key={deleteKey}

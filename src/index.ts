@@ -6,6 +6,8 @@
  * @module dsh-xdpool/index
  */
 import { creditReservesWith } from './credit-reserve.ts'
+import { installSafeFetch, safeFetch } from './safe-fetch.ts'
+import { registerMagpieFusionRoutes } from './magpie-fusion.ts'
 import { createDoubaoLlm, DOUBAO_CHANNEL as DOUBAO_LANE_CHANNEL } from './doubao-llm.ts'
 import { registerDoubaoRoutes } from './doubao-routes.ts'
 import { registerChannelUsageRoute } from './channel-usage-route.ts'
@@ -574,6 +576,11 @@ export interface Config {
    */
   marvisUskeyMode?: 'auto' | 'native' | 'local'
   /**
+   * Optional per-account Marvis daily token soft cap before rotating to the next account.
+   * `0` (default) disables soft-cap switching; e.g. `4000000` switches after 4M tokens per account.
+   */
+  marvisSoftCapTokens?: number
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -833,6 +840,10 @@ export const Config: z<Config> = z.object({
     z.union(['auto', 'native', 'local']).default('auto')
       .description('Marvis uskey generation: auto (Windows native SDK only; stop with a diagnosis when unavailable) or native (same, explicit). Legacy "local" is still accepted for old settings but maps to auto and never generates random tickets.'),
   ),
+  marvisSoftCapTokens: asVolatile(
+    z.number().min(0).default(0)
+      .description('Marvis per-account daily token soft cap before rotating to the next account (0 disables soft-cap switching; e.g. 4000000 rotates every 4M tokens).'),
+  ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
    * local pool is built; the pairing token itself is never stored in settings.
@@ -962,6 +973,7 @@ let freeLaneSwitch: (enabled: boolean) => void = () => {}
  * because its models read the shim origin at construction time.
  */
 export function apply(ctx: Context, config: Config = {}): void {
+  installSafeFetch()
   /*
    * Volatile settings fields arrive as `{ get(): T }` on newer hosts. The
    * branch below runs before `current()` exists, so peel the references here;
@@ -2226,14 +2238,45 @@ function canonicalJson(value: unknown): string {
         mode: current().marvisFirstLineMode ?? 'blocked',
         text: current().marvisFirstLineText ?? '',
         uskeyMode: current().marvisUskeyMode ?? 'auto',
+        softCapTokens: current().marvisSoftCapTokens ?? 0,
       }),
       saveOptions: async (patch) => {
         if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
         if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
         if (patch.uskeyMode !== undefined) await setSetting('marvisUskeyMode', patch.uskeyMode, patch.uskeyMode)
+        if (patch.softCapTokens !== undefined) await setSetting('marvisSoftCapTokens', patch.softCapTokens, patch.softCapTokens)
       },
       trustedHosts,
     })
+    try {
+      registerMagpieFusionRoutes(webCtx, {
+        xdpoolAccounts: async () => {
+          const list: { id: string; channel: string; label: string; enabled?: boolean }[] = []
+          for (const account of core.pool.list()) {
+            list.push({
+              id: account.id,
+              channel: regionOf(account.credential.domain ?? '') === 'global' ? 'workbuddy' : 'buddy',
+              label: account.label,
+              enabled: !core.pool.isDisabled(account.id),
+            })
+          }
+          for (const m of await readMarvisAccounts()) {
+            list.push({
+              id: m.openid,
+              channel: 'marvis',
+              label: m.nickname ?? m.openid.slice(-6),
+              enabled: true,
+            })
+          }
+          return list
+        },
+        onChanged: () => { channelLane.invalidate() },
+        trustedHosts,
+      })
+      recordStartupNote('routes: magpie-fusion ok')
+    } catch (error: unknown) {
+      recordStartupNote(`routes: magpie-fusion FAILED: ${describeError(error)}`)
+    }
     /**
      * 探针：确认 webServer 这条注入真的进来了。
      *
@@ -3094,6 +3137,8 @@ function canonicalJson(value: unknown): string {
             [MARVIS_PROVIDER_ID],
             new MarvisHostAdapter({
               account: () => defaultMarvisAccount(),
+              accounts: () => readMarvisAccounts(),
+              softCapTokens: () => current().marvisSoftCapTokens ?? 0,
               /** 每次请求现读：卡片上改完立刻生效，不必重启宿主。 */
               firstLine: () => ({
                 mode: current().marvisFirstLineMode ?? 'blocked',
@@ -3549,3 +3594,4 @@ function canonicalJson(value: unknown): string {
 }
 void ({} as unknown as Context | undefined)
 export type { Context }
+export { installSafeFetch, safeFetch }

@@ -35,12 +35,18 @@ export const ACCOUNTS_FILE_NAME = 'accounts.json'
  */
 export const NON_SNAPSHOT_FILES = [ACCOUNTS_FILE_NAME, 'ignored.json', 'preferred.json'] as const
 
-/** One durably stored account: identity plus the credential that worked. */
+/** One durably stored account: identity plus the credential that worked, plus optional unexpired cooldowns. */
 export interface StoredAccount {
   id: string
   label: string
   credential: WorkBuddyCredential
   savedAtMs: number
+  /** Unexpired per-model rate-limit timestamps (ms) persisted across restarts. */
+  modelCooldowns?: Record<string, number>
+  /** Unexpired account-wide cooldown timestamp (ms). */
+  cooldownUntilMs?: number
+  /** Unexpired dead-credential cooldown timestamp (ms). */
+  credentialDeadUntilMs?: number
 }
 
 /** Absolute path of the durable account list. */
@@ -273,12 +279,30 @@ export async function saveStoredAccounts(path: string, accounts: readonly WorkBu
     quarantined = `${path}.corrupt-${new Date().toISOString().replaceAll(':', '-').replaceAll('.', '-')}`
     await rename(path, quarantined)
   }
-  const stored: StoredAccount[] = accounts.map(account => ({
-    id: account.id,
-    label: account.label,
-    credential: account.credential,
-    savedAtMs: Date.now(),
-  }))
+  const now = Date.now()
+  const stored: StoredAccount[] = accounts.map(account => {
+    const activeModels: Record<string, number> = {}
+    for (const [modelId, until] of Object.entries(account.modelCooldowns ?? {})) {
+      if (typeof until === 'number' && Number.isFinite(until) && until > now) {
+        activeModels[modelId] = until
+      }
+    }
+    const cooldownUntilMs = typeof account.cooldownUntilMs === 'number' && account.cooldownUntilMs > now
+      ? account.cooldownUntilMs
+      : undefined
+    const credentialDeadUntilMs = typeof account.credentialDeadUntilMs === 'number' && account.credentialDeadUntilMs > now
+      ? account.credentialDeadUntilMs
+      : undefined
+    return {
+      id: account.id,
+      label: account.label,
+      credential: account.credential,
+      savedAtMs: now,
+      ...(Object.keys(activeModels).length === 0 ? {} : { modelCooldowns: activeModels }),
+      ...(cooldownUntilMs === undefined ? {} : { cooldownUntilMs }),
+      ...(credentialDeadUntilMs === undefined ? {} : { credentialDeadUntilMs }),
+    }
+  })
   const document = JSON.stringify({ version: 1, accounts: stored }, null, 2) + '\n'
   // Owner-only: this file carries `accessToken` / `refreshToken` verbatim, and a
   // plain writeFile leaves it at the process umask (typically 0644, readable by

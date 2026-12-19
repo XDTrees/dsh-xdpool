@@ -3,6 +3,20 @@ import { Api, Model } from "@earendil-works/pi-ai";
 import { PiAiAdapter } from "@deepseek-ai/dsh-llm-pi-ai";
 import { Context, Context as Context$1 } from "@deepseek-ai/cordis";
 import { SettingsNamespace } from "@deepseek-ai/dsh-settings";
+//#region src/safe-fetch.d.ts
+/**
+ * Spec-compatible Fetch backed 100% by Node's native `node:http` / `node:https`.
+ *
+ * Outside Electron, if a test runner replaced `globalThis.fetch`, delegates to the
+ * test mock so existing unit test suites continue working unchanged.
+ */
+export declare function safeFetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+/**
+ * Installs `safeFetch` onto `globalThis.fetch` inside Electron / DSH host runtimes
+ * (or when `DSH_XDPOOL_SAFE_FETCH=1` is set), never overriding test mocks under Vitest.
+ */
+export declare function installSafeFetch(): boolean;
+//#endregion
 //#region src/task-events.d.ts
 /**
  * The event chains that light up the client-scored daily tasks.
@@ -1917,6 +1931,8 @@ export declare class WorkBuddyAccountPool {
    * shim then rotates to a different account instead of failing the request.
    */
   penalizeExhausted(accountId: string): void;
+  /** Persist active cooldown/dead-credential state so restarts do not retry already rate-limited accounts. */
+  private persistCooldowns;
   /**
    * Mark an account (or one of its models) rate-limited.
    *
@@ -5411,6 +5427,11 @@ export interface Config {
    * `auto` 处理并失败闭合。旧配置没有这个键时同样按 `auto` 处理。
    */
   marvisUskeyMode?: 'auto' | 'native' | 'local';
+  /**
+   * Optional per-account Marvis daily token soft cap before rotating to the next account.
+   * `0` (default) disables soft-cap switching; e.g. `4000000` switches after 4M tokens per account.
+   */
+  marvisSoftCapTokens?: number;
   /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and

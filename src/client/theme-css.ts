@@ -323,3 +323,737 @@ label.sw:has(input:checked)::after {
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fg) 30%, transparent);
 }
 `
+
+/**
+ * UI 精细化抛光 v2：空间层次、触感交互、三套主题一致性与无障碍降动效。
+ *
+ * 严格限定在 `.app` / `.xdp-` / `.dsm-xdpool-` 作用域内，只覆盖设计稿既有选择器，
+ * 不新造页面级布局类名，也不向宿主页面泄漏任何全局样式。
+ */
+export const UI_POLISH_CSS = `
+/* 统一插件内部细窄滚动条 */
+.app .main::-webkit-scrollbar,
+.app .list-scroll::-webkit-scrollbar,
+.app .pick-list::-webkit-scrollbar,
+.app .xdp-pop-body::-webkit-scrollbar,
+.app .code::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.app .main::-webkit-scrollbar-track,
+.app .list-scroll::-webkit-scrollbar-track,
+.app .pick-list::-webkit-scrollbar-track,
+.app .xdp-pop-body::-webkit-scrollbar-track,
+.app .code::-webkit-scrollbar-track {
+  background: transparent;
+}
+.app .main::-webkit-scrollbar-thumb,
+.app .list-scroll::-webkit-scrollbar-thumb,
+.app .pick-list::-webkit-scrollbar-thumb,
+.app .xdp-pop-body::-webkit-scrollbar-thumb,
+.app .code::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.app .main::-webkit-scrollbar-thumb:hover,
+.app .list-scroll::-webkit-scrollbar-thumb:hover,
+.app .pick-list::-webkit-scrollbar-thumb:hover,
+.app .xdp-pop-body::-webkit-scrollbar-thumb:hover,
+.app .code::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text) 30%, transparent);
+  background-clip: content-box;
+}
+
+/* 左侧功能导航栏 */
+.app .rail {
+  background: color-mix(in srgb, var(--bg) 94%, var(--surface));
+}
+.app .rail-brand {
+  padding-bottom: var(--s4);
+  margin-bottom: var(--s1);
+  border-bottom: 1px solid var(--line);
+}
+.app .rail-logo {
+  box-shadow: 0 0 0 1px var(--line-2), var(--sh-sm);
+  transition: box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.app .rail-brand:hover .rail-logo {
+  box-shadow: 0 0 0 1px var(--accent-line), var(--sh-sm);
+}
+.app .rail-item {
+  border-radius: var(--r-md);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.app .rail-item:hover {
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+.app .rail-item[aria-current="page"] {
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.app .rail-item[aria-current="page"]::before {
+  width: 3px;
+  height: 18px;
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.app .rail-item svg {
+  transition: opacity var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.app .rail-item:hover svg {
+  opacity: .95;
+}
+.app .rail-foot {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+.app[data-w="phone"] .rail-brand {
+  border-bottom: 0;
+  margin-bottom: 0;
+}
+.app[data-w="phone"] .rail-foot {
+  border-top: 0;
+  padding: 0;
+}
+.app[data-w="phone"] .rail-item[aria-current="page"]::before {
+  display: none;
+}
+
+/* 渠道侧栏：汇总三格边框、分组徽章、未连渠道悬停显色 */
+.app .list-head {
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 30%, var(--surface)), var(--surface));
+}
+.app .list-stats {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--sh-sm);
+}
+.app .ls {
+  padding: 7px var(--s2);
+  background: var(--surface);
+  transition: background var(--t-fast) var(--ease);
+}
+.app .ls:hover {
+  background: var(--surface-2);
+}
+.app .ls-v {
+  font-weight: 700;
+  color: var(--text);
+}
+.app .list-group::before {
+  width: 5px;
+  height: 5px;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.app .list-group[data-empty="true"]::before {
+  box-shadow: none;
+}
+.app .list-group .list-group-n {
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.app .ch {
+  border-radius: var(--r-md);
+  padding: 6px 8px;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.app .ch-mark {
+  box-shadow: 0 0 0 1px var(--line);
+  transition: opacity var(--t-base) var(--ease), filter var(--t-base) var(--ease), transform var(--t-fast) var(--ease);
+}
+.app .ch:hover .ch-mark {
+  transform: scale(1.04);
+}
+.app .ch[data-bound="false"]:hover .ch-mark {
+  opacity: .92;
+  filter: grayscale(0);
+}
+.app .ch[data-bound="false"]:hover .ch-name {
+  color: var(--text);
+}
+.app .ch[aria-current="true"] {
+  background: var(--accent-dim);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-line), inset 2px 0 0 var(--accent);
+}
+.app[data-w="narrow"] .ch[aria-current="true"],
+.app[data-w="phone"] .ch[aria-current="true"] {
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--accent-fg, var(--accent-ink));
+}
+.app[data-w="narrow"] .ch[aria-current="true"] .ch-n,
+.app[data-w="phone"] .ch[aria-current="true"] .ch-n {
+  color: var(--accent-fg, var(--accent-ink));
+}
+
+/* 顶栏毛玻璃吸附、按钮触感与统一输入聚焦 */
+.app .mhead {
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  box-shadow: 0 8px 24px -18px rgba(0, 0, 0, .38);
+}
+.app[data-w="phone"] .mhead {
+  padding: var(--s3);
+  margin-bottom: var(--s2);
+}
+.app .btn {
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+}
+.app .btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--line-3);
+  box-shadow: var(--sh-sm);
+}
+.app .btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px rgba(0, 0, 0, .18);
+}
+.app .btn-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24), 0 4px 14px -3px color-mix(in srgb, var(--accent) 46%, transparent);
+}
+.app .tiny,
+.app a.tiny {
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface-2) 62%, transparent);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.app .tiny:hover:not(:disabled),
+.app a.tiny:hover {
+  background: var(--surface-3);
+  color: var(--text);
+  border-color: var(--line-3);
+}
+.app .tiny-primary {
+  background: var(--accent);
+  border-color: transparent;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .16);
+}
+.app .tiny-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: transparent;
+  color: var(--accent-fg, var(--accent-ink));
+  box-shadow: 0 3px 10px -2px color-mix(in srgb, var(--accent) 42%, transparent);
+}
+.app .btn-danger,
+.app .tiny.btn-danger {
+  color: var(--danger);
+  border-color: color-mix(in oklch, var(--danger) 36%, transparent);
+  background: color-mix(in oklch, var(--danger) 6%, transparent);
+}
+.app .btn-danger:hover:not(:disabled),
+.app .tiny.btn-danger:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--danger) 14%, transparent);
+  border-color: color-mix(in oklch, var(--danger) 58%, transparent);
+  color: var(--danger);
+}
+.app .search,
+.app .input,
+.app .select,
+.app .ctx-select,
+.app .vd-input {
+  transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.app .search:hover,
+.app .input:hover,
+.app .select:hover,
+.app .ctx-select:hover,
+.app .vd-input:hover {
+  border-color: var(--line-3);
+}
+.app .search:focus,
+.app .input:focus,
+.app .select:focus,
+.app .ctx-select:focus,
+.app .vd-input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 2px var(--accent-dim);
+}
+
+/* 信息横幅与即时反馈条 */
+@keyframes xdp-fade-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: none; }
+}
+.app .banner {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, var(--surface)), var(--surface) 64%);
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+  box-shadow: inset 3px 0 0 var(--accent), var(--sh-sm);
+}
+.app .banner-icon {
+  background: var(--accent-dim);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.app .hint {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 6%, var(--surface)), var(--surface) 45%);
+  box-shadow: var(--sh-sm);
+  animation: xdp-fade-in 180ms var(--ease);
+}
+
+/* KPI、策略卡与分段控件 */
+.app .kpi,
+.app .policy,
+.app .card,
+.app .lane {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 38%, var(--surface)), var(--surface));
+  transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease);
+}
+.app .kpi {
+  padding: 14px var(--s4);
+  gap: 3px;
+}
+.app .kpi:hover,
+.app .policy:hover,
+.app .lane:hover {
+  border-color: var(--line-2);
+  box-shadow: var(--sh-sm);
+}
+.app .kpi-k,
+.app .policy-k {
+  font-weight: 500;
+  letter-spacing: .01em;
+}
+.app .policy {
+  padding: 14px var(--s4);
+  gap: var(--s2);
+}
+.app .policy-v {
+  flex-wrap: wrap;
+}
+.app .policy-hint {
+  color: var(--muted);
+  line-height: 1.55;
+}
+.app .seg {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg) 50%, var(--surface-2));
+  padding: 3px;
+  gap: 2px;
+}
+.app .seg button {
+  border-radius: 6px;
+  padding: 0 11px;
+}
+.app .seg button:hover {
+  background: color-mix(in srgb, var(--surface-3) 65%, transparent);
+}
+.app .seg button[aria-pressed="true"] {
+  background: var(--accent-dim);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-line), var(--sh-sm);
+  font-weight: 600;
+}
+.app .summary {
+  box-shadow: var(--sh-sm);
+}
+.app .sum-cell {
+  transition: background var(--t-fast) var(--ease);
+}
+.app .sum-cell:hover {
+  background: color-mix(in srgb, var(--surface-2) 55%, var(--surface));
+}
+
+/* 账号卡片网格与进度条 */
+.app .accts {
+  grid-template-columns: repeat(auto-fill, minmax(276px, 1fr));
+  gap: var(--s3);
+}
+.app .acct,
+.app .xdp-acct {
+  padding: 14px;
+  gap: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 34%, var(--surface)), var(--surface));
+  transition: border-color var(--t-base) var(--ease), background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease), opacity var(--t-base) var(--ease);
+}
+.app .acct:hover,
+.app .xdp-acct:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--sh-md);
+  border-color: var(--accent-line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 68%, var(--surface)), var(--surface));
+}
+.app .acct[data-off="true"] {
+  opacity: .62;
+}
+.app .acct[data-off="true"]:hover {
+  opacity: .88;
+  transform: none;
+}
+.app .acct-head {
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.app .acct-head > .pill,
+.app .acct-head > .login-kind,
+.app .acct-head > .sw {
+  flex: 0 0 auto;
+}
+.app .acct-dot {
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.app .acct[data-off="true"] .acct-dot {
+  background: var(--faint);
+  box-shadow: none;
+}
+.app .acct-name {
+  font-weight: 600;
+}
+.app .acct-bar,
+.app .quota-bar {
+  height: 5px;
+  background: color-mix(in srgb, var(--text) 10%, var(--surface-3));
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, .14);
+}
+.app .acct-bar span,
+.app .quota-bar span {
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 76%, #ffffff));
+  transition: width var(--t-base) var(--ease);
+}
+.app .quota-bar[data-low="true"] span {
+  background: linear-gradient(90deg, var(--warn), color-mix(in srgb, var(--warn) 76%, #ffffff));
+}
+.app .acct-detail > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.app .acct-detail > summary:hover {
+  border-color: var(--line-2);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.app .acct-detail > .facts {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 42%, var(--surface));
+  gap: 5px;
+}
+.app .acct-more {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 8px;
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+}
+.app .acct-more:empty,
+.app .ch-foot:empty,
+.app .vd-foot:empty {
+  display: none;
+}
+
+/* 区块计数徽章与模型列表 */
+.app .sec-n {
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 500;
+}
+.app .models {
+  box-shadow: var(--sh-sm);
+}
+.app .model {
+  padding: 9px var(--s3);
+  transition: background var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease);
+}
+.app .model:not([data-off="true"]) {
+  background: color-mix(in srgb, var(--accent) 3.5%, transparent);
+}
+.app .model:hover {
+  background: var(--surface-2);
+}
+.app .model[data-off="true"] {
+  opacity: .76;
+}
+.app .model[data-off="true"]:hover {
+  opacity: 1;
+}
+.app .model:not([data-off="true"]) .model-name {
+  font-weight: 500;
+  color: var(--text);
+}
+.app .badge,
+.app .login-kind {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px;
+  font-weight: 500;
+}
+
+/* 登录通道、聚合渠道与标签页 */
+.app .group-dot {
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.app .group-dot[data-empty="true"] {
+  box-shadow: none;
+}
+.app .group-n {
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.app .cards {
+  gap: var(--s3);
+}
+.app .card-ch {
+  padding: 14px;
+  gap: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 34%, var(--surface)), var(--surface));
+  transition: border-color var(--t-base) var(--ease), background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease);
+}
+.app .card-ch[data-bound="true"] {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.app .card-ch:hover {
+  transform: translateY(-1.5px);
+  box-shadow: var(--sh-md);
+  border-color: var(--accent-line);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 66%, var(--surface)), var(--surface));
+}
+.app .ch-logo {
+  box-shadow: 0 0 0 1px var(--line);
+  transition: opacity var(--t-base) var(--ease), filter var(--t-base) var(--ease), transform var(--t-base) var(--ease);
+}
+.app .card-ch:hover .ch-logo {
+  transform: scale(1.04);
+}
+.app .card-ch[data-bound="false"]:hover .ch-logo {
+  opacity: 1;
+  filter: grayscale(0);
+}
+.app .card-ch[data-bound="false"]:hover .ch-title {
+  color: var(--text);
+}
+.app .ch-foot {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s2);
+}
+.app .vd {
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 34%, var(--surface)), var(--surface));
+  transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease);
+}
+.app .vd:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--sh-md);
+  border-color: var(--line-3);
+}
+.app .vd[data-on="true"]:hover {
+  border-color: var(--accent-line);
+}
+.app .vd-foot {
+  border-top: 1px solid var(--line);
+  padding-top: var(--s2);
+}
+.app .vd-state[data-on="true"]::before {
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+.app .tabs {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg) 50%, var(--surface));
+  padding: 3px;
+  gap: 3px;
+}
+.app .tab {
+  border-radius: 6px;
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.app .tab:hover {
+  background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+.app .tab[aria-pressed="true"] {
+  background: var(--accent-dim);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+  font-weight: 600;
+}
+.app .chip {
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+.app .chip[aria-pressed="true"] {
+  box-shadow: var(--sh-sm);
+}
+
+/* 数据看板图表、榜单、表格与步骤条 */
+.app .trend,
+.app .rank,
+.app .table {
+  box-shadow: var(--sh-sm);
+}
+.app .col-bar {
+  border-radius: 4px 4px 0 0;
+  background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 62%, transparent));
+}
+.app .col-bar[data-kind="in"] {
+  background: linear-gradient(180deg, var(--accent-line), color-mix(in srgb, var(--accent-line) 55%, transparent));
+}
+.app .col:hover .col-bar {
+  filter: brightness(1.14);
+}
+.app .rank-bar {
+  height: 4px;
+}
+.app .rank-bar span {
+  background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 75%, #ffffff));
+  transition: width var(--t-base) var(--ease);
+}
+.app .step-n {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+/* 浮层、弹窗与输入框积分浮窗 */
+.xdp-pop-backdrop {
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.app .pop,
+.xdp-pop {
+  background-color: var(--surface);
+  box-shadow: var(--sh-lg);
+}
+.xdp-pop {
+  animation: pop-in 150ms var(--ease) both;
+}
+.xdp-pop-close {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+.xdp-pop-close:hover {
+  background: var(--surface-2);
+}
+.dsm-xdpool-dotpanel,
+.dsm-xdpool-dothover {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2, #1c1e22) 92%, transparent);
+}
+.dsm-xdpool-dotpanel::-webkit-scrollbar {
+  width: 6px;
+}
+.dsm-xdpool-dotpanel::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8a90a0) 35%, transparent);
+  border-radius: 999px;
+}
+.dsm-xdpool-dotpanel-acct {
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.dsm-xdpool-dotpanel-acct:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8a90a0) 13%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-border-l2, #ffffff1f) 90%, transparent);
+}
+.dsm-xdpool-dotpanel-acct[data-active="true"]:hover {
+  border-color: rgb(234 179 8 / 80%);
+  background: rgb(234 179 8 / 12%);
+}
+.dsm-xdpool-dotpanel-row {
+  padding: 2px 4px;
+  border-radius: 5px;
+  transition: background-color .14s ease;
+}
+.dsm-xdpool-dotpanel-row:hover {
+  background: color-mix(in srgb, var(--dsw-alias-label-tertiary, #8a90a0) 10%, transparent);
+}
+
+/* 亮色护眼绿与浅色宿主主题协调微调 */
+.app[data-theme="light"] .mhead,
+.app[data-theme="host"][data-host-scheme="light"] .mhead {
+  box-shadow: 0 6px 18px -14px rgba(38, 48, 28, .18);
+}
+.app[data-theme="light"] .acct,
+.app[data-theme="light"] .xdp-acct,
+.app[data-theme="light"] .card-ch,
+.app[data-theme="light"] .vd,
+.app[data-theme="light"] .kpi,
+.app[data-theme="light"] .policy {
+  background: var(--surface);
+  box-shadow: var(--sh-sm);
+}
+.app[data-theme="light"] .acct:hover,
+.app[data-theme="light"] .xdp-acct:hover,
+.app[data-theme="light"] .card-ch:hover {
+  background: var(--surface);
+  border-color: rgba(65, 109, 8, .58);
+  box-shadow: var(--sh-md);
+}
+.app[data-theme="light"] .acct-bar span,
+.app[data-theme="light"] .quota-bar span,
+.app[data-theme="light"] .rank-bar span {
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+}
+.app[data-theme="light"] .col-bar[data-kind="in"] {
+  background: linear-gradient(180deg, oklch(56% .12 152), oklch(56% .12 152 / .55));
+}
+.app[data-theme="light"] .acct-detail > .facts {
+  background: var(--surface-2);
+}
+.app[data-theme="host"][data-host-scheme="light"] .acct,
+.app[data-theme="host"][data-host-scheme="light"] .xdp-acct,
+.app[data-theme="host"][data-host-scheme="light"] .card-ch,
+.app[data-theme="host"][data-host-scheme="light"] .vd,
+.app[data-theme="host"][data-host-scheme="light"] .kpi,
+.app[data-theme="host"][data-host-scheme="light"] .policy {
+  background: var(--surface);
+  box-shadow: var(--sh-sm);
+}
+
+/* 尊重系统减少动态效果偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .app .acct:hover,
+  .app .xdp-acct:hover,
+  .app .card-ch:hover,
+  .app .vd:hover,
+  .app .ch:hover .ch-mark,
+  .app .card-ch:hover .ch-logo {
+    transform: none;
+  }
+  .app .hint,
+  .xdp-pop,
+  .app .pop,
+  .dsm-xdpool-dotpanel,
+  .dsm-xdpool-dothover {
+    animation: none;
+  }
+}
+`

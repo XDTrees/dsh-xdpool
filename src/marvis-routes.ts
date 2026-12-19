@@ -18,6 +18,7 @@ import {
   POOL_MARVIS_NATIVE_PATH,
   POOL_MARVIS_OPTIONS_PATH,
   POOL_MARVIS_PASTE_PATH,
+  POOL_MARVIS_REFRESH_PATH,
   POOL_MARVIS_SESSION_PATH,
   POOL_MARVIS_WALLET_PATH,
 } from './status-paths.ts'
@@ -39,6 +40,7 @@ import {
 } from './marvis-login.ts'
 import { deviceGuid } from './marvis-device.ts'
 import { exchangeCode, extractCode } from './marvis-session.ts'
+import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
 import { readMarvisAccounts, removeAllMarvisAccounts, removeMarvisAccount, saveMarvisAccount } from './marvis-store.ts'
 import {
   marvisWallet,
@@ -56,15 +58,17 @@ export interface MarvisRouteOptions {
   /** Called after a successful sign-in, so the adapter sees it without a restart. */
   adopted: () => void
   /**
-   * 当前的首行改写与 uskey 模式配置。
+   * 当前的首行改写、uskey 模式与单号软上限轮换阈值配置。
    * `local` 是旧设置里的已移除模式，仍允许读出/写入，但响应与下一次请求都按 auto 处理。
+   * `softCapTokens` 为 0 表示关闭软上限切换；大于 0（如 4000000）表示单号达标后切下一个号。
    */
-  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode | 'local' }>
+  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode | 'local'; softCapTokens?: number }>
   /** 写入配置；只带了的字段才改。 */
   saveOptions: (patch: {
     mode?: MarvisFirstLineMode
     text?: string
     uskeyMode?: MarvisUskeyMode | 'local'
+    softCapTokens?: number
   }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }
@@ -333,6 +337,10 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
       path: POOL_MARVIS_OPTIONS_PATH,
       handler: async (req: IncomingMessage, res: ServerResponse) => {
         if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        const normalizeSoftCap = (raw: unknown): number => {
+          const n = typeof raw === 'number' ? raw : Number(raw ?? 0)
+          return Number.isFinite(n) && n > 0 ? Math.min(10_000_000, Math.floor(n)) : 0
+        }
         try {
           if (req.method === 'GET') {
             const current = await deps.options()
@@ -344,6 +352,7 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
               effective: normalizeFirstLineText(current.text),
               uskeyMode,
               uskey: marvisUskeyStatus(uskeyMode),
+              softCapTokens: normalizeSoftCap(current.softCapTokens),
             })
           }
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
@@ -352,6 +361,7 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
             ...(typeof body['mode'] === 'string' ? { mode: normalizeFirstLineMode(body['mode']) } : {}),
             ...(typeof body['text'] === 'string' ? { text: body['text'] } : {}),
             ...(body['uskeyMode'] !== undefined ? { uskeyMode: normalizeMarvisUskeyMode(body['uskeyMode']) } : {}),
+            ...(body['softCapTokens'] !== undefined ? { softCapTokens: normalizeSoftCap(body['softCapTokens']) } : {}),
           })
           const next = await deps.options()
           const uskeyMode = normalizeMarvisUskeyMode(next.uskeyMode)
@@ -362,9 +372,55 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
             effective: normalizeFirstLineText(next.text),
             uskeyMode,
             uskey: marvisUskeyStatus(uskeyMode),
+            softCapTokens: normalizeSoftCap(next.softCapTokens),
           })
         } catch (error: unknown) {
           return json(res, 500, { error: messageOf(error) })
+        }
+      },
+    })
+
+    /** 手动续期单个或全部 Marvis 账号的登录态。 */
+    const disposeRefresh = ctx.webServer.register({
+      kind: 'exact',
+      path: POOL_MARVIS_REFRESH_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!trust(req)) return json(res, 403, { error: 'origin-not-trusted' })
+        try {
+          const body = await readBody(req)
+          const openid = typeof body['openid'] === 'string' ? body['openid'] : ''
+          const stored = await readMarvisAccounts()
+          const targets = openid === '' ? stored : stored.filter(a => a.openid === openid)
+          if (targets.length === 0) {
+            return json(res, 200, { ok: false, reason: '没有可刷新的 Marvis 账号' })
+          }
+          let refreshed = 0
+          let failed = 0
+          let fatal = false
+          let firstError = ''
+          for (const acc of targets) {
+            try {
+              const renewed = await refreshMarvisAccount(acc)
+              await saveMarvisAccount(renewed)
+              refreshed += 1
+            } catch (err: unknown) {
+              failed += 1
+              if (err instanceof MarvisRefreshExpiredError) fatal = true
+              if (firstError === '') firstError = messageOf(err)
+            }
+          }
+          if (refreshed > 0) deps.adopted()
+          return json(res, 200, {
+            ok: refreshed > 0 && failed === 0,
+            refreshed,
+            failed,
+            fatal,
+            ...(firstError === '' ? {} : { reason: firstError }),
+            accounts: await deps.accounts(),
+          })
+        } catch (error: unknown) {
+          return json(res, 200, { ok: false, reason: messageOf(error) })
         }
       },
     })
@@ -393,6 +449,7 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
 
     return () => {
       disposeNative()
+      disposeRefresh()
       disposeOptions()
       disposeWallet()
       disposePaste()
