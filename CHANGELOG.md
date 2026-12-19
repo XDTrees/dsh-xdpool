@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.5](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.4...dsh-xdpool-v3.5.5) (2026-12-19)
+
+
+### Bug Fixes
+
+* **channel-pack:** 阻止 cred-* 孤儿回写累积并兜底保留账号 uid ([#307](https://github.com/XDTrees/dsh-xdpool/issues/307), [#268](https://github.com/XDTrees/dsh-xdpool/issues/268)) ([3f8ac03](https://github.com/XDTrees/dsh-xdpool/commit/3f8ac035135252c2dfb44e7b89de7e85bc0113c7))
+
 ## [3.5.4](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.3...dsh-xdpool-v3.5.4) (2026-12-19)
 
 
