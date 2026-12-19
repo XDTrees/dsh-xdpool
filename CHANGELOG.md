@@ -1,6 +1,13 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.1...dsh-xdpool-v3.5.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **client:** 本地模式不再探测未挂载的 Magpie 状态接口 ([#295](https://github.com/XDTrees/dsh-xdpool/issues/295)) ([#313](https://github.com/XDTrees/dsh-xdpool/issues/313)) ([2da621c](https://github.com/XDTrees/dsh-xdpool/commit/2da621c7c595efe9561968858e314a0f2769cc18))
+
 ## [3.5.1](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.0...dsh-xdpool-v3.5.1) (2026-12-19)
 
 
