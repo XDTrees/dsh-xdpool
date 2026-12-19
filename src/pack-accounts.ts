@@ -54,6 +54,9 @@ export interface PackAccountEntry {
   enabled?: unknown
   credentialRef?: unknown
   expiresAt?: unknown
+  /** Some pack versions / migrated rows carry the identity on the row rather than the document. */
+  uid?: unknown
+  userId?: unknown
 }
 
 /** The credential document behind `credentialRef`, snake_cased by the pack. */
@@ -64,6 +67,9 @@ export interface PackCredentialDocument {
   refresh_expires_at?: unknown
   nickname?: unknown
   user_id?: unknown
+  /** Legacy/alternate spellings seen in older pack documents. */
+  uid?: unknown
+  userId?: unknown
   enterprise_id?: unknown
   domain?: unknown
 }
@@ -99,6 +105,25 @@ function text(value: unknown): string | undefined {
 }
 
 /**
+ * Subject claim of an OIDC access token, when it is a readable JWT.
+ *
+ * The pack's own `buildCredential` falls back to the JWT `sub` when the login
+ * response did not carry `account.uid`; older pack builds wrote no `user_id` at
+ * all. Reading the same claim here recovers the stable account identity instead
+ * of letting `workbuddyAccountId` fall back to the nickname (issue #268).
+ */
+function jwtSubject(token: string): string | undefined {
+  const parts = token.split('.')
+  if (parts.length < 2) return undefined
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8')) as { sub?: unknown }
+    return text(payload.sub)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Rewrite one pack credential into the pool's shape.
  *
  * Returns undefined when the document is not a usable credential — a missing
@@ -120,7 +145,16 @@ export function packCredentialToWorkBuddy(
   const domain = text(document.domain) ?? PACK_CHANNEL_DOMAINS[provider] ?? ''
   const expiresAtMs = expiryToMs(document.expires_at) || expiryToMs(entry.expiresAt)
   const nickname = text(document.nickname) ?? text(entry.nickname)
+  // #268: prefer the canonical snake_case field, then the alternate spellings older
+  // pack documents used, then identity carried on the pool row, and finally the JWT
+  // subject that the pack itself uses as its fallback. A missing uid makes the two
+  // ID algorithms diverge (nickname vs uid) and the same account appears twice.
   const uid = text(document.user_id)
+    ?? text(document.uid)
+    ?? text(document.userId)
+    ?? text(entry.uid)
+    ?? text(entry.userId)
+    ?? jwtSubject(accessToken)
   // Resolved once. Written as `text(…) === undefined ? {} : { enterpriseId: text(…) }`
   // it parsed the field twice and defeated the narrowing — the second call was
   // still `string | undefined` against a field declared `?: string`.
@@ -261,4 +295,3 @@ export async function adoptChannelPackAccounts(
     }).catch(() => {})
   }, 4000)
 }
-

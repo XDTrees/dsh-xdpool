@@ -29560,22 +29560,26 @@ function sanitizeSelectionTouched(raw) {
 }
 function sanitizeAccounts(raw) {
   if (!Array.isArray(raw)) return [];
-  const accounts = [];
+  // [xdpool-local] issue #307: same credentialRef accumulated as duplicate rows
+  // (cred-* written back from synthetic orphans). Keep one row per ref, newest createdAt.
+  const byRef = /* @__PURE__ */ new Map();
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
     const candidate = entry;
     if (typeof candidate.id !== "string" || candidate.id.length === 0) continue;
     if (typeof candidate.provider !== "string" || candidate.provider.length === 0) continue;
     if (typeof candidate.credentialRef !== "string" || candidate.credentialRef.length === 0) continue;
-    accounts.push({
+    const normalized = {
       ...candidate,
       enabled: candidate.enabled !== false,
       refreshable: candidate.refreshable !== false,
       nickname: typeof candidate.nickname === "string" ? candidate.nickname : candidate.id,
       createdAt: typeof candidate.createdAt === "number" ? candidate.createdAt : Date.now()
-    });
+    };
+    const previous = byRef.get(normalized.credentialRef);
+    if (previous === void 0 || normalized.createdAt >= previous.createdAt) byRef.set(normalized.credentialRef, normalized);
   }
-  return accounts;
+  return [...byRef.values()];
 }
 var SettingsStore = class {
   constructor(scope) {
@@ -30144,6 +30148,9 @@ var AccountPool = class {
   ensureLoaded() {
     if (this.loaded) return;
     this.loaded = true;
+    // Reloading invalidates the synthetic view as well as the persisted cache.
+    this.orphanCache = void 0;
+    this.orphanFingerprints = void 0;
     const state = this.store.load();
     if (state !== void 0) {
       this.cache = state.accounts;
@@ -30154,6 +30161,19 @@ var AccountPool = class {
       this.providerOrderCache = state.providerOrder ?? [];
     }
     this.loadLocks(state);
+  }
+  /**
+   * 读取账号列表前先确保合成孤儿缓存存在。
+   *
+   * updateAccount / removeAccount / writeAccounts 不再走 readAccounts，但仍必须看到
+   * 同一份合成视图；缓存被 ensureLoaded/replaceAll 失效后会在这里重新计算。
+   */
+  ensureOrphansLoaded() {
+    this.ensureLoaded();
+    if (this.orphanCache === void 0) {
+      this.orphanCache = this.collectOrphanAccounts();
+    }
+    return this.orphanCache;
   }
   /**
    * 载入锁定表：独立文档是权威；它**不存在**时才从 state.json 的镜像字段迁移。
@@ -30196,13 +30216,19 @@ var AccountPool = class {
      * document stays the source of truth for anything the user changed (enabled, limits, names),
      * and a synthesised row exists only to make the credential reachable.
      */
-    if (this.orphanCache === void 0) {
-      this.orphanCache = this.collectOrphanAccounts();
-    }
-    return this.orphanCache.length === 0 ? this.cache : [...this.cache, ...this.orphanCache];
+    const orphans = this.ensureOrphansLoaded();
+    return orphans.length === 0 ? this.cache : [...this.cache, ...orphans];
   }
   /** Cached result of {@link collectOrphanAccounts}; `undefined` means "not computed yet". */
   orphanCache = void 0;
+  /**
+   * In-memory source fingerprints for orphanCache rows (id -> provider/ref/credential digest).
+   *
+   * Never persisted and never copied onto returned account rows: it only lets a persisted
+   * write distinguish a still-identical credential (preserve in-memory metadata) from a
+   * takeover, deletion, rotated credential or unreadable source (start fresh).
+   */
+  orphanFingerprints = void 0;
   /**
    * Accounts that exist as credentials but not as pool rows.
    *
@@ -30211,10 +30237,13 @@ var AccountPool = class {
    */
   collectOrphanAccounts() {
     var out = [];
+    var fingerprints = new Map();
+    this.orphanFingerprints = fingerprints;
     try {
       var fs = require("node:fs");
       var os = require("node:os");
       var path = require("node:path");
+      var crypto = require("node:crypto");
       var home = process.env.DSH_HOME ?? path.join(os.homedir(), ".dsh");
       var file = path.join(home, ".credentials.yaml");
       var text;
@@ -30294,6 +30323,8 @@ var AccountPool = class {
             : provider + " account";
         seen.add(ref);
         seenIds.add(synthId);
+        var sourceDigest = crypto.createHash("sha256").update(JSON.stringify(cObj ?? null)).digest("hex");
+        fingerprints.set(synthId, { provider, credentialRef: ref, source: sourceDigest });
         out.push({
           id: synthId,
           provider,
@@ -30373,6 +30404,26 @@ var AccountPool = class {
    * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
    */
   async writeAccounts(accounts, options = {}) {
+    const previousOrphans = Array.isArray(this.orphanCache) ? this.orphanCache.slice() : void 0;
+    const previousFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
+    const orphans = this.ensureOrphansLoaded();
+    // [xdpool-local] issue #307: readAccounts() merges synthetic cred-* orphans that are not
+    // persisted rows. Mutators that started from readAccounts() then wrote the whole merged
+    // array back, duplicating orphans into state.json on every login/refresh. Never persist a
+    // synthetic row; reflect its in-memory updates (rate limits etc.) back into orphanCache.
+    const syntheticUpdates = new Map();
+    if (orphans.length > 0) {
+      const persistedIds = new Set((this.cache ?? []).map((entry) => entry.id));
+      const syntheticIds = new Set(orphans.map((entry) => entry.id));
+      for (const row of accounts) {
+        if (syntheticIds.has(row.id) && !persistedIds.has(row.id)) syntheticUpdates.set(row.id, row);
+      }
+      for (const [id, row] of syntheticUpdates) {
+        const oi = orphans.findIndex((entry) => entry.id === id);
+        if (oi !== -1) orphans[oi] = row;
+      }
+      accounts = accounts.filter((entry) => !syntheticIds.has(entry.id) || persistedIds.has(entry.id));
+    }
     /**
      * [xdpool-local] 空表保护 —— issue #200。
      *
@@ -30394,6 +30445,37 @@ var AccountPool = class {
     }
     this.cache = accounts;
     this.loaded = true;
+    // Persisted rows just changed: rebuild the synthetic view from the new cache and current
+    // credentials. Inherit old in-memory metadata ONLY when the fresh synthetic still has the
+    // same id/provider/ref and the same credential source digest. A real-account takeover,
+    // deletion, credential rotation or unreadable source therefore starts from fresh defaults.
+    this.orphanCache = this.collectOrphanAccounts();
+    const freshFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
+    const retainedIds = new Set();
+    if (Array.isArray(previousOrphans) && previousFingerprints !== void 0 && freshFingerprints !== void 0) {
+      const previousById = new Map(previousOrphans.map((row) => [row.id, row]));
+      for (let i = 0; i < this.orphanCache.length; i += 1) {
+        const fresh = this.orphanCache[i];
+        const before = previousById.get(fresh.id);
+        const oldSource = previousFingerprints.get(fresh.id);
+        const newSource = freshFingerprints.get(fresh.id);
+        if (before === void 0 || oldSource === void 0 || newSource === void 0) continue;
+        if (before.id !== fresh.id || before.provider !== fresh.provider || before.credentialRef !== fresh.credentialRef) continue;
+        if (oldSource.provider !== fresh.provider || oldSource.credentialRef !== fresh.credentialRef) continue;
+        if (newSource.provider !== fresh.provider || newSource.credentialRef !== fresh.credentialRef) continue;
+        if (oldSource.source !== newSource.source) continue;
+        this.orphanCache[i] = { ...fresh, ...before };
+        retainedIds.add(fresh.id);
+      }
+    }
+    for (const [id, row] of syntheticUpdates) {
+      const oi = this.orphanCache.findIndex((entry) => entry.id === id);
+      if (oi === -1) continue;
+      // With tracked sources, never apply a mutation computed against a now-changed/removed
+      // orphan. Legacy test doubles without fingerprint state keep the direct-update contract.
+      if (previousFingerprints !== void 0 && !retainedIds.has(id)) continue;
+      this.orphanCache[oi] = row;
+    }
     if (this.store.kind === "memory") {
       this.ctx.logger?.warn?.("[channel-pack] \u65E0\u6301\u4E45\u5316\u540E\u7AEF\uFF0C\u8D26\u53F7\u53D8\u66F4\u672A\u843D\u76D8");
       return;
@@ -30836,28 +30918,75 @@ var AccountPool = class {
   }
   /** 添加新账号（登录成功后调用） */
   async addAccount(entry) {
-    const accounts = [...this.readAccounts(), entry];
+    const orphans = this.ensureOrphansLoaded();
+    const accounts = this.cache.slice();
+    const entryRef = typeof entry?.credentialRef === "string" ? entry.credentialRef : "";
+    const entryId = typeof entry?.id === "string" ? entry.id : "";
+    // [xdpool-local] issue #307: merge by id/credentialRef instead of appending a duplicate.
+    const idx = accounts.findIndex((a) => a.id === entry.id || entryRef !== "" && a.credentialRef === entryRef);
+    if (idx !== -1) {
+      accounts[idx] = { ...accounts[idx], ...entry, id: accounts[idx].id };
+    } else {
+      // A real login may reuse a synthetic row's id or ref. Remove that in-memory stand-in
+      // before persisting so the real row is written with its own id, never filtered as orphan.
+      if (orphans.length > 0) {
+        this.orphanCache = orphans.filter((orphan) => orphan.id !== entryId
+          && (entryRef === "" || orphan.credentialRef !== entryRef));
+      }
+      accounts.push(entry);
+    }
     await this.writeAccounts(accounts);
   }
   /** 更新账号部分字段 */
   async updateAccount(id, patch) {
-    const accounts = this.readAccounts();
+    const orphans = this.ensureOrphansLoaded();
+    const accounts = this.cache;
     const idx = accounts.findIndex((a) => a.id === id);
-    if (idx === -1) throw new Error(`Account ${id} not found`);
+    if (idx === -1) {
+      // [xdpool-local] issue #307: synthetic orphans are not pool-document rows; keep their
+      // metadata updates in memory only instead of materialising them into state.json.
+      const oi = orphans.findIndex((a) => a.id === id);
+      if (oi !== -1) {
+        orphans[oi] = { ...orphans[oi], ...patch };
+        return;
+      }
+      throw new Error('Account ' + id + ' not found');
+    }
     const next = [...accounts];
     next[idx] = { ...next[idx], ...patch };
     await this.writeAccounts(next);
   }
   /** 删除账号（同时清理凭据） */
   async removeAccount(id) {
-    const entry = this.readAccounts().find((a) => a.id === id);
+    this.ensureOrphansLoaded();
+    const persistedEntry = this.cache.find((a) => a.id === id);
+    const orphanEntry = persistedEntry === void 0
+      ? this.orphanCache.find((a) => a.id === id)
+      : void 0;
+    const entry = persistedEntry ?? orphanEntry;
     if (!entry) return;
-    try {
-      await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
-    } catch {
+    const entryRef = typeof entry.credentialRef === "string" ? entry.credentialRef : "";
+    // A stale synthetic row may share its ref with a real persisted account. Deleting the
+    // stand-in must never unset the credential the real login is using.
+    const backedByReal = persistedEntry === void 0 && entryRef !== ""
+      && this.cache.some((a) => a.credentialRef === entryRef);
+    if (!backedByReal) {
+      try {
+        await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
+      } catch {
+      }
     }
-    // 显式删除：可以删到空，带上 allowEmpty。
-    await this.writeAccounts(this.readAccounts().filter((a) => a.id !== id), { allowEmpty: true });
+    if (orphanEntry !== void 0) {
+      if (backedByReal) this.orphanCache = this.collectOrphanAccounts();
+      else {
+        this.orphanCache = this.orphanCache.filter((a) => a.id !== id);
+        if (this.orphanFingerprints instanceof Map) this.orphanFingerprints.delete(id);
+      }
+    }
+    // [xdpool-local] issue #307: only persisted rows are written back (synthetic orphans never are).
+    if (persistedEntry !== void 0) {
+      await this.writeAccounts(this.cache.filter((a) => a.id !== id), { allowEmpty: true });
+    }
   }
   /**
    * 重排某 provider 下账号的顺序（Channel Pack 拖拽排序）。
@@ -31398,6 +31527,8 @@ var AccountPool = class {
     if (permanentLocks !== void 0) {
       this.permanentLockCache = sanitizePermanentLocks(permanentLocks);
     }
+    this.orphanCache = void 0;
+    this.orphanFingerprints = void 0;
     this.loaded = true;
     await this.persistLocks();
   }
