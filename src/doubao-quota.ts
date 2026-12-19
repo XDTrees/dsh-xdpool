@@ -12,6 +12,12 @@
  *   window_type 2 -> weekly quota    (verified: end_time - start_time = 604.8e6 ms)
  *   window_type 3 -> bonus quota     (a promotional grant from `incentive_quota_section`,
  *                                     with an expiry but no start: "activity bonus quota")
+ *   window_type 4 -> monthly plan quota (the `monthly_quota` / 「套餐」 group; issue #301:
+ *                                     plan 2,142 + bonus 400 = 2,542)
+ *
+ * Unknown future window types are kept as `unknown` (raw `windowType` and amounts
+ * intact) instead of being silently dropped — losing an entitlement makes the
+ * card under-report the account's remaining quota (#301).
  *
  * The window length was confirmed arithmetically from the server's own
  * timestamps rather than inferred from the UI, so the mapping is pinned.
@@ -22,7 +28,7 @@ import { buildHeaders, buildQueryUrl, QUOTA_ENDPOINT } from './doubao-upstream.t
 /** Quota results are cached briefly so a chatty session does not hammer the API. */
 export const QUOTA_TTL_MS = 5 * 60 * 1000
 
-export type QuotaWindowType = 'five_hour' | 'weekly' | 'incentive'
+export type QuotaWindowType = 'five_hour' | 'weekly' | 'incentive' | 'monthly' | 'unknown'
 
 export interface QuotaWindow {
   type: QuotaWindowType
@@ -102,11 +108,12 @@ function parseAmount(value: string | number | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
-function mapWindowType(value: number): QuotaWindowType | undefined {
+function mapWindowType(value: number | undefined): QuotaWindowType {
   if (value === 1) return 'five_hour'
   if (value === 2) return 'weekly'
   if (value === 3) return 'incentive'
-  return undefined
+  if (value === 4) return 'monthly'
+  return 'unknown'
 }
 
 /**
@@ -122,9 +129,8 @@ function mapWindowType(value: number): QuotaWindowType | undefined {
  * Reconstructing a missing start from the nominal window length used to make
  * the card count down to a moment the server never sent — off by up to a week.
  */
-export function normalizeWindow(raw: RawWindowLimit, label?: string): QuotaWindow | undefined {
-  const type = raw.window_type === undefined ? undefined : mapWindowType(raw.window_type)
-  if (!type) return undefined
+export function normalizeWindow(raw: RawWindowLimit, label?: string): QuotaWindow {
+  const type = mapWindowType(raw.window_type)
   const start = raw.start_time ?? 0
   const end = raw.end_time ?? 0
   const usedAmount = parseAmount(raw.used_amount)
@@ -138,7 +144,7 @@ export function normalizeWindow(raw: RawWindowLimit, label?: string): QuotaWindo
   const used = typeof raw.used_percent === 'number' ? raw.used_percent : (fromAmounts ?? 0)
   const base = {
     type,
-    windowType: raw.window_type as number,
+    windowType: raw.window_type ?? 0,
     usedPercent: used,
     remainingPercent: Math.max(0, 100 - used),
     ...(label === undefined || label === '' ? {} : { label }),
@@ -158,6 +164,39 @@ export function normalizeWindow(raw: RawWindowLimit, label?: string): QuotaWindo
     startedAt: start > 0 ? start : 0,
     windowMs: start > 0 && end > start ? end - start : 0,
   }
+}
+
+/**
+ * True when a window carries a real reset instant that is already in the past.
+ *
+ * An expired grant / plan window is no longer spendable, so it must not keep
+ * contributing its unused amount to the balance. `resetsAt === 0` means the
+ * server gave no usable expiry (`resetUnknown` / not started yet) and is NOT
+ * treated as expired.
+ */
+export function isExpiredWindow(window: QuotaWindow, now = Date.now()): boolean {
+  return window.resetsAt > 0 && window.resetsAt <= now
+}
+
+/**
+ * Flatten the quota summary into the active windows shown by the card.
+ *
+ * Kept pure (no fetch / credentials) so the mapping, unknown-type fallback and
+ * expiry boundary are covered by fixture tests (#301).
+ */
+export function collectQuotaWindows(data: RawQuotaData | undefined, now = Date.now()): QuotaWindow[] {
+  const sections = [data?.window_limit_section, data?.incentive_quota_section]
+  const windows: QuotaWindow[] = []
+  for (const section of sections) {
+    for (const group of section?.window_limit_groups ?? []) {
+      for (const limit of group.window_limits ?? []) {
+        const normalized = normalizeWindow(limit, group.feature_group_name)
+        if (isExpiredWindow(normalized, now)) continue
+        windows.push(normalized)
+      }
+    }
+  }
+  return windows
 }
 
 /**
@@ -277,20 +316,9 @@ export async function fetchQuota(options: { force?: boolean } = {}): Promise<Dou
 
     // Two sections, one list: the regular windows and the promotional grants
     // that Doubao shows above them ("活动赠送额度"). Reading only the first
-    // section hid the grant that was actually being consumed.
-    const sections = [
-      payload.data?.window_limit_section,
-      payload.data?.incentive_quota_section,
-    ]
-    const windows: QuotaWindow[] = []
-    for (const section of sections) {
-      for (const group of section?.window_limit_groups ?? []) {
-        for (const limit of group.window_limits ?? []) {
-          const normalized = normalizeWindow(limit, group.feature_group_name)
-          if (normalized) windows.push(normalized)
-        }
-      }
-    }
+    // section hid the grant that was actually being consumed. Unknown window
+    // types are kept, and expired windows are excluded (#301).
+    const windows = collectQuotaWindows(payload.data, now)
 
     const quota: DoubaoQuota = {
       exhausted: evaluateQuotaExhausted(payload.data),
