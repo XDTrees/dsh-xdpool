@@ -71,10 +71,16 @@ export function readChannelUsage(): Readonly<Record<string, UsageStrategy>> {
  * Hand the stored strategies to the pack.
  *
  * The pack reads them from the environment on each call, so this is the bridge between the file
- * the pane writes and the selection it affects. Called at mount and after every write — a value
- * that only took effect on restart would make the pane look broken.
+ * the pane writes and the selection it affects. Called at mount, after every settings apply and
+ * after every write — a value that only took effect on restart would make the pane look broken.
+ *
+ * `DSH_XDPOOL_CHANNEL_USAGE` carries only explicit overrides; absence of a provider key means
+ * "follow the pool". The pool default therefore travels separately in
+ * `DSH_XDPOOL_CHANNEL_USAGE_POOL`, so clearing the last override does not erase which default the
+ * remaining channels inherit. The pack reads both fresh on every pick.
  */
-export function publishChannelUsage(): void {
+export function publishChannelUsage(pool: string = 'priority'): void {
+  process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL'] = isUsageStrategy(pool) ? pool : 'priority'
   const overrides = readChannelUsage()
   if (Object.keys(overrides).length === 0) {
     delete process.env['DSH_XDPOOL_CHANNEL_USAGE']
@@ -94,7 +100,11 @@ export function publishChannelUsage(): void {
  * R5d（F15）：失败以前被静默吞掉，路由照样回 200，卡片便把一次没保存的选择
  * 画成已生效。现在失败如实返回，由路由走错误通道；文件与运行映射保持原样。
  */
-export function writeChannelUsage(channel: string, strategy: UsageStrategy | undefined): boolean {
+export function writeChannelUsage(
+  channel: string,
+  strategy: UsageStrategy | undefined,
+  pool: string = 'priority',
+): boolean {
   const current = { ...readChannelUsage() }
   if (strategy === undefined) delete current[channel]
   else current[channel] = strategy
@@ -105,7 +115,7 @@ export function writeChannelUsage(channel: string, strategy: UsageStrategy | und
     writeFileSync(temporary, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
     renameSync(temporary, target)
     // The pack reads the environment, so the file is not enough on its own.
-    publishChannelUsage()
+    publishChannelUsage(pool)
     return true
   } catch {
     // A read-only state directory leaves the previous answer in place, which is worse than the

@@ -1,6 +1,14 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.3](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.2...dsh-xdpool-v3.5.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **trae:** 修复流式正文首个增量触发的 ReferenceError ([#319](https://github.com/XDTrees/dsh-xdpool/issues/319)) ([ceac6ce](https://github.com/XDTrees/dsh-xdpool/commit/ceac6cee2cc9c74f87f7f213f33adb16866e51a0))
+* **trae:** 移除正文流失效赋值，避免首个文本增量抛错 ([#319](https://github.com/XDTrees/dsh-xdpool/issues/319)) ([161da65](https://github.com/XDTrees/dsh-xdpool/commit/161da65108517fd9ebdffb358fd8c52dc255523b))
+
 ## [3.5.2](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.1...dsh-xdpool-v3.5.2) (2026-12-19)
 
 

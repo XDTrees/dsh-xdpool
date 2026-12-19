@@ -37,6 +37,7 @@ const ids = (rows: Array<{ id: string }>) => rows.map(row => row.id).join(',')
 
 afterEach(() => {
   delete process.env.DSH_XDPOOL_CHANNEL_USAGE
+  delete process.env.DSH_XDPOOL_CHANNEL_USAGE_POOL
   helpers.resetXdpoolChannelUsageState()
   vi.restoreAllMocks()
 })
@@ -47,6 +48,17 @@ describe('#277 五种策略的真实消费逻辑', () => {
     expect(ids(helpers.orderXdpoolCandidates('trae', [A, B, C]))).toBe('a,b,c')
     process.env.DSH_XDPOOL_CHANNEL_USAGE = JSON.stringify({ trae: 'priority' })
     expect(ids(helpers.orderXdpoolCandidates('trae', [A, B, C]))).toBe('a,b,c')
+  })
+
+  it('缺失 override 时继承 DSH_XDPOOL_CHANNEL_USAGE_POOL；有 override 则覆盖它', () => {
+    process.env.DSH_XDPOOL_CHANNEL_USAGE_POOL = 'round-robin'
+    expect(helpers.xdpoolChannelUsageStrategy('trae')).toBe('round-robin')
+    expect(ids(helpers.orderXdpoolCandidates('trae', [A, B, C]))).toBe('a,b,c')
+    expect(ids(helpers.orderXdpoolCandidates('trae', [A, B, C]))).toBe('b,c,a')
+    process.env.DSH_XDPOOL_CHANNEL_USAGE = JSON.stringify({ trae: 'priority' })
+    expect(helpers.xdpoolChannelUsageStrategy('trae')).toBe('priority')
+    // 未配置 override 的其他渠道仍继承池默认
+    expect(helpers.xdpoolChannelUsageStrategy('codearts')).toBe('round-robin')
   })
 
   it('round-robin：同一渠道连续请求依次轮换起点 a→b→c→a', () => {
@@ -86,17 +98,20 @@ describe('#277 五种策略的真实消费逻辑', () => {
     expect(ids(helpers.orderXdpoolCandidates('trae', [A, B, C]))).toBe('b,c,a')
   })
 
-  it('expiry：最快到期优先，未知到期排最后且保持相对顺序', () => {
+  it('expiry：读取 pack 真实毫秒 entry.expiresAt，最快到期优先，未知排最后保持相对顺序', () => {
     process.env.DSH_XDPOOL_CHANNEL_USAGE = JSON.stringify({ codearts: 'expiry' })
+    const base = 1_800_000_000_000
     const rows = [
       { id: 'unknown-1' },
-      { id: 'late', expiresAt: 2_000_000 },
-      { id: 'soon-string', expires_at: '1000000' },
+      { id: 'late', expiresAt: base + 2_000_000 },
+      { id: 'soon-string', expires_at: String(base + 1_000_000) },
       { id: 'unknown-2', expiresAt: 0 },
-      { id: 'soonest', expiresAt: 500_000 },
+      { id: 'soonest', expiresAt: base + 500_000 },
     ]
     expect(ids(helpers.orderXdpoolCandidates('codearts', rows))).toBe('soonest,soon-string,late,unknown-1,unknown-2')
     expect(helpers.xdpoolCandidateExpiry({ expiresAt: 'abc' })).toBe(Infinity)
+    expect(helpers.xdpoolCandidateExpiry({ expiresAt: base + 500_000 })).toBe(base + 500_000)
+    expect(helpers.xdpoolCandidateExpiry({ expiresAt: 0 })).toBe(Infinity)
   })
 
   it('非法环境变量/未知策略/非对象 JSON 安全回退 priority', () => {
@@ -117,7 +132,8 @@ describe('#277 五种策略的真实消费逻辑', () => {
 describe('#277 getAvailableAccount 已接入策略消费', () => {
   const method = pack.slice(pack.indexOf('  async getAvailableAccount(provider, modelId, excludeAccountIds) {'), pack.indexOf('  /**', pack.indexOf('  async getAvailableAccount(provider, modelId, excludeAccountIds) {') + 10))
   it('候选过滤后先排序，再按排序结果解析凭据并在成功时记录 sticky 选择', () => {
-    expect(method).toContain('const orderedCandidates = orderXdpoolCandidates(provider, candidates)')
+    expect(method).toContain('const xdpoolPoolOrder = this.readAccounts().filter((a) => a.provider === provider).map((a) => a.id)')
+    expect(method).toContain('const orderedCandidates = orderXdpoolCandidates(provider, candidates, xdpoolPoolOrder)')
     expect(method).toContain('for (const entry of orderedCandidates)')
     expect(method).toContain('noteXdpoolChannelUsagePick(provider, entry.id)')
     expect(method.indexOf('orderXdpoolCandidates')).toBeLessThan(method.indexOf('for (const entry of orderedCandidates)'))
@@ -130,5 +146,6 @@ describe('#277 getAvailableAccount 已接入策略消费', () => {
       expect(pack).toContain(`"${name}"`)
     }
     expect(pack).toContain('process.env.DSH_XDPOOL_CHANNEL_USAGE')
+    expect(pack).toContain('process.env.DSH_XDPOOL_CHANNEL_USAGE_POOL')
   })
 })

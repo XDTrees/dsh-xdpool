@@ -29953,37 +29953,71 @@ function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {
   }
   return earliest === void 0 ? void 0 : { resetAtMs: earliest, accountCount: accounts.length };
 }
-// [xdpool-local] issue #277: consume DSH_XDPOOL_CHANNEL_USAGE written by the host's
-// channel-usage pane. Previously the environment variable had no reader and all five
-// strategies behaved like stored order. Read fresh on every pick (the host publishes on
-// mount and after each save); unknown providers/strategies fall back to priority.
+// [xdpool-local] issue #277: consume DSH_XDPOOL_CHANNEL_USAGE overrides and the
+// pool default written by the host's channel-usage pane. Missing override follows
+// the pool default exactly like the UI; unknown/malformed values degrade safely.
 var XDPOOL_CHANNEL_USAGE_STRATEGIES = /* @__PURE__ */ new Set(["priority", "round-robin", "balanced", "sticky", "expiry"]);
 var xdpoolRoundRobinCursor = /* @__PURE__ */ new Map();
+var xdpoolRoundRobinOrder = /* @__PURE__ */ new Map();
 var xdpoolStickyAccount = /* @__PURE__ */ new Map();
+function xdpoolChannelUsagePoolStrategy() {
+  const raw = process.env.DSH_XDPOOL_CHANNEL_USAGE_POOL;
+  return typeof raw === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(raw) ? raw : "priority";
+}
 function xdpoolChannelUsageStrategy(provider) {
+  const inherited = xdpoolChannelUsagePoolStrategy();
   let parsed;
   try {
     parsed = JSON.parse(process.env.DSH_XDPOOL_CHANNEL_USAGE ?? "{}");
   } catch {
-    return "priority";
+    return inherited;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return "priority";
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return inherited;
   const value = parsed[provider];
-  return typeof value === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(value) ? value : "priority";
+  return typeof value === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(value) ? value : inherited;
 }
 function xdpoolCandidateExpiry(entry) {
   const raw = entry?.expiresAt ?? entry?.expires_at;
   const value = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
   return Number.isFinite(value) && value > 0 ? value : Infinity;
 }
-function orderXdpoolCandidates(provider, candidates) {
-  const strategy = xdpoolChannelUsageStrategy(provider);
-  if (candidates.length <= 1 || strategy === "priority") return candidates.slice();
-  if (strategy === "round-robin") {
-    const start = (xdpoolRoundRobinCursor.get(provider) ?? 0) % candidates.length;
-    xdpoolRoundRobinCursor.set(provider, (start + 1) % candidates.length);
-    return [...candidates.slice(start), ...candidates.slice(0, start)];
+function xdpoolRoundRobinPick(provider, candidates, poolOrder) {
+  const full = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of Array.isArray(poolOrder) ? poolOrder : []) {
+    if (typeof id === "string" && id !== "" && !seen.has(id)) {
+      seen.add(id);
+      full.push(id);
+    }
   }
+  for (const entry of candidates) {
+    if (!seen.has(entry.id)) {
+      seen.add(entry.id);
+      full.push(entry.id);
+    }
+  }
+  xdpoolRoundRobinOrder.set(provider, full);
+  const rank = new Map(full.map((id, index) => [id, index]));
+  const nextId = xdpoolRoundRobinCursor.get(provider);
+  const start = nextId === void 0 ? 0 : (rank.has(nextId) ? rank.get(nextId) : -1);
+  const size = full.length;
+  const ordered = candidates.map((entry, index) => {
+    const pos = rank.get(entry.id);
+    const distance = start < 0 || pos === void 0 ? index : (pos - start + size) % size;
+    return { entry, index, distance };
+  }).sort((a, b) => a.distance === b.distance ? a.index - b.index : a.distance - b.distance).map((row) => row.entry);
+  const chosen = ordered[0];
+  if (chosen !== void 0) {
+    const pos = rank.get(chosen.id);
+    if (pos !== void 0) xdpoolRoundRobinCursor.set(provider, full[(pos + 1) % size]);
+  }
+  return ordered;
+}
+function orderXdpoolCandidates(provider, candidates, poolOrder) {
+  const strategy = xdpoolChannelUsageStrategy(provider);
+  if (candidates.length === 0) return [];
+  if (strategy === "round-robin") return xdpoolRoundRobinPick(provider, candidates, poolOrder);
+  if (candidates.length <= 1 || strategy === "priority") return candidates.slice();
   if (strategy === "balanced") {
     const out = candidates.slice();
     for (let i = out.length - 1; i > 0; i -= 1) {
@@ -30003,10 +30037,20 @@ function orderXdpoolCandidates(provider, candidates) {
   return candidates.slice();
 }
 function noteXdpoolChannelUsagePick(provider, accountId) {
-  if (xdpoolChannelUsageStrategy(provider) === "sticky") xdpoolStickyAccount.set(provider, accountId);
+  const strategy = xdpoolChannelUsageStrategy(provider);
+  if (strategy === "sticky") {
+    xdpoolStickyAccount.set(provider, accountId);
+    return;
+  }
+  if (strategy === "round-robin") {
+    const order = xdpoolRoundRobinOrder.get(provider);
+    const at = order === void 0 ? -1 : order.indexOf(accountId);
+    if (at >= 0) xdpoolRoundRobinCursor.set(provider, order[(at + 1) % order.length]);
+  }
 }
 function resetXdpoolChannelUsageState() {
   xdpoolRoundRobinCursor.clear();
+  xdpoolRoundRobinOrder.clear();
   xdpoolStickyAccount.clear();
 }
 var AccountPool = class {
@@ -31111,7 +31155,8 @@ var AccountPool = class {
       return resetAt === void 0 || resetAt === 0 || Date.now() >= resetAt;
     });
     if (candidates.length === 0) return null;
-    const orderedCandidates = orderXdpoolCandidates(provider, candidates);
+    const xdpoolPoolOrder = this.readAccounts().filter((a) => a.provider === provider).map((a) => a.id);
+    const orderedCandidates = orderXdpoolCandidates(provider, candidates, xdpoolPoolOrder);
     const failures = [];
     for (const entry of orderedCandidates) {
       let resolved;
@@ -41789,7 +41834,6 @@ var TraeAdapter = class extends LlmAdapter5 {
                   const delta = {};
                   if (ev.response !== void 0 && ev.response.length > 0) {
                     delta.content = ev.response;
-                    gotAnyContent = true;
                   }
                   if (ev.reasoningContent !== void 0 && ev.reasoningContent.length > 0) {
                     delta.reasoning_content = ev.reasoningContent;
