@@ -29953,6 +29953,62 @@ function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {
   }
   return earliest === void 0 ? void 0 : { resetAtMs: earliest, accountCount: accounts.length };
 }
+// [xdpool-local] issue #277: consume DSH_XDPOOL_CHANNEL_USAGE written by the host's
+// channel-usage pane. Previously the environment variable had no reader and all five
+// strategies behaved like stored order. Read fresh on every pick (the host publishes on
+// mount and after each save); unknown providers/strategies fall back to priority.
+var XDPOOL_CHANNEL_USAGE_STRATEGIES = /* @__PURE__ */ new Set(["priority", "round-robin", "balanced", "sticky", "expiry"]);
+var xdpoolRoundRobinCursor = /* @__PURE__ */ new Map();
+var xdpoolStickyAccount = /* @__PURE__ */ new Map();
+function xdpoolChannelUsageStrategy(provider) {
+  let parsed;
+  try {
+    parsed = JSON.parse(process.env.DSH_XDPOOL_CHANNEL_USAGE ?? "{}");
+  } catch {
+    return "priority";
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return "priority";
+  const value = parsed[provider];
+  return typeof value === "string" && XDPOOL_CHANNEL_USAGE_STRATEGIES.has(value) ? value : "priority";
+}
+function xdpoolCandidateExpiry(entry) {
+  const raw = entry?.expiresAt ?? entry?.expires_at;
+  const value = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
+  return Number.isFinite(value) && value > 0 ? value : Infinity;
+}
+function orderXdpoolCandidates(provider, candidates) {
+  const strategy = xdpoolChannelUsageStrategy(provider);
+  if (candidates.length <= 1 || strategy === "priority") return candidates.slice();
+  if (strategy === "round-robin") {
+    const start = (xdpoolRoundRobinCursor.get(provider) ?? 0) % candidates.length;
+    xdpoolRoundRobinCursor.set(provider, (start + 1) % candidates.length);
+    return [...candidates.slice(start), ...candidates.slice(0, start)];
+  }
+  if (strategy === "balanced") {
+    const out = candidates.slice();
+    for (let i = out.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+  if (strategy === "sticky") {
+    const last = xdpoolStickyAccount.get(provider);
+    const at = candidates.findIndex((entry) => entry.id === last);
+    return at > 0 ? [...candidates.slice(at), ...candidates.slice(0, at)] : candidates.slice();
+  }
+  if (strategy === "expiry") {
+    return candidates.map((entry, index) => ({ entry, index, expiry: xdpoolCandidateExpiry(entry) })).sort((a, b) => a.expiry === b.expiry ? a.index - b.index : a.expiry - b.expiry).map((row) => row.entry);
+  }
+  return candidates.slice();
+}
+function noteXdpoolChannelUsagePick(provider, accountId) {
+  if (xdpoolChannelUsageStrategy(provider) === "sticky") xdpoolStickyAccount.set(provider, accountId);
+}
+function resetXdpoolChannelUsageState() {
+  xdpoolRoundRobinCursor.clear();
+  xdpoolStickyAccount.clear();
+}
 var AccountPool = class {
   constructor(ctx) {
     this.ctx = ctx;
@@ -31055,8 +31111,9 @@ var AccountPool = class {
       return resetAt === void 0 || resetAt === 0 || Date.now() >= resetAt;
     });
     if (candidates.length === 0) return null;
+    const orderedCandidates = orderXdpoolCandidates(provider, candidates);
     const failures = [];
-    for (const entry of candidates) {
+    for (const entry of orderedCandidates) {
       let resolved;
       try {
         resolved = await this.ctx.credentials.resolve(credentialRef(entry.credentialRef));
@@ -31075,6 +31132,7 @@ var AccountPool = class {
             `[channel-pack] ${failures.length} \u4E2A ${provider} \u8D26\u53F7\u4E0D\u53EF\u7528\uFF0C\u5DF2\u8DF3\u8FC7\uFF1A${failures.join("; ")}`
           );
         }
+        noteXdpoolChannelUsagePick(provider, entry.id);
         return { entry, credential };
       } catch (error) {
         failures.push(`${entry.id}: \u51ED\u636E JSON \u635F\u574F (${String(error)})`);
