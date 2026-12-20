@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { singlePreferredId } from '../src/client/pool-health.ts'
 import { summarizePoolCredits } from '../src/client/pool-health.ts'
 
@@ -113,6 +113,16 @@ describe('D/4 渲染只凭一个 preferredId 高亮', () => {
  */
 describe('D/5 临期/永久口径与详情页一致', () => {
   const expiresAt = Date.UTC(2026, 11, 20, 0, 0, 0)
+  // Fix the clock inside this block instead of letting the fixture age out.
+  // The expiry itself stays immutable; only "now" is pinned before it.
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(expiresAt - 60_000)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
 
   it('没有带日期的包时按账号到期时间归为临期（与详情页同一条规则）', () => {
     const summary = summarizePoolCredits([{
@@ -137,6 +147,30 @@ describe('D/5 临期/永久口径与详情页一致', () => {
     }])
     expect(summary.accounts[0]?.expiring).toBe(100)
     expect(summary.accounts[0]?.permanent).toBe(0)
+  })
+
+  it('到期边界及之后不再计入临期，过期语义不变', () => {
+    vi.setSystemTime(expiresAt)
+    const atBoundary = summarizePoolCredits([{
+      id: 'trae-1',
+      name: 'n',
+      total: 100,
+      packages: [{ amount: 100, expiresAt }],
+      expiresAt,
+    }])
+    expect(atBoundary.accounts[0]?.expiring).toBe(0)
+    expect(atBoundary.accounts[0]?.nearestExpiry).toBeNull()
+
+    vi.setSystemTime(expiresAt + 60_000)
+    const afterExpiry = summarizePoolCredits([{
+      id: 'trae-1',
+      name: 'n',
+      total: 100,
+      packages: [{ amount: 100, expiresAt }],
+      expiresAt,
+    }])
+    expect(afterExpiry.accounts[0]?.expiring).toBe(0)
+    expect(afterExpiry.accounts[0]?.nearestExpiry).toBeNull()
   })
 
   it('弹窗用同一函数、并保留账号 expiresAt 穿过快照与实时重读', () => {
