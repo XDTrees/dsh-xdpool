@@ -62,6 +62,7 @@ import {
   setChannelModelContextBudget,
   sortChannelModels,
   type ChannelBalance,
+  type ChannelClaimOutcome,
   type ChannelCreditPackage,
   type ChannelCreditStatus,
   type ChannelModel,
@@ -102,6 +103,7 @@ import {
   POOL_AUTOCLAW_INTL_SESSION_PATH,
   POOL_ASTUDIO_CHECKIN_PATH,
   POOL_BAIZHI_CHECKIN_PATH,
+  POOL_CHECKIN_PATH,
   POOL_MAGICREW_CN_CHECKIN_PATH,
   POOL_MAGICREW_INTL_CHECKIN_PATH,
   POOL_MAGICREW_CN_WALLET_PATH,
@@ -1521,6 +1523,157 @@ const OWN_CHECKIN_CHANNELS: Readonly<Record<string, string>> = {
   'autoclaw-intl': POOL_MAGICREW_INTL_CHECKIN_PATH,
 }
 
+/** One verified lane account to check in; the id is always the plugin pool id. */
+export interface LaneCheckinTarget {
+  provider: 'buddy' | 'workbuddy'
+  region: 'cn' | 'global'
+  accountId: string
+}
+
+export type LaneCheckinResolution =
+  | { ok: true; target: LaneCheckinTarget }
+  | { ok: false; message: string }
+
+/**
+ * Match the clicked row to exactly one account in its own lane.
+ *
+ * Never normalise or substitute an id: a missing/blank id, a row absent from
+ * this lane, or duplicate ids all refuse the action instead of falling back to
+ * another account or to the whole-channel claim path (#326).
+ */
+export function resolveLaneCheckinTarget(
+  provider: string,
+  accountId: unknown,
+  accounts: readonly { id?: unknown }[] | undefined,
+): LaneCheckinResolution {
+  const region = laneRegionOf(provider)
+  if (region === undefined) return { ok: false, message: '不是 lane 账号，已拒绝签到' }
+  const targetProvider: LaneCheckinTarget['provider'] = region === 'cn' ? 'buddy' : 'workbuddy'
+  if (targetProvider !== provider) return { ok: false, message: 'lane 渠道身份不一致，已拒绝签到' }
+  if (typeof accountId !== 'string' || accountId.trim() === '') {
+    return { ok: false, message: '账号身份缺失，已拒绝签到' }
+  }
+  const rows = Array.isArray(accounts) ? accounts : []
+  const matches = rows.filter(row => row !== null && typeof row === 'object' && row.id === accountId)
+  if (matches.length === 0) return { ok: false, message: '当前 lane 找不到这个账号，已拒绝签到' }
+  if (matches.length > 1) return { ok: false, message: '当前 lane 存在多个同 id 账号，无法唯一定位，已拒绝签到' }
+  return { ok: true, target: { provider: targetProvider, region, accountId } }
+}
+
+export type LaneCheckinAttempt =
+  | { ok: true; outcome: ChannelClaimOutcome }
+  | { ok: false; message: string }
+
+/**
+ * Send one already-verified lane account to the plugin's own check-in route.
+ *
+ * The provider and region travel with the pool id so the host can verify the
+ * same lane identity against its live pool; the pack's `credits.claimAll` is
+ * never involved.
+ */
+export async function requestLaneCheckin(
+  target: LaneCheckinTarget,
+  fetchImpl?: typeof fetch,
+): Promise<LaneCheckinAttempt> {
+  const expectedRegion = laneRegionOf(target.provider)
+  if (expectedRegion === undefined || expectedRegion !== target.region
+    || typeof target.accountId !== 'string' || target.accountId.trim() === '') {
+    return { ok: false, message: 'lane 账号身份不一致，已拒绝签到' }
+  }
+  const send = fetchImpl ?? fetch
+  try {
+    const response = await send(POOL_CHECKIN_PATH, {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        accountId: target.accountId,
+        provider: target.provider,
+        region: target.region,
+      }),
+    })
+    const body = await response.json().catch(() => undefined) as {
+      ok?: unknown
+      alreadyCheckedIn?: unknown
+      claim?: { credit?: unknown } | null
+      error?: unknown
+      message?: unknown
+    } | undefined
+    const reason = typeof body?.error === 'string'
+      ? body.error
+      : typeof body?.message === 'string' ? body.message : ''
+    if (!response.ok || body?.ok === false) {
+      if (/check-in activity is not active/iu.test(reason)) {
+        return { ok: true, outcome: { accountId: target.accountId, kind: 'inactive' } }
+      }
+      return { ok: false, message: reason !== '' ? reason : `HTTP ${String(response.status)}` }
+    }
+    if (body?.alreadyCheckedIn === true) {
+      return { ok: true, outcome: { accountId: target.accountId, kind: 'already-claimed' } }
+    }
+    if (body?.claim !== undefined && body.claim !== null && typeof body.claim === 'object') {
+      const credit = typeof body.claim.credit === 'number' && Number.isFinite(body.claim.credit)
+        ? body.claim.credit
+        : undefined
+      return {
+        ok: true,
+        outcome: {
+          accountId: target.accountId,
+          kind: 'claimed',
+          ...(credit === undefined ? {} : { credit }),
+        },
+      }
+    }
+    return { ok: true, outcome: { accountId: target.accountId, kind: 'unknown' } }
+  } catch (cause: unknown) {
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) }
+  }
+}
+
+export type SingleAccountCheckinResult =
+  | { ok: true; outcome: ChannelClaimOutcome }
+  | { ok: false; message: string }
+
+/**
+ * Shared single-account check-in execution for both row buttons.
+ *
+ * Lane rows go through `/dsh-xdpool/checkin` with a uniquely matched pool id;
+ * pack channels keep their existing per-account `credits.claimAll` path. A
+ * blank id is refused before either transport so the pack can never interpret
+ * it as "claim every account".
+ */
+export async function runSingleAccountCheckin(
+  provider: string,
+  accountId: string,
+  options: {
+    accounts?: readonly { id?: unknown }[] | undefined
+    fetchImpl?: typeof fetch
+    callPackImpl?: typeof callPack
+  } = {},
+): Promise<SingleAccountCheckinResult> {
+  if (laneRegionOf(provider) !== undefined) {
+    const resolved = resolveLaneCheckinTarget(provider, accountId, options.accounts)
+    if (!resolved.ok) return resolved
+    return requestLaneCheckin(resolved.target, options.fetchImpl)
+  }
+  if (typeof accountId !== 'string' || accountId.trim() === '') {
+    return { ok: false, message: '账号身份缺失，已拒绝签到' }
+  }
+  try {
+    const envelope = options.callPackImpl === undefined
+      ? await callPack('credits.claimAll', { provider, accountId })
+      : await options.callPackImpl('credits.claimAll', { provider, accountId })
+    if (envelope.ok !== true) {
+      return { ok: false, message: envelope.error?.message ?? '签到请求被拒绝' }
+    }
+    const outcome = claimOutcomeFrom(envelope, accountId)
+    if (outcome === undefined) return { ok: false, message: '签到没有返回结果' }
+    return { ok: true, outcome }
+  } catch (cause: unknown) {
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) }
+  }
+}
+
 /**
  * 领一个渠道的签到积分。
  *
@@ -2912,11 +3065,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /**
    * 签到一个账号 —— 渠道页每行自己的「签到」按钮。
    *
-   * 与整渠道 `claim` 的唯一区别是请求带上 `accountId`，结果因此能落到那一行。
+   * 与整渠道 `claim` 的区别是请求带上 `accountId`，结果因此能落到那一行。
+   * lane（buddy/workbuddy）必须先在该 lane 中唯一匹配池内账号，再走插件自己的
+   * `/dsh-xdpool/checkin`；匹配失败直接拒绝，绝不回退到 pack 的其他账号或全部。
    * 失败必须留在这行（`checkinFailed`）而不是只闪一条页面提示：读者要能分清
    * 「还没签」和「签了但上游拒绝」，这正是「今日未签」单独一个状态给不了的。
-   * 成功也不自行假设：结果来自 pack 的 per-account outcome，签到徽标随后
-   * 用 `credits.status` 的真值再读一次。
+   * 成功也不自行假设：结果来自 pack/插件路由的单账号 outcome，签到徽标随后
+   * 用 `credits.status` 或 lane status 的真值再读一次。
    */
   const claimOne = async (provider: string, accountId: string): Promise<void> => {
     if (checkinBusy.has(accountId)) return
@@ -2933,17 +3088,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       setNotice(`签到失败：${message}`)
     }
     try {
-      const envelope = await callPack('credits.claimAll', { provider, accountId })
+      const result = await runSingleAccountCheckin(provider, accountId, {
+        accounts: entriesRef.current.find(item => item.channel.id === provider)?.accounts,
+      })
       if (!mountedRef.current) return
-      if (envelope.ok !== true) {
-        fail(envelope.error?.message ?? '签到请求被拒绝')
+      if (!result.ok) {
+        fail(result.message)
         return
       }
-      const outcome = claimOutcomeFrom(envelope, accountId)
-      if (outcome === undefined) {
-        fail('签到没有返回结果')
-        return
-      }
+      const outcome = result.outcome
       if (outcome.kind === 'failed') {
         fail(outcome.message ?? '上游拒绝签到')
         return
