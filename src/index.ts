@@ -42,6 +42,7 @@ import { setDoubaoSession } from './doubao-upstream.ts'
 import type { DoubaoSession } from './doubao-auth.ts'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool } from './accounts.ts'
@@ -64,6 +65,7 @@ import {
   type AdapterHandle,
   type WorkBuddyAdapter,
 } from './adapter.ts'
+import { registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
 import { AggregateCatalog, probeAggregateProvider, type AggregateModelRow } from './aggregate.ts'
 import { adoptChannelPackAccounts } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
@@ -2980,6 +2982,25 @@ function canonicalJson(value: unknown): string {
     .then(async () => {
       if (stopped) return
       recordStartupNote(`both shims ready cn=${shims.cn.baseUrl()} global=${shims.global.baseUrl()}; entering registration`)
+      /**
+       * Optional channel adapters may collide with a dedicated connector that
+       * already owns the same provider id (#288). Skip only the host's explicit
+       * duplicate conflict, leaving the incumbent and every other registration
+       * alone; any other failure still reaches the rollback path below.
+       */
+      const registerOptional = <A extends LlmAdapter>(
+        ids: readonly string[],
+        adapter: A,
+      ): AdapterHandle | undefined =>
+        registerOptionalAdapter(
+          (providers, candidate) => ctx.llm.registerAdapter(providers, candidate),
+          ids,
+          adapter,
+          () => {
+            ctx.logger.warn(`dsh-xdpool: optional adapter skipped (incumbent kept): ${ids.join(', ')}`)
+            recordStartupNote(`adapter skipped (incumbent kept): ${ids.join(',')}`)
+          },
+        )
       try {
         // One adapter per region. Each provider is bound to its own account
         // slice of the pool (see the `region` argument on `pool.acquire`), so a
@@ -3119,7 +3140,7 @@ function canonicalJson(value: unknown): string {
            * registry, so a signed-in Doubao account with ten models enabled appeared nowhere in
            * the list. This is the registration the pack performs for each of its own channels.
            */
-          releaseAdapterDoubao = ctx.llm.registerAdapter(
+          releaseAdapterDoubao = registerOptional(
             [DOUBAO_PROVIDER_ID],
             new DoubaoHostAdapter({
               session: () => doubaoSession,
@@ -3143,7 +3164,7 @@ function canonicalJson(value: unknown): string {
            * device fingerprint on every request — neither fits the pack's generic flow, so it is
            * served here like Doubao is.
            */
-          releaseAdapterMarvis = ctx.llm.registerAdapter(
+          releaseAdapterMarvis = registerOptional(
             [MARVIS_PROVIDER_ID],
             new MarvisHostAdapter({
               account: () => defaultMarvisAccount(),
@@ -3193,7 +3214,7 @@ function canonicalJson(value: unknown): string {
            * Its gateway address and api_key both travel with the credentials, which is why the
            * adapter resolves an endpoint per call instead of holding a base URL.
            */
-          releaseAdapterAstudio = ctx.llm.registerAdapter(
+          releaseAdapterAstudio = registerOptional(
             [ASTUDIO_PROVIDER_ID],
             new AstudioHostAdapter({ account: () => defaultAstudioAccount() }),
           )
@@ -3203,30 +3224,30 @@ function canonicalJson(value: unknown): string {
            * Its wire is Gemini-shaped with the token in the body, so it has its own adapter
            * rather than sharing the OpenAI-shaped one.
            */
-          releaseAdapterAccio = ctx.llm.registerAdapter(
+          releaseAdapterAccio = registerOptional(
             [ACCIO_PROVIDER_ID],
             new AccioHostAdapter({ credential: () => defaultAccioCredential() }),
           )
           /** MonkeyCode, both sites: an Anthropic-shaped gateway behind a session cookie. */
-          releaseAdapterMonkeycode = ctx.llm.registerAdapter(
+          releaseAdapterMonkeycode = registerOptional(
             [MONKEYCODE_CN.id],
             new MonkeycodeHostAdapter({ site: MONKEYCODE_CN, credential: () => monkeycodeCredentialFor(MONKEYCODE_CN.id) }),
           )
-          releaseAdapterMonkeycodeIntl = ctx.llm.registerAdapter(
+          releaseAdapterMonkeycodeIntl = registerOptional(
             [MONKEYCODE_INTL.id],
             new MonkeycodeHostAdapter({ site: MONKEYCODE_INTL, credential: () => monkeycodeCredentialFor(MONKEYCODE_INTL.id) }),
           )
           /** 百智云, the twenty-third channel: Anthropic wire, daily credit behind a PoW. */
-          releaseAdapterBaizhi = ctx.llm.registerAdapter(
+          releaseAdapterBaizhi = registerOptional(
             [BAIZHI_PROVIDER_ID],
             new BaizhiHostAdapter({ credential: () => defaultBaizhiCredential() }),
           )
           /** AutoClaw, both sites: a signed gateway with a five-bucket wallet. */
-          releaseAdapterAutoclaw = ctx.llm.registerAdapter(
+          releaseAdapterAutoclaw = registerOptional(
             [AUTOCLAW_INTL.id],
             new AutoclawHostAdapter({ site: AUTOCLAW_INTL, credential: () => autoclawUsableCredentialFor(AUTOCLAW_INTL.id) }),
           )
-          releaseAdapterAutoclawCn = ctx.llm.registerAdapter(
+          releaseAdapterAutoclawCn = registerOptional(
             [AUTOCLAW_CN.id],
             new AutoclawHostAdapter({ site: AUTOCLAW_CN, credential: () => autoclawUsableCredentialFor(AUTOCLAW_CN.id) }),
           )
@@ -3264,19 +3285,21 @@ function canonicalJson(value: unknown): string {
           // one path that still unwinds everything and gives up.
           ctx.logger.error('dsh-xdpool: adapter registration failed', error)
           recordStartupNote(`adapters REJECTED: ${describeError(error)}`)
-          releaseAdapterCn?.()
-          releaseAdapterGlobal?.()
-          releaseAdapterAggregate?.()
-          releaseAdapterFree?.()
-          releaseAdapterDoubao?.()
-          releaseAdapterMarvis?.()
-          releaseAdapterAstudio?.()
-          releaseAdapterAccio?.()
-          releaseAdapterMonkeycode?.()
-          releaseAdapterMonkeycodeIntl?.()
-          releaseAdapterBaizhi?.()
-          releaseAdapterAutoclaw?.()
-          releaseAdapterAutoclawCn?.()
+          releaseAdapterHandles([
+            releaseAdapterCn,
+            releaseAdapterGlobal,
+            releaseAdapterAggregate,
+            releaseAdapterFree,
+            releaseAdapterDoubao,
+            releaseAdapterMarvis,
+            releaseAdapterAstudio,
+            releaseAdapterAccio,
+            releaseAdapterMonkeycode,
+            releaseAdapterMonkeycodeIntl,
+            releaseAdapterBaizhi,
+            releaseAdapterAutoclaw,
+            releaseAdapterAutoclawCn,
+          ])
           return
         }
         try {
@@ -3407,14 +3430,22 @@ function canonicalJson(value: unknown): string {
         }))
         /** Release everything the providers registered, once. */
         const releaseProviders = (): void => {
-          releaseAdapterCn?.()
-          releaseAdapterGlobal?.()
-          releaseAdapterAggregate?.()
-          releaseAdapterFree?.()
-          releaseAdapterDoubao?.()
-          releaseAdapterMarvis?.()
-          releaseAdapterAstudio?.()
-          releaseDirectory?.()
+          releaseAdapterHandles([
+            releaseAdapterCn,
+            releaseAdapterGlobal,
+            releaseAdapterAggregate,
+            releaseAdapterFree,
+            releaseAdapterDoubao,
+            releaseAdapterMarvis,
+            releaseAdapterAstudio,
+            releaseAdapterAccio,
+            releaseAdapterMonkeycode,
+            releaseAdapterMonkeycodeIntl,
+            releaseAdapterBaizhi,
+            releaseAdapterAutoclaw,
+            releaseAdapterAutoclawCn,
+            releaseDirectory,
+          ])
         }
         try {
           ctx.effect(() => releaseProviders)
