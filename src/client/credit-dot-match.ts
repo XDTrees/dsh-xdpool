@@ -4,7 +4,9 @@
  */
 import { baseName } from './model-facts.ts'
 
-const COMPOSER_SELECTOR = '[data-composer-seat], [data-composer-dock]'
+const SEAT_SELECTOR = '[data-composer-seat]'
+const DOCK_SELECTOR = '[data-composer-dock]'
+const COMPOSER_SELECTOR = `${SEAT_SELECTOR}, ${DOCK_SELECTOR}`
 const MODEL_SELECTOR = '[data-model-id]'
 
 /**
@@ -102,7 +104,11 @@ export function composerScopeOf(element: unknown): ParentNode | undefined {
   if (element === null || element === undefined || typeof element !== 'object') return undefined
   const closest = (element as { closest?: unknown }).closest
   if (typeof closest !== 'function') return undefined
-  const found = (closest as (selector: string) => unknown).call(element, COMPOSER_SELECTOR)
+  const find = closest as (selector: string) => unknown
+  // The dock is a descendant of the seat and holds only the dot; the model
+  // selector lives under the seat's card. Prefer the owning seat, falling back
+  // to the dock only for hosts whose composer has no seat wrapper.
+  const found = find.call(element, SEAT_SELECTOR) ?? find.call(element, DOCK_SELECTOR)
   return found !== null && found !== undefined && typeof found === 'object' ? found as ParentNode : undefined
 }
 
