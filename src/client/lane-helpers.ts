@@ -64,9 +64,12 @@ export function skippedFileReasonKey(
 const laneSelectionCache = new Map<string, PoolWebModelSelection>()
 
 /** Read one lane status document (also refreshes the cached selection). */
-export async function readLaneStatus(region: string): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
+export async function readLaneStatus(
+  region: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
   try {
-    const response = await fetch(`${POOL_STATUS_PATH}?region=${region}`, {
+    const response = await fetchImpl(`${POOL_STATUS_PATH}?region=${region}`, {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
@@ -113,8 +116,11 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
 }
 
 /** Accounts of one lane, in the shape `accountsFrom` would produce. */
-export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[]; ignored: readonly PoolWebIgnoredAccount[]; skippedFiles: readonly PoolWebSkippedFile[] } } | { ok: false; error: { message: string } }> {
-  const status = await readLaneStatus(region)
+export async function readLaneAccounts(
+  region: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[]; ignored: readonly PoolWebIgnoredAccount[]; skippedFiles: readonly PoolWebSkippedFile[] } } | { ok: false; error: { message: string } }> {
+  const status = await readLaneStatus(region, fetchImpl)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
   // 读不出来的凭据文件：账号数变少时唯一的解释（#178 的另一半 —— 以前连

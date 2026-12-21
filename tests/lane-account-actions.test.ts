@@ -58,7 +58,9 @@ describe('lane account actions are routed to the plugin pool', () => {
 
 describe('readLaneStatus is reusable by the actions', () => {
   it('is exported so test can probe the card status source', () => {
-    expect(laneHelpers).toContain('export async function readLaneStatus(region: string)')
+    // #326 起多了一个可注入的 fetch（模拟签到后的刷新），签名因此跨行。
+    expect(laneHelpers).toContain('export async function readLaneStatus(')
+    expect(laneHelpers).toContain('value: PoolWebStatus | undefined')
     expect(section).toContain('readLaneStatus,')
   })
 })

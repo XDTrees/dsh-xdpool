@@ -1697,6 +1697,84 @@ export async function runSingleAccountCheckin(
  * 一个分发器而不是四处复制：文案与随后的余额刷新必须一致，复制四份就会漂。
  * 返回一句给用户看的结果，失败也返回（而不是抛），调用处直接显示。
  */
+export type LaneStatusRefresh =
+  | { ok: true; accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] }
+  | { ok: false; message: string }
+
+/**
+ * 签到之后重读一条 lane 自己的状态文档（#326）。
+ *
+ * `readLaneAccounts` 走 `GET /dsh-xdpool/status?region=…`，和区域卡签到后的
+ * 刷新是同一条路。buddy / workbuddy 不能调 pack 的 `credits.status`：pack 用
+ * 自己账号库里的 `buddy-xxxx` 行作答，那两个 id 永远对不上本池的 16 位 hex，
+ * 写进卡片只会把真正的签到行整组换掉。
+ */
+export async function requestLaneStatusRefresh(
+  provider: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LaneStatusRefresh> {
+  const region = laneRegionOf(provider)
+  if (region === undefined) return { ok: false, message: '不是 lane 账号，无法按 lane 刷新' }
+  const answer = await readLaneAccounts(region, fetchImpl)
+  if (!answer.ok) return { ok: false, message: answer.error.message }
+  return { ok: true, accounts: answer.value.accounts, checkin: answer.value.checkin }
+}
+
+/** 一条 lane 刷新能改动的字段：账号行、签到行、余额行与它们的状态位。 */
+export interface LaneRefreshableState {
+  accounts: readonly ChannelAccount[]
+  statuses: readonly ChannelCreditStatus[]
+}
+
+/**
+ * 把一次 lane 状态读数折进卡片条目。
+ *
+ * 纯函数、幂等：同一份读数应用两次结果不变。只写 lane 自己报出来的 id；
+ * 这次没读到 `credits` 的账号保留上一次的总额，本次没有 `checkin` 的账号补一条
+ * `unknown` 交给合并规则 —— 一次读不到不等于「今天没签到」。
+ *
+ * `balances` 归零是有意的：lane 的余额就在 `account.credits` 里，之前由 pack
+ * 路径写进来的行按 pack id 命名，留着只会让卡片读到别人的数字。
+ */
+export function applyLaneStatusRefresh<T extends LaneRefreshableState>(
+  entry: T,
+  reading: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] },
+): T & {
+  accounts: readonly ChannelAccount[]
+  statuses: readonly ChannelCreditStatus[]
+  balances: readonly ChannelBalance[]
+  balancePending: false
+  balanceError: undefined
+} {
+  const oldById = new Map(entry.accounts.map(account => [account.id, account]))
+  // 意外空列表不能把已显示的账号清空；真正的删除由下一次全量加载处理。
+  const accounts = reading.accounts.length === 0 && entry.accounts.length > 0
+    ? entry.accounts
+    : reading.accounts.map(fresh => {
+      const old = oldById.get(fresh.id)
+      return fresh.credits === undefined && old?.credits !== undefined
+        ? { ...fresh, credits: old.credits }
+        : fresh
+    })
+  const seen = new Set(reading.checkin.map(row => row.accountId))
+  const next: ChannelCreditStatus[] = [
+    ...reading.checkin,
+    ...accounts.filter(account => !seen.has(account.id)).map(account => ({
+      accountId: account.id,
+      ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
+      unknown: true as const,
+    })),
+  ]
+  return {
+    ...entry,
+    accounts,
+    statuses: mergeCreditStatuses(entry.statuses, next),
+    balances: [] as readonly ChannelBalance[],
+    balancePending: false as const,
+    balanceError: undefined,
+  }
+}
+
 export interface OwnCheckinResult {
   ok: boolean
   /** Today's reward was already there; nothing new was granted. */
@@ -2427,7 +2505,9 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           channels.find(channel => channel.id === provider)
           ?? REGISTERED_CHANNELS.find(channel => channel.id === provider),
         )
-        const statuses = provider === 'doubao' || provider === 'marvis' || !wantStatus
+        // lane 的签到行由下面的 laneCheckin 从同一份 status 文档带出；不要为它们
+        // 调 pack credits.status —— pack 按自己的账号 id 作答，对本池没有一行能用。
+        const statuses = laneRegionOf(provider) !== undefined || provider === 'doubao' || provider === 'marvis' || !wantStatus
           ? []
           : creditStatusesFrom(await callPack('credits.status', { provider }).catch(() => refused('credits.status failed')))
         // `model.list` answers with a FLAT array for the one provider it was
@@ -2930,6 +3010,19 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    * blanking a badge the user may be looking at.
    */
   const refreshCreditStatuses = async (provider: string): Promise<void> => {
+    /*
+     * lane（buddy/workbuddy）的签到行与余额只在插件自己的 status 文档里。
+     * pack 的 credits.status 用 pack 自己的账号库回答（id 形如 buddy-xxxxxxxx），
+     * 与本池 16 位 hex id 对不上：写进 entry.statuses 会把 lane 的真值整组换掉，
+     * statusOf(account.id) 随即什么都找不到。所以 lane 只读 GET /dsh-xdpool/status。
+     */
+    if (laneRegionOf(provider) !== undefined) {
+      const reading = await requestLaneStatusRefresh(provider)
+      if (!mountedRef.current || !reading.ok) return
+      setEntries(previous => previous.map(entry =>
+        entry.channel.id === provider ? applyLaneStatusRefresh(entry, reading) : entry))
+      return
+    }
     const supports = supportsCreditStatus(
       entries.find(entry => entry.channel.id === provider)?.channel
       ?? REGISTERED_CHANNELS.find(channel => channel.id === provider),
@@ -2963,6 +3056,21 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
 
   const refreshBalances = async (provider: string, force: boolean, quiet = false, seq?: number): Promise<void> => {
     if (!quiet) markBusy(provider, true)
+    /*
+     * lane 的余额就是 status 文档里的 `account.credits`，签到态是同一份文档的
+     * `checkin`：已由 refreshCreditStatuses 的 lane 分支（或 load 的 wave 1）
+     * 经 GET /dsh-xdpool/status 读回。这里再调 pack 的 credits.balances 只会拿回
+     * pack id 命名的行或 unsupported 错误，把刚读到的余额标成失败；所以 lane
+     * 在这里只收尾 pending，不再发第二个请求。
+     */
+    if (laneRegionOf(provider) !== undefined) {
+      setEntries(previous => previous.map(entry =>
+        entry.channel.id === provider && entry.balancePending
+          ? { ...entry, balancePending: false }
+          : entry))
+      if (!quiet && mountedRef.current) markBusy(provider, false)
+      return
+    }
     /*
      * The check-in badge rides along with every balance refresh ("今日已领"
      * has always been computed from `credits.status`, which nothing fetched).
