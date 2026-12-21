@@ -86,7 +86,7 @@ import {
 import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { formatResetDuration } from './quota-indicator.ts'
-import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
+import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, skippedFileReasonKey, POOL_LANE_NONE_ID } from './lane-helpers.ts'
 import { IgnoredAccountsPanel, ignoredRowsForRegion, restoreIgnoredAccount } from './ignored-accounts.tsx'
 import {
   POOL_ASTUDIO_WALLET_PATH,
@@ -115,6 +115,7 @@ import {
   POOL_ACCOUNT_REFRESH_PATH,
   POOL_CHANNEL_USAGE_PATH,
   type PoolWebIgnoredAccount,
+  type PoolWebSkippedFile,
 } from '../status-paths.ts'
 
 import {
@@ -519,6 +520,13 @@ interface ChannelEntry {
    * 于是没被移出过账号的渠道不会多出一块空区块。
    */
   ignored?: readonly PoolWebIgnoredAccount[] | undefined
+  /**
+   * 凭据文件读不出来的原因，只有两条 WorkBuddy lane 会报。
+   *
+   * 账号数变少而没有任何解释，是 #178 里最难排查的一半：用户看到的是
+   * 「我的账号不见了」。渲染成一行说明，文件多时只列前几个。
+   */
+  skippedFiles?: readonly PoolWebSkippedFile[] | undefined
   /** Host-catalogue facts, keyed by model id. Empty when the host refused. */
   facts: ReadonlyMap<string, PoolWebChannelModel>
   /** One balance row per account, in the pack's order. */
@@ -2438,11 +2446,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         const laneIgnored: readonly PoolWebIgnoredAccount[] = laneRegionOf(provider) !== undefined && accounts.ok === true
           ? (accounts.value as { ignored?: readonly PoolWebIgnoredAccount[] }).ignored ?? []
           : []
+        // 同一份文档里的「读不出来的凭据文件」：账号数少了一个时，这是唯一的解释。
+        const laneSkipped: readonly PoolWebSkippedFile[] = laneRegionOf(provider) !== undefined && accounts.ok === true
+          ? (accounts.value as { skippedFiles?: readonly PoolWebSkippedFile[] }).skippedFiles ?? []
+          : []
         return [
           provider,
           {
             accounts: dedupeAccounts(accountsFrom(accounts)),
             ignored: laneIgnored,
+            skippedFiles: laneSkipped,
             // Sorted at read time so the order survives every re-load: the pack
             // returns each vendor's own chronology, which is not the order a
             // reader answers "which one do I pick?" in.
@@ -2481,6 +2494,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         accounts: [] as readonly ChannelAccount[],
         models: [] as readonly PoolWebChannelModel[],
         ignored: [] as readonly PoolWebIgnoredAccount[],
+        skippedFiles: [] as readonly PoolWebSkippedFile[],
         facts: new Map<string, PoolWebChannelModel>(),
         balances: [] as readonly ChannelBalance[],
         statuses: [] as readonly ChannelCreditStatus[],
@@ -4880,6 +4894,24 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             <span className="sec-title">{t?.('channelpool.accountsTitle') ?? '账号'}</span>
             <span className="sec-n num">{String(accounts.length)}</span>
           </div>
+          {/*
+            #178：账号数比预期少时，先解释哪些凭据文件没读出来、为什么。
+            `key-rotated` 与 `encrypted` 是两种完全不同的处置（重新登录 vs
+            启动桌面端），混成一句「启动一次 WorkBuddy 才能取到密钥」正是
+            这条 issue 报的误导。
+          */}
+          {chosenEntry.skippedFiles === undefined || chosenEntry.skippedFiles.length === 0 ? null : (
+            <p className="hint" role="status">
+              {t?.('row.skippedFiles', { count: chosenEntry.skippedFiles.length })
+                ?? `有 ${String(chosenEntry.skippedFiles.length)} 个凭据文件读不出来`}
+              {chosenEntry.skippedFiles.slice(0, 3).map(file => (
+                <span key={file.file}>
+                  {` · ${file.file}（${t?.(skippedFileReasonKey(file.reason)) ?? file.reason}）`}
+                </span>
+              ))}
+              {chosenEntry.skippedFiles.length > 3 ? <span> · …</span> : null}
+            </p>
+          )}
           {chosenEntry.balanceError === undefined ? null : (
             <p className="hint" role="status">{chosenEntry.balanceError}</p>
           )}

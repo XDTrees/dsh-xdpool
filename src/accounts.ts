@@ -18,12 +18,14 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
 import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath, withAccountStoreTransaction } from './account-store.ts'
 import {
+  atRestLoadedKeyIds,
   encryptedFieldKeyId,
   isEncryptedFieldWrapper,
   openEncryptedField,
   readAtRestKey,
   readAtRestKeyById,
   atRestKeyFor,
+  type WorkBuddyEncryptedField,
 } from './at-rest.ts'
 
 /** Minimal upstream surface the pool needs to refresh a token (no circular import). */
@@ -599,6 +601,11 @@ async function cheapUinFromFile(path: string): Promise<string | undefined> {
  *
  *   - `encrypted`   — the desktop app holds the key; start it, or set the executable
  *                     override. Actionable.
+ *   - `key-rotated` — sealed under an at-rest key id NO installed build produces: the
+ *                     vendor rotated the key. Starting the app cannot help; sign in
+ *                     again in WorkBuddy (that writes a fresh envelope) or delete this
+ *                     file. Telling the user to "start WorkBuddy once" here is exactly
+ *                     the misleading advice #178 reported.
  *   - `expired`     — the file IS a credential, correctly formed, whose refresh window has
  *                     closed. Nothing to fix: sign in again, or delete the snapshot. This
  *                     used to be reported as `malformed`, which reads as "this file is not
@@ -613,27 +620,39 @@ async function cheapUinFromFile(path: string): Promise<string | undefined> {
  * document that parses as JSON but carries no token stays `malformed`: those are three
  * different facts and collapsing any two of them costs the reader the diagnosis.
  */
+/**
+ * Which label an encrypted access token earns, given the key ids the installed
+ * builds produced in this process.
+ *
+ * Pure on purpose: this is the ONLY place deciding between "start the app" and
+ * "the key was rotated", and both branches must be testable without a desktop
+ * install (the real lookup spawns WorkBuddy).
+ *
+ * Returns `undefined` when the envelope cannot be read, so the caller keeps the
+ * generic `encrypted` label.
+ */
+export function encryptedTokenFailure(
+  token: WorkBuddyEncryptedField,
+  loadedKeyIds: readonly string[],
+): 'encrypted' | 'key-rotated' | undefined {
+  const sealedUnder = encryptedFieldKeyId(token)
+  if (sealedUnder === undefined) return undefined
+  /*
+   * An empty set means "no build answered at all" — not installed, not
+   * startable, the probe timed out, or the negative cache is in force. That case
+   * is fixable, so it stays `encrypted`; only a non-empty set that LACKS the id
+   * proves the vendor rotated the key.
+   */
+  if (loadedKeyIds.length === 0) return 'encrypted'
+  return loadedKeyIds.includes(sealedUnder) ? 'encrypted' : 'key-rotated'
+}
+
 async function skipReasonFor(path: string): Promise<WorkBuddySkippedFile['reason']> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
   } catch {
     return 'unreadable'
-  }
-  if (text.includes('"$wbEncrypted"')) {
-    /**
-     * Distinguish "the key is not loaded yet" from "the key no longer exists".
-     *
-     * The envelope records the keyId it was sealed under; asking for that id answers
-     * whether an installed build can ever produce it. When it cannot, the desktop app is
-     * not the problem and starting it is wasted effort.
-     */
-    const sealedUnder = /"keyId"\s*:\s*"([0-9a-f]{16})"/u.exec(text)?.[1]
-    if (sealedUnder !== undefined) {
-      const key = await readAtRestKeyById(sealedUnder)
-      if (key === undefined) return 'key-rotated'
-    }
-    return 'encrypted'
   }
   let parsed: unknown
   try {
@@ -647,13 +666,25 @@ async function skipReasonFor(path: string): Promise<WorkBuddySkippedFile['reason
     typeof document['auth'] === 'object' && document['auth'] !== null
       ? (document['auth'] as Record<string, unknown>)
       : document
-  // No token at all: this really is not a credential.
   const token = auth['accessToken']
-  if (typeof token !== 'string' || token === '') {
-    // An encrypted envelope was already handled above; anything else without a token is
-    // simply not a credential.
-    return 'malformed'
+  /**
+   * The token is the field `parseWorkBuddyAuth` REQUIRES, so only its envelope
+   * can make a key problem the reason this file was skipped.
+   *
+   * Read the key id through the envelope decoder, never by scanning the raw
+   * text: the desktop app stores the envelope base64-encoded, so the old
+   * `/"keyId":"…"/` regex never matched a real 5.6+ file and `key-rotated` was
+   * unreachable (#178).
+   */
+  if (isEncryptedFieldWrapper(token)) {
+    const sealedUnder = encryptedFieldKeyId(token)
+    // Warm the per-process key cache before asking what it holds; a no-op once
+    // a build has answered.
+    if (sealedUnder !== undefined) await readAtRestKeyById(sealedUnder).catch(() => undefined)
+    return encryptedTokenFailure(token, atRestLoadedKeyIds()) ?? 'encrypted'
   }
+  // No token at all: this really is not a credential.
+  if (typeof token !== 'string' || token === '') return 'malformed'
   /**
    * It HAS a token, so the only remaining reason to skip it is a closed refresh window.
    * Mirrors the guard in `parseWorkBuddyAuth`, and falls back to `malformed` when the

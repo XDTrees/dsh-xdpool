@@ -801,6 +801,26 @@ export function readAtRestKeyById(keyId: string): Promise<Buffer | undefined> {
 }
 
 /**
+ * The key ids the installed desktop builds produced in this process.
+ *
+ * A caller classifying a credential file has to tell two failures apart:
+ *
+ *   - the list is EMPTY — no build answered at all (not installed, not
+ *     startable, the probe timed out, or the negative cache is in force), so
+ *     "install/start the app, or point WORKBUDDY_APP_EXECUTABLE at it" is still
+ *     a fix;
+ *   - the list is NON-empty but lacks the envelope's id — a build answered and
+ *     this id is not among the keys it produced, so the vendor rotated the
+ *     at-rest key and restarting the app can never open the file (#178).
+ *
+ * Only meaningful after {@link readAtRestKeyById} or {@link readAtRestKey} has
+ * run: that is what loads the cache.
+ */
+export function atRestLoadedKeyIds(): string[] {
+  return [...atRestKeyById.keys()]
+}
+
+/**
  * Synchronous key lookup for a key id already loaded by {@link ensureAtRestKeys}.
  *
  * The account pool warms the cache up front (via {@link readAtRestKey}) and then
