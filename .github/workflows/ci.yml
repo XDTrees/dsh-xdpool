@@ -72,6 +72,15 @@ jobs:
         # 它就自动变成必须通过的检查。
         continue-on-error: true
         run: ./node_modules/.bin/tsc -p tsconfig.client.json --noEmit
+      - name: Check committed build baseline
+        # 必须在 Build 之前：tsdown 会用当前源码覆盖 lib/，先构建再校验等于抹掉
+        # 「提交的产物是否与源码同步」这个事实 —— 3.5.6 的发布 PR 就是这样过的
+        # CI，而仓库里的 lib/ 还嵌着 3.5.5。
+        #
+        # release-please 的版本 PR 只改 package.json / CHANGELOG / src/version.ts，
+        # 结构上不可能同时重建产物；它由发布后的自动重建 PR 收口，所以这里豁免。
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') }}
+        run: node tools/check-build-baseline.mjs
       - name: Build
         run: ./node_modules/.bin/tsdown
       - name: Test
