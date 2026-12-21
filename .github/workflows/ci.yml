@@ -79,7 +79,7 @@ jobs:
         #
         # release-please 的版本 PR 只改 package.json / CHANGELOG / src/version.ts，
         # 结构上不可能同时重建产物；它由发布后的自动重建 PR 收口，所以这里豁免。
-        if: ${{ !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') }}
+        if: "${{ !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') }}"
         run: node tools/check-build-baseline.mjs
       - name: Build
         run: ./node_modules/.bin/tsdown
