@@ -19,6 +19,26 @@ import { describe, expect, it } from 'vitest'
 
 const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
 
+const ttlStart = pack.indexOf('// [xdpool-local] How long a successfully fetched model catalog is trusted.')
+const ttlEnd = pack.indexOf('var RemoteCatalogGate = class', ttlStart)
+if (ttlStart < 0 || ttlEnd < 0) throw new Error('missing vendored catalog TTL block')
+const ttlBlock = pack.slice(ttlStart, ttlEnd)
+
+interface TtlHarness {
+  remoteModelsStale(owner: { remoteModels?: unknown }): boolean
+  REMOTE_CATALOG_TTL_MS: number
+}
+
+/** Execute the real vendored TTL function with a controlled clock and env. */
+function ttlHarness(configured: string | undefined, now: () => number): TtlHarness {
+  const env: Record<string, string | undefined> = {}
+  if (configured !== undefined) env['DSH_XDPOOL_CATALOG_TTL_MS'] = configured
+  return new Function('process', 'Date', `${ttlBlock}\nreturn { remoteModelsStale, REMOTE_CATALOG_TTL_MS };`)(
+    { env },
+    { now },
+  ) as TtlHarness
+}
+
 describe('the vendored catalogue cache expires', () => {
   it('defines the TTL and the stale check', () => {
     expect(pack).toContain('var REMOTE_CATALOG_TTL_MS = ')
@@ -51,5 +71,59 @@ describe('the vendored catalogue cache expires', () => {
     const at = pack.indexOf('function remoteModelsStale(owner)')
     const body = pack.slice(at, at + 900)
     expect(body).not.toContain('owner.remoteModels = void 0')
+  })
+})
+
+describe('#281-A real remoteModelsStale TTL behavior', () => {
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['spaces', '   '],
+    ['tabs/newlines', '\t\n'],
+  ])('uses the 600000ms default when the env override is %s', (_label, configured) => {
+    let now = 0
+    const ttl = ttlHarness(configured, () => now)
+    const owner = { remoteModels: [] }
+    expect(ttl.REMOTE_CATALOG_TTL_MS).toBe(600_000)
+    expect(ttl.remoteModelsStale(owner)).toBe(false)
+    now = 599_999
+    expect(ttl.remoteModelsStale(owner)).toBe(false)
+    now = 600_000
+    expect(ttl.remoteModelsStale(owner)).toBe(true)
+    now = 1_199_999
+    expect(ttl.remoteModelsStale(owner)).toBe(false)
+    now = 1_200_000
+    expect(ttl.remoteModelsStale(owner)).toBe(true)
+  })
+
+  it('keeps an explicit zero as immediate expiry, including surrounding whitespace', () => {
+    for (const configured of ['0', ' 0 ']) {
+      let now = 1_000
+      const ttl = ttlHarness(configured, () => now)
+      const owner = { remoteModels: [] }
+      expect(ttl.remoteModelsStale(owner)).toBe(false)
+      expect(ttl.remoteModelsStale(owner)).toBe(true)
+      now += 1
+      expect(ttl.remoteModelsStale(owner)).toBe(true)
+    }
+  })
+
+  it('honors a positive override and falls back for invalid values', () => {
+    let now = 0
+    const short = ttlHarness('1', () => now)
+    const owner = { remoteModels: [] }
+    expect(short.remoteModelsStale(owner)).toBe(false)
+    now = 1
+    expect(short.remoteModelsStale(owner)).toBe(true)
+    for (const invalid of ['-1', 'not-a-number', 'Infinity']) {
+      let at = 0
+      const ttl = ttlHarness(invalid, () => at)
+      const fresh = { remoteModels: [] }
+      expect(ttl.remoteModelsStale(fresh)).toBe(false)
+      at = 599_999
+      expect(ttl.remoteModelsStale(fresh)).toBe(false)
+      at = 600_000
+      expect(ttl.remoteModelsStale(fresh)).toBe(true)
+    }
   })
 })

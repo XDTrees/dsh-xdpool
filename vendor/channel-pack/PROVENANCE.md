@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3068584 | `7f4be764fa9c033c926534dfbf1ec83766fbb50720bac63ae6db5e4d122b3ed3` |
+| `pack.js` | 3068740 | `1711c1a2cb302a732188b7da09f2b52c262e309949f1b607d7bc6f0ed95cc934` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -58,6 +58,10 @@
 - `ensureOrphansLoaded` 让冷启动或缓存失效后的 `updateAccount` / `removeAccount` / `writeAccounts` 与 `readAccounts` 看到同一合成视图；`updateAccount` 对孤儿只更新内存；`removeAccount` 只写回持久账号并清理孤儿缓存，且共享 `credentialRef` 仍有真号时绝不 `unset` 真号凭据；`replaceAll` 同步失效合成缓存；
 - R2 续修：`collectOrphanAccounts` 为每条 synthetic 记录仅驻内存的 provider / `credentialRef` / 凭据源摘要；`writeAccounts` 在持久行变更重建视图时，仅当 fresh synthetic 仍是同 id/provider/ref 且摘要一致才继承旧内存元数据，并在同一门槛内应用本次 mutation；真号接管、孤儿删除、凭据真实变更或源不可读时使用 fresh 默认值，元数据与摘要从不写入 `state.json`；
 - 回归：`tests/pack-account-persistence-307.test.ts`、`tests/pack-account-cache-r2-318.test.ts`。
+
+### Issue #281-A 既有本地补丁内修正（不新增 `[xdpool-local]` 标记）
+
+`remoteModelsStale` 对 `DSH_XDPOOL_CATALOG_TTL_MS` 的解析现在把未设置、空串或纯空白视为未配置，使用默认 `600000ms`；显式 `0`（含前后空白）保持立即过期。仅修正该 TTL 解析，不改变缓存失效后的刷新、回退或其他语义。回归由 `tests/pack-catalog-ttl.test.ts` 直接执行 `pack.js` 中的真实 `remoteModelsStale` 守护。
 
 ## 宿主依赖
 

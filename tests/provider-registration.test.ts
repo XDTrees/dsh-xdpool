@@ -49,10 +49,15 @@ describe('a rejected directory entry cannot take the adapters down with it', () 
   it('registers the directory in a try of its own, not in the adapters try', () => {
     const block = registrationBlock()
     const adapterCalls = block.match(/ctx\.llm\.registerAdapter\(/g) ?? []
+    const optionalCalls = block.match(/\bregisterOptional\(/g) ?? []
     const directoryCall = block.match(/ctx\.llm\.registerConfigurableProviders\(/g) ?? []
     /**
-     * Thirteen providers: the two region pools, the aggregate lane, the credential-free lane,
-     * Doubao, Marvis, AStudio, and MagiCrew's two sites.
+     * Four core providers register directly and stay strict: the two region pools, the
+     * aggregate lane and the credential-free lane. The nine optional channel adapters
+     * (Doubao, Marvis, AStudio, Accio, MonkeyCode's two sites, Baizhi and AutoClaw's two
+     * sites) go through `registerOptional`, which skips only the host's explicit
+     * `DUPLICATE_ADAPTER` conflict (#288). An unknown error from any of them still reaches
+     * the rollback catch below.
      *
      * The region registrations were removed in 2.7.2 to de-duplicate the picker, on the theory
      * that the pack's `buddy` / `workbuddy` lanes served the same accounts. They do not — those
@@ -67,12 +72,16 @@ describe('a rejected directory entry cannot take the adapters down with it', () 
      * built and still serve the loopback shims; only the duplicate listing entry is gone, so
      * the count here drops to two.
      */
-    expect(adapterCalls).toHaveLength(13)
+    expect(adapterCalls).toHaveLength(4)
+    expect(optionalCalls).toHaveLength(9)
     expect(directoryCall).toHaveLength(1)
     // The four adapter calls must all precede the directory call: the adapters
     // have to be LIVE before the directory is offered, so a directory rejection
     // finds something already installed to keep.
-    const lastAdapter = block.lastIndexOf('ctx.llm.registerAdapter(')
+    const lastAdapter = Math.max(
+      block.lastIndexOf('ctx.llm.registerAdapter('),
+      block.lastIndexOf('registerOptional('),
+    )
     const directoryAt = block.indexOf('ctx.llm.registerConfigurableProviders(')
     expect(lastAdapter).toBeLessThan(directoryAt)
   })

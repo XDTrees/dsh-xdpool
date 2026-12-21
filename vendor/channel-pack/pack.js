@@ -31562,7 +31562,9 @@ var REMOTE_CATALOG_TTL_MS = 6e5;
 var REMOTE_CATALOG_STAMP = new WeakMap();
 function remoteModelsStale(owner) {
   if (owner.remoteModels === void 0) return true;
-  var override = Number(process.env.DSH_XDPOOL_CATALOG_TTL_MS ?? "");
+  // #281-A: unset/blank means default; an explicit "0" still expires immediately.
+  var raw = process.env.DSH_XDPOOL_CATALOG_TTL_MS;
+  var override = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
   var ttl = Number.isFinite(override) && override >= 0 ? override : REMOTE_CATALOG_TTL_MS;
   var now = Date.now();
   var stamp = REMOTE_CATALOG_STAMP.get(owner);

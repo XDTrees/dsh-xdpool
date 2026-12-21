@@ -1482,7 +1482,9 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
     })
     // The only mutating route: it collects a daily reward, so it is guarded on
     // three axes — POST only, loopback origin only, and an explicit `accountId`
-    // body field. An ambiguous request can never claim on the wrong account
+    // body field. The optional `provider`/`region` pair scopes the lookup to
+    // one lane; without it a duplicate id across the pool is refused as
+    // ambiguous. An ambiguous request can never claim on the wrong account
     // (and never on every account at once).
     const disposeCheckin = register({
       kind: 'exact',
@@ -1494,8 +1496,26 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const body = await readJsonBody(req)
           const accountId = typeof body['accountId'] === 'string' ? body['accountId'] : ''
           if (accountId === '') return json(res, 400, { error: 'accountId is required' })
-          const account = deps.pool.list().find(item => item.id === accountId)
-          if (account === undefined) return json(res, 404, { error: 'unknown account' })
+          const requestedProvider = body['provider']
+          if (requestedProvider !== undefined && requestedProvider !== 'buddy' && requestedProvider !== 'workbuddy') {
+            return json(res, 400, { error: 'invalid provider' })
+          }
+          const requestedRegion = body['region']
+          if (requestedRegion !== undefined && requestedRegion !== 'cn' && requestedRegion !== 'global') {
+            return json(res, 400, { error: 'invalid region' })
+          }
+          const providerRegion: PoolRegion | undefined = requestedProvider === 'buddy'
+            ? 'cn'
+            : requestedProvider === 'workbuddy' ? 'global' : undefined
+          if (providerRegion !== undefined && requestedRegion !== undefined && providerRegion !== requestedRegion) {
+            return json(res, 400, { error: 'provider and region do not match' })
+          }
+          const region = providerRegion ?? requestedRegion
+          const candidates = region === undefined ? deps.pool.list() : deps.pool.list(region)
+          const matches = candidates.filter(item => item.id === accountId)
+          if (matches.length === 0) return json(res, 404, { error: 'unknown account' })
+          if (matches.length > 1) return json(res, 409, { error: 'ambiguous account: more than one lane account matches this id' })
+          const account = matches[0]!
           /**
            * 先拿一份「能用」的凭据再发请求。
            *
