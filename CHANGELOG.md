@@ -1,6 +1,16 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.6](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.5...dsh-xdpool-v3.5.6) (2026-12-21)
+
+
+### Bug Fixes
+
+* **channel-pack:** 修正目录 TTL 默认值并保留显式 0 ([#281](https://github.com/XDTrees/dsh-xdpool/issues/281)) ([c02802f](https://github.com/XDTrees/dsh-xdpool/commit/c02802ff87369ec9a3ee42e01390a68d01c33494))
+* **checkin:** 单账号签到统一校验 lane 身份并走插件路由 ([#326](https://github.com/XDTrees/dsh-xdpool/issues/326)) ([4db0dad](https://github.com/XDTrees/dsh-xdpool/commit/4db0dad013d1cdabe482c20c1a520380851f2fa4))
+* **creditdot:** 优先使用所属 composer seat 作用域 ([#327](https://github.com/XDTrees/dsh-xdpool/issues/327)) ([78ab2f0](https://github.com/XDTrees/dsh-xdpool/commit/78ab2f0fd08941319f4b907ea87cbed999a641b4))
+* **host:** 仅跳过可选适配器重复注册冲突 ([#288](https://github.com/XDTrees/dsh-xdpool/issues/288)) ([d02f18f](https://github.com/XDTrees/dsh-xdpool/commit/d02f18f31b411c7f375ff0bc3eb98efd69efe851))
+
 ## [3.5.5](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.4...dsh-xdpool-v3.5.5) (2026-12-19)
 
 
