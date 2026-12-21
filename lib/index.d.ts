@@ -2288,15 +2288,22 @@ interface PoolWebCombo {
   /** `combo:<slug>`, always. */
   id: string;
   name: string;
-  /** Members that exist right now, in order. Empty means the chain is dead. */
+  /**
+   * Members AS STORED, in walk order — what the routing page round-trips.
+   *
+   * Deliberately not the resolved list: the page writes this back as the whole
+   * table, so a member hidden here is a member deleted on the next save (#216).
+   * {@link live} is the field that says what the router can serve.
+   */
   models: readonly string[];
   /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
-   * Always present — grouping `models` when the chain was saved flat — so the
-   * editor never has to branch on which shape reached it. `models` stays the flat,
-   * authoritative sequence; this is the same content arranged the way the router
-   * walks it (platform order, then model order within each platform).
+   * Always present — the stored groups when there are any, otherwise `models`
+   * grouped — so the editor never has to branch on which shape reached it.
+   * `models` stays the flat, authoritative sequence; this is the same content
+   * arranged the way the router walks it (platform order, then model order
+   * within each platform).
    *
    * Model ids here are BARE (no `provider/` prefix): the owner is the field beside
    * them, and carrying the prefix in both invites the two to disagree.
@@ -2305,6 +2312,14 @@ interface PoolWebCombo {
     owner: string;
     models: readonly string[];
   }[];
+  /**
+   * Members the router can serve RIGHT NOW, in walk order.
+   *
+   * Empty for a switched-off chain, for one whose every member has gone away, and
+   * for one whose members the roster cannot name at this instant — which is
+   * exactly why it must not double as `models`.
+   */
+  live: readonly string[];
   /** Members the user configured but which the roster no longer serves. */
   missing: readonly string[];
   strategy: 'fallback' | 'round-robin';
@@ -2715,6 +2730,17 @@ interface PoolWebIgnoredAccount {
   label: string;
   /** ISO timestamp of when it was ignored. */
   ignoredAt: string;
+  /**
+   * Which lane the account belonged to when it was removed.
+   *
+   * Optional because the list predates it and the CLI can still write an
+   * entry without one: an old row (or one a hand edit dropped the field
+   * from) is shown on BOTH lanes rather than hidden from the one it came
+   * from. Recording it here lets the card show a channel only its own
+   * removals instead of the other lane's, without re-reading a credential
+   * that was deliberately stopped.
+   */
+  region?: 'cn' | 'global';
 }
 interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
@@ -4963,6 +4989,7 @@ export declare function writeIgnoredAccounts(accounts: readonly IgnoredAccount[]
 export declare function ignoreAccount(account: {
   id: string;
   label?: string;
+  region?: 'cn' | 'global';
 }, path?: string): Promise<IgnoredAccount[]>;
 /** Drop one account from the ignore list. Returns the resulting list. */
 export declare function unignoreAccount(accountId: string, path?: string): Promise<IgnoredAccount[]>;
