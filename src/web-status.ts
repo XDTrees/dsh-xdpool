@@ -101,6 +101,7 @@ import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
 import { validateGroupSubmission } from './group-routing.ts'
+import { validateComboSubmission } from './combos.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -2147,6 +2148,14 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
                 + 'refusing to replace the chain table with an empty one',
             })
           }
+          /*
+           * #216：`normalizeCombos` 会把「没有成员」和「id 撞车」的链静默丢掉。
+           * 那两条规则本身是对的，但放在写盘里做，用户看到的是 200 +「链已保存」，
+           * 表格里一条也没多。与路由组同一做法：保存前整表校验，非法提交不覆盖
+           * 原表，并把是哪一条说清楚。
+           */
+          const refused = validateComboSubmission(raw)
+          if (refused !== undefined) return json(res, 400, { error: refused })
           json(res, 200, await deps.saveCombos(raw))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })

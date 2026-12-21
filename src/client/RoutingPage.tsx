@@ -332,7 +332,17 @@ export function RoutingPage({ t }: RoutingPageProps) {
         }),
       })
       if (!response.ok) {
-        if (mounted.current) setFlash({ text: `${failed}：${saveFailReason(response.status)}`, ok: false })
+        /**
+         * The server's own reason wins when it has one (#216): a refused table
+         * names WHICH chain was refused, and "提交的内容不合法（HTTP 400）" was
+         * the whole reason the user could not tell a failed save from a display
+         * bug. Falls back to the status text for a route that says nothing.
+         */
+        const detail = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+        const reason = typeof detail?.error === 'string' && detail.error !== ''
+          ? detail.error
+          : saveFailReason(response.status)
+        if (mounted.current) setFlash({ text: `${failed}：${reason}`, ok: false })
         return false
       }
       if (!mounted.current) return false
@@ -737,6 +747,13 @@ function ChainEditor({
   const missing = draft.flat.filter(model => candidateById.has(model) === false)
   const nameEmpty = draft.name.trim() === ''
   const platforms = draft.platforms ?? []
+  /**
+   * A chain with no members cannot be saved, so the button must not offer to
+   * (#216). `normalizeCombos` drops such a chain, and that used to answer 200
+   * and leave the user hunting for a row that was never written.
+   */
+  const memberless = platforms.reduce((total, platform) => total + platform.models.length, 0) === 0
+  const blocked = nameEmpty || memberless
 
   return (
     <div className="card stack">
@@ -947,8 +964,8 @@ function ChainEditor({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || !ready || nameEmpty}
-          title={nameEmpty ? '先给这条链起个名字' : undefined}
+          disabled={busy || !ready || blocked}
+          title={nameEmpty ? '先给这条链起个名字' : (memberless ? '先给它加一个模型' : undefined)}
           onClick={onSubmit}
         >
           {busy ? (t?.('route.saving') ?? '保存中…') : (isNew ? '添加' : '保存修改')}
@@ -957,6 +974,9 @@ function ChainEditor({
           取消
         </button>
         {nameEmpty ? <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>先给这条链起个名字</span> : null}
+        {nameEmpty || !memberless ? null : (
+          <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>先给它加一个模型——空链没有东西可调，答不了话。</span>
+        )}
       </div>
     </div>
   )

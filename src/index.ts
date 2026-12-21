@@ -73,12 +73,9 @@ import { createFreeLaneSource } from './free-lane.ts'
 import { getProvider } from './providers.ts'
 import type { ModelSelection, WorkBuddyModelInfo } from './catalog.ts'
 import {
-  buildComboCatalog,
-  comboId,
+  comboStatusRows,
   COMBO_DEFAULT_CONTEXT_WINDOW,
   siblingRoutes,
-  splitPlatforms,
-  type ComboSetting,
   type HostModelRow,
 } from './combos.ts'
 import {
@@ -242,25 +239,11 @@ function combosStatusOf(
   ]
   const known = new Set(candidates.map(candidate => candidate.id))
   return {
-    combos: chains.map(chain => {
-      const resolved = buildComboCatalog([chain], { pool: poolRows, aggregate: providerRows, host: hostRows })[0]
-      return {
-        id: resolved?.id ?? comboId(chain.name),
-        name: chain.name,
-        models: resolved?.models ?? [],
-        // Grouped from what the ROUTER can actually serve, not from the stored
-        // groups: a platform whose every model disappeared would otherwise render
-        // as a card with nothing in it, and the editor would offer to reorder
-        // members that no longer exist.
-        platforms: splitPlatforms(resolved?.models ?? []),
-        missing: chain.models.filter(modelId => !known.has(modelId)),
-        strategy: resolved?.strategy ?? chain.strategy ?? 'fallback',
-        stickyLimit: resolved?.stickyLimit ?? chain.stickyLimit ?? 1,
-        enabled: chain.enabled !== false,
-        contextWindow: resolved?.contextWindow ?? COMBO_DEFAULT_CONTEXT_WINDOW,
-        supportsImages: resolved?.supportsImages ?? false,
-      }
-    }),
+    // The EDITOR's view of each chain, not the resolver's (#216): the page writes
+    // this list back as the whole table, so a chain hidden here is a chain
+    // deleted on the next save. `comboStatusRows` carries both — stored members
+    // for the editor, `live` for what the router would actually try.
+    combos: comboStatusRows(chains, { pool: poolRows, aggregate: providerRows, host: hostRows }, known),
     candidates,
   }
 }

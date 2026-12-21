@@ -809,20 +809,35 @@ export interface PoolWebCombo {
   /** `combo:<slug>`, always. */
   id: string
   name: string
-  /** Members that exist right now, in order. Empty means the chain is dead. */
+  /**
+   * Members AS STORED, in walk order — what the routing page round-trips.
+   *
+   * Deliberately not the resolved list: the page writes this back as the whole
+   * table, so a member hidden here is a member deleted on the next save (#216).
+   * {@link live} is the field that says what the router can serve.
+   */
   models: readonly string[]
   /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
-   * Always present — grouping `models` when the chain was saved flat — so the
-   * editor never has to branch on which shape reached it. `models` stays the flat,
-   * authoritative sequence; this is the same content arranged the way the router
-   * walks it (platform order, then model order within each platform).
+   * Always present — the stored groups when there are any, otherwise `models`
+   * grouped — so the editor never has to branch on which shape reached it.
+   * `models` stays the flat, authoritative sequence; this is the same content
+   * arranged the way the router walks it (platform order, then model order
+   * within each platform).
    *
    * Model ids here are BARE (no `provider/` prefix): the owner is the field beside
    * them, and carrying the prefix in both invites the two to disagree.
    */
   platforms: readonly { owner: string; models: readonly string[] }[]
+  /**
+   * Members the router can serve RIGHT NOW, in walk order.
+   *
+   * Empty for a switched-off chain, for one whose every member has gone away, and
+   * for one whose members the roster cannot name at this instant — which is
+   * exactly why it must not double as `models`.
+   */
+  live: readonly string[]
   /** Members the user configured but which the roster no longer serves. */
   missing: readonly string[]
   strategy: 'fallback' | 'round-robin'

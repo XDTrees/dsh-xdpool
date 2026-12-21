@@ -361,6 +361,46 @@ export function normalizeCombos(raw: unknown): ComboSetting[] {
   return out
 }
 /**
+ * Why a whole-table submission may not be written, or undefined when it may (#216).
+ *
+ * `normalizeCombos` drops two kinds of entry: one with no members, and one whose
+ * id is already taken. Both rules are right for the STORE — a chain that cannot
+ * answer is not a model — but doing that inside the write hides the loss: the
+ * card is answered 200, prints "链已保存", and the chain it just added is simply
+ * not there. The user could not tell a refused save from a display bug because
+ * nothing said anything.
+ *
+ * The route asks here BEFORE replacing the table, the same way the routing-group
+ * route validates its submission. The READING path is untouched: an older config
+ * still loads, and a chain a previous build saved with no members is still
+ * dropped exactly as before.
+ */
+export function validateComboSubmission(raw: readonly unknown[]): string | undefined {
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      return '链的格式不对：每一项都必须是一个对象。'
+    }
+    const value = entry as Record<string, unknown>
+    const name = text(value.name) || text(value.id)
+    if (name === '') return '每条链都要有名字。'
+    const id = text(value.id)
+    // The SAME two shapes `normalizeCombos` reads, in the same precedence:
+    // `platforms` wins when present, so a chain whose groups are all empty is a
+    // member-less chain — exactly the submission that used to vanish silently.
+    const platforms = Array.isArray(value.platforms) ? normalizePlatforms(value.platforms) : undefined
+    const models = platforms === undefined
+      ? stringList(value.models).filter(model => model !== id && !isComboId(model))
+      : flattenPlatforms(platforms)
+    if (models.length === 0) return `链「${name}」一个成员都没有，保存后它会消失：先给它加一个模型。`
+    const chainId = isComboId(id) ? id : comboId(name)
+    if (chainId === '') return `链「${name}」的名字做不出 id，换一个名字再保存。`
+    if (seen.has(chainId)) return `已经有一条叫「${name}」的链了：换一个名字，或者先删掉旧的那条。`
+    seen.add(chainId)
+  }
+  return undefined
+}
+/**
  * Normalise the `platforms` array from an untrusted document.
  *
  * Drops a group with no owner or no models rather than keeping it: an empty group
@@ -597,6 +637,62 @@ export function buildComboCatalog(
     })
   }
   return rows
+}
+/** One chain as the routing EDITOR must see it. See {@link comboStatusRows}. */
+export interface ComboStatusRow {
+  id: string
+  name: string
+  models: readonly string[]
+  platforms: readonly ComboPlatform[]
+  live: readonly string[]
+  missing: readonly string[]
+  strategy: ComboStrategy
+  stickyLimit: number
+  enabled: boolean
+  contextWindow: number
+  supportsImages: boolean
+}
+/**
+ * One row per stored chain, for the routing page (#216).
+ *
+ * `models` and `platforms` are the chain AS STORED, because the page edits what
+ * it is handed and writes the whole table back. Serving the RESOLVED list here
+ * (what `PoolWebCombosStatus` used to carry) meant a chain the router could not
+ * serve at that instant — switched off, or holding a member the roster had
+ * lost — came back as `models: []` / `platforms: []`, was drawn as "至少加一个
+ * 成员", and the next save (of this chain, or of any other) flattened that empty
+ * view back into the store, where `normalizeCombos` drops a member-less chain
+ * for good. The rule was deleted by being looked at.
+ *
+ * `live` keeps the resolved list beside it, so the document still answers "what
+ * would actually run"; it is just no longer the thing the editor round-trips.
+ */
+export function comboStatusRows(
+  chains: readonly ComboSetting[],
+  sources: ComboSources,
+  known: ReadonlySet<string>,
+): ComboStatusRow[] {
+  return chains.map(chain => {
+    const resolved = buildComboCatalog([chain], sources)[0]
+    const stated = chain.id ?? ''
+    return {
+      // The chain's OWN id, never the resolver's: a row with nothing live must
+      // keep the id the user is editing, or the save mints a second chain.
+      id: isComboId(stated) ? stated : comboId(chain.name),
+      name: chain.name,
+      models: chain.models,
+      platforms: chain.platforms === undefined
+        ? splitPlatforms(chain.models)
+        : chain.platforms.map(group => ({ owner: group.owner, models: [...group.models] })),
+      live: resolved?.models ?? [],
+      missing: chain.models.filter(modelId => !known.has(modelId)),
+      strategy: resolved?.strategy ?? chain.strategy ?? 'fallback',
+      stickyLimit: resolved?.stickyLimit ?? chain.stickyLimit ?? 1,
+      enabled: chain.enabled !== false,
+      contextWindow: resolved?.contextWindow ?? COMBO_DEFAULT_CONTEXT_WINDOW,
+      supportsImages: resolved?.supportsImages ?? false,
+    }
+  })
 }
 /**
  * Per-chain rotation cursors, in memory.
