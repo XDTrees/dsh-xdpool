@@ -23,6 +23,8 @@ on:
 ## 只读就够：CI 不写仓库、不评论、不合并
 permissions:
   contents: read
+  # 读取 PR 变更文件用于识别 release-please 版本 PR（见下方 baseline 豁免）
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -58,6 +60,20 @@ jobs:
         run: |
           node --version
           pnpm --version
+      - name: Identify a release-please version PR
+        # release-please 先创建 PR、后加 `autorelease: pending` 标签，因此
+        # `pull_request` 创建事件里的 labels 快照没有该标签。改为读取 PR 的
+        # 真实来源与变更文件：同仓库 + release-please-- 分支 + 只改版本文件
+        # 三条同时成立才豁免。fork、同名伪造分支和普通功能 PR 仍会跑基线检查。
+        id: release_please
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO_FULL_NAME: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: node tools/check-release-please-pr.mjs
       - name: Typecheck (host)
         run: ./node_modules/.bin/tsc -p tsconfig.json --noEmit
       - name: Typecheck (client)
@@ -79,7 +95,7 @@ jobs:
         #
         # release-please 的版本 PR 只改 package.json / CHANGELOG / src/version.ts，
         # 结构上不可能同时重建产物；它由发布后的自动重建 PR 收口，所以这里豁免。
-        if: "${{ !contains(github.event.pull_request.labels.*.name, 'autorelease: pending') }}"
+        if: github.event_name != 'pull_request' || steps.release_please.outputs.exempt != 'true'
         run: node tools/check-build-baseline.mjs
       - name: Build
         run: ./node_modules/.bin/tsdown

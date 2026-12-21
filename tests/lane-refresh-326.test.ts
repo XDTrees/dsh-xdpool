@@ -18,6 +18,7 @@ vi.mock('react-dom', () => ({ createPortal: () => null }))
 
 import {
   applyLaneStatusRefresh,
+  createRefreshSequencer,
   requestLaneStatusRefresh,
   runSingleAccountCheckin,
 } from '../src/client/ChannelPoolSection.tsx'
@@ -222,7 +223,7 @@ describe('#326 the wiring keeps the lane refresh off the pack path', () => {
   it('short-circuits refreshBalances before the pack path', () => {
     const body = section.slice(section.indexOf('const refreshBalances = async'), section.indexOf('const refreshOwnWallet') === -1 ? undefined : section.indexOf('const refreshOwnWallet'))
     const laneBranch = body.indexOf('if (laneRegionOf(provider) !== undefined) {')
-    const inlineStatus = body.indexOf('void refreshCreditStatuses(provider)')
+    const inlineStatus = body.indexOf('void refreshCreditStatuses(provider, token)')
     const packCall = body.indexOf("callPack('credits.balances'")
     expect(laneBranch).toBeGreaterThan(-1)
     expect(laneBranch).toBeLessThan(inlineStatus)
@@ -249,5 +250,100 @@ describe('#326 the wiring keeps the lane refresh off the pack path', () => {
     const body = section.slice(section.indexOf('const claimOne = async'), section.indexOf('Claim the ONE-OFF rewards'))
     expect(body).toContain('await refreshCreditStatuses(provider)')
     expect(body).toContain('await refreshBalances(provider, true)')
+  })
+})
+
+/** A promise you resolve by hand, for out-of-order response tests. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+describe('#326 refresh responses obey the per-channel generation', () => {
+  const initial = {
+    channel: { id: 'buddy' },
+    accounts: [
+      { id: 'pool-cn-1', provider: 'buddy', enabled: true, nickname: '甲', credits: { total: 100 } },
+      { id: 'pool-cn-2', provider: 'buddy', enabled: true, nickname: '乙', credits: { total: 100 } },
+    ],
+    statuses: [],
+  }
+  const newerReading = {
+    accounts: [
+      { id: 'pool-cn-1', provider: 'buddy', enabled: true, nickname: '甲', credits: { total: 110 } },
+      { id: 'pool-cn-2', provider: 'buddy', enabled: true, nickname: '乙', credits: { total: 115 } },
+    ],
+    checkin: [],
+  }
+  const olderReading = {
+    accounts: [
+      { id: 'pool-cn-1', provider: 'buddy', enabled: true, nickname: '甲', credits: { total: 110 } },
+      { id: 'pool-cn-2', provider: 'buddy', enabled: true, nickname: '乙', credits: { total: 100 } },
+    ],
+    checkin: [],
+  }
+
+  it('keeps A=110 / B=115 when the newer answer lands before the older one', async () => {
+    const sequencer = createRefreshSequencer()
+    const oldToken = sequencer.begin('buddy')
+    const newToken = sequencer.begin('buddy')
+    let state = initial
+    const apply = (token: number, reading: typeof newerReading): void => {
+      if (sequencer.isCurrent('buddy', token)) state = applyLaneStatusRefresh(state, reading)
+    }
+    const oldAnswer = deferred<typeof olderReading>()
+    const newAnswer = deferred<typeof newerReading>()
+    const oldRun = oldAnswer.promise.then(reading => { apply(oldToken, reading) })
+    const newRun = newAnswer.promise.then(reading => { apply(newToken, reading) })
+
+    newAnswer.resolve(newerReading)
+    await newRun
+    expect(state.accounts.map(account => account.credits?.total)).toEqual([110, 115])
+
+    oldAnswer.resolve(olderReading)
+    await oldRun
+    // The late older answer is dropped, so B does not roll back to 100.
+    expect(state.accounts.map(account => account.credits?.total)).toEqual([110, 115])
+  })
+
+  it('does not resurrect an account removed while its refresh was in flight', async () => {
+    const sequencer = createRefreshSequencer()
+    const token = sequencer.begin('buddy')
+    let state: typeof initial = initial
+    const answer = deferred<typeof newerReading>()
+    const run = answer.promise.then(reading => {
+      if (sequencer.isCurrent('buddy', token)) state = applyLaneStatusRefresh(state, reading)
+    })
+
+    // The user removes B; the action invalidates the in-flight refresh.
+    state = { ...state, accounts: state.accounts.filter(account => account.id !== 'pool-cn-2') }
+    sequencer.invalidate('buddy')
+
+    answer.resolve(newerReading)
+    await run
+    expect(state.accounts.map(account => account.id)).toEqual(['pool-cn-1'])
+  })
+
+  it('keeps channels independent: X advancing does not cancel Y', () => {
+    const sequencer = createRefreshSequencer()
+    const buddy = sequencer.begin('buddy')
+    const workbuddy = sequencer.begin('workbuddy')
+    sequencer.invalidate('buddy')
+    expect(sequencer.isCurrent('workbuddy', workbuddy)).toBe(true)
+    expect(sequencer.isCurrent('buddy', buddy)).toBe(false)
+  })
+
+  it('invalidates in-flight refreshes on a full load and on account mutations', () => {
+    const loadBody = section.slice(section.indexOf('const load = async ()'), section.indexOf('const loadWithRetry ='))
+    expect(loadBody).toContain('refreshSeq.current.invalidateAll')
+    for (const anchor of ['const claimOne = async', 'const claim = async', 'const preferAccount = async']) {
+      const body = section.slice(section.indexOf(anchor), section.indexOf(anchor) + 900)
+      expect(body).toContain('refreshSeq.current.invalidate(provider)')
+    }
+    const restore = section.slice(section.indexOf('const restoreIgnored = async'), section.indexOf('const accountAction = async'))
+    expect(restore).toContain('refreshSeq.current.invalidate(provider)')
+    const action = section.slice(section.indexOf('const accountAction = async'), section.indexOf('const accountAction = async') + 900)
+    expect(action).toContain('refreshSeq.current.invalidate(provider)')
   })
 })

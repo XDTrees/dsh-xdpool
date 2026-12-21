@@ -68,6 +68,15 @@ interface ChainDraft {
    * so opening a chain and saving it preserves its order.
    */
   flat: string[]
+  /**
+   * Whether `platforms` is the shape actually stored on disk.
+   *
+   * A legacy flat chain gets synthesized groups for DISPLAY only. Sending them
+   * back would make the server flatten them and silently reorder an interleaved
+   * chain (`hy3 → openai/gpt-4 → hy4`), so only a grouped chain — or a user who
+   * actually edits this chain's platform structure — sends `platforms` (#216).
+   */
+  grouped: boolean
   strategy: 'fallback' | 'round-robin'
   stickyLimit: number
   enabled: boolean
@@ -147,6 +156,7 @@ function draftOf(combo: PoolWebCombo): ChainDraft {
       ...(Array.isArray(combo.missing) ? combo.missing : [])
         .filter(id => !(Array.isArray(combo.models) ? combo.models : []).includes(id)),
     ],
+    grouped: combo.grouped === true,
     strategy: combo.strategy,
     stickyLimit: combo.stickyLimit,
     enabled: combo.enabled,
@@ -158,6 +168,7 @@ function blankDraft(): ChainDraft {
     name: '',
     platforms: [],
     flat: [],
+    grouped: true,
     strategy: 'fallback',
     stickyLimit: 1,
     enabled: true,
@@ -322,8 +333,16 @@ export function RoutingPage({ t }: RoutingPageProps) {
           combos: list.map(draft => ({
             ...draft.id === undefined ? {} : { id: draft.id },
             name: draft.name,
-            // BOTH shapes: `platforms` for the editor, `models` for every resolver.
-            platforms: (draft.platforms ?? []).map(group => ({ owner: group.owner, models: group.models })),
+            /*
+             * `models` is the authoritative walk order. Only a chain that is
+             * genuinely grouped on disk (or was regrouped by the user in this
+             * edit) may carry `platforms`: the server prefers that field, and a
+             * synthesized group list would reorder a legacy interleaved chain
+             * just because another chain was toggled (#216).
+             */
+            ...draft.grouped
+              ? { platforms: (draft.platforms ?? []).map(group => ({ owner: group.owner, models: group.models })) }
+              : {},
             models: draft.flat,
             strategy: draft.strategy,
             stickyLimit: draft.stickyLimit,
@@ -715,7 +734,9 @@ function ChainEditor({
 
   /** Apply one platform edit and RECOMPUTE `flat` — only ever as the result of a user action. */
   const commit = (platforms: ChainDraft['platforms']): void => {
-    onChange({ platforms, flat: flattenDraft(platforms) })
+    // A platform edit turns even a legacy flat chain into an explicitly grouped
+    // one; that is the user choosing the grouping, so `platforms` may be saved.
+    onChange({ platforms, flat: flattenDraft(platforms), grouped: true })
   }
   const patchLane = (index: number, update: { models?: string[]; owner?: string }): void => {
     commit((draft.platforms ?? []).map((platform, at) => (at === index ? { ...platform, ...update } : platform)))

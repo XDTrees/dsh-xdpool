@@ -69,8 +69,15 @@ export function ignoredAgeText(iso: string | undefined, now: number = Date.now()
   return `${String(months)} 个月前移出`
 }
 
-/** 恢复一条记录的结果：成功只回 ok，失败带上路由给的原因。 */
-export type RestoreIgnoredResult = { ok: true } | { ok: false; message: string }
+/**
+ * 恢复一条记录的结果。
+ *
+ * `restored` 是后端扫描后的真实答案，不是「HTTP 200」的同义词：忽略清单里删掉
+ * 一条记录、账号池里却没有这个账号，同样是一次失败（#287）。
+ */
+export type RestoreIgnoredResult =
+  | { ok: true; restored: boolean }
+  | { ok: false; message: string }
 
 /**
  * 把一条「已移出」记录放回池子。
@@ -94,7 +101,9 @@ export async function restoreIgnoredAccount(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ accountId, ignored: false }),
     })
-    const body = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+    const body = await response.json().catch(() => undefined) as
+      | { ok?: unknown; restored?: unknown; error?: unknown }
+      | undefined
     if (!response.ok) {
       return {
         ok: false,
@@ -103,7 +112,18 @@ export async function restoreIgnoredAccount(
           : `HTTP ${String(response.status)}`,
       }
     }
-    return { ok: true }
+    // A route that answers 200 while saying the account did not come back is a
+    // failure, not a success. An older route omits `restored`; treat that as
+    // unknown-but-successful for compatibility.
+    if (body?.ok === false || body?.restored === false) {
+      return {
+        ok: false,
+        message: typeof body?.error === 'string' && body.error !== ''
+          ? body.error
+          : '账号已从忽略清单移除，但重新扫描后仍未回到账号池；请重新登录或重新导入。',
+      }
+    }
+    return { ok: true, restored: body?.restored !== false }
   } catch (cause: unknown) {
     return { ok: false, message: cause instanceof Error ? cause.message : String(cause) }
   }
@@ -144,7 +164,7 @@ export function IgnoredAccountsPanel({
         {t?.('row.ignoredSummary' as never, { count: rows.length })
           ?? `${String(rows.length)} 个账号已不在池中`}
         {t?.('row.ignoredNote' as never)
-          ?? '恢复后会在下一次扫描时回到账号池，不需要重新登录。'}
+          ?? '恢复后会重新扫描账号池；若凭据已不在本机，需要重新登录或重新导入。'}
       </p>
       <div className="accts ic-accts">
         {rows.map(row => {

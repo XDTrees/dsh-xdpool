@@ -45,15 +45,17 @@ export const POOL_LANE_NONE_ID = '__none__'
 /**
  * 一个读不出来的凭据文件该用哪句解释。
  *
- * `key-rotated` 必须和 `encrypted` 分开：前者的解法是「重新登录或删掉这个
- * 文件」，后者是「把桌面端装好/启动起来」。3.1.0 起枚举里就有 `key-rotated`，
- * 但一直没有文案键，界面还把两者都渲染成「启动一次 WorkBuddy 才能取到密钥」
- * —— 正是 #178 报的那句把人带偏的提示。
+ * `key-rotated`、`key-probe-incomplete` 与 `encrypted` 必须分开：前者只能
+ * 重新登录，第二个要先确认每个桌面版本都应答（探测可能超时），后者才是
+ * 「把桌面端装好/启动起来」。3.1.0 起枚举里就有 `key-rotated`，但一直没有
+ * 文案键，界面还把两者都渲染成「启动一次 WorkBuddy 才能取到密钥」——正是
+ * #178 报的那句把人带偏的提示。
  */
 export function skippedFileReasonKey(
   reason: PoolWebSkippedFile['reason'] | string,
-): 'row.skippedEncrypted' | 'row.skippedKeyRotated' | 'row.skippedUnreadable' | 'row.skippedMalformed' | 'row.skippedExpired' {
+): 'row.skippedEncrypted' | 'row.skippedKeyRotated' | 'row.skippedKeyProbeIncomplete' | 'row.skippedUnreadable' | 'row.skippedMalformed' | 'row.skippedExpired' {
   if (reason === 'key-rotated') return 'row.skippedKeyRotated'
+  if (reason === 'key-probe-incomplete') return 'row.skippedKeyProbeIncomplete'
   if (reason === 'unreadable') return 'row.skippedUnreadable'
   if (reason === 'malformed') return 'row.skippedMalformed'
   if (reason === 'expired') return 'row.skippedExpired'

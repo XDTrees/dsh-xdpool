@@ -644,6 +644,16 @@ export interface ComboStatusRow {
   name: string
   models: readonly string[]
   platforms: readonly ComboPlatform[]
+  /**
+   * True when `platforms` came from the STORED document; false when it was
+   * synthesized from a legacy flat `models` list.
+   *
+   * The editor must know the difference: writing synthesized groups back makes
+   * `normalizeCombos` flatten them, which silently reorders an interleaved
+   * chain (`hy3 → openai/gpt-4 → hy4` becomes `hy3 → hy4 → openai/gpt-4`) even
+   * when the user only toggled a DIFFERENT chain (#216).
+   */
+  grouped: boolean
   live: readonly string[]
   missing: readonly string[]
   strategy: ComboStrategy
@@ -681,6 +691,7 @@ export function comboStatusRows(
       id: isComboId(stated) ? stated : comboId(chain.name),
       name: chain.name,
       models: chain.models,
+      grouped: chain.platforms !== undefined,
       platforms: chain.platforms === undefined
         ? splitPlatforms(chain.models)
         : chain.platforms.map(group => ({ owner: group.owner, models: [...group.models] })),

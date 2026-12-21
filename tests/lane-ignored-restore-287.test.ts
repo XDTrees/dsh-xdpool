@@ -12,7 +12,7 @@
  * 全部是模拟数据与假 fetch：不接触真实账号、凭据或调度。
  */
 import type { ReactElement, ReactNode } from 'react'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,11 +26,14 @@ import {
 import { readLaneAccounts } from '../src/client/lane-helpers.ts'
 import { POOL_ACCOUNT_IGNORE_PATH } from '../src/status-paths.ts'
 import { readIgnoredAccounts, writeIgnoredAccounts } from '../src/ignored.ts'
+import { WorkBuddyAccountPool, workbuddyAccountId } from '../src/accounts.ts'
+import { accountStorePath, snapshotDirPath } from '../src/account-store.ts'
 
 const ROOT = join(import.meta.dirname, '..')
 const section = readFileSync(join(ROOT, 'src', 'client', 'ChannelPoolSection.tsx'), 'utf8')
 const laneHelpers = readFileSync(join(ROOT, 'src', 'client', 'lane-helpers.ts'), 'utf8')
 const locales = readFileSync(join(ROOT, 'src', 'client', 'locales.ts'), 'utf8')
+const ignoredAccounts = readFileSync(join(ROOT, 'src', 'client', 'ignored-accounts.tsx'), 'utf8')
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -134,7 +137,10 @@ describe('#287 restoring one account goes through the plugin route', () => {
       calls.push({ url: String(input), init })
       return jsonResponse({ ok: true, accountId: 'pool-cn-1', ignored: false })
     }) as unknown as typeof fetch
-    await expect(restoreIgnoredAccount('pool-cn-1', fetchImpl)).resolves.toEqual({ ok: true })
+    await expect(restoreIgnoredAccount('pool-cn-1', fetchImpl)).resolves.toEqual({
+      ok: true,
+      restored: true,
+    })
     expect(calls).toHaveLength(1)
     expect(calls[0]!.url).toBe(POOL_ACCOUNT_IGNORE_PATH)
     expect(calls[0]!.init?.method).toBe('POST')
@@ -157,6 +163,25 @@ describe('#287 restoring one account goes through the plugin route', () => {
       ok: false,
       message: 'network down',
     })
+  })
+
+  it('refuses to call a 200 a success when the account did not return', async () => {
+    const attempt = (body: unknown) => restoreIgnoredAccount(
+      'pool-cn-1',
+      (async () => jsonResponse(body)) as unknown as typeof fetch,
+    )
+    await expect(attempt({
+      ok: true,
+      restored: false,
+      error: '账号已从忽略清单移除，但扫描后仍未回到账号池',
+    })).resolves.toEqual({
+      ok: false,
+      message: '账号已从忽略清单移除，但扫描后仍未回到账号池',
+    })
+    // A route that only says `ok: false` is a failure too, with a fallback.
+    const bare = await attempt({ ok: false })
+    expect(bare.ok).toBe(false)
+    if (!bare.ok) expect(bare.message).toContain('重新登录或重新导入')
   })
 
   it('refuses a blank id before any request', async () => {
@@ -220,8 +245,12 @@ describe('#287 the page wires the panel to the delete it undoes', () => {
   it('reads the lane list from the entry and offers restore', () => {
     expect(section).toContain('IgnoredAccountsPanel')
     expect(section).toContain('ignoredRowsForRegion(chosenEntry.ignored, laneRegionOf(channel.id))')
-    expect(section).toContain('onRestore={(accountId) => { void restoreIgnored(accountId) }}')
+    expect(section).toContain('onRestore={(accountId) => { void restoreIgnored(channel.id, accountId) }}')
     expect(section).toContain("const result = await restoreIgnoredAccount(accountId)")
+    // The HTTP 200 is followed by a load-backed check: the account must really
+    // be visible in this lane before the page says "restored" (#287).
+    expect(section).toContain('const visible = loaded !== undefined && accountListedIn(loaded, provider, accountId)')
+    expect(section).not.toContain('loaded ?? poolSnapshot?.entries')
   })
 
   it('tells the reader where the removed account went', () => {
@@ -234,6 +263,12 @@ describe('#287 the page wires the panel to the delete it undoes', () => {
     for (const key of ['row.ignoredTitle', 'row.ignoredState', 'row.ignoredRestore']) {
       expect(locales.match(new RegExp(`'${key.replace('.', '\\.')}':`, 'gu'))).toHaveLength(2)
     }
+  })
+
+  it('never promises a restore that does not need the credential again', () => {
+    expect(ignoredAccounts).not.toContain('不需要重新登录')
+    expect(locales).not.toMatch(/no new sign-in needed/iu)
+    expect(locales).toContain('需要重新登录或重新导入')
   })
 })
 
@@ -264,7 +299,70 @@ describe('#287 the ignore list round-trips its lane', () => {
       expect(await readIgnoredAccounts(path)).toEqual([{ id: 'bad-1', label: '坏区域', ignoredAt: '' }])
       expect(JSON.parse(await readFile(path, 'utf8'))).toBeTruthy()
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      // Deliberately no deletion: repository policy forbids permanent removal,
+      // including test cleanup. The unique temp directory is left for the OS.
+    }
+  })
+})
+
+describe('#287 an ignored record survives the next scan', () => {
+  it('restores an account that exists only in accounts.json', async () => {
+    /*
+     * The reported failure: the account lives ONLY in the durable store (its
+     * desktop file is gone). Ignoring it used to make the next scan rewrite the
+     * store without it, so un-ignoring answered 200 while both lists were
+     * empty. This drives the real pool: scan -> ignore -> scan -> unignore ->
+     * scan, with a fresh DSH_HOME so no user data is involved.
+     */
+    const home = await mkdtemp(join(tmpdir(), 'xdpool-ignored-home-287-'))
+    vi.stubEnv('DSH_HOME', home)
+    try {
+      const stateDir = join(home, '.xdpool')
+      await mkdir(stateDir, { recursive: true })
+      const storePath = accountStorePath()
+      expect(storePath.startsWith(home)).toBe(true)
+      expect(snapshotDirPath().startsWith(home)).toBe(true)
+      const credential = {
+        accessToken: 'store-only-access',
+        refreshToken: 'store-only-refresh',
+        expiresAtMs: Date.now() + 3_600_000,
+        domain: 'www.workbuddy.cn',
+        sourcePath: 'memory://only-copy',
+        uin: '123456789',
+        uid: 'uid-store-only',
+        nickname: '仅存储账号',
+      }
+      const id = workbuddyAccountId(credential)
+      await writeFile(storePath, JSON.stringify({
+        version: 1,
+        accounts: [{ id, label: '仅存储账号', credential, savedAtMs: Date.now() }],
+      }), 'utf8')
+      const authDir = join(home, 'empty-auth')
+      await mkdir(authDir, { recursive: true })
+      const pool = new WorkBuddyAccountPool({
+        authDirs: [authDir],
+        persistent: true,
+        logger: { warn() {} },
+      })
+
+      expect((await pool.scan()).map(account => account.id)).toContain(id)
+
+      pool.applyIgnored([id])
+      expect((await pool.scan()).map(account => account.id)).not.toContain(id)
+      // The decisive assertion: the credential record is still there.
+      const afterIgnore = JSON.parse(await readFile(storePath, 'utf8')) as {
+        accounts: { id: string; credential: { accessToken: string } }[]
+      }
+      expect(afterIgnore.accounts.map(account => account.id)).toContain(id)
+      expect(afterIgnore.accounts.find(account => account.id === id)?.credential.accessToken)
+        .toBe('store-only-access')
+
+      pool.applyIgnored([])
+      expect((await pool.scan()).map(account => account.id)).toContain(id)
+      expect(pool.list().find(account => account.id === id)?.credential.accessToken)
+        .toBe('store-only-access')
+    } finally {
+      vi.unstubAllEnvs()
     }
   })
 })

@@ -174,7 +174,10 @@ export interface PoolStatusRouteOptions {
    * because the CLI writes the same list and has no settings service. Absent
    * when the host did not wire it: the route then answers 503.
    */
-  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<void> | void
+  setAccountIgnored?: (
+    accountId: string,
+    ignored: boolean,
+  ) => Promise<{ restored?: boolean } | void> | { restored?: boolean } | void
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -1640,8 +1643,23 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             id => knownIgnored.has(id),
           )
           if (parsed === undefined) return json(res, 400, { error: 'invalid account ignore payload' })
-          await deps.setAccountIgnored(parsed.accountId, parsed.ignored)
-          json(res, 200, { ok: true, ...parsed })
+          const outcome = await deps.setAccountIgnored(parsed.accountId, parsed.ignored)
+          /*
+           * Un-ignoring only removes an entry from the list. It does NOT prove
+           * the credential still exists, so a 200 here must carry the result of
+           * the rescan (#287). Without this the card said "已恢复账号" while both
+           * the pool and the ignore list were empty.
+           */
+          if (!parsed.ignored && outcome !== undefined && outcome.restored === false) {
+            return json(res, 409, {
+              ok: false,
+              ...parsed,
+              restored: false,
+              error: '账号已从忽略清单移除，但扫描后仍未回到账号池；凭据可能已不存在，请重新登录或重新导入。',
+            })
+          }
+          const restored = outcome !== undefined && outcome.restored === true
+          json(res, 200, { ok: true, ...parsed, ...restored ? { restored: true } : {} })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }

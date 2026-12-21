@@ -1055,7 +1055,13 @@ interface WorkBuddySkippedFile {
    * vendor rotated the at-rest key and the old envelope is orphaned. Reporting both as
    * 「启动一次 WorkBuddy」 sent the user to do something that could not work.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-probe-incomplete` means the at-rest key sweep did not cover every
+   * installed build (#178). Unlike `key-rotated`, it is retryable: the build
+   * that timed out may still produce the key. Keeping it distinct stops a
+   * partial sweep from telling the user the vendor rotated the key.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed';
 }
 interface WorkBuddyCredential {
   accessToken: string;
@@ -1246,6 +1252,17 @@ export declare class WorkBuddyAccountPool {
   private readonly refreshMarginMs;
   private readonly expiryReadingTtlMs;
   private accounts;
+  /**
+   * Ignored accounts, kept as full rows so their `accounts.json` record survives
+   * a rescan.
+   *
+   * `scan()` writes the store wholesale. Skipping an ignored account entirely
+   * therefore DELETED its only credential record when the account existed only
+   * in `accounts.json`; un-ignoring then had nothing to restore (#287). These
+   * rows are never served — they exist only to be written back while the id is
+   * still on the ignore list.
+   */
+  private retainedIgnored;
   /**
    * Files the last scan could not read, with the reason.
    *
@@ -1465,6 +1482,17 @@ export declare class WorkBuddyAccountPool {
    * would keep showing up there.
    */
   applyIgnored(ids: Iterable<string>): void;
+  /**
+   * What the durable store must contain right now: the live rows plus any
+   * ignored row the store still holds.
+   *
+   * Retention deliberately does not depend on the CURRENT ignore list. There is
+   * a window between writing `ignored.json` during an un-ignore and the rescan
+   * that moves the row back into `this.accounts`; a cooldown write in that
+   * window must not erase the row before the scan can read it. The next scan
+   * replaces `retainedIgnored` with its own snapshot.
+   */
+  private accountsToPersist;
   /** Whether this account has been thrown out of the pool for good. */
   isIgnored(accountId: string): boolean;
   /** Every ignored id currently in force, in insertion order. */
@@ -2297,6 +2325,15 @@ interface PoolWebCombo {
    */
   models: readonly string[];
   /**
+   * True when the stored chain actually carries `platforms`; false for a legacy
+   * flat chain whose `platforms` above were synthesized for the editor.
+   *
+   * The routing page must not send synthesized groups back when saving ANY
+   * chain: the server prefers `platforms`, and regrouping an interleaved chain
+   * changes its walk order (#216).
+   */
+  grouped: boolean;
+  /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
    * Always present — the stored groups when there are any, otherwise `models`
@@ -2830,7 +2867,12 @@ interface PoolWebSkippedFile {
    * (#178) — the vendor rotated the at-rest key. Starting the desktop app cannot fix it,
    * which is why it is not folded into `encrypted`.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-probe-incomplete` means at least one desktop build did not answer, so
+   * the key id could belong to the build that timed out. Unlike `key-rotated`,
+   * it is retryable (#178).
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed';
 }
 /** How a region's model list was obtained. */
 type PoolWebCatalogSource = 'live' | 'fallback';
@@ -5100,7 +5142,11 @@ interface PoolStatusRouteOptions {
    * because the CLI writes the same list and has no settings service. Absent
    * when the host did not wire it: the route then answers 503.
    */
-  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<void> | void;
+  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<{
+    restored?: boolean;
+  } | void> | {
+    restored?: boolean;
+  } | void;
   /**
    * Name the account to try first, or clear the pin with a null id.
    *

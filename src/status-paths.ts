@@ -818,6 +818,15 @@ export interface PoolWebCombo {
    */
   models: readonly string[]
   /**
+   * True when the stored chain actually carries `platforms`; false for a legacy
+   * flat chain whose `platforms` above were synthesized for the editor.
+   *
+   * The routing page must not send synthesized groups back when saving ANY
+   * chain: the server prefers `platforms`, and regrouping an interleaved chain
+   * changes its walk order (#216).
+   */
+  grouped: boolean
+  /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
    * Always present — the stored groups when there are any, otherwise `models`
@@ -1511,7 +1520,12 @@ export interface PoolWebSkippedFile {
    * (#178) — the vendor rotated the at-rest key. Starting the desktop app cannot fix it,
    * which is why it is not folded into `encrypted`.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed'
+  /**
+   * `key-probe-incomplete` means at least one desktop build did not answer, so
+   * the key id could belong to the build that timed out. Unlike `key-rotated`,
+   * it is retryable (#178).
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed'
 }
 /** How a region's model list was obtained. */
 export type PoolWebCatalogSource = 'live' | 'fallback'

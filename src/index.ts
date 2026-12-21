@@ -2517,7 +2517,15 @@ function canonicalJson(value: unknown): string {
       refreshIgnored()
       // A newly ignored account must leave the pool immediately, and a
       // restored one must come back without waiting for the next tick.
-      if (!ignored) await core.pool.scan()
+      if (ignored) return undefined
+      await core.pool.scan()
+      /*
+       * Report whether the account actually came back (#287). Removing the ignore
+       * entry is not the same fact as restoring the credential: a record that
+       * was already lost (older build, hand-edited store) leaves the ignore list
+       * empty and the pool empty too. The card must not call that a success.
+       */
+      return { restored: core.pool.list().some(account => account.id === accountId) }
     },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.

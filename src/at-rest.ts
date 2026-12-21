@@ -746,6 +746,72 @@ let lastKeyFailureAtMs = 0
 const KEY_FAILURE_BACKOFF_MS = 60_000
 
 /**
+ * What the last sweep of desktop builds actually established.
+ *
+ * `complete` is the difference between "every installed build answered" and
+ * "at least one build timed out". Only the former proves that a missing key id
+ * means the vendor rotated the at-rest key; a partial sweep leaves the
+ * credential retryable (#178).
+ */
+let lastProbeComplete = false
+let lastProbeAttempted = 0
+let lastProbeFailed = 0
+
+/** One key a desktop build produced during a sweep. */
+export interface AtRestProbeKey {
+  keyId: string
+  key: Buffer
+}
+
+/**
+ * The outcome of probing a set of desktop executables.
+ *
+ * Pure data: the caller decides what to cache. Kept exported so the
+ * "one build answered, one timed out" case is testable without spawning a real
+ * desktop app.
+ */
+export interface AtRestKeyProbeResult {
+  keys: AtRestProbeKey[]
+  attempted: number
+  failed: number
+  complete: boolean
+}
+
+/**
+ * Probe every executable, keeping each successful key.
+ *
+ * A failure is counted rather than thrown: one build timing out must not hide
+ * the key another build produced. `complete` is true only when at least one
+ * build was probed and every one of them answered.
+ */
+export async function probeAtRestKeys(
+  executables: readonly string[],
+  fetchPayload: (executable: string) => Promise<string> = fetchAtRestKeyPayload,
+): Promise<AtRestKeyProbeResult> {
+  const results = await Promise.all(executables.map(async executable => {
+    try {
+      const payload = await fetchPayload(executable)
+      const key = deriveAtRestKey(payload)
+      return { keyId: deriveAtRestKeyId(key), key }
+    } catch {
+      return undefined
+    }
+  }))
+  const keys: AtRestProbeKey[] = []
+  let failed = 0
+  for (const result of results) {
+    if (result === undefined) failed += 1
+    else keys.push(result)
+  }
+  return {
+    keys,
+    attempted: executables.length,
+    failed,
+    complete: executables.length > 0 && failed === 0,
+  }
+}
+
+/**
  * Load every desktop build's key id into {@link atRestKeyById}.
  *
  * Mirrors the reference `provideTheKey` shape: probe EVERY candidate executable
@@ -757,7 +823,12 @@ const KEY_FAILURE_BACKOFF_MS = 60_000
  * encrypted field then reported "no app could be located".
  */
 function ensureAtRestKeys(): Promise<void> {
-  if (atRestKeyById.size > 0) return Promise.resolve()
+  /*
+   * A PARTIAL sweep must not short-circuit: it cached the builds that answered,
+   * but the one that timed out may own the key a credential names. The backoff
+   * below still keeps a burst of reads from spawning the app repeatedly.
+   */
+  if (lastProbeComplete && atRestKeyById.size > 0) return Promise.resolve()
   if (Date.now() - lastKeyFailureAtMs < KEY_FAILURE_BACKOFF_MS) return Promise.resolve()
   inflightKeys ??= (async () => {
     const candidates = workbuddyAppExecutableCandidates()
@@ -765,25 +836,19 @@ function ensureAtRestKeys(): Promise<void> {
         try { return existsSync(candidate) } catch { return false }
       })
     if (candidates.length === 0) {
+      lastProbeComplete = false
+      lastProbeAttempted = 0
+      lastProbeFailed = 0
       lastKeyFailureAtMs = Date.now()
       return
     }
-    let anySuccess = false
-    await Promise.all(candidates.map(async (executable) => {
-      try {
-        const payload = await fetchAtRestKeyPayload(executable)
-        const key = deriveAtRestKey(payload)
-        atRestKeyById.set(deriveAtRestKeyId(key), key)
-        anySuccess = true
-      } catch {
-        // One build failing must not hide the others.
-      }
-    }))
-    if (anySuccess) {
-      lastKeyFailureAtMs = 0
-    } else {
-      lastKeyFailureAtMs = Date.now()
-    }
+    const result = await probeAtRestKeys(candidates)
+    for (const { keyId, key } of result.keys) atRestKeyById.set(keyId, key)
+    lastProbeComplete = result.complete
+    lastProbeAttempted = result.attempted
+    lastProbeFailed = result.failed
+    // Any failure (including a partial success) is retried after the backoff.
+    lastKeyFailureAtMs = result.complete ? 0 : Date.now()
   })().finally(() => {
     inflightKeys = undefined
   })
@@ -792,32 +857,49 @@ function ensureAtRestKeys(): Promise<void> {
 
 /**
  * The desktop app's at-rest field key for a given key id, or undefined when no
- * installed build yielded that key (app not installed, an older build without
- * the native module, a future build that rotates the payload, or every probe
- * failed within the backoff window).
+ * probed build yielded that key. Absence alone does not prove rotation: the
+ * last sweep may have been partial. Use {@link atRestKeyProbeState} when the
+ * caller needs to distinguish "not found" from "everything answered and it is
+ * genuinely gone".
  */
 export function readAtRestKeyById(keyId: string): Promise<Buffer | undefined> {
   return ensureAtRestKeys().then(() => atRestKeyById.get(keyId))
 }
 
 /**
- * The key ids the installed desktop builds produced in this process.
+ * Legacy key-id-only view of the installed desktop builds.
  *
- * A caller classifying a credential file has to tell two failures apart:
- *
- *   - the list is EMPTY — no build answered at all (not installed, not
- *     startable, the probe timed out, or the negative cache is in force), so
- *     "install/start the app, or point WORKBUDDY_APP_EXECUTABLE at it" is still
- *     a fix;
- *   - the list is NON-empty but lacks the envelope's id — a build answered and
- *     this id is not among the keys it produced, so the vendor rotated the
- *     at-rest key and restarting the app can never open the file (#178).
+ * The list alone is NOT enough to classify a credential: a non-empty list from
+ * a partial sweep can lack the envelope's id without proving rotation (#178).
+ * Callers that show the user an action must use {@link atRestKeyProbeState},
+ * which also reports whether every installed build answered.
  *
  * Only meaningful after {@link readAtRestKeyById} or {@link readAtRestKey} has
  * run: that is what loads the cache.
+ *
+ * @deprecated Use {@link atRestKeyProbeState} for any rotation decision.
  */
 export function atRestLoadedKeyIds(): string[] {
   return [...atRestKeyById.keys()]
+}
+
+/**
+ * The key ids AND whether the sweep that produced them covered every installed
+ * build. Classification must use this, not the bare id list: a non-empty list
+ * from a partial sweep cannot prove a key was rotated (#178).
+ */
+export function atRestKeyProbeState(): {
+  keyIds: string[]
+  complete: boolean
+  attempted: number
+  failed: number
+} {
+  return {
+    keyIds: [...atRestKeyById.keys()],
+    complete: lastProbeComplete,
+    attempted: lastProbeAttempted,
+    failed: lastProbeFailed,
+  }
 }
 
 /**
@@ -838,9 +920,19 @@ export function atRestKeyFor(keyId: string): Buffer | undefined {
  * account pool can resolve built-in shapes without spawning the desktop app.
  * Mirrors nothing in production; `clearAtRestKeyCache` resets it.
  */
-export function setAtRestKeysForTest(keys: Array<{ keyId: string; key: Buffer }>): void {
+export function setAtRestKeysForTest(
+  keys: AtRestProbeKey[],
+  options: { complete?: boolean; attempted?: number; failed?: number } = {},
+): void {
+  const complete = options.complete ?? true
   atRestKeyById.clear()
   for (const { keyId, key } of keys) atRestKeyById.set(keyId, key)
+  lastProbeComplete = complete
+  lastProbeAttempted = options.attempted ?? keys.length
+  lastProbeFailed = options.failed ?? (complete ? 0 : Math.max(0, lastProbeAttempted - keys.length))
+  // An incomplete probe is retryable; make sure a test cannot accidentally
+  // spawn the real desktop app inside the failure window.
+  lastKeyFailureAtMs = complete ? 0 : Date.now()
 }
 
 /**
@@ -862,6 +954,9 @@ export function clearAtRestKeyCache(): void {
   atRestKeyById.clear()
   inflightKeys = undefined
   lastKeyFailureAtMs = 0
+  lastProbeComplete = false
+  lastProbeAttempted = 0
+  lastProbeFailed = 0
 }
 
 
