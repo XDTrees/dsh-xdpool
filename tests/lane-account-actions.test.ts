@@ -20,7 +20,8 @@ describe('lane account actions are routed to the plugin pool', () => {
     expect(body).toContain("if (action === 'delete') {")
     expect(body).toContain('fetch(POOL_ACCOUNT_IGNORE_PATH')
     expect(body).toContain('JSON.stringify({ accountId, ignored: true })')
-    expect(body).toContain("setNotice('已移除账号')")
+    // #287：移出不再是单向门，提示必须指出回去的路。
+    expect(body).toContain("setNotice('已移除账号，可在「已移出的账号」里恢复')")
   })
 
   it('toggle sends the desired state, which is the inverse of enabledNow', () => {

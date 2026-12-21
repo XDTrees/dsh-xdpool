@@ -2515,7 +2515,19 @@ function canonicalJson(value: unknown): string {
     setAccountIgnored: async (accountId, ignored) => {
       if (ignored) {
         const known = core.pool.list().find(account => account.id === accountId)
-        await ignoreAccount({ id: accountId, ...known === undefined ? {} : { label: known.label } }, ignoredPath)
+        /*
+         * 记下账号属于哪条 lane（区域由凭据域名决定）。
+         *
+         * 之前只存 id 和 label，卡片就无法分辨这条「已移出」属于国内版还是国际版：
+         * 于是要么两条 lane 互相显示对方的移除记录，要么干脆不显示。区域是移除
+         * 那一刻的已知事实，顺手记下来，恢复仍然只按 id 走。
+         */
+        await ignoreAccount({
+          id: accountId,
+          ...known === undefined
+            ? {}
+            : { label: known.label, region: regionOf(known.credential.domain) },
+        }, ignoredPath)
       } else {
         await unignoreAccount(accountId, ignoredPath)
       }

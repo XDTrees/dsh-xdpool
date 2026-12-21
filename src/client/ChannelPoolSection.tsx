@@ -87,6 +87,7 @@ import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { formatResetDuration } from './quota-indicator.ts'
 import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, POOL_LANE_NONE_ID } from './lane-helpers.ts'
+import { IgnoredAccountsPanel, ignoredRowsForRegion, restoreIgnoredAccount } from './ignored-accounts.tsx'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -113,6 +114,7 @@ import {
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_REFRESH_PATH,
   POOL_CHANNEL_USAGE_PATH,
+  type PoolWebIgnoredAccount,
 } from '../status-paths.ts'
 
 import {
@@ -510,6 +512,13 @@ interface ChannelEntry {
   channel: PoolWebChannel
   accounts: readonly ChannelAccount[]
   models: readonly ChannelModel[]
+  /**
+   * 账号池的「已移出」清单，只有两条 WorkBuddy lane 会报。
+   *
+   * 可选：pack 渠道没有这份清单，旧快照里也没有。渲染处按 `?? []` 兜底，
+   * 于是没被移出过账号的渠道不会多出一块空区块。
+   */
+  ignored?: readonly PoolWebIgnoredAccount[] | undefined
   /** Host-catalogue facts, keyed by model id. Empty when the host refused. */
   facts: ReadonlyMap<string, PoolWebChannelModel>
   /** One balance row per account, in the pack's order. */
@@ -2016,6 +2025,14 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const actionsButtonRef = useRef<HTMLButtonElement | null>(null)
   /** 单号操作菜单：同一时间只开一张卡的菜单。 */
   const [accountMenuKey, setAccountMenuKey] = useState<string | null>(null)
+  /**
+   * 正在恢复的「已移出」账号 id。
+   *
+   * 只禁用它自己那一行：一池里可能同时想恢复两个，串行点击不该互相挡住。
+   */
+  const [restoringIgnoredId, setRestoringIgnoredId] = useState<string | undefined>(undefined)
+  /** 同一时间只跑一条恢复；状态更新到下一帧前，连点也不能发第二个请求。 */
+  const restoreRunning = useRef(false)
   const [accountMenuAlign, setAccountMenuAlign] = useState<'left' | 'right'>('right')
   const [addOpen, setAddOpen] = useState(false)
   const [addQuery, setAddQuery] = useState('')
@@ -2417,10 +2434,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         const laneCheckin: readonly ChannelCreditStatus[] = laneRegionOf(provider) !== undefined && accounts.ok === true
           ? (accounts.value as { checkin?: readonly ChannelCreditStatus[] }).checkin ?? []
           : []
+        // 同一份 status 文档里的「已移出」清单：lane 才有，pack 渠道没有。
+        const laneIgnored: readonly PoolWebIgnoredAccount[] = laneRegionOf(provider) !== undefined && accounts.ok === true
+          ? (accounts.value as { ignored?: readonly PoolWebIgnoredAccount[] }).ignored ?? []
+          : []
         return [
           provider,
           {
             accounts: dedupeAccounts(accountsFrom(accounts)),
+            ignored: laneIgnored,
             // Sorted at read time so the order survives every re-load: the pack
             // returns each vendor's own chronology, which is not the order a
             // reader answers "which one do I pick?" in.
@@ -2458,6 +2480,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const EMPTY_ENTRY = {
         accounts: [] as readonly ChannelAccount[],
         models: [] as readonly PoolWebChannelModel[],
+        ignored: [] as readonly PoolWebIgnoredAccount[],
         facts: new Map<string, PoolWebChannelModel>(),
         balances: [] as readonly ChannelBalance[],
         statuses: [] as readonly ChannelCreditStatus[],
@@ -3280,6 +3303,33 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     }
   }
 
+  /**
+   * 把一个「已移出」的账号放回池子（#287）。
+   *
+   * 只走插件自己的 unignore 路由，成功后立即重读卡片：账号行是那次扫描的结果，
+   * 本地先塞一行会让「凭据其实还在桌面端、只是没扫到」这种失败看起来像成功。
+   * 失败原样回显路由给的原因（未知账号、忽略清单里没有它），不吞成一句「失败」。
+   */
+  const restoreIgnored = async (accountId: string): Promise<void> => {
+    if (restoreRunning.current) return
+    restoreRunning.current = true
+    setRestoringIgnoredId(accountId)
+    try {
+      const result = await restoreIgnoredAccount(accountId)
+      if (!mountedRef.current) return
+      if (!result.ok) {
+        setNotice(`没能恢复账号：${result.message}`)
+        return
+      }
+      invalidatePoolSnapshot()
+      await load()
+      if (mountedRef.current) setNotice('已恢复账号，下一次扫描会回到账号池')
+    } finally {
+      restoreRunning.current = false
+      if (mountedRef.current) setRestoringIgnoredId(undefined)
+    }
+  }
+
   const accountAction = async (
     provider: string,
     accountId: string,
@@ -3392,7 +3442,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               setNotice(`没能移除账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
               return
             }
-            setNotice('已移除账号')
+            setNotice('已移除账号，可在「已移出的账号」里恢复')
             invalidatePoolSnapshot()
             await load()
             return
@@ -4986,6 +5036,9 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                                 data-delete-key={deleteKey}
                                 data-armed={deleteArmed ? 'true' : undefined}
                                 disabled={isBusy || deleting}
+                                title={laneChannel
+                                  ? '从这个渠道移出（凭据仍保留在桌面端，可在「已移出的账号」里恢复）'
+                                  : undefined}
                                 onBlur={() => { if (deleteArmed) clearArmedDelete() }}
                                 onClick={() => {
                                   const confirming = deleteArmed
@@ -5083,6 +5136,21 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           )}
         </section>
         )}
+
+        {/*
+          「已移出的账号」（#287）。
+
+          移出是账号池里唯一会让人「东西不见了」的操作：账号卡一消失，页面上
+          就没有它的位置。缺的正是这条回程票 —— 后端一直把清单放在 status
+          文档的 `ignored` 字段里，只是页面没有读。整块由 IgnoredAccountsPanel
+          负责，无记录时它自己返回 null，不占位。
+        */}
+        <IgnoredAccountsPanel
+          rows={ignoredRowsForRegion(chosenEntry.ignored, laneRegionOf(channel.id))}
+          busyId={restoringIgnoredId}
+          onRestore={(accountId) => { void restoreIgnored(accountId) }}
+          t={t}
+        />
 
         {/* ---------- 模型：前台只列已启用；编辑态才展开全量 ---------- */}
         <section className="sec ic-sec">

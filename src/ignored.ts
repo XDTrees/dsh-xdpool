@@ -102,7 +102,11 @@ function normalize(raw: unknown): IgnoredAccount[] {
       ? record['label']
       : id
     const ignoredAt = typeof record['ignoredAt'] === 'string' ? record['ignoredAt'] : ''
-    out.push({ id, label, ignoredAt })
+    // 区域是后加的：老文件里没有，保持缺省，读取方按「两条 lane 都显示」兜底。
+    const region = record['region'] === 'cn' || record['region'] === 'global'
+      ? record['region']
+      : undefined
+    out.push({ id, label, ignoredAt, ...region === undefined ? {} : { region } })
   }
   return out
 }
@@ -174,14 +178,19 @@ export async function writeIgnoredAccounts(
  * whole list from a stale view would drop the other side's edits.
  */
 export async function ignoreAccount(
-  account: { id: string; label?: string },
+  account: { id: string; label?: string; region?: 'cn' | 'global' },
   path: string = ignoredIdsPath(),
 ): Promise<IgnoredAccount[]> {
   const current = await readIgnoredAccounts(path)
   if (current.some(entry => entry.id === account.id)) return current
   const next = [
     ...current,
-    { id: account.id, label: account.label ?? account.id, ignoredAt: new Date().toISOString() },
+    {
+      id: account.id,
+      label: account.label ?? account.id,
+      ignoredAt: new Date().toISOString(),
+      ...account.region === undefined ? {} : { region: account.region },
+    },
   ]
   await writeIgnoredAccounts(next, path)
   return next

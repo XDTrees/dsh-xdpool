@@ -10,7 +10,14 @@
  *
  * @module dsh-xdpool/client/lane-helpers
  */
-import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
+import {
+  POOL_MODELS_SAVE_PATH,
+  POOL_STATUS_PATH,
+  type PoolWebStatus,
+  type PoolWebIgnoredAccount,
+  type PoolWebModelSelection,
+} from '../status-paths.ts'
+import { ignoredRowsForRegion } from './ignored-accounts.tsx'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import { localDateKey } from './pool-health.ts'
 import { freeBadgeKind } from '../badges.ts'
@@ -87,10 +94,19 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
 }
 
 /** Accounts of one lane, in the shape `accountsFrom` would produce. */
-export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] } } | { ok: false; error: { message: string } }> {
+export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[]; ignored: readonly PoolWebIgnoredAccount[] } } | { ok: false; error: { message: string } }> {
   const status = await readLaneStatus(region)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
+  /*
+   * 「已移出」清单和账号行在同一个 status 文档里（`ignored`）。之前这里
+   * 只读 accounts / checkin，清单被丢在半路，页面于是没有恢复入口（#287）。
+   * 按 lane 过滤，老记录没有 region 时两条 lane 都显示（见 ignoredRowsForRegion）。
+   */
+  const ignored = ignoredRowsForRegion(
+    (status.value as PoolWebStatus | undefined)?.ignored,
+    region === 'cn' || region === 'global' ? region : undefined,
+  )
   /*
    * 首选标记：status 文档本来就有 `preferredAccountId`，只是这里从来没读，
    * 于是账号卡的 ⋯ 菜单永远显示「设为首选」，也就永远看不出当前是哪个号 ——
@@ -123,7 +139,7 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
       ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
     })
   }
-  return { ok: true, value: { accounts, checkin } }
+  return { ok: true, value: { accounts, checkin, ignored } }
 }
 
 async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | undefined> {

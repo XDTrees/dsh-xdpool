@@ -1399,6 +1399,17 @@ export interface PoolWebIgnoredAccount {
   label: string
   /** ISO timestamp of when it was ignored. */
   ignoredAt: string
+  /**
+   * Which lane the account belonged to when it was removed.
+   *
+   * Optional because the list predates it and the CLI can still write an
+   * entry without one: an old row (or one a hand edit dropped the field
+   * from) is shown on BOTH lanes rather than hidden from the one it came
+   * from. Recording it here lets the card show a channel only its own
+   * removals instead of the other lane's, without re-reading a credential
+   * that was deliberately stopped.
+   */
+  region?: 'cn' | 'global'
 }
 export interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
