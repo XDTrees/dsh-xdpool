@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3109091 | `1a8955997bb2b9d870a67c2e88c345d03f49dd3887ae858d3b5eb6a22e1910d5` |
+| `pack.js` | 3113643 | `c0d37064662c9955e0104ae757fc49fe29d7f192766f72fd7ee35d19d1394570` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 76 处：其中 44 处由 `tools/patch-pack-*.mjs` 写入，其余 32 处为直接修改（PR #296 26 处、PR #317 1 处、PR #318 5 处）（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 76 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 84 处（当前文件实测；本轮 #336 与 WB 定时器抑制各新增 1 处）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -35,6 +35,8 @@
 | TRAE CN Agent V3 回退（`create_agent_task` 封包、准入、粘性、请求级 vs 账号级拒绝分流、已输出后不换号） | `patch-pack-trae-v3.mjs` |
 | TRAE 僵尸会话去重（按 uid/user_id/phone 跳过已被真号接管的旧 cred-* 凭证） | `collectOrphanAccounts` 原地补丁 |
 | 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
+| WorkBuddy 定时 `refreshAll` 抑制（仅 WB，其它渠道与手动刷新保留） | `patch-pack-buddy-refresh.mjs` |
+| 账号状态后端选择：单一权威后端、不迁移、不双写（#336 / #344） | `patch-pack-store-selection.mjs` |
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
 
@@ -87,6 +89,19 @@
 - 只要 task 已经向调用方交出块（正文 / 思考 / 工具调用），之后任何错误都原样抛出（错误上带 `agentV3Emitted`），三处回退点据此停止换号与回退 chat —— 与 chat SSE 的 `emittedAnyOutput` 保护等价，避免已输出的半截内容与新账号的输出以同一块索引拼在一起。未输出任何内容时仍按账号级分类轮换。
 
 回归由 `tests/trae-agent-v3.test.ts` 执行 bundle 中的真实封包、准入、工具拆包、SSE 解析与 `TraeAdapter.stream()` 状态机（`fetch` 与 chat `send` 为 mock）守护；另有脚本幂等性用例直接复跑两次并校验 `pack.js` 字节不变。
+
+### Issue #336 / #344 账号状态后端选择（1 处新增 `[xdpool-local]` 标记）
+
+由 `tools/patch-pack-store-selection.mjs` 重写 `createChannelPackStore`，脚本幂等、带锚点唯一性断言并支持 `--check`：
+
+- 不再以 `typeof settings.register` 推断宿主代际。DSH 0.3 原生与 gen-n 兼容层都暴露 `register`，但内嵌挂载的 `channel-pack` 没有 profile 条目，命名空间恒为空、真正的索引在 `state.json` 里 —— 池子因此恒空。
+- 新增 `probeChannelPackStateFile` 与纯决策函数 `decideChannelPackBackend`，按可观测事实选**一个**权威后端：① 显式 `DSH_CHANNEL_PACK_STATE_DIR` 优先 `FileStore`，完全不触碰 settings 命名空间；② `SettingsStore` 读到账号则保留（`state.json` 也非空时只告警双份，不合并）；③ `register` 命中但 `SettingsStore` 为空、`state.json` 非空 → 回退锁定 `FileStore` 并告警；④ `state.json` 损坏或不可读 → 告警并改用内存后端，原文件保留不覆盖；⑤ 两者都空 → `SettingsStore`（真旧版宿主）；⑥ 无 `register` → `FileStore` / `MemoryStore`（原生新版，行为与升级前一致）。
+- 不做自动迁移、不写 `settings-legacy.yaml`、不双写；诊断只输出后端类型、路径与账号数，不含 token、账号 ID、昵称或邮箱。
+- 回归由 `tests/pack-store-selection-336.test.ts`（从 bundle 抽取真实代码执行，覆盖上述矩阵与「只构造返回的那一个后端」）与 `tests/patch-pack-scripts.test.ts`（幂等、`--check`、锚点缺失即拒绝）守护。
+
+### WorkBuddy 定时 `refreshAll` 抑制（1 处新增 `[xdpool-local]` 标记）
+
+由 `tools/patch-pack-buddy-refresh.mjs` 从 `refreshTargets` 注释掉 `["workbuddy", (p) => workbuddy.refreshAll(p)]`。只停 WB 的 30 分钟批量续期；`codearts` / `buddy` / `lobsterai` / `qoder` / `qodercn` / `trae` / `cline` / `loomy` / `raccoon` / `minimax` / `zcode` / `gemini` 的定时器与登录、手动 `refresh` / `refreshCredential` 路径不变。脚本幂等、`--check` 只读，回归同上。
 
 ## 宿主依赖
 
