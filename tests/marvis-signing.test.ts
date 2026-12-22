@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MarvisSignatureError,
@@ -7,6 +10,9 @@ import {
   marvisUskeyStatus,
   parseSignatureReport,
   loginPlaceholderUskey,
+  resetMarvisNative,
+  resetMarvisQimeiForTesting,
+  safeNativeSdkError,
   setMarvisBeaconLoaderForTesting,
   signatureVerdict,
 } from '../src/marvis-protocol.ts'
@@ -352,21 +358,82 @@ describe('native SDK exceptions are sanitized', () => {
     setMarvisBeaconLoaderForTesting(() => ({
       init: () => 0,
       setCommonParams: () => {},
-      setLoginIdentity: () => { throw { code: 'E_OBJ', message: LEAK } },
+      setLoginIdentity: () => { throw { code: 'EINVAL', message: LEAK } },
       getUskey: () => 'SHOULD-NOT-BE-USED',
       getQimei: () => '',
     }))
     const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
     const message = (error as Error).message
     expect(message).toContain('non-Error')
-    expect(message).toContain('code=E_OBJ')
+    expect(message).toContain('code=EINVAL')
     expect(message).not.toContain(FAKE_OPENID)
   })
 
-  it.skipIf(process.platform !== 'win32')('never echoes a getQimei exception into the diagnostics', () => {
+  it('drops an identifier-shaped error name that is not on the allowlist', async () => {
+    recordFetch([])
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      // 旧实现用「像标识符」的正则，这个名字会被原样带出去。
+      setLoginIdentity: () => { throw Object.assign(new Error('x'), { name: FAKE_OPENID }) },
+      getUskey: () => 'SHOULD-NOT-BE-USED',
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    const message = (error as Error).message
+    expect(message).toContain('setLoginIdentity 抛错')
+    expect(message).toContain('Error')
+    expect(message).not.toContain(FAKE_OPENID)
+  })
+
+  it('drops unknown short codes and uid-like numbers instead of echoing them', () => {
+    const shortCode = Object.assign(new Error('x'), { code: 'OPENID_FAKE_SECRET_123' })
+    const summary = safeNativeSdkError('Beacon setCommonParams', shortCode)
+    expect(summary).toContain('Beacon setCommonParams 抛错')
+    expect(summary).not.toContain('OPENID_FAKE_SECRET_123')
+    expect(summary).not.toContain('code=')
+
+    // uid / 雪花 id 这类大整数不在白名单里，不能当成错误码回显。
+    const uidCode = Object.assign(new Error('x'), { code: 9348572394857 })
+    expect(safeNativeSdkError('Beacon getUskey', uidCode)).not.toContain('9348572394857')
+  })
+
+  it('survives throwing name/code getters without raising a second error', () => {
+    const trapped = new Error(LEAK)
+    Object.defineProperty(trapped, 'name', { get: () => { throw new Error('name boom') } })
+    Object.defineProperty(trapped, 'code', { get: () => { throw new Error('code boom') } })
+    const summary = safeNativeSdkError('Beacon setLoginIdentity', trapped)
+    expect(summary).toContain('setLoginIdentity 抛错')
+    expect(summary).toContain('Error')
+    expect(summary).not.toContain('boom')
+    expect(summary).not.toContain(FAKE_OPENID)
+  })
+
+  it('sanitizes the SDK init entry through the same wrapper', () => {
+    const summary = safeNativeSdkError(
+      'Beacon init',
+      Object.assign(new Error(LEAK), { name: 'NapiError', code: 'napi_generic_failure' }),
+    )
+    expect(summary).toContain('Beacon init 抛错')
+    expect(summary).toContain('NapiError')
+    expect(summary).toContain('code=napi_generic_failure')
+    for (const secret of [FAKE_OPENID, FAKE_QIMEI, FAKE_USKEY]) {
+      expect(summary).not.toContain(secret)
+    }
+  })
+
+  it('never echoes a getQimei exception into the diagnostics', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xdpool-signing-qimei-'))
+    const previousDir = process.env['MARVIS_NATIVE_DIR']
     const previous = process.env['MARVIS_QIMEI_DISABLE']
-    // vitest 默认用 MARVIS_QIMEI_DISABLE=1 隔离本机设备文件；这条要真走到 SDK 那一级。
+    /*
+      vitest 默认用 MARVIS_QIMEI_DISABLE=1 隔离本机设备文件；这条要真走到 SDK 那一级。
+      显式 MARVIS_NATIVE_DIR 让非 Windows（CI）也越过「默认目录不探」的平台闸门。
+    */
+    process.env['MARVIS_NATIVE_DIR'] = dir
     process.env['MARVIS_QIMEI_DISABLE'] = '0'
+    resetMarvisNative()
+    resetMarvisQimeiForTesting()
     try {
       setMarvisBeaconLoaderForTesting(() => ({
         init: () => 0,
@@ -381,8 +448,13 @@ describe('native SDK exceptions are sanitized', () => {
       expect(status.qimeiProblem ?? '').not.toContain(FAKE_OPENID)
       expect(status.qimeiProblem ?? '').not.toContain(FAKE_QIMEI)
     } finally {
+      if (previousDir === undefined) delete process.env['MARVIS_NATIVE_DIR']
+      else process.env['MARVIS_NATIVE_DIR'] = previousDir
       if (previous === undefined) delete process.env['MARVIS_QIMEI_DISABLE']
       else process.env['MARVIS_QIMEI_DISABLE'] = previous
+      resetMarvisNative()
+      resetMarvisQimeiForTesting()
+      await rm(dir, { recursive: true, force: true })
     }
   })
 
