@@ -256,6 +256,12 @@ describe('#287 the page wires the panel to the delete it undoes', () => {
   it('tells the reader where the removed account went', () => {
     expect(section).toContain('已移除账号，可在「已移出的账号」里恢复')
     expect(section).toContain('可在「已移出的账号」里恢复')
+    // #287 的移出提示必须说明「桌面端重登不会自动回池」，否则用户会以为
+    // 重新登录就能把账号带回来，从而找不到恢复入口。
+    expect(section).toContain('桌面端重登不会自动回池')
+    expect(locales).toContain('桌面端重登不会自动回池')
+    expect(ignoredAccounts).toContain('桌面端重登不会自动回池')
+    expect(locales).toContain('A desktop sign-in does not put the account back automatically')
   })
 
   it('carries the region through the ignore store and both locales', () => {

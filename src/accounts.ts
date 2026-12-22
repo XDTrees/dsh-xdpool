@@ -2843,17 +2843,10 @@ export class WorkBuddyAccountPool {
   penalizeExhausted(accountId: string): void {
     const until = Date.now() + this.exhaustCooldownMs
     this.penalize(accountId, until)
+    // 旧实现用多段模板与字符串拼接产生同一条告警；这里只整理畸形换行，
+    // 运行时字符串保持逐字节一致（首尾换行、`until` 后的空格都是原输出的一部分）。
     this.logger?.warn(
-      
-`
-dsh-xdpool: account credits exhausted; cooling the whole account until 
-`
- +
-        
-`
-${new Date(until).toISOString()}
-`
-,
+      `\ndsh-xdpool: account credits exhausted; cooling the whole account until \n\n${new Date(until).toISOString()}\n`,
     )
   }
 

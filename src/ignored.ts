@@ -17,7 +17,8 @@
  * @module dsh-xdpool/ignored
  */
 
-import { readFile, rename } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { readFile, rename, rm } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -165,9 +166,22 @@ export async function writeIgnoredAccounts(
   // user removed, i.e. it is a map of their identities. Nothing here is a token,
   // but it is still not something another local user should read.
   await ensureSecretDir(dirname(path))
-  const temp = `${path}.tmp`
+  // A fixed `<path>.tmp` was shared by every writer: the card and the CLI (or two
+  // cards in two windows) could write the same temp file and then race the
+  // rename, so one of them failed with ENOENT after the other had already moved
+  // the file, or published a payload the other was still writing. A per-writer
+  // name — pid plus 64 random bits — removes the shared resource entirely.
+  const temp = `${path}.${String(process.pid)}.${randomBytes(8).toString('hex')}.tmp`
   await writeSecretFile(temp, `${payload}\n`)
-  await rename(temp, path)
+  try {
+    await rename(temp, path)
+  } catch (error) {
+    // A rename can still lose (locked target, directory replaced). Remove this
+    // writer's temp file before rethrowing: the earlier failure mode left an
+    // orphan next to the list, and every retry added another one.
+    await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 /**

@@ -40374,17 +40374,17 @@ var TRAE_CHANNELS = resolveChannelList(
   process.env.DSH_TRAE_CHANNELS
 );
 function resolveChannelList(raw) {
+  // [xdpool-local] issue #339: 上游可用通道已变化：剔除 `solo_agent` / `builder_v3`，
+  // 并按以下优先级排序。`DSH_TRAE_CHANNELS` 显式覆盖的逻辑保持原样。
   const fallback = [
-    // ── 通用通道（顺序即优先级）──
-    "solo_agent",
+    // ── 通用 / Work 通道（顺序即优先级）──
+    "solo_work_remote",
     "solo_work_lite",
     "solo_agent_remote",
-    "solo_work_remote",
-    "solo_agent_lite",
     // ── 专用通道（只有通用通道都不含某模型时才会命中）──
     "chat_v3",
-    "builder_v3",
     "solo_coder",
+    "solo_agent_lite",
     "solo_design_lite",
     "solo_design_remote",
     "git_ai",
@@ -41817,6 +41817,17 @@ var TraeAdapter = class extends LlmAdapter5 {
         response = await this.send(credential, body, options);
         continue;
       }
+    }
+    // [xdpool-local] issue #339: 上游以业务码 4011 表示限流/风控。HTTP 层穷尽换号后
+    // 原先按 HTTP 状态码映射（401 会变成 AUTH），把「限流」误报成「登录态失效」，
+    // 引导用户重新登录。这里用带词边界的正则确认正文确实是 4011（`40110`、`14011`
+    // 或请求 id 里内嵌的数字都不算），命中即统一映射为 QUOTA_EXCEEDED。
+    if (/\b4011\b/.test(lastErrorText)) {
+      throw new LlmError8(
+        `trae: 上游 4011 限流/风控，非登录态失效（模型 ${options.model}）：${errorDetail5(lastErrorText)}${traeRotateFailureSuffix(failures)}`,
+        "QUOTA_EXCEEDED",
+        { status: lastStatus }
+      );
     }
     if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {
       throw new LlmError8(
@@ -69903,6 +69914,10 @@ function apply(ctx, config = {}) {
         reportLedgerAccount(TRAE.id, available2.entry.id);
         return available2.credential;
       }
+      // [xdpool-local] issue #339: 池内 TRAE 账号全部限流时，必须在回退到
+      // `TRAE_ACCESS_TOKEN` 单凭据之前拦下；否则池内全限流会被拖到单凭据路径上，
+      // 误报成「未配置凭据 / 登录失效」。池为空（只用单凭据）时该检查不抛错。
+      throwIfAllAccountsRateLimited(TRAE, modelId);
       const resolved = await ctx.credentials.resolve(credentialRef16(TRAE.defaultCredentialRef));
       if (!resolved) return void 0;
       try {

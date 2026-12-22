@@ -3850,7 +3850,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               setNotice(`没能移除账号：${body?.error ?? `HTTP ${String(response.status)}`}`)
               return
             }
-            setNotice('已移除账号，可在「已移出的账号」里恢复')
+            setNotice('已移除账号，可在「已移出的账号」里恢复（桌面端重登不会自动回池）')
             invalidatePoolSnapshot()
             await load()
             return
@@ -5463,7 +5463,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                                 data-armed={deleteArmed ? 'true' : undefined}
                                 disabled={isBusy || deleting}
                                 title={laneChannel
-                                  ? '从这个渠道移出（凭据仍保留在桌面端，可在「已移出的账号」里恢复）'
+                                  ? '从这个渠道移出（凭据仍保留在桌面端；桌面端重登不会自动回池，可在「已移出的账号」里恢复）'
                                   : undefined}
                                 onBlur={() => { if (deleteArmed) clearArmedDelete() }}
                                 onClick={() => {
