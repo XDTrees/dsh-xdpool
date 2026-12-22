@@ -1,6 +1,23 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.8](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.7...dsh-xdpool-v3.5.8) (2026-12-23)
+
+
+### Features
+
+* **trae:** Trae CN 增加 Agent V3 回退链路，部分输出后停止轮转 ([#345](https://github.com/XDTrees/dsh-xdpool/issues/345)) ([98b6827](https://github.com/XDTrees/dsh-xdpool/commit/98b6827de4835e8633e22415c93259e37251a54c))
+
+### Bug Fixes
+
+* **buddy:** 一键全部领取与登录后重扫改走插件自身入口 ([#342](https://github.com/XDTrees/dsh-xdpool/issues/342)) ([2d122f6](https://github.com/XDTrees/dsh-xdpool/commit/2d122f638c73df5570df74f2560f2cf07b5df879))
+* **build:** 重建 v3.5.7 构建产物，消除发布后的版本漂移 ([#338](https://github.com/XDTrees/dsh-xdpool/issues/338)) ([78ac67c](https://github.com/XDTrees/dsh-xdpool/commit/78ac67c4e5e3788b311294f6a8c3b8cc2b2c7a5a))
+* **channel-pack:** 固定单一账号库后端并暂停 WB 定时器 ([#348](https://github.com/XDTrees/dsh-xdpool/issues/348)) ([59f9737](https://github.com/XDTrees/dsh-xdpool/commit/59f97374e1827a0c2a05b18feba45bd8f9506860))
+* **channel-pack:** 凭证写入失败不再视为成功，保留未落盘的轮换并重试写入 ([#349](https://github.com/XDTrees/dsh-xdpool/issues/349)) ([3953909](https://github.com/XDTrees/dsh-xdpool/commit/3953909045f44dfbb16b14b0cf1ad3fdd76cbdf5))
+* **marvis:** 对齐 magpie-marvis 0.2.61 的出票与设备级冷却，校验 qimei 来源并在身份校验失败时关闭 ([#347](https://github.com/XDTrees/dsh-xdpool/issues/347)) ([338087d](https://github.com/XDTrees/dsh-xdpool/commit/338087dc4af75f4f1df0c3b465e8fb913662cd24))
+* **trae:** 严格判定正文业务码、收口 4011 限流映射并修复忽略清单并发写 ([#340](https://github.com/XDTrees/dsh-xdpool/issues/340)) ([f356fdf](https://github.com/XDTrees/dsh-xdpool/commit/f356fdf1f2fec5ad9a404575d7c9108ab31a8b64))
+* **workbuddy:** 刷新落盘与跨进程互斥、撤销终态、429 重置时间与客户端标识 ([#346](https://github.com/XDTrees/dsh-xdpool/issues/346)) ([9c9f18b](https://github.com/XDTrees/dsh-xdpool/commit/9c9f18b21a2e56af4feb6c8c213758c56045d00a))
+
 ## [3.5.7](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.6...dsh-xdpool-v3.5.7) (2026-12-22)
 
 
