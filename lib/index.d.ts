@@ -1470,6 +1470,14 @@ export declare class WorkBuddyAccountPool {
    * misses because a removed account simply disappears from the map on re-scan.
    */
   private lastUsedAt;
+  /**
+   * What the in-flight refresh of one account settled on.
+   *
+   * `deferred` is a first-class answer, not a flavour of failure: it means
+   * another process holds the refresh lease and nothing was spent. A caller must
+   * be able to tell that apart from "the credential is dead", or a concurrent
+   * refresh parks a healthy account as if the upstream had rejected it.
+   */
   private refreshInflight;
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials;
@@ -1943,10 +1951,18 @@ export declare class WorkBuddyAccountPool {
    * known account has been re-scanned away (a login swapped out under us).
    */
   lastServedId(): string | undefined;
-  /** Best-effort refresh of one account after a session-dead upstream answer. */
+  /**
+   * Best-effort refresh of one account after a session-dead upstream answer.
+   *
+   * Returns `true` when the token is known good afterwards (renewed, adopted from
+   * another process, or a transient failure left the old one in place), `false`
+   * when the credential was proven dead, and `undefined` when ANOTHER process
+   * holds the refresh lease — nothing was attempted, and the caller must not
+   * read that as either success or death.
+   */
   refreshAccount(accountId: string, options?: {
     force?: boolean;
-  }): Promise<boolean>;
+  }): Promise<boolean | undefined>;
   /**
    * Cool a whole account because the upstream REJECTED its sign-in (401/403).
    *
@@ -2010,7 +2026,9 @@ export declare class WorkBuddyAccountPool {
    * 而不是拿旧 token 再去撞一次 401。
    */
   freshCredential(id: string): Promise<WorkBuddyCredential | undefined>;
+  /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private ensureFresh;
+  private refreshOutcome;
   /**
    * Spend one refresh token, serialized against every other process doing the same.
    *
@@ -2021,8 +2039,9 @@ export declare class WorkBuddyAccountPool {
    *
    * Inside the lease the store is read again: if another process already spent
    * this token and saved the answer, that answer is adopted and no request goes
-   * out. A lease that cannot be taken is logged and treated as a transient
-   * failure — one unrefreshed token is recoverable, a wrong "revoked" verdict is not.
+   * out. A lease that cannot be taken is `deferred` — nothing was spent and
+   * nothing is known, so the caller must not read it as a renewal, and must not
+   * try again on its own.
    */
   private refreshUnderLease;
   /**
@@ -2043,6 +2062,11 @@ export declare class WorkBuddyAccountPool {
    * {@link adoptStoredRotation} applies in the other direction. Only a material
    * change is written: a refresh that hands back the same token and expiry has
    * nothing worth spending an at-rest write on.
+   *
+   * Returns the credential the store won with when this write was refused, so
+   * the caller can move memory onto it. Returning nothing on that path used to
+   * leave the instance reporting success while holding a token the store had
+   * already replaced.
    */
   private persistAccountRow;
   /**

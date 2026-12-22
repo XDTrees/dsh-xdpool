@@ -1161,7 +1161,19 @@ async function readEnvelope(response: Response): Promise<Envelope> {
 /** Fail an envelope whose business code is non-zero, classified like HTTP errors. */
 function envelopeError(status: number, envelope: Envelope): Error {
   const kind = classifyUpstreamError(status, envelope.msg)
-  return new Error(`workbuddy upstream ${kind} (http ${status}): ${envelope.msg.slice(0, 160)}`)
+  /**
+   * The status and the business code ride on the error itself.
+   *
+   * `12153` is how the gateway says "this refresh token is gone", and it lives
+   * in the ENVELOPE FIELD, not necessarily in `msg` — reading it back out of the
+   * formatted text would miss the very signal the revocation rule keys on. The
+   * properties are add-ons, so every existing caller that only reads `message`
+   * keeps working unchanged.
+   */
+  return Object.assign(
+    new Error(`workbuddy upstream ${kind} (http ${status}): ${envelope.msg.slice(0, 160)}`),
+    { httpStatus: status, businessCode: envelope.code },
+  )
 }
 
 /**
@@ -1414,14 +1426,31 @@ export function isNoCompensation(error: unknown): boolean {
  */
 const MAX_TRUSTED_RESET_HORIZON_MS = 7 * 24 * 60 * 60 * 1000
 
-/** A `UTC+8` / `GMT-5` offset in minutes east of UTC, or undefined. */
-function resetOffsetMinutes(body: string): number | undefined {
+/**
+ * A `UTC+8` / `GMT-05:30` offset in minutes east of UTC.
+ *
+ * Three answers, because the caller must not confuse two of them:
+ *   - a number — the offset named;
+ *   - `undefined` — NO offset appeared, so the caller falls back to local time;
+ *   - `null` — an offset appeared but is not a real one, so the sentence cannot
+ *     be trusted at all. Treating that as "absent" would silently read the wall
+ *     clock in the host's zone, which is how `UTC+8:99` would land 39 minutes
+ *     away from the time the vendor actually meant.
+ */
+function resetOffsetMinutes(body: string): number | null | undefined {
   const match = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(body)
   if (match === null) return undefined
-  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0)
-  // Real offsets never exceed +14:00; beyond that the number is part of
-  // something else (a version string, a request id).
-  if (!Number.isFinite(minutes) || minutes > 14 * 60) return undefined
+  const hours = Number(match[2])
+  const tail = match[3] === undefined ? 0 : Number(match[3])
+  /**
+   * Both halves are range-checked. `UTC+8:99` parses as 8 h 99 min if the minute
+   * field is trusted; real offsets are `±00:00`–`±14:00`, so anything outside
+   * that is some other number that happened to follow `UTC` (a version string, a
+   * request id) and the sentence is dropped rather than guessed at.
+   */
+  if (!Number.isInteger(hours) || hours > 14) return null
+  if (!Number.isInteger(tail) || tail > 59) return null
+  const minutes = hours * 60 + tail
   return match[1] === '-' ? -minutes : minutes
 }
 
@@ -1450,6 +1479,8 @@ export function parseRateLimitReset(body: string): number | undefined {
   const named = /(?:reset at|将在)\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/i.exec(body)
   if (named === null) return undefined
   const offsetMinutes = resetOffsetMinutes(body)
+  // An offset that is present but unreadable makes the whole sentence unusable.
+  if (offsetMinutes === null) return undefined
   const parsed = offsetMinutes === undefined
     ? Date.parse(`${named[1]}-${named[2]}-${named[3]}T${named[4]}:${named[5]}:${named[6]}`)
     : Date.UTC(
@@ -1477,13 +1508,23 @@ export function parseRetryAfter(value: string | null | undefined, now: number = 
   if (value === null || value === undefined) return undefined
   const text = value.trim()
   if (text === '') return undefined
+  /**
+   * The delta and the date share one sanity bound with the prose reset, so both
+   * routes into the cooldown behave the same: a header claiming a year (or a
+   * value so large it overflows to `Infinity`) is a misread, not a wait, and the
+   * pool falls back to its short cooldown instead of freezing the model.
+   */
   if (/^\d+$/u.test(text)) {
     const seconds = Number(text)
-    return Number.isFinite(seconds) ? seconds * 1000 : undefined
+    if (!Number.isSafeInteger(seconds) || seconds <= 0) return undefined
+    const waitMs = seconds * 1000
+    if (!Number.isFinite(waitMs) || waitMs > MAX_TRUSTED_RESET_HORIZON_MS) return undefined
+    return waitMs
   }
   const at = Date.parse(text)
   if (Number.isNaN(at)) return undefined
-  return Math.max(0, at - now)
+  const waitMs = Math.max(0, at - now)
+  return waitMs > MAX_TRUSTED_RESET_HORIZON_MS ? undefined : waitMs
 }
 
 /** Parse the upstream's `credits` string into a multiplier. */
@@ -2136,8 +2177,18 @@ export class WorkBuddyUpstreamClient {
    * successful non-streaming call loses nothing.
    */
   private async inspectSuccessfulAnswer(response: Response): Promise<ChatStreamResult> {
-    const type = response.headers.get('content-type') ?? ''
-    if (type.includes('text/event-stream')) return { ok: true, response }
+    /**
+     * Only a JSON answer is inspected, and only by its standardised media type.
+     *
+     * A raw `includes()` over the header was wrong in both directions: it read
+     * `application/jsonp` as JSON, and it let a missing type fall through to the
+     * buffering path, where an ordinary completion would be read and rebuilt for
+     * nothing. Parameters (`; charset=utf-8`) and case are stripped because both
+     * are legal and both are seen.
+     */
+    const mime = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? ''
+    if (mime === 'text/event-stream') return { ok: true, response }
+    if (mime !== 'application/json' && !mime.endsWith('+json')) return { ok: true, response }
     const text = await response.text().catch(() => '')
     const refusal = refusalEnvelopeCode(text)
     if (refusal === undefined) {

@@ -14,8 +14,10 @@
  *   3. a revoked token being re-spent after its 30-minute mark lapsed;
  *   4. a 429 whose reset time was named in a sentence this code could not read.
  */
-import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyAccountPool, type WorkBuddyCredential } from '../src/accounts.ts'
@@ -379,5 +381,361 @@ describe('the client identifies as the build it is talking to', () => {
     // is what this case is about.
     await client.fetchModels(credential({ domain: 'www.workbuddy.ai' })).catch(() => undefined)
     expect(seen[0]).toBe('WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0')
+  })
+})
+
+/**
+ * A durable "revoked" verdict is the strongest thing this pool can record: it
+ * keeps an account out of rotation until the user signs in again. It must
+ * therefore come from ONE place — an explicit refusal on the REFRESH endpoint —
+ * and never from the chat-side classification, which exists to say "try another
+ * account", not "this sign-in is gone".
+ *
+ * The reference implementation (`opencode-workbuddy-auth@0.2.81`, its
+ * `signInGone` predicate) draws the line in exactly the same place: `12153`, a body
+ * saying `invalid_grant`, or a 401 saying "refresh token revoked". Everything
+ * else — a bare 401/403, `invalid_token`, a 429, a 5xx, the network — leaves the
+ * account as it was.
+ */
+function jsonResponse(body: string, status: number): Response {
+  return new Response(body, { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+/** A pool whose refresher is the REAL client, so the errors are the real envelopes. */
+function poolServingRefresh(
+  fetchImpl: (url: unknown, init: RequestInit) => Promise<Response>,
+): { pool: WorkBuddyAccountPool; calls: () => number } {
+  let calls = 0
+  const counting = (async (url: unknown, init: RequestInit) => {
+    calls += 1
+    return await fetchImpl(url, init)
+  }) as unknown as typeof fetch
+  const client = new WorkBuddyUpstreamClient({ fetchImpl: counting, catalogRetryBackoffMs: [] })
+  return { pool: poolWith([credential()], client), calls: () => calls }
+}
+
+async function refreshThrough(response: () => Promise<Response>): Promise<{
+  verdict: boolean | undefined
+  revoked: string | undefined
+}> {
+  const { pool } = poolServingRefresh(response)
+  await pool.scan()
+  const id = pool.list()[0]!.id
+  const verdict = await pool.refreshAccount(id, { force: true })
+  return { verdict, revoked: pool.list()[0]!.revokedRefreshSha256 }
+}
+
+describe('only an explicit refresh refusal condemns the refresh token', () => {
+  it('treats HTTP 400 + invalid_grant as a verdict', async () => {
+    const { verdict, revoked } = await refreshThrough(async () =>
+      jsonResponse('{"code":400,"msg":"invalid_grant: Offline user session not found"}', 400))
+    expect(verdict).toBe(false)
+    expect(revoked).toBeDefined()
+  })
+
+  it('treats business code 12153 as a verdict even when msg never repeats the number', async () => {
+    // The code lives in the envelope FIELD; a rule built on the formatted text
+    // alone would miss it, which is exactly what the reference implementation
+    // reads structurally.
+    const { verdict, revoked } = await refreshThrough(async () =>
+      jsonResponse('{"code":12153,"msg":"refresh token failed"}', 401))
+    expect(verdict).toBe(false)
+    expect(revoked).toBeDefined()
+  })
+
+  const notVerdicts: readonly [string, () => Promise<Response>][] = [
+    ['a bare 401', async () => jsonResponse('{"code":401,"msg":"unauthorized"}', 401)],
+    ['a bare 403', async () => jsonResponse('{"code":403,"msg":"forbidden"}', 403)],
+    ['invalid_token (the ACCESS-token signal, not the refresh one)', async () =>
+      jsonResponse('{"code":401,"msg":"invalid_token"}', 401)],
+    ['a 429', async () => jsonResponse('{"code":429,"msg":"soft_rate"}', 429)],
+    ['a 500', async () => jsonResponse('{"code":500,"msg":"internal error"}', 500)],
+  ]
+  for (const [name, response] of notVerdicts) {
+    it(`does not condemn the token on ${name}`, async () => {
+      const { verdict, revoked } = await refreshThrough(response)
+      expect(verdict).toBe(true) // still usable: the old token stays in place
+      expect(revoked).toBeUndefined()
+    })
+  }
+
+  it('does not condemn the token on a network failure', async () => {
+    const { verdict, revoked } = await refreshThrough(async () => {
+      throw new Error('fetch failed')
+    })
+    expect(verdict).toBe(true)
+    expect(revoked).toBeUndefined()
+  })
+})
+
+describe('a chat refusal never condemns the refresh token', () => {
+  const chatRefusals: readonly [string, string, number][] = [
+    ['invalid_token', '{"error":"invalid_token"}', 401],
+    ['a bare 401', '{"error":"unauthorized"}', 401],
+    ['a 403', '{"error":"forbidden"}', 403],
+  ]
+  for (const [name, body, status] of chatRefusals) {
+    it(`${name} costs one refresh and nothing more`, async () => {
+      let refreshed = 0
+      const pool = poolWith([credential({ expiresAtMs: Date.now() + 3_600_000 })], {
+        async refreshToken() {
+          refreshed += 1
+          return { accessToken: 'access-new', refreshToken: 'refresh-new', expiresInSec: 3600 }
+        },
+      })
+      await pool.scan()
+      const client = new WorkBuddyUpstreamClient({
+        fetchImpl: (async () => new Response(body, {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })) as unknown as typeof fetch,
+      })
+      const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'cn' })
+      shims.push(shim)
+      await shim.ready
+
+      const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
+        body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi' }] }),
+      })
+      await response.text()
+
+      expect(response.status).toBe(401)
+      expect(refreshed).toBe(1)
+      expect(pool.list()[0]!.revokedRefreshSha256).toBeUndefined()
+    })
+  }
+})
+
+describe('a 2xx is only inspected when it claims to be JSON', () => {
+  function clientFor(response: Response): WorkBuddyUpstreamClient {
+    return new WorkBuddyUpstreamClient({
+      fetchImpl: (async () => response) as unknown as typeof fetch,
+    })
+  }
+
+  it('hands an SSE response back untouched, body included', async () => {
+    const response = new Response('data: [DONE]\n\n', {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    })
+    const result = await clientFor(response).chatStream(credential(), '{}')
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.response).toBe(response)
+    // Nothing was pre-read: the stream is still there for the caller.
+    expect(await result.response.text()).toContain('[DONE]')
+  })
+
+  it('hands a non-JSON body back untouched', async () => {
+    const response = new Response('{"code":11140}', {
+      status: 200,
+      headers: { 'Content-Type': 'text/plain' },
+    })
+    const result = await clientFor(response).chatStream(credential(), '{}')
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(result.response).toBe(response)
+  })
+
+  it('ignores a 2xx that names no media type at all', async () => {
+    // The tradeoff, stated: a refusal that carries no Content-Type is not
+    // detected. Both gateways set one on every JSON answer we have measured, and
+    // buffering an untyped body to look for a code risks consuming a stream.
+    const response = new Response('{"code":11140}', { status: 200 })
+    const result = await clientFor(response).chatStream(credential(), '{}')
+    expect(result.ok).toBe(true)
+    if (!result.ok) throw new Error('unreachable')
+    expect(await result.response.text()).toBe('{"code":11140}')
+  })
+
+  it('reads a mixed-case JSON media type', async () => {
+    const response = new Response('{"code":11140,"msg":"restricted"}', {
+      status: 200,
+      headers: { 'Content-Type': 'Application/JSON' },
+    })
+    const result = await clientFor(response).chatStream(credential(), '{}')
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.kind).toBe('risk_blocked')
+  })
+
+  it('reads a +json media type', async () => {
+    const response = new Response('{"code":11141,"msg":"restricted"}', {
+      status: 200,
+      headers: { 'Content-Type': 'application/problem+json' },
+    })
+    const result = await clientFor(response).chatStream(credential(), '{}')
+    expect(result.ok).toBe(false)
+    if (result.ok) throw new Error('unreachable')
+    expect(result.kind).toBe('risk_blocked')
+  })
+})
+
+describe('rate-limit time parsing stays bounded', () => {
+  it('reads UTC-5 and GMT+8 offsets', () => {
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC-5')).toBe(Date.UTC(2026, 9, 21, 0, 47, 41))
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 GMT+8')).toBe(Date.UTC(2026, 9, 20, 11, 47, 41))
+  })
+
+  it('drops a sentence whose offset cannot be real', () => {
+    // Falling back to local time here would silently land 39 minutes off.
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+8:99')).toBeUndefined()
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+15:00')).toBeUndefined()
+  })
+
+  it('rejects a Retry-After that would freeze the model', () => {
+    expect(parseRetryAfter('999999999')).toBeUndefined() // ~31 years
+    expect(parseRetryAfter('999999999999999999999')).toBeUndefined() // not a safe integer
+    expect(parseRetryAfter('0')).toBeUndefined()
+    const eightDaysOut = new Date(Date.now() + 8 * 24 * 3_600_000).toUTCString()
+    expect(parseRetryAfter(eightDaysOut)).toBeUndefined()
+  })
+
+  it('does not echo the upstream body into the 429 the user reads', async () => {
+    const pool = poolWith([credential({ expiresAtMs: Date.now() + 3_600_000 })], {
+      async refreshToken() { return { accessToken: 'x', expiresInSec: 3600 } },
+    })
+    await pool.scan()
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async () => new Response(
+        '{"code":6004,"msg":"soft_rate for Bearer sk-test-secret refresh_token=leaked-value"}',
+        { status: 429, headers: { 'Content-Type': 'application/json' } },
+      )) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'cn' })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
+      body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    const text = await response.text()
+    expect(response.status).toBe(429)
+    expect(text).toContain('soft_rate')
+    expect(text).not.toContain('sk-test-secret')
+    expect(text).not.toContain('leaked-value')
+    expect(text).not.toContain('refresh_token=')
+  })
+})
+
+describe('the refresh lease is a real file lock', () => {
+  const leasePath = (): string => `${accountStorePath()}.refresh.lock`
+
+  async function seedLock(pid: number): Promise<void> {
+    await writeFile(leasePath(), JSON.stringify({
+      pid,
+      host: hostname(),
+      startedAt: new Date().toISOString(),
+    }), 'utf8')
+  }
+
+  function freshEnvelope(): Response {
+    return jsonResponse('{"code":0,"data":{"accessToken":"fresh","refreshToken":"refresh-fresh","expiresIn":3600}}', 200)
+  }
+
+  it('reclaims a stale lock left by a process this host can prove is gone', async () => {
+    const { pool, calls } = poolServingRefresh(async () => freshEnvelope())
+    await pool.scan()
+    await seedLock(999_999)
+    vi.stubEnv('DSH_XDPOOL_REFRESH_LEASE_WAIT_MS', '120')
+    try {
+      expect(await pool.refreshAccount(pool.list()[0]!.id, { force: true })).toBe(true)
+      expect(calls()).toBe(1)
+      expect(pool.list()[0]!.credential.refreshToken).toBe('refresh-fresh')
+      expect(existsSync(leasePath())).toBe(false)
+    } finally {
+      await unlink(leasePath()).catch(() => undefined)
+    }
+  })
+
+  it('refuses to steal a live lock, and spends nothing', async () => {
+    const { pool, calls } = poolServingRefresh(async () => freshEnvelope())
+    await pool.scan()
+    await seedLock(process.pid)
+    vi.stubEnv('DSH_XDPOOL_REFRESH_LEASE_WAIT_MS', '80')
+    try {
+      const verdict = await pool.refreshAccount(pool.list()[0]!.id, { force: true })
+      // Neither success nor death: another process is renewing this token.
+      expect(verdict).toBeUndefined()
+      expect(calls()).toBe(0)
+      expect(pool.list()[0]!.credential.refreshToken).toBe('refresh-old')
+      expect(pool.list()[0]!.revokedRefreshSha256).toBeUndefined()
+      expect(existsSync(leasePath())).toBe(true)
+    } finally {
+      await unlink(leasePath()).catch(() => undefined)
+    }
+  })
+})
+
+describe('two pool instances on one store', () => {
+  it('spends the refresh token once and both end on the same credential', async () => {
+    const shared = credential()
+    let firstCalls = 0
+    let secondCalls = 0
+    const first = poolWith([shared], {
+      async refreshToken() {
+        firstCalls += 1
+        return { accessToken: 'first-new', refreshToken: 'refresh-from-first', expiresInSec: 3600 }
+      },
+    })
+    const second = poolWith([shared], {
+      async refreshToken() {
+        secondCalls += 1
+        return { accessToken: 'second-new', refreshToken: 'refresh-from-second', expiresInSec: 3600 }
+      },
+    })
+    await first.scan()
+    await second.scan()
+    const id = first.list()[0]!.id
+
+    const [one, two] = await Promise.all([
+      first.refreshAccount(id, { force: true }),
+      second.refreshAccount(id, { force: true }),
+    ])
+
+    expect(one).toBe(true)
+    expect(two).toBe(true)
+    // Exactly one upstream spend: the loser adopted the winner's rotation.
+    expect(firstCalls + secondCalls).toBe(1)
+    const winner = first.list()[0]!.credential.refreshToken
+    expect(second.list()[0]!.credential.refreshToken).toBe(winner)
+    expect((await storedRows()).find(entry => entry.id === id)!.credential.refreshToken).toBe(winner)
+  })
+
+  it('adopts the newer token from disk when its own rotation cannot be written', async () => {
+    const mine = credential()
+    const { pool, calls } = poolServingRefresh(async () =>
+      jsonResponse('{"code":0,"data":{"accessToken":"mine-new","refreshToken":"refresh-mine","expiresIn":3600}}', 200))
+    await pool.scan()
+    const id = pool.list()[0]!.id
+
+    // A row this instance must not overwrite: later issue time, different token,
+    // and a verdict filed against ITS OWN token (so it is not adopted up front).
+    const disk = {
+      ...mine,
+      accessToken: 'disk-new',
+      refreshToken: 'refresh-disk',
+      expiresAtMs: Date.now() + 7_200_000,
+      lastRefreshAtMs: Date.now() + 10_000,
+    }
+    await withAccountStoreTransaction(accountStorePath(), async () => {
+      await saveStoredAccounts(accountStorePath(), [{
+        id,
+        label: 'one',
+        credential: disk,
+        revokedRefreshSha256: createHash('sha256').update(`workbuddy-refresh\0refresh-disk`).digest('hex'),
+      }])
+    })
+
+    expect(await pool.refreshAccount(id, { force: true })).toBe(true)
+    // The rotation did happen; what was refused is the WRITE.
+    expect(calls()).toBe(1)
+    // Memory follows the store instead of keeping the token it just minted.
+    expect(pool.list()[0]!.credential.refreshToken).toBe('refresh-disk')
+    expect(pool.list()[0]!.revokedRefreshSha256).toBeUndefined()
   })
 })

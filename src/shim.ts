@@ -1866,7 +1866,16 @@ function withBareModelId(raw: string, modelId: string): string {
           const subject = modelId === undefined
             ? 'every WorkBuddy account is rate-limited'
             : `every account is rate-limited for model ${modelId}`
-          const upstream = last === undefined ? '' : ` — ${last.message.slice(0, 200)}`
+          /**
+           * The upstream's own words are deliberately NOT echoed here.
+           *
+           * `last.message` is a raw response body excerpt: it can carry request
+           * ids, a `Bearer …` fragment or a `refresh_token=…` pair, and this
+           * string is rendered in the user's chat and copied into bug reports.
+           * The classification, the model, the counts and the wait are what a
+           * reader can act on; anything verbatim belongs in the log, not here.
+           */
+          const upstream = last === undefined ? '' : ` — ${last.kind}${last.status > 0 ? ` (http ${String(last.status)})` : ''}`
           // The gateway limits each ROW of a product line separately, so a
           // cooling free row usually has a working paid twin. Without this the
           // user's only move is to wait; naming the twin gives them a way out
@@ -2014,6 +2023,12 @@ function withBareModelId(raw: string, modelId: string): string {
         logger?.warn(`dsh-xdpool: ${account.label} session dead; refreshing token and retrying`)
         const before = account.credential.accessToken
         const recovered = await pool.refreshAccount(account.id, { force: true })
+        /**
+         * `undefined` means another process holds the refresh lease: nothing was
+         * spent and nothing is known, so this account is neither revived nor
+         * condemned. Rotating to the next one is the only honest move.
+         */
+        if (recovered === undefined) continue
         // A 401 on a token the upstream still hands out refresh credentials for
         // is only "maybe stale". Once the refresh comes back with the SAME token
         // (or fails outright) there is nothing left to try: treat it as dead so
@@ -2602,6 +2617,8 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       refreshedThisRequest.add(account.id)
       const before = account.credential.accessToken
       const recovered = await pool.refreshAccount(account.id, { force: true })
+      // Another process is renewing this token; nothing here is evidence of death.
+      if (recovered === undefined) continue
       if (!recovered || account.credential.accessToken === before) pool.penalizeCredentialDead(account.id)
       continue
     }
