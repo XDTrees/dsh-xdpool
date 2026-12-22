@@ -1,6 +1,20 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.7](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.6...dsh-xdpool-v3.5.7) (2026-12-22)
+
+
+### Bug Fixes
+
+* **accounts:** 区分密钥轮换与「启动一次桌面端」并显示跳过原因 ([#178](https://github.com/XDTrees/dsh-xdpool/issues/178)) ([5b17683](https://github.com/XDTrees/dsh-xdpool/commit/5b176836992f7771b1ed9508835ad0b3828cdd54))
+* address PR [#335](https://github.com/XDTrees/dsh-xdpool/issues/335) review findings ([8731775](https://github.com/XDTrees/dsh-xdpool/commit/87317751db48e92bbf58d42a52351a262a10f955))
+* **ci:** 修正构建基线检查的 YAML 条件引用 ([113d871](https://github.com/XDTrees/dsh-xdpool/commit/113d871e5bf748d9e8af43490be785e746899011))
+* preserve concurrent account and channel refresh updates ([c62401a](https://github.com/XDTrees/dsh-xdpool/commit/c62401aceb3939bb1bad97a89346cb5f043f2866))
+* **release:** 防止发布后构建产物版本漂移 ([46050cf](https://github.com/XDTrees/dsh-xdpool/commit/46050cf9511d5f6d2981b1f8dfc1ae40e3f68c05))
+* **routing:** 规则链保存与回显走同一份数据 ([#216](https://github.com/XDTrees/dsh-xdpool/issues/216)) ([9c7f7c7](https://github.com/XDTrees/dsh-xdpool/commit/9c7f7c732e42d4a270463b3b4fc642b11fb9c730))
+* **xdpool:** 单账号签到后按 lane 路径刷新状态 ([#326](https://github.com/XDTrees/dsh-xdpool/issues/326)) ([dbdfd8a](https://github.com/XDTrees/dsh-xdpool/commit/dbdfd8a52de7ac9a6e60666d60eac5eb33fe3d2f))
+* **xdpool:** 恢复账号池「已移出账号」入口 ([#287](https://github.com/XDTrees/dsh-xdpool/issues/287)) ([0d7fbe9](https://github.com/XDTrees/dsh-xdpool/commit/0d7fbe9e7f598f5cbebac38f09bae760fe247eef))
+
 ## [3.5.6](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.5...dsh-xdpool-v3.5.6) (2026-12-21)
 
 
