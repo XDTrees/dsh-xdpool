@@ -23,6 +23,7 @@ import {
   saveStoredAccounts,
   snapshotDirPath,
   withAccountStoreTransaction,
+  withRefreshLease,
   type StoredAccount,
 } from './account-store.ts'
 import {
@@ -167,6 +168,17 @@ export interface WorkBuddyAccount {
   modelCooldowns: Record<string, number>
   /** Consecutive rate-limit hits, for diagnostics. */
   rateLimitHits: number
+  /**
+   * SHA-256 of a refresh token the upstream said it had revoked.
+   *
+   * A digest — never the token itself — so the fact can be written to the store
+   * and logged without widening where the plaintext appears. It survives
+   * restarts and outlives the 30-minute `credentialDeadUntilMs` mark, because
+   * the failure it records is terminal: replaying a revoked refresh token is
+   * what gets a whole sign-in chain revoked. It clears itself the moment the
+   * account carries a different refresh token (a new sign-in or scan login).
+   */
+  revokedRefreshSha256?: string
   /**
    * Epoch ms until which this account is skipped because the upstream REJECTED
    * its sign-in (401/403), not because of a rate limit.
@@ -450,6 +462,47 @@ function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCr
 /** True when `candidate` should replace `incumbent` for the same account. */
 function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): boolean {
   return compareFreshness(candidate, incumbent, liveCredentials) < 0
+}
+
+/**
+ * True when `a` was issued later than `b`.
+ *
+ * Used where both credentials came from the same place — the store, or a
+ * refresh — so the source ranking of {@link compareFreshness} has nothing to
+ * say and the issue time is the only honest ordering.
+ */
+function issuedLater(a: WorkBuddyCredential, b: WorkBuddyCredential): boolean {
+  const aIssued = a.lastRefreshAtMs ?? 0
+  const bIssued = b.lastRefreshAtMs ?? 0
+  if (aIssued !== bIssued) return aIssued > bIssued
+  return a.expiresAtMs > b.expiresAtMs
+}
+
+/**
+ * Digest recorded for a refresh token the upstream revoked.
+ *
+ * Salted with a fixed prefix so a digest can never be confused with one taken
+ * for another purpose (the account id is a sha256 of the billing identity).
+ */
+function refreshTokenDigest(token: string): string {
+  return createHash('sha256').update(`workbuddy-refresh\0${token}`).digest('hex')
+}
+
+/**
+ * Is this account's CURRENT refresh token the one already known revoked?
+ *
+ * The comparison is by digest of the credential's own token, which is what makes
+ * the mark self-clearing: a new sign-in brings a different token, the digests
+ * stop matching, and the account is eligible again without anyone having to
+ * remember to clear it.
+ */
+function refreshRevoked(
+  account: Pick<WorkBuddyAccount, 'credential' | 'revokedRefreshSha256'>,
+): boolean {
+  const digest = account.revokedRefreshSha256
+  if (digest === undefined || digest === '') return false
+  if (account.credential.refreshToken === '') return false
+  return digest === refreshTokenDigest(account.credential.refreshToken)
 }
 
 export function workbuddyAccountId(
@@ -930,18 +983,54 @@ export const EXPIRY_READING_TTL_MS = 3_600_000
 const EXPIRY_WARM_RETRY_MS = 60_000
 
 /**
- * Does this refresh failure prove the credential itself is dead?
+ * Evidence that a REFRESH failure says NOTHING about the credential.
  *
- * The upstream answers a revoked refresh token with `invalid_grant: Offline user
- * session not found` (HTTP 400/401). Network failures, DNS errors and 5xx do NOT
- * prove anything about the credential and must not mark it dead — that would
- * take a working account out of rotation for half an hour over a hiccup.
+ * A DNS blip, a timeout, a 429 or a 5xx must never mark an account dead: the
+ * verdict recorded for those is durable (see `revokedRefreshSha256`), so a
+ * hiccup would park a healthy account until the user signed in again.
  */
-function isCredentialDeadError(error: unknown): boolean {
+const TRANSIENT_FAILURE_PATTERN = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|aborted|timeout|\bHTTP (?:429|5\d\d)\b/iu
+
+/**
+ * Does a REFRESH failure prove the refresh token itself is gone?
+ *
+ * Deliberately narrow, and deliberately NOT built on `classifyUpstreamError`:
+ * that classification is the CHAT-side reading (recoverable `session_dead` means
+ * "refresh, then try another account"), and a durable verdict must not be a
+ * restatement of it. It mirrors `signInGone()` in
+ * `opencode-workbuddy-auth@0.2.81` (`:4507-4517`), the only place the reference
+ * implementation records a sign-in as unrenewable:
+ *
+ *   - business code `12153` ("refresh token failed"), or
+ *   - a body saying `invalid_grant`, or
+ *   - HTTP 401 AND a body saying `refresh token revoked`.
+ *
+ * `invalid_token` is EXCLUDED on purpose. In 0.2.81 it is the ACCESS-token
+ * signal — APISIX answers a refused token with `401` +
+ * `WWW-Authenticate: error="invalid_token"` on chat and billing (plugin line 4491-4498),
+ * measured on `www.workbuddy.ai` — and it is never how the refresh endpoint
+ * reports a dead refresh token. Treating it as terminal would permanently park
+ * an account whose access token had merely expired, which one refresh fixes.
+ * A bare 401/403, a 5xx, a 429, a timeout and the network's own errors are not
+ * verdicts either.
+ */
+function isRefreshTokenRevoked(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
-  return message.includes('invalid_grant')
-    || message.includes('Offline user session not found')
-    || message.includes('session_dead')
+  if (TRANSIENT_FAILURE_PATTERN.test(message)) return false
+  const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+  const businessCode = typeof record['businessCode'] === 'number' ? record['businessCode'] : undefined
+  const httpStatus = typeof record['httpStatus'] === 'number' ? record['httpStatus'] : undefined
+  // The business code is tested structurally first: `12153` is a field, and the
+  // formatted message carries only `msg`, which the gateway does not have to
+  // repeat the number in.
+  if (businessCode === 12153) return true
+  if (/invalid_grant/iu.test(message)) return true
+  if (httpStatus === 401 && /refresh token revoked/iu.test(message)) return true
+  // Fallbacks for errors that never went through `envelopeError` (a bare 401
+  // from a proxy, an error rebuilt from a log line).
+  if (/(?:^|\D)12153(?!\d)/u.test(message)) return true
+  const status = /\(http (\d{3})\)/u.exec(message)
+  return status?.[1] === '401' && /refresh token revoked/iu.test(message)
 }
 
 /**
@@ -966,6 +1055,22 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
   const credentialDeadUntilMs = typeof entry.credentialDeadUntilMs === 'number' && entry.credentialDeadUntilMs > now
     ? entry.credentialDeadUntilMs
     : 0
+  /**
+   * A digest is only kept when it is about THIS row's credential.
+   *
+   * The verdict and the credential are written together, but a hand-edited or
+   * half-restored store can hold one against the other. Carrying a stale digest
+   * forward would park an account whose refresh token was replaced long ago, so
+   * the pairing is re-checked on the way in rather than trusted.
+   */
+  const digest = typeof entry.revokedRefreshSha256 === 'string' && entry.revokedRefreshSha256 !== ''
+    ? entry.revokedRefreshSha256
+    : undefined
+  const revokedRefreshSha256 = digest !== undefined
+    && entry.credential.refreshToken !== ''
+    && digest === refreshTokenDigest(entry.credential.refreshToken)
+    ? digest
+    : undefined
   return {
     id: entry.id,
     label: entry.label,
@@ -973,9 +1078,23 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
     cooldownUntilMs,
     modelCooldowns,
     ...(credentialDeadUntilMs > 0 ? { credentialDeadUntilMs } : {}),
+    ...(revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256 }),
     rateLimitHits: 0,
   }
 }
+
+/**
+ * What one refresh attempt settled on.
+ *
+ *   - `ok`       — the credential is usable now: nothing needed renewing, the
+ *                  renewal landed, another process's renewal was adopted, or a
+ *                  transient failure left the old token in place.
+ *   - `revoked`  — the upstream said the refresh token itself is gone, so it is
+ *                  recorded and never spent again.
+ *   - `deferred` — another process held the refresh lease; NOTHING was spent and
+ *                  nothing is known about the credential.
+ */
+type RefreshOutcome = 'ok' | 'revoked' | 'deferred'
 
 export class WorkBuddyAccountPool {
   private readonly logger: AccountPoolOptions['logger']
@@ -1176,7 +1295,15 @@ export class WorkBuddyAccountPool {
    * misses because a removed account simply disappears from the map on re-scan.
    */
   private lastUsedAt = new Map<string, number>()
-  private refreshInflight = new Map<string, Promise<boolean>>()
+  /**
+   * What the in-flight refresh of one account settled on.
+   *
+   * `deferred` is a first-class answer, not a flavour of failure: it means
+   * another process holds the refresh lease and nothing was spent. A caller must
+   * be able to tell that apart from "the credential is dead", or a concurrent
+   * refresh parks a healthy account as if the upstream had rejected it.
+   */
+  private refreshInflight = new Map<string, Promise<RefreshOutcome>>()
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials = new Map<string, string>()
   /** A scan can already hold the lock when a new local penalty or reset arrives. */
@@ -1319,6 +1446,7 @@ export class WorkBuddyAccountPool {
         delete cleared.cooldownUntilMs
         delete cleared.modelCooldowns
         delete cleared.credentialDeadUntilMs
+        delete cleared.revokedRefreshSha256
         return cleared
       }
       if (current.id !== change.id) return current
@@ -1657,12 +1785,16 @@ export class WorkBuddyAccountPool {
         // this the dead mark would outlive the very fix it is waiting for.
         const signedInAgain = credential.refreshToken !== existing.credential.refreshToken
           || credential.accessToken !== existing.credential.accessToken
-        byId.set(id, {
+        const replaced: WorkBuddyAccount = {
           ...existing,
           credential,
           label: accountLabel(credential),
           ...signedInAgain ? { credentialDeadUntilMs: 0 } : {},
-        })
+        }
+        // A different refresh token makes any recorded revocation verdict stale;
+        // leaving it would keep the freshly signed-in account parked.
+        if (signedInAgain) delete replaced.revokedRefreshSha256
+        byId.set(id, replaced)
       }
     }
 
@@ -1846,8 +1978,10 @@ export class WorkBuddyAccountPool {
       if (account.cooldownUntilMs > now) return false
       // Sign-in rejected by the upstream: the credential file still LOOKS fresh
       // (the upstream never rewrites its expiry), so this is the only thing
-      // keeping a dead account from absorbing every retry of a request.
-      if ((account.credentialDeadUntilMs ?? 0) > now) return false
+      // keeping a dead account from absorbing every retry of a request. A
+      // revoked refresh token counts the same way: nothing this process can do
+      // revives it, and asking again is what gets the chain revoked.
+      if ((account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account)) return false
       if (modelId !== undefined && (account.modelCooldowns[modelId] ?? 0) > now) return false
       // A region-scoped caller (one of the two providers) must never pick
       // an account that talks to the other region gateway.
@@ -1872,6 +2006,35 @@ export class WorkBuddyAccountPool {
    */
   anyAvailable(modelId?: string, region?: WorkBuddyRegion, reserveExempt?: ReadonlySet<string>): boolean {
     return this.available(Date.now(), modelId, region, reserveExempt).length > 0
+  }
+
+  /**
+   * How long until the soonest cooling account for this model can be tried again.
+   *
+   * Exposed so a 429 can say `retry in ~42m` instead of leaving the reader to
+   * guess whether "cooling" means seconds or the rest of the day. Accounts that
+   * are disabled, revoked or parked below their credit floor are skipped: their
+   * recovery is not a matter of waiting, so quoting them would be a false wait.
+   * Returns undefined when nothing is cooling — the caller then says nothing.
+   */
+  soonestRecoveryMs(modelId?: string, region?: WorkBuddyRegion): number | undefined {
+    const now = Date.now()
+    let soonest: number | undefined
+    for (const account of this.accounts) {
+      if (this.disabledIds.has(account.id)) continue
+      if (region !== undefined && regionOf(account.credential.domain) !== region) continue
+      if ((account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account)) continue
+      const reserve = this.creditReserves.get(account.id)
+      const balance = this.creditBalances.get(account.id)
+      if (reserve !== undefined && reserve > 0 && balance !== undefined && balance <= reserve) continue
+      const until = Math.max(
+        account.cooldownUntilMs,
+        modelId === undefined ? 0 : (account.modelCooldowns[modelId] ?? 0),
+      )
+      if (until <= now) continue
+      soonest = soonest === undefined ? until : Math.min(soonest, until)
+    }
+    return soonest === undefined ? undefined : soonest - now
   }
 
   /**
@@ -1931,8 +2094,9 @@ export class WorkBuddyAccountPool {
       const coolUntil = account.cooldownUntilMs
       const modelUntil = modelId === undefined ? 0 : (account.modelCooldowns[modelId] ?? 0)
       // A rejected sign-in never heals on its own, so it sits in the lowest band
-      // even after its cooldown has expired.
-      if (deadUntil > now) {
+      // even after its cooldown has expired. A revoked refresh token is the same
+      // verdict: the access token may still serve, but nothing here can renew it.
+      if (deadUntil > now || refreshRevoked(account)) {
         resting.push(account)
         continue
       }
@@ -2018,7 +2182,7 @@ export class WorkBuddyAccountPool {
       if (this.disabledIds.has(account.id)) { disabled += 1; continue }
       // Sign-in rejected: counted separately from "cooling", because the remedy
       // is the opposite one (sign in again, not wait).
-      if ((account.credentialDeadUntilMs ?? 0) > now) { dead += 1; continue }
+      if ((account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account)) { dead += 1; continue }
       const modelCooling = modelId !== undefined && (account.modelCooldowns[modelId] ?? 0) > now
       if (account.cooldownUntilMs > now || modelCooling) { cooling += 1; continue }
       const reserve = this.creditReserves.get(account.id)
@@ -2650,11 +2814,20 @@ export class WorkBuddyAccountPool {
     return newest?.id
   }
 
-  /** Best-effort refresh of one account after a session-dead upstream answer. */
-  async refreshAccount(accountId: string, options?: { force?: boolean }): Promise<boolean> {
+  /**
+   * Best-effort refresh of one account after a session-dead upstream answer.
+   *
+   * Returns `true` when the token is known good afterwards (renewed, adopted from
+   * another process, or a transient failure left the old one in place), `false`
+   * when the credential was proven dead, and `undefined` when ANOTHER process
+   * holds the refresh lease — nothing was attempted, and the caller must not
+   * read that as either success or death.
+   */
+  async refreshAccount(accountId: string, options?: { force?: boolean }): Promise<boolean | undefined> {
     const account = this.accounts.find(item => item.id === accountId)
     if (account === undefined) return false
-    return await this.ensureFresh(account, options?.force === true)
+    const outcome = await this.refreshOutcome(account, options?.force === true)
+    return outcome === 'deferred' ? undefined : outcome === 'ok'
   }
 
   /**
@@ -2689,7 +2862,7 @@ export class WorkBuddyAccountPool {
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
   deadCredentials(): readonly WorkBuddyAccount[] {
     const now = Date.now()
-    return this.accounts.filter(account => (account.credentialDeadUntilMs ?? 0) > now)
+    return this.accounts.filter(account => (account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account))
   }
 
   /**
@@ -2720,6 +2893,18 @@ export class WorkBuddyAccountPool {
     if (benched.length === 0) return []
     const revived: WorkBuddyAccount[] = []
     for (const account of benched) {
+      /**
+       * A revoked refresh token is not something a probe can disprove: the
+       * access token may still answer while nothing can renew it, and clearing
+       * the bench would put the account back into rotation only for it to fall
+       * out again at the first expiry. Only a new sign-in fixes this one.
+       */
+      if (refreshRevoked(account)) {
+        this.logger?.info?.(
+          `dsh-xdpool: ${account.label} stays benched; its refresh token was revoked and only a new sign-in replaces it`,
+        )
+        continue
+      }
       try {
         await probe(account.credential)
       } catch {
@@ -2766,70 +2951,260 @@ export class WorkBuddyAccountPool {
   async freshCredential(id: string): Promise<WorkBuddyCredential | undefined> {
     const account = this.accounts.find(item => item.id === id)
     if (account === undefined) return undefined
-    const fresh = await this.ensureFresh(account)
-    return fresh ? account.credential : undefined
+    // `deferred` reads as "no credential right now": another process is renewing
+    // it, and handing out the token it is replacing would be the wrong answer.
+    const outcome = await this.refreshOutcome(account)
+    return outcome === 'ok' ? account.credential : undefined
   }
 
+  /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private async ensureFresh(account: WorkBuddyAccount, force = false): Promise<boolean> {
-    if (this.client === undefined) return true
+    return await this.refreshOutcome(account, force) === 'ok'
+  }
+
+  private async refreshOutcome(account: WorkBuddyAccount, force = false): Promise<RefreshOutcome> {
+    if (this.client === undefined) return 'ok'
     const credential = account.credential
     const expiring = credential.expiresAtMs <= 0 || credential.expiresAtMs <= Date.now() + this.refreshMarginMs
-    if (!expiring && !force) return true
-    const existing = this.refreshInflight.get(account.id)
-    if (existing !== undefined) {
-      await existing
-      return (account.credentialDeadUntilMs ?? 0) <= Date.now()
+    if (!expiring && !force) return 'ok'
+    /**
+     * A revoked refresh token is never spent again — not after a restart, not
+     * after the 30-minute dead mark lapses.
+     *
+     * Replaying one is what the upstream reads as a stolen session: the plugin
+     * this path is modelled on records a whole sign-in chain revoked that way
+     * (`plugins#2156`, 12153 on five accounts at once). The mark is a digest of
+     * the token, so a new sign-in clears it by carrying a different one.
+     */
+    if (refreshRevoked(account)) {
+      this.penalizeCredentialDead(account.id)
+      this.logger?.warn?.(
+        `dsh-xdpool: ${account.label} still carries the refresh token the upstream revoked; `
+          + 'sign in again to replace it',
+      )
+      return 'revoked'
     }
-    const run = (async (): Promise<boolean> => {
-      if (credential.refreshToken === '') {
-        // Nothing to refresh with; only worth failing if already expired.
-        if (credential.expiresAtMs > Date.now() + 30_000) return true
-        this.logger?.warn(`dsh-xdpool: ${account.label} token expired with no refresh token; sign in again`)
-        this.penalizeCredentialDead(account.id)
-        return false
-      }
-      try {
-        const outcome = await this.client!.refreshToken(credential)
-        // Clear the rejection for the login that was actually refreshed.
-        this.clearCredentialDead(account.id)
-        account.credential = {
-          ...credential,
-          accessToken: outcome.accessToken,
-          ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
-          expiresAtMs: outcome.expiresInSec !== undefined
-            ? Date.now() + outcome.expiresInSec * 1000
-            : credential.expiresAtMs,
-          ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
-        }
-        this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
-        return true
-      } catch (error: unknown) {
-        if (isCredentialDeadError(error)) {
-          // The upstream said the refresh token itself is gone
-          // (`invalid_grant: Offline user session not found`). The stored expiry
-          // is meaningless here — it stays in the future for a revoked token —
-          // so mark the account dead instead of retrying it forever.
-          this.penalizeCredentialDead(account.id)
-          this.logger?.warn?.(
-            `dsh-xdpool: ${account.label} refresh token was revoked upstream; sign in again to restore it`,
-            error,
-          )
-          return false
-        }
-        if (credential.expiresAtMs > Date.now() + 30_000) {
-          this.logger?.warn?.(`dsh-xdpool: token refresh failed but token still valid for ${account.label}`, error)
-        } else {
-          this.logger?.error?.(`dsh-xdpool: token refresh failed and token expired for ${account.label}`, error)
-        }
-        return true
-      }
-    })()
+    const existing = this.refreshInflight.get(account.id)
+    if (existing !== undefined) return await existing
+    const run = this.refreshUnderLease(account)
     this.refreshInflight.set(account.id, run)
     try {
       return await run
     } finally {
       this.refreshInflight.delete(account.id)
     }
+  }
+
+  /**
+   * Spend one refresh token, serialized against every other process doing the same.
+   *
+   * The in-process single-flight above covers concurrent requests; this covers
+   * the OTHER refreshers on the machine — most of all the channel pack's own
+   * 30-minute `refreshAll`, which holds the same credentials for accounts it
+   * signed in. Rotating twice is not a slow path, it is a destructive one.
+   *
+   * Inside the lease the store is read again: if another process already spent
+   * this token and saved the answer, that answer is adopted and no request goes
+   * out. A lease that cannot be taken is `deferred` — nothing was spent and
+   * nothing is known, so the caller must not read it as a renewal, and must not
+   * try again on its own.
+   */
+  private async refreshUnderLease(account: WorkBuddyAccount): Promise<RefreshOutcome> {
+    if (!this.persistent || account.credential.refreshToken === '') return await this.spendRefresh(account)
+    try {
+      return await withRefreshLease(this.storePath, async () => {
+        const stored = await loadStoredAccounts(this.storePath, message => { this.logger?.warn?.(message) })
+        if (this.adoptStoredRotation(account, stored)) return 'ok'
+        if (refreshRevoked(account)) return 'revoked'
+        return await this.spendRefresh(account)
+      })
+    } catch (error: unknown) {
+      this.logger?.warn?.(
+        `dsh-xdpool: could not take the token-refresh lease for ${account.label}; nothing was spent, `
+          + 'leaving the token for the next attempt',
+        error,
+      )
+      return 'deferred'
+    }
+  }
+
+  /**
+   * Take another process's rotation instead of spending the one we hold.
+   *
+   * Two things count as "already handled": the store row carries a credential
+   * issued later than ours (adopt it), or it records the very token we hold as
+   * revoked (adopt the verdict, so the caller stops asking).
+   */
+  private adoptStoredRotation(account: WorkBuddyAccount, stored: readonly StoredAccount[]): boolean {
+    const row = stored.find(entry => entry.id === account.id)
+    if (row === undefined) return false
+    const digest = row.revokedRefreshSha256
+    if (typeof digest === 'string' && digest !== '' && digest === refreshTokenDigest(row.credential.refreshToken)) {
+      // Only a verdict about the token WE hold is worth taking; a digest filed
+      // against an older one says nothing about this credential.
+      if (row.credential.refreshToken === account.credential.refreshToken) account.revokedRefreshSha256 = digest
+      return false
+    }
+    if (row.credential.refreshToken === account.credential.refreshToken) return false
+    if (!issuedLater(row.credential, account.credential)) return false
+    account.credential = row.credential
+    delete account.revokedRefreshSha256
+    this.logger?.info?.(`dsh-xdpool: ${account.label} was already refreshed elsewhere; reusing the stored token`)
+    return true
+  }
+
+  /** The upstream round trip itself, plus the two durable outcomes it can have. */
+  private async spendRefresh(account: WorkBuddyAccount): Promise<RefreshOutcome> {
+    const credential = account.credential
+    if (credential.refreshToken === '') {
+      // Nothing to refresh with; only worth failing if already expired.
+      if (credential.expiresAtMs > Date.now() + 30_000) return 'ok'
+      this.logger?.warn(`dsh-xdpool: ${account.label} token expired with no refresh token; sign in again`)
+      this.penalizeCredentialDead(account.id)
+      return 'revoked'
+    }
+    const hadDeadMark = (account.credentialDeadUntilMs ?? 0) > 0
+    try {
+      const outcome = await this.client!.refreshToken(credential)
+      const next: WorkBuddyCredential = {
+        ...credential,
+        accessToken: outcome.accessToken,
+        ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
+        expiresAtMs: outcome.expiresInSec !== undefined
+          ? Date.now() + outcome.expiresInSec * 1000
+          : credential.expiresAtMs,
+        /**
+         * Stamped here rather than read from the document: `lastRefreshAtMs` is
+         * what `compareFreshness` orders same-source credentials by, and a
+         * refreshed copy that kept its ORIGINAL issue time loses every rescan
+         * tie to the older snapshot the store is seeded from.
+         */
+        lastRefreshAtMs: Date.now(),
+        ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
+      }
+      account.credential = next
+      // The rejection belonged to the login that was just replaced.
+      account.credentialDeadUntilMs = 0
+      delete account.revokedRefreshSha256
+      // The anchor moves only once the write lands; a failed write must leave
+      // the scan's conflict detector believing the store still holds the old row.
+      const adopted = await this.persistAccountRow(account, credential, hadDeadMark)
+      if (adopted !== undefined) {
+        /**
+         * Another process rotated the same account while this refresh was in
+         * flight, and the store still holds ITS token. Keeping the one just
+         * minted here would leave memory and disk serving two different
+         * credentials, and the next request would spend a token the store has
+         * already moved past.
+         */
+        account.credential = adopted
+        delete account.revokedRefreshSha256
+        this.logger?.info?.(
+          `dsh-xdpool: ${account.label} adopted the newer token another process saved; discarding this rotation`,
+        )
+        return 'ok'
+      }
+      this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
+      return 'ok'
+    } catch (error: unknown) {
+      if (isRefreshTokenRevoked(error)) {
+        /**
+         * The upstream said the refresh token itself is gone
+         * (`invalid_grant: Offline user session not found`). The stored expiry is
+         * meaningless here — it stays in the future for a revoked token — so the
+         * verdict is recorded durably, bound to the token it is about.
+         */
+        account.revokedRefreshSha256 = refreshTokenDigest(credential.refreshToken)
+        const until = Date.now() + this.credentialDeadCooldownMs
+        account.credentialDeadUntilMs = Math.max(account.credentialDeadUntilMs ?? 0, until)
+        const adopted = await this.persistAccountRow(account, credential)
+        if (adopted !== undefined) {
+          // The verdict is about a token the store has already replaced.
+          account.credential = adopted
+          account.credentialDeadUntilMs = 0
+          delete account.revokedRefreshSha256
+          this.logger?.info?.(
+            `dsh-xdpool: ${account.label} was renewed by another process; dropping the revocation verdict`,
+          )
+          return 'ok'
+        }
+        this.logger?.warn?.(
+          `dsh-xdpool: ${account.label} refresh token was revoked upstream; sign in again to restore it`,
+          error,
+        )
+        return 'revoked'
+      }
+      if (credential.expiresAtMs > Date.now() + 30_000) {
+        this.logger?.warn?.(`dsh-xdpool: token refresh failed but token still valid for ${account.label}`, error)
+      } else {
+        this.logger?.error?.(`dsh-xdpool: token refresh failed and token expired for ${account.label}`, error)
+      }
+      return 'ok'
+    }
+  }
+
+  /**
+   * Write one account's rotated credential (and its flags) into the latest store.
+   *
+   * Read-merge-write inside the store transaction, and the merge REFUSES to
+   * replace a credential another process issued later — the same rule
+   * {@link adoptStoredRotation} applies in the other direction. Only a material
+   * change is written: a refresh that hands back the same token and expiry has
+   * nothing worth spending an at-rest write on.
+   *
+   * Returns the credential the store won with when this write was refused, so
+   * the caller can move memory onto it. Returning nothing on that path used to
+   * leave the instance reporting success while holding a token the store had
+   * already replaced.
+   */
+  private async persistAccountRow(
+    account: WorkBuddyAccount,
+    previous: WorkBuddyCredential,
+    clearsDeadMark = false,
+  ): Promise<WorkBuddyCredential | undefined> {
+    if (!this.persistent) return undefined
+    const next = account.credential
+    const changed = clearsDeadMark
+      || next.accessToken !== previous.accessToken
+      || next.refreshToken !== previous.refreshToken
+      || next.expiresAtMs !== previous.expiresAtMs
+      || account.revokedRefreshSha256 !== undefined
+    if (!changed) return undefined
+    let adopted: WorkBuddyCredential | undefined
+    try {
+      await withAccountStoreTransaction(this.storePath, async () => {
+        const stored = await loadStoredAccounts(this.storePath, message => { this.logger?.warn?.(message) })
+        const row = stored.find(entry => entry.id === account.id)
+        if (row !== undefined && row.credential.refreshToken !== next.refreshToken && issuedLater(row.credential, next)) {
+          // Another process rotated while this one was in flight; its row wins.
+          adopted = row.credential
+          return
+        }
+        const merged = row === undefined
+          ? [...stored, {
+            id: account.id,
+            label: account.label,
+            credential: next,
+            savedAtMs: Date.now(),
+            credentialDeadUntilMs: account.credentialDeadUntilMs ?? 0,
+            ...account.revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256: account.revokedRefreshSha256 },
+          }]
+          : stored.map(entry => entry.id === account.id
+            ? {
+              ...entry,
+              label: account.label,
+              credential: next,
+              credentialDeadUntilMs: account.credentialDeadUntilMs ?? 0,
+              ...account.revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256: account.revokedRefreshSha256 },
+            }
+            : entry)
+        await saveStoredAccounts(this.storePath, merged)
+        this.persistedCredentials.set(account.id, JSON.stringify(next))
+      })
+    } catch (error: unknown) {
+      this.logger?.warn?.('dsh-xdpool: could not persist the refreshed token', error)
+    }
+    return adopted
   }
 
   /**
@@ -2915,6 +3290,9 @@ export class WorkBuddyAccountPool {
       // next request re-marks it, so the cost of clearing is one failed attempt
       // and the benefit is that a working account is never hidden by a stale mark.
       account.credentialDeadUntilMs = 0
+      // Same reasoning for a revoked refresh token: this is the one gesture that
+      // is allowed to make the pool spend one more of them.
+      delete account.revokedRefreshSha256
     }
     this.persistCooldowns({ kind: 'reset', ids: new Set(this.accounts.map(account => account.id)) })
   }

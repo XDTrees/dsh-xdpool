@@ -59,7 +59,18 @@ function rotationFetch(failures: number, state: { hit: string[]; seen?: Set<stri
   // enters cooldown (a stale past timestamp would leave it perpetually usable).
   const resetAt = new Date(Date.now() + 10 * 60 * 1000)
   const pad = (value: number): string => String(value).padStart(2, '0')
-  const resetText = `${resetAt.getFullYear()}-${pad(resetAt.getMonth() + 1)}-${pad(resetAt.getDate())} ${pad(resetAt.getHours())}:${pad(resetAt.getMinutes())}:${pad(resetAt.getSeconds())}`
+  /**
+   * Written in the UTC+8 frame the sentence claims, not the host's.
+   *
+   * `getFullYear()/getHours()` read the HOST clock, so on a UTC+8 machine the
+   * text below was true and on a UTC runner the same "… UTC+8" named an instant
+   * eight hours in the PAST — where the reset has already happened and the
+   * account is never cooled. That made this test pass locally and fail on CI.
+   * Shifting the instant and reading it back in UTC yields the UTC+8 wall clock
+   * wherever the suite runs (same convention as `scheduler.test.ts`'s beijing()).
+   */
+  const beijing = new Date(resetAt.getTime() + 8 * 3_600_000)
+  const resetText = `${beijing.getUTCFullYear()}-${pad(beijing.getUTCMonth() + 1)}-${pad(beijing.getUTCDate())} ${pad(beijing.getUTCHours())}:${pad(beijing.getUTCMinutes())}:${pad(beijing.getUTCSeconds())}`
   const seen = state.seen ?? new Set<string>()
   state.seen = seen
   return async (_url: unknown, init: RequestInit): Promise<Response> => {

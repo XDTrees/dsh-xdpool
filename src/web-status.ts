@@ -1681,7 +1681,11 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             return json(res, 404, { error: 'unknown account' })
           }
           const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
-          json(res, 200, { ok: true, refreshed, accountId })
+          // `undefined` is "another process is renewing it right now" — neither a
+          // success nor a failure, so the card must not say either.
+          json(res, 200, refreshed === undefined
+            ? { ok: true, refreshed: false, deferred: true, accountId }
+            : { ok: true, refreshed, accountId })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }

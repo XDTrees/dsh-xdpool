@@ -53,8 +53,18 @@ async function fakeAuthDir(count: number): Promise<string> {
 function throttlingFetch(throttledTokens: ReadonlySet<string>) {
   const resetAt = new Date(Date.now() + 10 * 60_000)
   const pad = (v: number): string => String(v).padStart(2, '0')
-  const resetText = `${resetAt.getFullYear()}-${pad(resetAt.getMonth() + 1)}-${pad(resetAt.getDate())} `
-    + `${pad(resetAt.getHours())}:${pad(resetAt.getMinutes())}:${pad(resetAt.getSeconds())}`
+  /**
+   * 报文里的时间必须按它自己声明的 UTC+8 来写。
+   *
+   * `getHours()` 读的是运行测试那台机器的本地钟：在 UTC+8 上拼出来是真的，
+   * 在 UTC 的 CI 上同一个 "… UTC+8" 描述的是 8 小时**之前**，冷却早已过期，
+   * 被限流的账号会立刻重选，于是本用例在本地通过、在 CI 失败。把瞬间整体
+   * 平移 8 小时再用 `getUTC*` 读回，就得到与宿主时区无关的 UTC+8 墙上时间
+   * （与 scheduler.test.ts 的 beijing() 同一约定）。
+   */
+  const beijing = new Date(resetAt.getTime() + 8 * 3_600_000)
+  const resetText = `${beijing.getUTCFullYear()}-${pad(beijing.getUTCMonth() + 1)}-${pad(beijing.getUTCDate())} `
+    + `${pad(beijing.getUTCHours())}:${pad(beijing.getUTCMinutes())}:${pad(beijing.getUTCSeconds())}`
   const seen: string[] = []
   const fetchImpl = async (_url: unknown, init: RequestInit): Promise<Response> => {
     const token = ((init.headers as Record<string, string>)['Authorization'] ?? '').replace('Bearer ', '')

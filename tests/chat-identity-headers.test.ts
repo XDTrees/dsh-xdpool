@@ -68,7 +68,10 @@ describe('chat completions carry the desktop client identity', () => {
       expect(seen[0].url).toContain('/v2/chat/completions')
       expect(seen[0].headers['X-IDE-Type']).toBe('WorkBuddy')
       expect(seen[0].headers['X-IDE-Name']).toBe('WorkBuddy')
-      expect(seen[0].headers['X-IDE-Version']).toBe('5.5.6')
+      // The CN build's app version (`CLIENT_VERSIONS.workbuddy` in
+      // opencode-workbuddy-auth@0.2.81). The credential above carries no global
+      // domain, so this is the domestic spelling.
+      expect(seen[0].headers['X-IDE-Version']).toBe('5.13.2')
     })
 
     it(`${path.name} keeps the shared auth and product headers alongside them`, async () => {
