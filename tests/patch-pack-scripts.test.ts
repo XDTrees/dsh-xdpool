@@ -38,6 +38,22 @@ function run(script: string, dir: string, ...args: string[]) {
   return spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8' })
 }
 
+/**
+ * The current probe, lifted from the real bundle.
+ *
+ * The `--check` upgrade case needs a fixture that passes the probe check and
+ * fails only on the decide order, so the probe half must be the shipped text
+ * rather than a hand-written approximation of it.
+ */
+function currentProbeBlock(): string {
+  const text = readFileSync(PACK, 'utf8').replaceAll('\r\n', '\n')
+  const start = text.indexOf('function probeChannelPackStateFile(path2) {')
+  if (start < 0) throw new Error('probeChannelPackStateFile is missing from pack.js')
+  const end = text.indexOf('\n}', start)
+  if (end < 0) throw new Error('probeChannelPackStateFile is not closed')
+  return text.slice(start, end + 2)
+}
+
 const UNPATCHED_STORE_FUNCTION = [
   'function createChannelPackStore(ctx) {',
   '  return new FileStore(home, join(home, "channel-pack", "state.json"), ctx.logger);',
@@ -147,6 +163,27 @@ describe('patch-pack-store-selection', () => {
     const result = run(STORE, dir)
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('expected 1 function tail')
+  })
+
+  it('--check rejects a marker that still carries the legacy decide order', () => {
+    // Probe half is current; only the decide head is stale. The marker alone
+    // would have passed this bundle before, so the check must inspect both.
+    const { dir } = tree([
+      STORE_MARKER,
+      currentProbeBlock(),
+      '',
+      'function decideChannelPackBackend(input) {',
+      '  const corrupted = input.file?.kind === "invalid";',
+      '  const corruptWarning = "corrupt";',
+      '  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };',
+      '  if (!input.hasRegister) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };',
+      '  return { backend: "settings", warnings: [] };',
+      '}',
+      '',
+    ].join('\n'))
+    const result = run(STORE, dir, '--check')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('legacy decide')
   })
 
   it('--check rejects a marker that still carries the legacy existsSync probe', () => {

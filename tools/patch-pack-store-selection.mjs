@@ -119,13 +119,19 @@ function verifyCurrent(text) {
   const probeCount = countBlock(CURRENT_PROBE)
   const decideCount = countBlock(CURRENT_DECIDE_HEAD)
   const legacyProbeCount = countBlock(LEGACY_PROBE)
+  const legacyDecideCount = countBlock(LEGACY_DECIDE_HEAD)
   if (probeCount !== 1) problems.push(`current probe occurs ${String(probeCount)} time(s), expected exactly 1`)
   if (decideCount !== 1) problems.push(`current decide head occurs ${String(decideCount)} time(s), expected exactly 1`)
   if (legacyProbeCount !== 0) problems.push(`legacy existsSync probe still present (${String(legacyProbeCount)} occurrence(s))`)
+  if (legacyDecideCount !== 0) problems.push(`legacy decide head still present (${String(legacyDecideCount)} occurrence(s))`)
   if (text.includes('if (!existsSync(path2)) return { kind: "missing"')) {
     problems.push('legacy existsSync guard is still present')
   }
+  if (text.includes('if (!input.hasRegister) return { backend: corrupted ?')) {
+    problems.push('legacy decide fallback is still present')
+  }
   if (probeCount > 0 && legacyProbeCount > 0) problems.push('current and legacy probe coexist')
+  if (decideCount > 0 && legacyDecideCount > 0) problems.push('current and legacy decide heads coexist')
   return problems
 }
 
