@@ -809,20 +809,44 @@ export interface PoolWebCombo {
   /** `combo:<slug>`, always. */
   id: string
   name: string
-  /** Members that exist right now, in order. Empty means the chain is dead. */
+  /**
+   * Members AS STORED, in walk order — what the routing page round-trips.
+   *
+   * Deliberately not the resolved list: the page writes this back as the whole
+   * table, so a member hidden here is a member deleted on the next save (#216).
+   * {@link live} is the field that says what the router can serve.
+   */
   models: readonly string[]
+  /**
+   * True when the stored chain actually carries `platforms`; false for a legacy
+   * flat chain whose `platforms` above were synthesized for the editor.
+   *
+   * The routing page must not send synthesized groups back when saving ANY
+   * chain: the server prefers `platforms`, and regrouping an interleaved chain
+   * changes its walk order (#216).
+   */
+  grouped: boolean
   /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
-   * Always present — grouping `models` when the chain was saved flat — so the
-   * editor never has to branch on which shape reached it. `models` stays the flat,
-   * authoritative sequence; this is the same content arranged the way the router
-   * walks it (platform order, then model order within each platform).
+   * Always present — the stored groups when there are any, otherwise `models`
+   * grouped — so the editor never has to branch on which shape reached it.
+   * `models` stays the flat, authoritative sequence; this is the same content
+   * arranged the way the router walks it (platform order, then model order
+   * within each platform).
    *
    * Model ids here are BARE (no `provider/` prefix): the owner is the field beside
    * them, and carrying the prefix in both invites the two to disagree.
    */
   platforms: readonly { owner: string; models: readonly string[] }[]
+  /**
+   * Members the router can serve RIGHT NOW, in walk order.
+   *
+   * Empty for a switched-off chain, for one whose every member has gone away, and
+   * for one whose members the roster cannot name at this instant — which is
+   * exactly why it must not double as `models`.
+   */
+  live: readonly string[]
   /** Members the user configured but which the roster no longer serves. */
   missing: readonly string[]
   strategy: 'fallback' | 'round-robin'
@@ -1399,6 +1423,17 @@ export interface PoolWebIgnoredAccount {
   label: string
   /** ISO timestamp of when it was ignored. */
   ignoredAt: string
+  /**
+   * Which lane the account belonged to when it was removed.
+   *
+   * Optional because the list predates it and the CLI can still write an
+   * entry without one: an old row (or one a hand edit dropped the field
+   * from) is shown on BOTH lanes rather than hidden from the one it came
+   * from. Recording it here lets the card show a channel only its own
+   * removals instead of the other lane's, without re-reading a credential
+   * that was deliberately stopped.
+   */
+  region?: 'cn' | 'global'
 }
 export interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
@@ -1485,7 +1520,12 @@ export interface PoolWebSkippedFile {
    * (#178) — the vendor rotated the at-rest key. Starting the desktop app cannot fix it,
    * which is why it is not folded into `encrypted`.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed'
+  /**
+   * `key-probe-incomplete` means at least one desktop build did not answer, so
+   * the key id could belong to the build that timed out. Unlike `key-rotated`,
+   * it is retryable (#178).
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed'
 }
 /** How a region's model list was obtained. */
 export type PoolWebCatalogSource = 'live' | 'fallback'

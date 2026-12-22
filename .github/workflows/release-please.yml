@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Run release-please
+        id: release
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.AUTOMERGE_TOKEN }}
@@ -39,3 +40,62 @@ jobs:
           manifest-file: .release-please-manifest.json
           # release.yml 只监听 v*，带组件名的 dsh-xdpool-v* 不会触发 npm 发布
           include-component-in-tag: false
+
+      ## 发布之后补一次产物重建。
+      ##
+      ## release-please 的版本提交只改 package.json / CHANGELOG / src/version.ts，
+      ## 不跑构建；仓库又跟踪 lib/，于是每次发版后 lib/ 里嵌的还是上一个版本号
+      ## （3.5.6 发布后 lib/ 仍是 3.5.5）。CI 的 baseline 闸门豁免 release PR，
+      ## 这里用一次自动 PR 把它收口：重建 → 有 diff 才开 PR → automerge 等 CI。
+      ##
+      ## 直接 push main 不行：main 的 ruleset 要求经 PR 且有 verify 检查。
+      - name: Checkout main for the rebuild
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          token: ${{ secrets.AUTOMERGE_TOKEN }}
+      - name: Set up pnpm (rebuild)
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        uses: pnpm/action-setup@v6
+        with:
+          version: '11'
+      - name: Set up Node (rebuild)
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - name: Rebuild lib and open a sync PR
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          npm_config_auto_install_peers: 'false'
+          npm_config_registry: 'https://registry.npmjs.org'
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile \
+            --registry=https://registry.npmjs.org \
+            --config.auto-install-peers=false
+          ./node_modules/.bin/tsdown
+          if git diff --quiet -- lib; then
+            echo "lib/ 已与 package.json 同步，无需重建"
+            exit 0
+          fi
+          version="$(node -p "require('./package.json').version")"
+          branch="chore/rebuild-lib-v$version"
+          if [ "$(gh pr list --head "$branch" --state open --json number --jq 'length')" != "0" ]; then
+            echo "已有 $branch 的重建 PR，跳过"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add lib
+          git commit -m "chore(build): 重建 v$version 构建产物"
+          git push -u origin "$branch"
+          gh pr create \
+            --base main --head "$branch" --label automerge \
+            --title "chore(build): 重建 v$version 构建产物" \
+            --body "release-please 的版本提交不运行构建，lib/ 内嵌版本会落后于 package.json。本 PR 由发布流程自动生成，CI 的 committed build baseline 检查通过后自动合并。"

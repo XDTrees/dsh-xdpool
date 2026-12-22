@@ -30,6 +30,7 @@ import { ignoreAccount, readIgnoredAccounts, unignoreAccount } from './ignored.t
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
 import { POOL_VERSION } from './version.ts'
+import { regionOf } from './upstream.ts'
 import { MagpieControlClient } from './backend/magpie-client.ts'
 import { readPairing, writePairing } from './backend/pairing-store.ts'
 import { applyMigration, exportMagpieSnapshot, planMigration, readAggregateFile, type CommandRunner } from './backend/migration.ts'
@@ -541,7 +542,7 @@ async function commandIgnore(args: string[], ignored: boolean): Promise<number> 
     return 1
   }
   const account = matches[0]!
-  await ignoreAccount({ id: account.id, label: account.label })
+  await ignoreAccount({ id: account.id, label: account.label, region: regionOf(account.credential.domain) })
   console.log(
     `Ignored ${account.label} (${account.id}).\n`
     + '  Its credential is no longer read and it will not rejoin the pool, even if the\n'

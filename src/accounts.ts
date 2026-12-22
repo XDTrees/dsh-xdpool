@@ -16,14 +16,24 @@ import { readFile, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
-import { accountStorePath, isStateFile, loadStoredAccounts, saveStoredAccounts, snapshotDirPath, withAccountStoreTransaction } from './account-store.ts'
 import {
+  accountStorePath,
+  isStateFile,
+  loadStoredAccounts,
+  saveStoredAccounts,
+  snapshotDirPath,
+  withAccountStoreTransaction,
+  type StoredAccount,
+} from './account-store.ts'
+import {
+  atRestKeyProbeState,
   encryptedFieldKeyId,
   isEncryptedFieldWrapper,
   openEncryptedField,
   readAtRestKey,
   readAtRestKeyById,
   atRestKeyFor,
+  type WorkBuddyEncryptedField,
 } from './at-rest.ts'
 
 /** Minimal upstream surface the pool needs to refresh a token (no circular import). */
@@ -101,7 +111,13 @@ export interface WorkBuddySkippedFile {
    * vendor rotated the at-rest key and the old envelope is orphaned. Reporting both as
    * 「启动一次 WorkBuddy」 sent the user to do something that could not work.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed'
+  /**
+   * `key-probe-incomplete` means the at-rest key sweep did not cover every
+   * installed build (#178). Unlike `key-rotated`, it is retryable: the build
+   * that timed out may still produce the key. Keeping it distinct stops a
+   * partial sweep from telling the user the vendor rotated the key.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed'
 }
 
 export interface WorkBuddyCredential {
@@ -166,6 +182,12 @@ export interface WorkBuddyAccount {
    */
   credentialDeadUntilMs?: number
 }
+
+/** Freeze the operation when it happens, before waiting for the store lock. */
+type CooldownChange =
+  | { kind: 'reset'; ids: ReadonlySet<string> }
+  | { kind: 'penalty'; id: string; until: number; modelId?: string }
+  | { kind: 'credential'; id: string; credential: WorkBuddyCredential; until: number }
 
 function nonEmptyEnv(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
@@ -599,8 +621,16 @@ async function cheapUinFromFile(path: string): Promise<string | undefined> {
  *
  *   - `encrypted`   — the desktop app holds the key; start it, or set the executable
  *                     override. Actionable.
+ *   - `key-rotated` — sealed under an at-rest key id NO installed build produces: the
+ *                     vendor rotated the key. Starting the app cannot help; sign in
+ *                     again in WorkBuddy (that writes a fresh envelope). Telling the
+ *                     user to "start WorkBuddy once" here is exactly the misleading
+ *                     advice #178 reported.
+ *   - `key-probe-incomplete` — at least one installed build did not answer (timeout,
+ *                     not running, older build). The key id may belong to that build,
+ *                     so rotation is NOT proven; this one is retryable.
  *   - `expired`     — the file IS a credential, correctly formed, whose refresh window has
- *                     closed. Nothing to fix: sign in again, or delete the snapshot. This
+ *                     closed. Nothing to fix: sign in again. This
  *                     used to be reported as `malformed`, which reads as "this file is not
  *                     a credential" and sends the user looking for a format problem that
  *                     does not exist — the reported confusion over three 2026-10-08
@@ -613,27 +643,52 @@ async function cheapUinFromFile(path: string): Promise<string | undefined> {
  * document that parses as JSON but carries no token stays `malformed`: those are three
  * different facts and collapsing any two of them costs the reader the diagnosis.
  */
+/**
+ * Which label an encrypted access token earns, given the key ids the installed
+ * builds produced in this process.
+ *
+ * Pure on purpose: this is the ONLY place deciding between "start the app" and
+ * "the key was rotated", and both branches must be testable without a desktop
+ * install (the real lookup spawns WorkBuddy).
+ *
+ * Returns `undefined` when the envelope cannot be read, so the caller keeps the
+ * generic `encrypted` label.
+ */
+export function encryptedTokenFailure(
+  token: WorkBuddyEncryptedField,
+  evidence: readonly string[] | { keyIds: readonly string[]; complete: boolean },
+): 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | undefined {
+  const sealedUnder = encryptedFieldKeyId(token)
+  if (sealedUnder === undefined) return undefined
+  /*
+   * A bare id list is the legacy shape and means "the sweep was complete": the
+   * old callers only had that list to go on. New callers pass the probe state,
+   * which can also say the sweep was partial.
+   */
+  const probe: { keyIds: readonly string[]; complete: boolean } = Array.isArray(evidence)
+    ? { keyIds: evidence as readonly string[], complete: true }
+    : evidence as { keyIds: readonly string[]; complete: boolean }
+  /*
+   * An empty set means "no build answered at all" — not installed, not
+   * startable, the probe timed out, or the negative cache is in force. That case
+   * is fixable, so it stays `encrypted`; only a non-empty set that LACKS the id
+   * proves the vendor rotated the key.
+   */
+  if (probe.keyIds.length === 0) return 'encrypted'
+  if (probe.keyIds.includes(sealedUnder)) return 'encrypted'
+  /*
+   * Some build answered but not all of them did: the key may belong to the one
+   * that timed out. Rotation is only provable when the sweep was complete.
+   */
+  return probe.complete ? 'key-rotated' : 'key-probe-incomplete'
+}
+
 async function skipReasonFor(path: string): Promise<WorkBuddySkippedFile['reason']> {
   let text: string
   try {
     text = await readFile(path, 'utf8')
   } catch {
     return 'unreadable'
-  }
-  if (text.includes('"$wbEncrypted"')) {
-    /**
-     * Distinguish "the key is not loaded yet" from "the key no longer exists".
-     *
-     * The envelope records the keyId it was sealed under; asking for that id answers
-     * whether an installed build can ever produce it. When it cannot, the desktop app is
-     * not the problem and starting it is wasted effort.
-     */
-    const sealedUnder = /"keyId"\s*:\s*"([0-9a-f]{16})"/u.exec(text)?.[1]
-    if (sealedUnder !== undefined) {
-      const key = await readAtRestKeyById(sealedUnder)
-      if (key === undefined) return 'key-rotated'
-    }
-    return 'encrypted'
   }
   let parsed: unknown
   try {
@@ -647,13 +702,25 @@ async function skipReasonFor(path: string): Promise<WorkBuddySkippedFile['reason
     typeof document['auth'] === 'object' && document['auth'] !== null
       ? (document['auth'] as Record<string, unknown>)
       : document
-  // No token at all: this really is not a credential.
   const token = auth['accessToken']
-  if (typeof token !== 'string' || token === '') {
-    // An encrypted envelope was already handled above; anything else without a token is
-    // simply not a credential.
-    return 'malformed'
+  /**
+   * The token is the field `parseWorkBuddyAuth` REQUIRES, so only its envelope
+   * can make a key problem the reason this file was skipped.
+   *
+   * Read the key id through the envelope decoder, never by scanning the raw
+   * text: the desktop app stores the envelope base64-encoded, so the old
+   * `/"keyId":"…"/` regex never matched a real 5.6+ file and `key-rotated` was
+   * unreachable (#178).
+   */
+  if (isEncryptedFieldWrapper(token)) {
+    const sealedUnder = encryptedFieldKeyId(token)
+    // Warm the per-process key cache before asking what it holds; a no-op once
+    // a build has answered.
+    if (sealedUnder !== undefined) await readAtRestKeyById(sealedUnder).catch(() => undefined)
+    return encryptedTokenFailure(token, atRestKeyProbeState()) ?? 'encrypted'
   }
+  // No token at all: this really is not a credential.
+  if (typeof token !== 'string' || token === '') return 'malformed'
   /**
    * It HAS a token, so the only remaining reason to skip it is a closed refresh window.
    * Mirrors the guard in `parseWorkBuddyAuth`, and falls back to `malformed` when the
@@ -877,6 +944,39 @@ function isCredentialDeadError(error: unknown): boolean {
     || message.includes('session_dead')
 }
 
+/**
+ * Rebuild the in-memory row for a stored account, dropping cooldowns that have
+ * already expired.
+ *
+ * Used for a normal store restore AND for an ignored account whose record must
+ * stay in the store while it is out of the pool (#287).
+ */
+function accountFromStored(entry: StoredAccount, now: number = Date.now()): WorkBuddyAccount {
+  const modelCooldowns: Record<string, number> = {}
+  if (entry.modelCooldowns !== undefined && typeof entry.modelCooldowns === 'object') {
+    for (const [model, until] of Object.entries(entry.modelCooldowns)) {
+      if (typeof until === 'number' && Number.isFinite(until) && until > now) {
+        modelCooldowns[model] = until
+      }
+    }
+  }
+  const cooldownUntilMs = typeof entry.cooldownUntilMs === 'number' && entry.cooldownUntilMs > now
+    ? entry.cooldownUntilMs
+    : 0
+  const credentialDeadUntilMs = typeof entry.credentialDeadUntilMs === 'number' && entry.credentialDeadUntilMs > now
+    ? entry.credentialDeadUntilMs
+    : 0
+  return {
+    id: entry.id,
+    label: entry.label,
+    credential: entry.credential,
+    cooldownUntilMs,
+    modelCooldowns,
+    ...(credentialDeadUntilMs > 0 ? { credentialDeadUntilMs } : {}),
+    rateLimitHits: 0,
+  }
+}
+
 export class WorkBuddyAccountPool {
   private readonly logger: AccountPoolOptions['logger']
   private authDirs: readonly string[]
@@ -904,6 +1004,17 @@ export class WorkBuddyAccountPool {
   private readonly refreshMarginMs: number
   private readonly expiryReadingTtlMs: number
   private accounts: WorkBuddyAccount[] = []
+  /**
+   * Ignored accounts, kept as full rows so their `accounts.json` record survives
+   * a rescan.
+   *
+   * `scan()` writes the store wholesale. Skipping an ignored account entirely
+   * therefore DELETED its only credential record when the account existed only
+   * in `accounts.json`; un-ignoring then had nothing to restore (#287). These
+   * rows are never served — they exist only to be written back while the id is
+   * still on the ignore list.
+   */
+  private retainedIgnored = new Map<string, WorkBuddyAccount>()
   /**
    * Files the last scan could not read, with the reason.
    *
@@ -1068,6 +1179,8 @@ export class WorkBuddyAccountPool {
   private refreshInflight = new Map<string, Promise<boolean>>()
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials = new Map<string, string>()
+  /** A scan can already hold the lock when a new local penalty or reset arrives. */
+  private readonly pendingCooldowns = new Set<CooldownChange>()
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1170,7 +1283,61 @@ export class WorkBuddyAccountPool {
   applyIgnored(ids: Iterable<string>): void {
     this.ignoredIds = new Set(ids)
     if (this.ignoredIds.size === 0) return
-    this.accounts = this.accounts.filter(account => !this.ignoredIds.has(account.id))
+    const kept: WorkBuddyAccount[] = []
+    for (const account of this.accounts) {
+      if (this.ignoredIds.has(account.id)) {
+        if (!this.retainedIgnored.has(account.id)) this.retainedIgnored.set(account.id, account)
+      } else {
+        kept.push(account)
+      }
+    }
+    this.accounts = kept
+  }
+
+  /**
+   * What the durable store must contain right now: the live rows plus any
+   * ignored row the store still holds.
+   *
+   * Retention deliberately does not depend on the CURRENT ignore list. There is
+   * a window between writing `ignored.json` during an un-ignore and the rescan
+   * that moves the row back into `this.accounts`; a cooldown write in that
+   * window must not erase the row before the scan can read it. The next scan
+   * replaces `retainedIgnored` with its own snapshot.
+   */
+  private accountsToPersist(): WorkBuddyAccount[] {
+    const retained = [...this.retainedIgnored.values()].filter(account =>
+      !this.accounts.some(row => row.id === account.id))
+    return [...this.accounts, ...retained]
+  }
+
+  /** Apply only this operation to the latest rows, including any ignored accounts (#287, #335). */
+  private storedAccountsAfterCooldown(stored: readonly StoredAccount[], change: CooldownChange): StoredAccount[] {
+    return stored.map(current => {
+      if (change.kind === 'reset') {
+        if (!change.ids.has(current.id)) return current
+        const cleared = { ...current }
+        delete cleared.cooldownUntilMs
+        delete cleared.modelCooldowns
+        delete cleared.credentialDeadUntilMs
+        return cleared
+      }
+      if (current.id !== change.id) return current
+      if (change.kind === 'credential') {
+        // An old rejection (or a successful probe) says nothing about a new login.
+        if (current.credential.accessToken !== change.credential.accessToken
+          || current.credential.refreshToken !== change.credential.refreshToken) return current
+        const next = { ...current }
+        if (change.until === 0) delete next.credentialDeadUntilMs
+        else next.credentialDeadUntilMs = Math.max(current.credentialDeadUntilMs ?? 0, change.until)
+        return next
+      }
+      if (change.modelId === undefined) {
+        return { ...current, cooldownUntilMs: Math.max(current.cooldownUntilMs ?? 0, change.until) }
+      }
+      const models = current.modelCooldowns ?? {}
+      const until = Math.max(models[change.modelId] ?? 0, change.until)
+      return { ...current, modelCooldowns: { ...models, [change.modelId]: until } }
+    })
   }
 
   /** Whether this account has been thrown out of the pool for good. */
@@ -1394,51 +1561,44 @@ export class WorkBuddyAccountPool {
     // The loop is already safe without the gate: `byId` holds this scan's
     // accounts first, and the `has` check below means a stored entry can only
     // ADD an account, never overwrite a fresher in-memory credential.
+    const retainedIgnored: WorkBuddyAccount[] = []
     if (this.persistent) {
-      const stored = await loadStoredAccounts(this.storePath, message => {
+      let stored = await loadStoredAccounts(this.storePath, message => {
         if (this.logger?.warn !== undefined) this.logger.warn(message)
         else process.emitWarning(message)
       })
+      // Preserve changes queued while this scan was reading its sources. Replaying
+      // every in-memory cooldown here would undo another instance's reset.
+      for (const change of this.pendingCooldowns) stored = this.storedAccountsAfterCooldown(stored, change)
       for (const entry of stored) {
-        if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) continue
+        /*
+         * An ignored row is NOT deleted from the store (#287): `accounts.json`
+         * may be its only copy, and un-ignoring has to be able to bring it
+         * back. Keep the row out of the live pool, but write it back below.
+         */
+        if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) {
+          retainedIgnored.push(accountFromStored(entry))
+          continue
+        }
         const existing = byId.get(entry.id)
         if (existing !== undefined) {
           const anchor = this.persistedCredentials.get(entry.id)
           const memory = JSON.stringify(existing.credential)
           const disk = JSON.stringify(entry.credential)
+          const latest = accountFromStored(entry)
           if (anchor !== undefined && disk !== anchor && memory !== disk) {
             if (memory !== anchor) throw new Error(`Account store conflict for ${entry.id}; both versions preserved, no write performed`)
-            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label,
-              credentialDeadUntilMs: 0 })
+            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
           } else if (anchor === undefined && isFresher(entry.credential, existing.credential, liveCredentials)) {
-            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label })
+            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
+          } else {
+            existing.cooldownUntilMs = latest.cooldownUntilMs
+            existing.modelCooldowns = latest.modelCooldowns
+            if (memory === disk) existing.credentialDeadUntilMs = latest.credentialDeadUntilMs ?? 0
           }
           continue
         }
-        const restoreNow = Date.now()
-        const restoredModels: Record<string, number> = {}
-        if (entry.modelCooldowns !== undefined && typeof entry.modelCooldowns === 'object') {
-          for (const [m, until] of Object.entries(entry.modelCooldowns)) {
-            if (typeof until === 'number' && Number.isFinite(until) && until > restoreNow) {
-              restoredModels[m] = until
-            }
-          }
-        }
-        const restoredCooldown = typeof entry.cooldownUntilMs === 'number' && entry.cooldownUntilMs > restoreNow
-          ? entry.cooldownUntilMs
-          : 0
-        const restoredDead = typeof entry.credentialDeadUntilMs === 'number' && entry.credentialDeadUntilMs > restoreNow
-          ? entry.credentialDeadUntilMs
-          : 0
-        byId.set(entry.id, {
-          id: entry.id,
-          label: entry.label,
-          credential: entry.credential,
-          cooldownUntilMs: restoredCooldown,
-          modelCooldowns: restoredModels,
-          ...(restoredDead > 0 ? { credentialDeadUntilMs: restoredDead } : {}),
-          rateLimitHits: 0,
-        })
+        byId.set(entry.id, accountFromStored(entry))
       }
     }
 
@@ -1513,6 +1673,7 @@ export class WorkBuddyAccountPool {
     const ordered = [...byId.values()]
     ordered.sort((a, b) => compareFreshness(a.credential, b.credential, liveCredentials))
     this.accounts = ordered
+    this.retainedIgnored = new Map(retainedIgnored.map(account => [account.id, account]))
     this.lastScanAtMs = Date.now()
     // Fill the deadline readings the pick depends on. Deliberately NOT awaited:
     // `scan()` runs on the first request of a process (see `acquire`), so
@@ -1527,6 +1688,7 @@ export class WorkBuddyAccountPool {
     // already pays.
     if (this.persistent) {
       try {
+        const toPersist = this.accountsToPersist()
         // Say it when a scan SHRINKS the store. The list is written wholesale, so
         // anything this scan did not find and the store did not hold is gone for
         // good — and the store holds the only copy of those credentials. A user
@@ -1537,7 +1699,7 @@ export class WorkBuddyAccountPool {
         // would resurrect it on every scan.
         const leaving = this.lastPersistedIds === undefined
           ? []
-          : [...this.lastPersistedIds].filter(id => !this.accounts.some(account => account.id === id))
+          : [...this.lastPersistedIds].filter(id => !toPersist.some(account => account.id === id))
         if (leaving.length > 0) {
           this.logger?.warn?.(
             `dsh-xdpool: ${String(leaving.length)} account(s) are no longer in the pool after a rescan `
@@ -1545,9 +1707,9 @@ export class WorkBuddyAccountPool {
               + 'Their credentials are gone unless they are signed in again.',
           )
         }
-        await saveStoredAccounts(this.storePath, this.accounts)
-        this.persistedCredentials = new Map(this.accounts.map(account => [account.id, JSON.stringify(account.credential)]))
-        this.lastPersistedIds = new Set(this.accounts.map(account => account.id))
+        await saveStoredAccounts(this.storePath, toPersist)
+        this.persistedCredentials = new Map(toPersist.map(account => [account.id, JSON.stringify(account.credential)]))
+        this.lastPersistedIds = new Set(toPersist.map(account => account.id))
       } catch (error: unknown) {
         this.logger?.warn?.('dsh-xdpool: could not persist the account store', error)
       }
@@ -2509,6 +2671,7 @@ export class WorkBuddyAccountPool {
     if (account === undefined) return
     const until = Date.now() + this.credentialDeadCooldownMs
     account.credentialDeadUntilMs = Math.max(account.credentialDeadUntilMs ?? 0, until)
+    this.persistCooldowns({ kind: 'credential', id: accountId, credential: account.credential, until })
     this.logger?.warn(
       `dsh-xdpool: ${account.label} sign-in was rejected by the upstream; `
         + `keeping it out of rotation until ${new Date(until).toISOString()} (sign in again to restore it)`,
@@ -2518,8 +2681,9 @@ export class WorkBuddyAccountPool {
   /** Put an account back in rotation after its sign-in was proven good again. */
   clearCredentialDead(accountId: string): void {
     const account = this.accounts.find(item => item.id === accountId)
-    if (account === undefined) return
+    if (account === undefined || !account.credentialDeadUntilMs) return
     account.credentialDeadUntilMs = 0
+    this.persistCooldowns({ kind: 'credential', id: accountId, credential: account.credential, until: 0 })
   }
 
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
@@ -2626,6 +2790,8 @@ export class WorkBuddyAccountPool {
       }
       try {
         const outcome = await this.client!.refreshToken(credential)
+        // Clear the rejection for the login that was actually refreshed.
+        this.clearCredentialDead(account.id)
         account.credential = {
           ...credential,
           accessToken: outcome.accessToken,
@@ -2635,9 +2801,6 @@ export class WorkBuddyAccountPool {
             : credential.expiresAtMs,
           ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
         }
-        // A working refresh is the strongest possible proof the sign-in is
-        // alive again — undo any earlier dead mark.
-        this.clearCredentialDead(account.id)
         this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
         return true
       } catch (error: unknown) {
@@ -2695,13 +2858,28 @@ ${new Date(until).toISOString()}
   }
 
   /** Persist active cooldown/dead-credential state so restarts do not retry already rate-limited accounts. */
-  private persistCooldowns(): void {
-    if (!this.persistent || this.accounts.length === 0) return
+  private persistCooldowns(change: CooldownChange): void {
+    if (!this.persistent || (this.accounts.length === 0 && this.retainedIgnored.size === 0)) return
+    this.pendingCooldowns.add(change)
     void withAccountStoreTransaction(this.storePath, async () => {
-      await saveStoredAccounts(this.storePath, this.accounts)
+      // Include ignored rows: a cooldown write must not erase the store's only
+      // copy of a credential the user may still restore (#287). Read the latest
+      // primary and validated backup inside the transaction, then write only this
+      // instance's cooldown fields over that generation; a concurrent sign-in or
+      // token rotation on another instance must not be overwritten (#335).
+      const stored = await loadStoredAccounts(this.storePath, message => {
+        if (this.logger?.warn !== undefined) this.logger.warn(message)
+        else process.emitWarning(message)
+      })
+      const merged = this.storedAccountsAfterCooldown(stored, change)
+      // A reset also backs up the current generation when this instance only
+      // knows ignored rows. Never seed that backup from retainedIgnored.
+      if (change.kind === 'reset' ? stored.length > 0 : merged.some((entry, index) => entry !== stored[index])) {
+        await saveStoredAccounts(this.storePath, merged)
+      }
     }).catch((error: unknown) => {
       this.logger?.warn(`dsh-xdpool: failed to persist cooldown state: ${error instanceof Error ? error.message : String(error)}`)
-    })
+    }).finally(() => this.pendingCooldowns.delete(change))
   }
 
   /**
@@ -2723,14 +2901,14 @@ ${new Date(until).toISOString()}
         `dsh-xdpool: ${account.label} rate-limited on model ${modelId}; ` +
           `cooling that model until ${new Date(until).toISOString()}`,
       )
-      this.persistCooldowns()
+      this.persistCooldowns({ kind: 'penalty', id: accountId, modelId, until })
       return
     }
     account.cooldownUntilMs = Math.max(account.cooldownUntilMs, until)
     this.logger?.warn(
       `dsh-xdpool: account ${account.label} rate-limited; cooling until ${new Date(until).toISOString()}`,
     )
-    this.persistCooldowns()
+    this.persistCooldowns({ kind: 'penalty', id: accountId, until })
   }
 
   /** Clear all cooldowns (account-wide and per-model), e.g. from a reset command. */
@@ -2745,7 +2923,7 @@ ${new Date(until).toISOString()}
       // and the benefit is that a working account is never hidden by a stale mark.
       account.credentialDeadUntilMs = 0
     }
-    this.persistCooldowns()
+    this.persistCooldowns({ kind: 'reset', ids: new Set(this.accounts.map(account => account.id)) })
   }
 
   /** Diagnostics snapshot. Account-wide cooling count (per-model cooling excluded:

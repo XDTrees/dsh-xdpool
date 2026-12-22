@@ -49,6 +49,20 @@ export interface StoredAccount {
   credentialDeadUntilMs?: number
 }
 
+/**
+ * The durable-account fields `saveStoredAccounts()` reads: both the in-memory
+ * account shape (`WorkBuddyAccount`) and the stored row shape
+ * (`StoredAccount`, which a cooldown overlay writes back) satisfy it.
+ */
+interface PersistableAccount {
+  id: string
+  label: string
+  credential: WorkBuddyCredential
+  modelCooldowns?: Record<string, number>
+  cooldownUntilMs?: number
+  credentialDeadUntilMs?: number
+}
+
 /** Absolute path of the durable account list. */
 export function accountStorePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(dshHome(env), PLUGIN_DATA_DIR_NAME, ACCOUNTS_FILE_NAME)
@@ -247,7 +261,7 @@ export async function loadStoredAccounts(path: string, warn: (message: string) =
  * Back up the validated primary before replacing it with a unique temporary.
  * The caller must hold the transaction over its entire read/merge/write cycle.
  */
-export async function saveStoredAccounts(path: string, accounts: readonly WorkBuddyAccount[]): Promise<void> {
+export async function saveStoredAccounts(path: string, accounts: readonly PersistableAccount[]): Promise<void> {
   // Caller holds withAccountStoreTransaction over the read/merge/write cycle.
   const previous = await inspectStore(path)
   /**

@@ -25,7 +25,7 @@
  * now a scan source, and the plugin's own state files in it are excluded.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -73,16 +73,13 @@ function tempHome(): string {
   return dir
 }
 
-const cleanups: Array<() => void> = []
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup()
   delete process.env['DSH_HOME']
 })
 
 describe('the durable account store', () => {
   it('seeds a fresh pool with accounts from a previous process', async () => {
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     // Simulate what the previous process wrote before exiting.
     const storeDir = join(home, '.xdpool')
     mkdirSync(storeDir, { recursive: true })
@@ -98,7 +95,6 @@ describe('the durable account store', () => {
 
     // An auth dir with a DIFFERENT account: the pool must end up with both.
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('bob'))
 
     const accounts = await new WorkBuddyAccountPool({ authDirs: [authDir], persistent: true }).scan()
@@ -109,7 +105,6 @@ describe('the durable account store', () => {
 
   it('prefers a credential freshly read from disk over the stored copy', async () => {
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     mkdirSync(join(home, '.xdpool'), { recursive: true })
     writeFileSync(join(home, '.xdpool', ACCOUNTS_FILE_NAME), JSON.stringify({
       version: 1,
@@ -125,7 +120,6 @@ describe('the durable account store', () => {
     }))
     // Same account (same uin/uid → same pool id) with a NEWER token on disk.
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('stale', 'fresh-token'))
 
     const accounts = await new WorkBuddyAccountPool({ authDirs: [authDir], persistent: true }).scan()
@@ -141,7 +135,6 @@ describe('the durable account store', () => {
     // highest-balance account, and its credential was unrecoverable without a
     // fresh sign-in.
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     mkdirSync(join(home, '.xdpool'), { recursive: true })
     const stored = ['keep1', 'keep2', 'keep3'].map(name => ({
       id: workbuddyAccountId(parsedCredential(name)),
@@ -153,7 +146,6 @@ describe('the durable account store', () => {
 
     // ONE auth file, so the scan finds one account and the store holds four.
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('live'))
 
     const pool = new WorkBuddyAccountPool({ authDirs: [authDir], persistent: true })
@@ -178,12 +170,12 @@ describe('the durable account store', () => {
     expect(storedLabels.some(label => label.startsWith('live'))).toBe(true)
   })
 
-  it('reports which accounts a rescan dropped instead of deleting them silently', async () => {
-    // The store holds complete credentials, so a shrink is unrecoverable. It is
-    // still allowed (the user may have deleted an account), but it has to be
-    // SAID — a card list that quietly loses an account is the report in #117.
+  it('keeps an ignored account in the store instead of deleting it silently', async () => {
+    // #117 made a shrinking store visible. #287 then showed the missing half:
+    // "ignore" is how a user removes an account from the POOL, not permission to
+    // erase the only stored copy of its credential. The record must survive the
+    // rescan, and no "credentials are gone" warning may be emitted for it.
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     mkdirSync(join(home, '.xdpool'), { recursive: true })
     const gone = {
       id: workbuddyAccountId(parsedCredential('gone')),
@@ -194,7 +186,6 @@ describe('the durable account store', () => {
     writeFileSync(join(home, '.xdpool', ACCOUNTS_FILE_NAME), JSON.stringify({ version: 1, accounts: [gone] }))
 
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('live'))
 
     const warnings: string[] = []
@@ -212,15 +203,16 @@ describe('the durable account store', () => {
     pool.applyIgnored([gone.id])
     await pool.scan()
     const reported = warnings.filter(line => line.includes('no longer in the pool'))
-    expect(reported).toHaveLength(1)
-    expect(reported[0]).toContain(gone.id)
+    expect(reported).toHaveLength(0)
+    const afterIgnore = JSON.parse(readFileSync(join(home, '.xdpool', ACCOUNTS_FILE_NAME), 'utf8')) as {
+      accounts: { id: string }[]
+    }
+    expect(afterIgnore.accounts.map(account => account.id)).toContain(gone.id)
   })
 
   it('writes the merged list back atomically after every scan', async () => {
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('carol'))
 
     const storePath = accountStorePath()
@@ -235,11 +227,9 @@ describe('the durable account store', () => {
 
   it('a corrupt store yields an empty seed, not a broken pool', async () => {
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     mkdirSync(join(home, '.xdpool'), { recursive: true })
     writeFileSync(join(home, '.xdpool', ACCOUNTS_FILE_NAME), '{ truncated')
     const authDir = mkdtempSync(join(tmpdir(), 'xdpool-auth-'))
-    cleanups.push(() => rmSync(authDir, { recursive: true, force: true }))
     writeFileSync(join(authDir, 'workbuddy-desktop.info'), plainCredential('dave'))
 
     const accounts = await new WorkBuddyAccountPool({ authDirs: [authDir], persistent: true }).scan()
@@ -249,7 +239,6 @@ describe('the durable account store', () => {
 
   it('never re-reads its own state files as credentials', async () => {
     const home = tempHome()
-    cleanups.push(() => rmSync(home, { recursive: true, force: true }))
     // Every state file the plugin keeps next to the snapshots — if any of them
     // were parsed as a credential, the pool would grow phantom accounts.
     const stateDir = join(home, '.xdpool')

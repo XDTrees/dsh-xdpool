@@ -10,7 +10,15 @@
  *
  * @module dsh-xdpool/client/lane-helpers
  */
-import { POOL_MODELS_SAVE_PATH, POOL_STATUS_PATH, type PoolWebStatus, type PoolWebModelSelection } from '../status-paths.ts'
+import {
+  POOL_MODELS_SAVE_PATH,
+  POOL_STATUS_PATH,
+  type PoolWebStatus,
+  type PoolWebIgnoredAccount,
+  type PoolWebModelSelection,
+  type PoolWebSkippedFile,
+} from '../status-paths.ts'
+import { ignoredRowsForRegion } from './ignored-accounts.tsx'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import { localDateKey } from './pool-health.ts'
 import { freeBadgeKind } from '../badges.ts'
@@ -34,13 +42,36 @@ export function laneRegionOf(provider: string): 'cn' | 'global' | undefined {
  */
 export const POOL_LANE_NONE_ID = '__none__'
 
+/**
+ * 一个读不出来的凭据文件该用哪句解释。
+ *
+ * `key-rotated`、`key-probe-incomplete` 与 `encrypted` 必须分开：前者只能
+ * 重新登录，第二个要先确认每个桌面版本都应答（探测可能超时），后者才是
+ * 「把桌面端装好/启动起来」。3.1.0 起枚举里就有 `key-rotated`，但一直没有
+ * 文案键，界面还把两者都渲染成「启动一次 WorkBuddy 才能取到密钥」——正是
+ * #178 报的那句把人带偏的提示。
+ */
+export function skippedFileReasonKey(
+  reason: PoolWebSkippedFile['reason'] | string,
+): 'row.skippedEncrypted' | 'row.skippedKeyRotated' | 'row.skippedKeyProbeIncomplete' | 'row.skippedUnreadable' | 'row.skippedMalformed' | 'row.skippedExpired' {
+  if (reason === 'key-rotated') return 'row.skippedKeyRotated'
+  if (reason === 'key-probe-incomplete') return 'row.skippedKeyProbeIncomplete'
+  if (reason === 'unreadable') return 'row.skippedUnreadable'
+  if (reason === 'malformed') return 'row.skippedMalformed'
+  if (reason === 'expired') return 'row.skippedExpired'
+  return 'row.skippedEncrypted'
+}
+
 /** The last selection each lane reported, kept so a switch flip can send the whole field back. */
 const laneSelectionCache = new Map<string, PoolWebModelSelection>()
 
 /** Read one lane status document (also refreshes the cached selection). */
-export async function readLaneStatus(region: string): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
+export async function readLaneStatus(
+  region: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
   try {
-    const response = await fetch(`${POOL_STATUS_PATH}?region=${region}`, {
+    const response = await fetchImpl(`${POOL_STATUS_PATH}?region=${region}`, {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
@@ -87,10 +118,25 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
 }
 
 /** Accounts of one lane, in the shape `accountsFrom` would produce. */
-export async function readLaneAccounts(region: string): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[] } } | { ok: false; error: { message: string } }> {
-  const status = await readLaneStatus(region)
+export async function readLaneAccounts(
+  region: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[]; ignored: readonly PoolWebIgnoredAccount[]; skippedFiles: readonly PoolWebSkippedFile[] } } | { ok: false; error: { message: string } }> {
+  const status = await readLaneStatus(region, fetchImpl)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
+  // 读不出来的凭据文件：账号数变少时唯一的解释（#178 的另一半 —— 以前连
+  // 这条解释都没有任何组件渲染，用户只看到「少了一个账号」）。
+  const skippedFiles = (status.value as PoolWebStatus | undefined)?.skippedFiles ?? []
+  /*
+   * 「已移出」清单和账号行在同一个 status 文档里（`ignored`）。之前这里
+   * 只读 accounts / checkin，清单被丢在半路，页面于是没有恢复入口（#287）。
+   * 按 lane 过滤，老记录没有 region 时两条 lane 都显示（见 ignoredRowsForRegion）。
+   */
+  const ignored = ignoredRowsForRegion(
+    (status.value as PoolWebStatus | undefined)?.ignored,
+    region === 'cn' || region === 'global' ? region : undefined,
+  )
   /*
    * 首选标记：status 文档本来就有 `preferredAccountId`，只是这里从来没读，
    * 于是账号卡的 ⋯ 菜单永远显示「设为首选」，也就永远看不出当前是哪个号 ——
@@ -123,7 +169,7 @@ export async function readLaneAccounts(region: string): Promise<{ ok: true; valu
       ...typeof today.todayCredit === 'number' ? { todayCredit: today.todayCredit } : {},
     })
   }
-  return { ok: true, value: { accounts, checkin } }
+  return { ok: true, value: { accounts, checkin, ignored, skippedFiles } }
 }
 
 async function laneSelectionOf(region: string): Promise<PoolWebModelSelection | undefined> {

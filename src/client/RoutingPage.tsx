@@ -68,6 +68,15 @@ interface ChainDraft {
    * so opening a chain and saving it preserves its order.
    */
   flat: string[]
+  /**
+   * Whether `platforms` is the shape actually stored on disk.
+   *
+   * A legacy flat chain gets synthesized groups for DISPLAY only. Sending them
+   * back would make the server flatten them and silently reorder an interleaved
+   * chain (`hy3 → openai/gpt-4 → hy4`), so only a grouped chain — or a user who
+   * actually edits this chain's platform structure — sends `platforms` (#216).
+   */
+  grouped: boolean
   strategy: 'fallback' | 'round-robin'
   stickyLimit: number
   enabled: boolean
@@ -147,6 +156,7 @@ function draftOf(combo: PoolWebCombo): ChainDraft {
       ...(Array.isArray(combo.missing) ? combo.missing : [])
         .filter(id => !(Array.isArray(combo.models) ? combo.models : []).includes(id)),
     ],
+    grouped: combo.grouped === true,
     strategy: combo.strategy,
     stickyLimit: combo.stickyLimit,
     enabled: combo.enabled,
@@ -158,6 +168,7 @@ function blankDraft(): ChainDraft {
     name: '',
     platforms: [],
     flat: [],
+    grouped: true,
     strategy: 'fallback',
     stickyLimit: 1,
     enabled: true,
@@ -322,8 +333,16 @@ export function RoutingPage({ t }: RoutingPageProps) {
           combos: list.map(draft => ({
             ...draft.id === undefined ? {} : { id: draft.id },
             name: draft.name,
-            // BOTH shapes: `platforms` for the editor, `models` for every resolver.
-            platforms: (draft.platforms ?? []).map(group => ({ owner: group.owner, models: group.models })),
+            /*
+             * `models` is the authoritative walk order. Only a chain that is
+             * genuinely grouped on disk (or was regrouped by the user in this
+             * edit) may carry `platforms`: the server prefers that field, and a
+             * synthesized group list would reorder a legacy interleaved chain
+             * just because another chain was toggled (#216).
+             */
+            ...draft.grouped
+              ? { platforms: (draft.platforms ?? []).map(group => ({ owner: group.owner, models: group.models })) }
+              : {},
             models: draft.flat,
             strategy: draft.strategy,
             stickyLimit: draft.stickyLimit,
@@ -332,7 +351,17 @@ export function RoutingPage({ t }: RoutingPageProps) {
         }),
       })
       if (!response.ok) {
-        if (mounted.current) setFlash({ text: `${failed}：${saveFailReason(response.status)}`, ok: false })
+        /**
+         * The server's own reason wins when it has one (#216): a refused table
+         * names WHICH chain was refused, and "提交的内容不合法（HTTP 400）" was
+         * the whole reason the user could not tell a failed save from a display
+         * bug. Falls back to the status text for a route that says nothing.
+         */
+        const detail = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+        const reason = typeof detail?.error === 'string' && detail.error !== ''
+          ? detail.error
+          : saveFailReason(response.status)
+        if (mounted.current) setFlash({ text: `${failed}：${reason}`, ok: false })
         return false
       }
       if (!mounted.current) return false
@@ -705,7 +734,9 @@ function ChainEditor({
 
   /** Apply one platform edit and RECOMPUTE `flat` — only ever as the result of a user action. */
   const commit = (platforms: ChainDraft['platforms']): void => {
-    onChange({ platforms, flat: flattenDraft(platforms) })
+    // A platform edit turns even a legacy flat chain into an explicitly grouped
+    // one; that is the user choosing the grouping, so `platforms` may be saved.
+    onChange({ platforms, flat: flattenDraft(platforms), grouped: true })
   }
   const patchLane = (index: number, update: { models?: string[]; owner?: string }): void => {
     commit((draft.platforms ?? []).map((platform, at) => (at === index ? { ...platform, ...update } : platform)))
@@ -737,6 +768,13 @@ function ChainEditor({
   const missing = draft.flat.filter(model => candidateById.has(model) === false)
   const nameEmpty = draft.name.trim() === ''
   const platforms = draft.platforms ?? []
+  /**
+   * A chain with no members cannot be saved, so the button must not offer to
+   * (#216). `normalizeCombos` drops such a chain, and that used to answer 200
+   * and leave the user hunting for a row that was never written.
+   */
+  const memberless = platforms.reduce((total, platform) => total + platform.models.length, 0) === 0
+  const blocked = nameEmpty || memberless
 
   return (
     <div className="card stack">
@@ -947,8 +985,8 @@ function ChainEditor({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || !ready || nameEmpty}
-          title={nameEmpty ? '先给这条链起个名字' : undefined}
+          disabled={busy || !ready || blocked}
+          title={nameEmpty ? '先给这条链起个名字' : (memberless ? '先给它加一个模型' : undefined)}
           onClick={onSubmit}
         >
           {busy ? (t?.('route.saving') ?? '保存中…') : (isNew ? '添加' : '保存修改')}
@@ -957,6 +995,9 @@ function ChainEditor({
           取消
         </button>
         {nameEmpty ? <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>先给这条链起个名字</span> : null}
+        {nameEmpty || !memberless ? null : (
+          <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>先给它加一个模型——空链没有东西可调，答不了话。</span>
+        )}
       </div>
     </div>
   )

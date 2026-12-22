@@ -37,8 +37,11 @@ describe('check-in badge wiring', () => {
   })
 
   it('refreshes the badge on claim and on a balance refresh', () => {
-    expect(section).toContain('await refreshCreditStatuses(provider)')
-    expect(section).toContain('void refreshCreditStatuses(provider)')
+    expect(section).toContain('await runCheckinRefreshChain({')
+    expect(section).toContain('refreshCreditStatuses,')
+    // The balance path hands its refresh generation down, so a late badge
+    // answer is dropped with the balance it belongs to (#326).
+    expect(section).toContain('void refreshCreditStatuses(provider, currentToken)')
   })
 
   it('explains the number in both locales', () => {

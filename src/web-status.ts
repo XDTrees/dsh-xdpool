@@ -101,6 +101,7 @@ import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
 import { validateGroupSubmission } from './group-routing.ts'
+import { validateComboSubmission } from './combos.ts'
 /**
  * One aggregate model row as the card renders it.
  *
@@ -173,7 +174,10 @@ export interface PoolStatusRouteOptions {
    * because the CLI writes the same list and has no settings service. Absent
    * when the host did not wire it: the route then answers 503.
    */
-  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<void> | void
+  setAccountIgnored?: (
+    accountId: string,
+    ignored: boolean,
+  ) => Promise<{ restored?: boolean } | void> | { restored?: boolean } | void
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -1639,8 +1643,23 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             id => knownIgnored.has(id),
           )
           if (parsed === undefined) return json(res, 400, { error: 'invalid account ignore payload' })
-          await deps.setAccountIgnored(parsed.accountId, parsed.ignored)
-          json(res, 200, { ok: true, ...parsed })
+          const outcome = await deps.setAccountIgnored(parsed.accountId, parsed.ignored)
+          /*
+           * Un-ignoring only removes an entry from the list. It does NOT prove
+           * the credential still exists, so a 200 here must carry the result of
+           * the rescan (#287). Without this the card said "已恢复账号" while both
+           * the pool and the ignore list were empty.
+           */
+          if (!parsed.ignored && outcome !== undefined && outcome.restored === false) {
+            return json(res, 409, {
+              ok: false,
+              ...parsed,
+              restored: false,
+              error: '账号已从忽略清单移除，但扫描后仍未回到账号池；凭据可能已不存在，请重新登录或重新导入。',
+            })
+          }
+          const restored = outcome !== undefined && outcome.restored === true
+          json(res, 200, { ok: true, ...parsed, ...restored ? { restored: true } : {} })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -2147,6 +2166,14 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
                 + 'refusing to replace the chain table with an empty one',
             })
           }
+          /*
+           * #216：`normalizeCombos` 会把「没有成员」和「id 撞车」的链静默丢掉。
+           * 那两条规则本身是对的，但放在写盘里做，用户看到的是 200 +「链已保存」，
+           * 表格里一条也没多。与路由组同一做法：保存前整表校验，非法提交不覆盖
+           * 原表，并把是哪一条说清楚。
+           */
+          const refused = validateComboSubmission(raw)
+          if (refused !== undefined) return json(res, 400, { error: refused })
           json(res, 200, await deps.saveCombos(raw))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })

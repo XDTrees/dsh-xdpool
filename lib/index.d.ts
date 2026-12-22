@@ -1055,7 +1055,13 @@ interface WorkBuddySkippedFile {
    * vendor rotated the at-rest key and the old envelope is orphaned. Reporting both as
    * 「启动一次 WorkBuddy」 sent the user to do something that could not work.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-probe-incomplete` means the at-rest key sweep did not cover every
+   * installed build (#178). Unlike `key-rotated`, it is retryable: the build
+   * that timed out may still produce the key. Keeping it distinct stops a
+   * partial sweep from telling the user the vendor rotated the key.
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed';
 }
 interface WorkBuddyCredential {
   accessToken: string;
@@ -1247,6 +1253,17 @@ export declare class WorkBuddyAccountPool {
   private readonly expiryReadingTtlMs;
   private accounts;
   /**
+   * Ignored accounts, kept as full rows so their `accounts.json` record survives
+   * a rescan.
+   *
+   * `scan()` writes the store wholesale. Skipping an ignored account entirely
+   * therefore DELETED its only credential record when the account existed only
+   * in `accounts.json`; un-ignoring then had nothing to restore (#287). These
+   * rows are never served — they exist only to be written back while the id is
+   * still on the ignore list.
+   */
+  private retainedIgnored;
+  /**
    * Files the last scan could not read, with the reason.
    *
    * Surfaced so "2 accounts" can be told apart from "4 files, 2 unreadable" —
@@ -1409,6 +1426,8 @@ export declare class WorkBuddyAccountPool {
   private refreshInflight;
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials;
+  /** A scan can already hold the lock when a new local penalty or reset arrives. */
+  private readonly pendingCooldowns;
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1465,6 +1484,19 @@ export declare class WorkBuddyAccountPool {
    * would keep showing up there.
    */
   applyIgnored(ids: Iterable<string>): void;
+  /**
+   * What the durable store must contain right now: the live rows plus any
+   * ignored row the store still holds.
+   *
+   * Retention deliberately does not depend on the CURRENT ignore list. There is
+   * a window between writing `ignored.json` during an un-ignore and the rescan
+   * that moves the row back into `this.accounts`; a cooldown write in that
+   * window must not erase the row before the scan can read it. The next scan
+   * replaces `retainedIgnored` with its own snapshot.
+   */
+  private accountsToPersist;
+  /** Apply only this operation to the latest rows, including any ignored accounts (#287, #335). */
+  private storedAccountsAfterCooldown;
   /** Whether this account has been thrown out of the pool for good. */
   isIgnored(accountId: string): boolean;
   /** Every ignored id currently in force, in insertion order. */
@@ -2288,15 +2320,31 @@ interface PoolWebCombo {
   /** `combo:<slug>`, always. */
   id: string;
   name: string;
-  /** Members that exist right now, in order. Empty means the chain is dead. */
+  /**
+   * Members AS STORED, in walk order — what the routing page round-trips.
+   *
+   * Deliberately not the resolved list: the page writes this back as the whole
+   * table, so a member hidden here is a member deleted on the next save (#216).
+   * {@link live} is the field that says what the router can serve.
+   */
   models: readonly string[];
+  /**
+   * True when the stored chain actually carries `platforms`; false for a legacy
+   * flat chain whose `platforms` above were synthesized for the editor.
+   *
+   * The routing page must not send synthesized groups back when saving ANY
+   * chain: the server prefers `platforms`, and regrouping an interleaved chain
+   * changes its walk order (#216).
+   */
+  grouped: boolean;
   /**
    * The chain as PLATFORM GROUPS, for the two-level editor.
    *
-   * Always present — grouping `models` when the chain was saved flat — so the
-   * editor never has to branch on which shape reached it. `models` stays the flat,
-   * authoritative sequence; this is the same content arranged the way the router
-   * walks it (platform order, then model order within each platform).
+   * Always present — the stored groups when there are any, otherwise `models`
+   * grouped — so the editor never has to branch on which shape reached it.
+   * `models` stays the flat, authoritative sequence; this is the same content
+   * arranged the way the router walks it (platform order, then model order
+   * within each platform).
    *
    * Model ids here are BARE (no `provider/` prefix): the owner is the field beside
    * them, and carrying the prefix in both invites the two to disagree.
@@ -2305,6 +2353,14 @@ interface PoolWebCombo {
     owner: string;
     models: readonly string[];
   }[];
+  /**
+   * Members the router can serve RIGHT NOW, in walk order.
+   *
+   * Empty for a switched-off chain, for one whose every member has gone away, and
+   * for one whose members the roster cannot name at this instant — which is
+   * exactly why it must not double as `models`.
+   */
+  live: readonly string[];
   /** Members the user configured but which the roster no longer serves. */
   missing: readonly string[];
   strategy: 'fallback' | 'round-robin';
@@ -2715,6 +2771,17 @@ interface PoolWebIgnoredAccount {
   label: string;
   /** ISO timestamp of when it was ignored. */
   ignoredAt: string;
+  /**
+   * Which lane the account belonged to when it was removed.
+   *
+   * Optional because the list predates it and the CLI can still write an
+   * entry without one: an old row (or one a hand edit dropped the field
+   * from) is shown on BOTH lanes rather than hidden from the one it came
+   * from. Recording it here lets the card show a channel only its own
+   * removals instead of the other lane's, without re-reading a credential
+   * that was deliberately stopped.
+   */
+  region?: 'cn' | 'global';
 }
 interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
@@ -2804,7 +2871,12 @@ interface PoolWebSkippedFile {
    * (#178) — the vendor rotated the at-rest key. Starting the desktop app cannot fix it,
    * which is why it is not folded into `encrypted`.
    */
-  reason: 'encrypted' | 'key-rotated' | 'expired' | 'unreadable' | 'malformed';
+  /**
+   * `key-probe-incomplete` means at least one desktop build did not answer, so
+   * the key id could belong to the build that timed out. Unlike `key-rotated`,
+   * it is retryable (#178).
+   */
+  reason: 'encrypted' | 'key-rotated' | 'key-probe-incomplete' | 'expired' | 'unreadable' | 'malformed';
 }
 /** How a region's model list was obtained. */
 type PoolWebCatalogSource = 'live' | 'fallback';
@@ -4963,6 +5035,7 @@ export declare function writeIgnoredAccounts(accounts: readonly IgnoredAccount[]
 export declare function ignoreAccount(account: {
   id: string;
   label?: string;
+  region?: 'cn' | 'global';
 }, path?: string): Promise<IgnoredAccount[]>;
 /** Drop one account from the ignore list. Returns the resulting list. */
 export declare function unignoreAccount(accountId: string, path?: string): Promise<IgnoredAccount[]>;
@@ -5073,7 +5146,11 @@ interface PoolStatusRouteOptions {
    * because the CLI writes the same list and has no settings service. Absent
    * when the host did not wire it: the route then answers 503.
    */
-  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<void> | void;
+  setAccountIgnored?: (accountId: string, ignored: boolean) => Promise<{
+    restored?: boolean;
+  } | void> | {
+    restored?: boolean;
+  } | void;
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
