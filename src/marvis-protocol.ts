@@ -214,6 +214,37 @@ function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 只放行「类名形态」的 `error.name`（`TypeError` / `NapiError` 之类），其余统一降级。 */
+function safeSdkErrorKind(error: unknown): string {
+  if (!(error instanceof Error)) return 'non-Error'
+  const name = typeof error.name === 'string' ? error.name : ''
+  return /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/u.test(name) ? name : 'Error'
+}
+
+/** 只在 `error.code` 是有限数字，或极短的 ASCII 错误码时才带上它。 */
+function safeSdkErrorCode(error: unknown): string {
+  if (error === null || typeof error !== 'object') return ''
+  const raw = (error as { code?: unknown }).code
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw)
+  if (typeof raw === 'string' && /^[A-Z0-9_-]{1,32}$/u.test(raw)) return raw
+  return ''
+}
+
+/**
+ * 原生 SDK 异常的安全摘要。
+ *
+ * 官方 Beacon SDK 的异常原文可能把出票上下文（openid / guid / qimei / 半张 uskey）拼进
+ * `message` 或 `stack`，而这条消息会进用户可见的错误文案、诊断接口与宿主日志。所以这里
+ * **只**保留三样：阶段名、类名形态的错误类型、安全错误码；`message` / `stack` 一律不转发。
+ *
+ * 返回形如 `Beacon setLoginIdentity 抛错（TypeError，code=E_INVALID）`。
+ */
+export function safeNativeSdkError(stage: string, error: unknown): string {
+  const kind = safeSdkErrorKind(error)
+  const code = safeSdkErrorCode(error)
+  return `${stage} 抛错（${kind}${code === '' ? '' : `，code=${code}`}）`
+}
+
 /** 允许加载的那个目录：显式环境变量优先，否则只认缓存目录。 */
 function nativeLoadDir(): string {
   const env = (process.env['MARVIS_NATIVE_DIR'] ?? '').trim()
@@ -271,8 +302,8 @@ function loadMarvisBeacon(): MarvisBeacon | null {
     try {
       mod.init(MARVIS_BEACON_APP_KEY, MARVIS_BEACON_APP_VERSION)
     } catch (error: unknown) {
-      // 有的版本 init 报错仍能出票，记下原因继续。
-      marvisBeaconError = `Beacon init: ${reasonOf(error)}`
+      // 有的版本 init 报错仍能出票，记下原因继续 —— 但只留安全摘要，不转发异常原文。
+      marvisBeaconError = safeNativeSdkError('Beacon init', error)
     }
     marvisBeacon = mod
     /*
@@ -952,8 +983,8 @@ export function marvisQimei36(identity: MarvisDeviceIdentity): string {
         persistQimei36(dir, value)
         return value
       }
-    } catch {
-      marvisQimeiIssue = 'beacon.getQimei() 调用失败'
+    } catch (error: unknown) {
+      marvisQimeiIssue = safeNativeSdkError('beacon.getQimei()', error)
     }
   }
   if (process.env[QIMEI_SCAN_ENV] === '1') {
@@ -1007,7 +1038,7 @@ function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): v
     })
   } catch (error: unknown) {
     throw new MarvisSignatureError(
-      `Beacon setCommonParams 抛错（${reasonOf(error)}）；已中止请求，不会用错的账号身份出票。`,
+      `${safeNativeSdkError('Beacon setCommonParams', error)}；已中止请求，不会用错的账号身份出票。`,
     )
   }
   if (typeof mod.setLoginIdentity !== 'function') {
@@ -1019,7 +1050,7 @@ function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): v
     mod.setLoginIdentity(identity.openid ?? '', loginTypeWord(loginType))
   } catch (error: unknown) {
     throw new MarvisSignatureError(
-      `Beacon setLoginIdentity 抛错（${reasonOf(error)}）；已中止请求，不会在身份绑定失败时继续出票。`,
+      `${safeNativeSdkError('Beacon setLoginIdentity', error)}；已中止请求，不会在身份绑定失败时继续出票。`,
     )
   }
 }
@@ -1103,7 +1134,9 @@ export function marvisUskeyTicket(
     try {
       signed = String(mod.getUskey(MARVIS_BUS_ID, busInfo) ?? '').trim()
     } catch (error: unknown) {
-      throw new MarvisSignatureError(`Beacon getUskey 抛错：${reasonOf(error)}；已中止请求，不会回退随机票。`)
+      throw new MarvisSignatureError(
+        `${safeNativeSdkError('Beacon getUskey', error)}；已中止请求，不会回退随机票。`,
+      )
     }
     if (signed === '' || signed === 'null') {
       throw new MarvisSignatureError('Beacon getUskey 返回空票；已中止请求，不会回退随机票。')

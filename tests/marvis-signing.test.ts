@@ -4,11 +4,13 @@ import {
   isTencentSigner,
   marvisExt,
   marvisContext,
+  marvisUskeyStatus,
   parseSignatureReport,
   loginPlaceholderUskey,
   setMarvisBeaconLoaderForTesting,
   signatureVerdict,
 } from '../src/marvis-protocol.ts'
+import { MarvisHostAdapter } from '../src/marvis-host-adapter.ts'
 import { marvisChat, marvisWallet } from '../src/marvis-upstream.ts'
 
 /**
@@ -275,6 +277,144 @@ describe('native identity binding fails closed', () => {
     expect((error as Error).message).toContain('setCommonParams 抛错')
     expect(getUskey).not.toHaveBeenCalled()
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('native SDK exceptions are sanitized', () => {
+  const FAKE_OPENID = 'openid_FAKE_SECRET_123'
+  const FAKE_QIMEI = 'qimei_FAKE_0123456789abcdef0123456789abcdef'
+  const FAKE_USKEY = 'uskey_FAKE_ABCDEF_XYZ'
+  const LEAK = `${FAKE_OPENID} ${FAKE_QIMEI} ${FAKE_USKEY}`
+
+  const leaked = (extra: Record<string, unknown> = {}): Error => Object.assign(new Error(LEAK), extra)
+
+  it('never forwards a setCommonParams exception message or an oversized code', async () => {
+    recordFetch([])
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => { throw leaked({ code: 'X'.repeat(80) }) },
+      setLoginIdentity: () => {},
+      getUskey: () => 'SHOULD-NOT-BE-USED',
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(MarvisSignatureError)
+    const message = (error as Error).message
+    expect(message).toContain('setCommonParams 抛错')
+    expect(message).toContain('Error')
+    // 原文一个字都不能出现，超长 code 也不带。
+    for (const secret of [FAKE_OPENID, FAKE_QIMEI, FAKE_USKEY, 'X'.repeat(80)]) {
+      expect(message).not.toContain(secret)
+    }
+    expect(message).not.toContain('stack')
+  })
+
+  it('keeps a finite numeric code but drops the message for setLoginIdentity', async () => {
+    recordFetch([])
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => { throw leaked({ code: 4100411 }) },
+      getUskey: () => 'SHOULD-NOT-BE-USED',
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    const message = (error as Error).message
+    expect(message).toContain('setLoginIdentity 抛错')
+    expect(message).toContain('code=4100411')
+    expect(message).not.toContain(FAKE_OPENID)
+    expect(message).not.toContain(FAKE_QIMEI)
+    expect(message).not.toContain(FAKE_USKEY)
+  })
+
+  it('keeps an identifier-shaped error name and a short ASCII code for getUskey', async () => {
+    recordFetch([])
+    const thrown = Object.assign(new Error(LEAK), { name: 'NapiError', code: 'E_INVALID' })
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => {},
+      getUskey: () => { throw thrown },
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    const message = (error as Error).message
+    expect(message).toContain('getUskey 抛错')
+    expect(message).toContain('NapiError')
+    expect(message).toContain('code=E_INVALID')
+    for (const secret of [FAKE_OPENID, FAKE_QIMEI, FAKE_USKEY]) {
+      expect(message).not.toContain(secret)
+    }
+  })
+
+  it('labels a thrown non-Error without echoing its fields', async () => {
+    recordFetch([])
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => { throw { code: 'E_OBJ', message: LEAK } },
+      getUskey: () => 'SHOULD-NOT-BE-USED',
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    const message = (error as Error).message
+    expect(message).toContain('non-Error')
+    expect(message).toContain('code=E_OBJ')
+    expect(message).not.toContain(FAKE_OPENID)
+  })
+
+  it.skipIf(process.platform !== 'win32')('never echoes a getQimei exception into the diagnostics', () => {
+    const previous = process.env['MARVIS_QIMEI_DISABLE']
+    // vitest 默认用 MARVIS_QIMEI_DISABLE=1 隔离本机设备文件；这条要真走到 SDK 那一级。
+    process.env['MARVIS_QIMEI_DISABLE'] = '0'
+    try {
+      setMarvisBeaconLoaderForTesting(() => ({
+        init: () => 0,
+        setCommonParams: () => {},
+        setLoginIdentity: () => {},
+        getUskey: () => 'TEST-TICKET',
+        getQimei: () => { throw leaked() },
+      }))
+      const status = marvisUskeyStatus('auto')
+      // auto 先看 qimei：SDK 取不到就走原生，诊断里只有阶段名与安全类型。
+      expect(status.qimeiProblem ?? '').toContain('beacon.getQimei()')
+      expect(status.qimeiProblem ?? '').not.toContain(FAKE_OPENID)
+      expect(status.qimeiProblem ?? '').not.toContain(FAKE_QIMEI)
+    } finally {
+      if (previous === undefined) delete process.env['MARVIS_QIMEI_DISABLE']
+      else process.env['MARVIS_QIMEI_DISABLE'] = previous
+    }
+  })
+
+  it('keeps the host log line free of SDK exception text', async () => {
+    const logs: string[] = []
+    const adapter = new MarvisHostAdapter({
+      account: async () => ({ ...QQ, expiresAt: Date.now() + 3_600_000 }),
+      firstLine: () => ({ mode: 'off', text: '' }),
+      log: (message) => { logs.push(message) },
+    })
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => { throw leaked() },
+      getUskey: () => 'SHOULD-NOT-BE-USED',
+      getQimei: () => '',
+    }))
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const error = await (async () => {
+      for await (const chunk of adapter.stream({
+        model: 'main-auto',
+        messages: [{ role: 'user', content: 'hi' }],
+      } as never)) {
+        void chunk
+      }
+    })().catch((caught: unknown) => caught)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    const logged = logs.join('\n')
+    expect(logged).toContain('setLoginIdentity 抛错')
+    expect(logged).not.toContain(FAKE_OPENID)
+    expect((error as Error).message).not.toContain(FAKE_OPENID)
   })
 })
 
