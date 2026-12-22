@@ -46,6 +46,7 @@ import {
   POOL_MARVIS_SESSION_PATH,
   POOL_MAGPIE_FUSION_ACTION_PATH,
   POOL_MAGPIE_FUSION_STATUS_PATH,
+  POOL_RESCAN_PATH,
 } from '../status-paths.ts'
 import type { FusionStatusDoc } from './MagpieFusionPage.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -126,6 +127,67 @@ const IDLE: ChannelUiState = { phase: 'idle' }
 const CJK = /[\u4e00-\u9fff]/u
 function zh(message: string | undefined, fallback: string): string {
   return message !== undefined && CJK.test(message) ? message : fallback
+}
+
+/**
+ * 登录 / 扫码 / 授权成功之后，让插件池重扫一遍凭据目录。
+ *
+ * 两条 lane（WorkBuddy 国内版 / 国际版）的账号是从本机凭据文件扫出来的，插件池
+ * 的内存列表只在自己 `scan()` 时更新 —— 刚登录写进去的账号，在重扫之前读到的
+ * 仍是旧文档，于是「登录通道」页写着 0 个、账号池页也没有这张卡，看起来像没登上。
+ *
+ * 路由是 `POST /dsh-xdpool/accounts/rescan`（{@link POOL_RESCAN_PATH}）：只接受
+ * POST、校验 loopback Origin，成功答 `{ accounts: number }`。
+ *
+ * 失败一律返回 false、绝不抛出：重扫是附加动作，页面自己的账号数刷新不能被它
+ * 卡住；超时用 abort 兜住，避免一次挂住的请求把登录收尾一起挂住。
+ */
+export async function requestPoolRescan(fetchImpl?: typeof fetch, timeoutMs = 8_000): Promise<boolean> {
+  const send = fetchImpl ?? fetch
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, timeoutMs)
+  try {
+    const response = await send(POOL_RESCAN_PATH, {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+    if (!response.ok) return false
+    const body = await response.json().catch(() => undefined) as { accounts?: unknown } | undefined
+    return typeof body?.accounts === 'number'
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 一次「登录 / 扫码 / 授权成功」之后的收尾顺序。
+ *
+ * 只有 lane 渠道需要重扫：其它渠道的账号在 pack 里，重扫读的是 WorkBuddy 的凭据
+ * 目录，帮不上忙，也不该在普通登录（何况普通刷新）时多扫一次磁盘。重扫之后一定
+ * 要刷新页面自己的 `loadConnected()` / `loadOwn()` —— 重扫失败只是没拿到新账号，
+ * 不能连「已登录」的徽标一起停住，所以 `refresh` 在 try/catch 之外，永远执行。
+ */
+export async function rescanAfterSignIn(
+  channelId: string,
+  hooks: {
+    rescan: () => Promise<boolean>
+    refresh: () => void
+    laneOf: (provider: string) => string | undefined
+  },
+): Promise<boolean> {
+  if (hooks.laneOf(channelId) === undefined) return false
+  let scanned = false
+  try {
+    scanned = await hooks.rescan()
+  } catch {
+    scanned = false
+  }
+  hooks.refresh()
+  return scanned
 }
 
 /**
@@ -283,6 +345,13 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
   const mounted = useRef(true)
   /** Timers for in-flight logins, keyed by channel id. */
   const timers = useRef(new Map<string, number>())
+  /**
+   * 登录成功后的重扫是否正在跑。
+   *
+   * 两次登录几乎同时完成时，只需要一次磁盘扫描：第二次直接走收尾，不重复打
+   * `POST /dsh-xdpool/accounts/rescan`。
+   */
+  const rescanRunning = useRef(false)
   /**
    * 每家渠道的登录「第几次」。
    *
@@ -443,11 +512,38 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     setAddedAt(prev => rememberChannelAddedAt(prev, channelId, Date.now()))
     setUi(prev => ({ ...prev, [channelId]: { phase: 'done', message } }))
     setActive(prev => (prev === channelId ? undefined : prev))
-    // 登录成功：宿主要刷新账号数据（账号池那 30 秒的计数缓存也必须作废）。
-    onSignedIn?.(channelId)
-    // 内嵌面板用完即收；列表模式下 onExit 为空，不影响原行为。
-    onExit?.()
-  }, [onExit, onSignedIn])
+    const finish = (): void => {
+      // 登录成功：宿主要刷新账号数据（账号池那 30 秒的计数缓存也必须作废）。
+      onSignedIn?.(channelId)
+      // 内嵌面板用完即收；列表模式下 onExit 为空，不影响原行为。
+      onExit?.()
+    }
+    /*
+     * lane 渠道（buddy / workbuddy）的账号刚写进凭据目录，插件池的内存列表要
+     * 重扫一次才看得见。先重扫、再通知宿主刷新账号数据：顺序反了的话宿主读到
+     * 的还是重扫前的旧文档，「登上了但池子没同步」正是这么来的。
+     *
+     * 重扫失败只是没拿到新账号（`requestPoolRescan` 从不抛），finish 照常执行；
+     * 已经有一次重扫在跑时也不再打第二次磁盘扫描，这一轮的结果同样由它覆盖。
+     */
+    if (laneRegionOf(channelId) === undefined || rescanRunning.current) {
+      finish()
+      return
+    }
+    rescanRunning.current = true
+    void (async (): Promise<void> => {
+      try {
+        await rescanAfterSignIn(channelId, {
+          rescan: () => requestPoolRescan(),
+          refresh: () => { if (mounted.current) refresh() },
+          laneOf: laneRegionOf,
+        })
+      } finally {
+        rescanRunning.current = false
+        finish()
+      }
+    })()
+  }, [onExit, onSignedIn, refresh])
   const fail = useCallback((channelId: string, message: string, via?: ChannelUiState['via']): void => {
     // 保留上一步的 loginType / loginId 等：失败页的「改用系统浏览器登录」要用它们。
     setUi(prev => ({ ...prev, [channelId]: { ...(prev[channelId] ?? IDLE), phase: 'failed', message, via } }))
