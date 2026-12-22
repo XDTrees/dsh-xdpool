@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MARVIS_DEVICE_COOLDOWN_BASE_MS,
   MARVIS_DEVICE_COOLDOWN_MAX_MS,
@@ -13,7 +13,23 @@ import {
   resetMarvisDeviceCooldownsForTest,
 } from '../src/marvis-cooldown.ts'
 import { MarvisHostAdapter, resetMarvisSchedulingStateForTest } from '../src/marvis-host-adapter.ts'
-import type { MarvisAccount } from '../src/marvis-protocol.ts'
+import { setMarvisBeaconLoaderForTesting, type MarvisAccount } from '../src/marvis-protocol.ts'
+
+/**
+ * 注入假 SDK：冷却用例走的是真实聊天入口，必须让出票成功，才能走到「降级/冷却」分支。
+ *
+ * 不注入的话，Windows 开发机会静默加载本机真实 `beacon_napi.node`（测试就不再隔离），
+ * Linux CI 则直接签不出票、整个文件红。
+ */
+function installFakeBeacon(): void {
+  setMarvisBeaconLoaderForTesting(() => ({
+    init: () => 0,
+    setCommonParams: () => {},
+    setLoginIdentity: () => {},
+    getUskey: () => 'TEST-TICKET',
+    getQimei: () => '',
+  }))
+}
 
 /**
  * 设备级 4100404 冷却（对齐 magpie-marvis 0.2.61 的 `cooldown.mjs`）。
@@ -72,7 +88,12 @@ async function drain(adapter: MarvisHostAdapter): Promise<void> {
   }
 }
 
+beforeEach(() => {
+  installFakeBeacon()
+})
+
 afterEach(() => {
+  setMarvisBeaconLoaderForTesting(null)
   resetMarvisDeviceCooldownsForTest()
   resetMarvisSchedulingStateForTest()
   vi.unstubAllGlobals()
