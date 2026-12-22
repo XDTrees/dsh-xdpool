@@ -29812,14 +29812,20 @@ function resolveChannelPackHome(ctx) {
 // 不按宿主代际硬猜；诊断只输出后端类型、路径与账号数（无 token / 账号 ID / 昵称）。
 function probeChannelPackStateFile(path2) {
   if (path2 === void 0) return { kind: "unknown", accounts: 0 };
+  let text2;
   try {
-    if (!existsSync(path2)) return { kind: "missing", accounts: 0 };
-    const parsed = JSON.parse(readFileSync(path2, "utf-8"));
-    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0 };
-    const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.length : 0;
-    return { kind: "ok", accounts };
+    text2 = readFileSync(path2, "utf-8");
   } catch (error) {
-    return { kind: "invalid", accounts: 0, reason: String(error) };
+    if (String(error?.code ?? "") === "ENOENT") return { kind: "missing", accounts: 0 };
+    return { kind: "invalid", accounts: 0, reason: String(error?.code ?? error) };
+  }
+  try {
+    const parsed = JSON.parse(text2);
+    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0, reason: "not-an-object" };
+    if (!Array.isArray(parsed.accounts)) return { kind: "invalid", accounts: 0, reason: "accounts-not-an-array" };
+    return { kind: "ok", accounts: parsed.accounts.length };
+  } catch (error) {
+    return { kind: "invalid", accounts: 0, reason: "unparsable" };
   }
 }
 function decideChannelPackBackend(input) {
@@ -29828,7 +29834,9 @@ function decideChannelPackBackend(input) {
   const fileNonEmpty = file.kind === "ok" && file.accounts > 0;
   const corruptWarning = "state.json 损坏/不可读，保留原文件不覆盖，本次以内存启动";
   if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
-  if (!input.hasRegister) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
+  // 结构非法或不可读：一律隔离到内存，绝不静默落到 SettingsStore（那会把损坏掩盖成空池）。
+  if (corrupted) return { backend: "memory", warnings: [corruptWarning] };
+  if (!input.hasRegister) return { backend: "file", warnings: [] };
   if (typeof input.settingsAccounts === "number" && input.settingsAccounts > 0) {
     return {
       backend: "settings",
@@ -42338,7 +42346,7 @@ var TraeAdapter = class extends LlmAdapter5 {
         if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {
           // [xdpool-local] traeAgentV3: SSE 内的 4011 与 HTTP 4011 同义 —— 先问一次
           // agent task，再决定这个账号要不要进冷却 / 换号。
-          if (error.upstreamCode === 4011 && this.agentV3Eligible(credential, options)) {
+          if (error.upstreamCode != null && String(error.upstreamCode) === "4011" && this.agentV3Eligible(credential, options)) {
             const agentV3Key3 = traeAgentV3StickyKey(credential, currentAccountId);
             try {
               yield* this.agentV3Turn(credential, options, agentV3Key3);

@@ -255,6 +255,29 @@ describe('createChannelPackStore picks one backend', () => {
     expect(result.writes).toBe(0)
   })
 
+  it('a structurally invalid state.json never falls back to SettingsStore', () => {
+    const result = harness({
+      settings: registerShim,
+      settingsAccounts: 3,
+      files: { 'state.json': JSON.stringify({ accounts: 'unexpected' }) },
+    })
+    expect(result.store.kind).toBe('memory')
+    expect(result.log.join('\n')).toContain('损坏')
+    expect(result.writes).toBe(0)
+  })
+
+  it('an unreadable file is isolated to memory even with a populated SettingsStore', () => {
+    const denied = new Error('EACCES') as NodeJS.ErrnoException
+    denied.code = 'EACCES'
+    const result = harness({
+      settings: registerShim,
+      settingsAccounts: 2,
+      files: { 'state.json': denied },
+    })
+    expect(result.store.kind).toBe('memory')
+    expect(result.log.join('\n')).toContain('损坏')
+  })
+
   it('a corrupt file is refused even without register', () => {
     const result = harness({ files: { 'state.json': 'not json' } })
     expect(result.store.kind).toBe('memory')
@@ -316,6 +339,7 @@ describe('decideChannelPackBackend matrix', () => {
     ['register + empty settings + file accounts', { explicit: false, hasRegister: true, settingsAccounts: 0, file: { kind: 'ok', accounts: 1 } }, 'file', '误判'],
     ['register + both empty', { explicit: false, hasRegister: true, settingsAccounts: 0, file: { kind: 'missing', accounts: 0 } }, 'settings', null],
     ['register + empty settings + corrupt', { explicit: false, hasRegister: true, settingsAccounts: 0, file: { kind: 'invalid', accounts: 0 } }, 'memory', '损坏'],
+    ['register + populated settings + corrupt', { explicit: false, hasRegister: true, settingsAccounts: 2, file: { kind: 'invalid', accounts: 0 } }, 'memory', '损坏'],
   ]
 
   it.each(cases)('%s', (_name, input, backend, warning) => {
@@ -327,30 +351,53 @@ describe('decideChannelPackBackend matrix', () => {
 })
 
 describe('probeChannelPackStateFile', () => {
-  it('distinguishes missing, parseable and corrupt', () => {
-    const probeFactory = new Function(
-      'existsSync',
-      'readFileSync',
-      `${block}\nreturn probeChannelPackStateFile;`,
-    ) as (exists: (path: string) => boolean, read: (path: string) => string) => (path: string | undefined) => ProbeFile
+  const probeFactory = new Function(
+    'readFileSync',
+    `${block}\nreturn probeChannelPackStateFile;`,
+  ) as (read: (path: string) => string) => (path: string | undefined) => ProbeFile
 
-    const files: Record<string, string | null | Error> = {
-      '/ok': JSON.stringify({ accounts: [{}, {}] }),
-      '/bad': '{',
-    }
-    const probe = probeFactory(
-      (path: string) => files[path] !== undefined && files[path] !== null,
-      (path: string) => {
-        const value = files[path]
-        if (value === undefined || value === null) throw new Error('ENOENT')
-        if (value instanceof Error) throw value
-        return value
-      },
-    )
+  function fsError(code: string): NodeJS.ErrnoException {
+    const error = new Error(code) as NodeJS.ErrnoException
+    error.code = code
+    return error
+  }
 
-    expect(probe(undefined)).toEqual({ kind: 'unknown', accounts: 0 })
-    expect(probe('/missing')).toEqual({ kind: 'missing', accounts: 0 })
-    expect(probe('/ok')).toEqual({ kind: 'ok', accounts: 2 })
-    expect(probe('/bad').kind).toBe('invalid')
+  function probeWith(files: Record<string, string | NodeJS.ErrnoException>): (path: string | undefined) => ProbeFile {
+    return probeFactory((path: string) => {
+      const value = files[path]
+      if (value === undefined) throw fsError('ENOENT')
+      if (typeof value !== 'string') throw value
+      return value
+    })
+  }
+
+  it('ENOENT is missing, every other unreadable error is invalid', () => {
+    const probe = probeWith({ '/denied': fsError('EACCES'), '/forbidden': fsError('EPERM') })
+    expect(probe('/absent')).toEqual({ kind: 'missing', accounts: 0 })
+    expect(probe('/denied').kind).toBe('invalid')
+    expect(probe('/forbidden').kind).toBe('invalid')
+  })
+
+  it('a non-array accounts field is invalid, not an empty pool', () => {
+    const probe = probeWith({ '/odd': JSON.stringify({ accounts: 'unexpected' }) })
+    expect(probe('/odd')).toMatchObject({ kind: 'invalid', accounts: 0 })
+  })
+
+  it('unparseable JSON is invalid', () => {
+    const probe = probeWith({ '/broken': '{"accounts": [' })
+    expect(probe('/broken').kind).toBe('invalid')
+  })
+
+  it('a real array is ok, empty or not', () => {
+    const probe = probeWith({
+      '/empty': JSON.stringify({ accounts: [] }),
+      '/two': JSON.stringify({ accounts: [{}, {}] }),
+    })
+    expect(probe('/empty')).toEqual({ kind: 'ok', accounts: 0 })
+    expect(probe('/two')).toEqual({ kind: 'ok', accounts: 2 })
+  })
+
+  it('no path is unknown', () => {
+    expect(probeWith({})(undefined)).toEqual({ kind: 'unknown', accounts: 0 })
   })
 })

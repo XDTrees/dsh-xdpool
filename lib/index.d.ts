@@ -1481,6 +1481,15 @@ export declare class WorkBuddyAccountPool {
   private refreshInflight;
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials;
+  /**
+   * Rotations that happened upstream but never reached the store.
+   *
+   * The value holds the credential the store still has (`previous`) and the one
+   * memory carries (`next`). While an entry exists the account must not be
+   * refreshed again: the only remaining work is retrying the write, and spending
+   * another token would widen the gap between memory and disk even further.
+   */
+  private pendingPersistence;
   /** A scan can already hold the lock when a new local penalty or reset arrives. */
   private readonly pendingCooldowns;
   /**
@@ -1956,9 +1965,11 @@ export declare class WorkBuddyAccountPool {
    *
    * Returns `true` when the token is known good afterwards (renewed, adopted from
    * another process, or a transient failure left the old one in place), `false`
-   * when the credential was proven dead, and `undefined` when ANOTHER process
-   * holds the refresh lease — nothing was attempted, and the caller must not
-   * read that as either success or death.
+   * when the credential was proven dead OR a rotation could not be persisted
+   * (the new token stays in memory, marked unconfirmed, and the next call only
+   * retries the write), and `undefined` when ANOTHER process holds the refresh
+   * lease — nothing was attempted, and the caller must not read that as either
+   * success or death.
    */
   refreshAccount(accountId: string, options?: {
     force?: boolean;
@@ -2055,6 +2066,15 @@ export declare class WorkBuddyAccountPool {
   /** The upstream round trip itself, plus the two durable outcomes it can have. */
   private spendRefresh;
   /**
+   * Retry the store write for a rotation that already happened upstream.
+   *
+   * Reached from every refresh entry while {@link pendingPersistence} holds an
+   * entry, so no new token is spent until this one is on disk. `previous` is the
+   * credential the store still has, which is what makes the write count as a
+   * material change even though memory already carries `next`.
+   */
+  private flushPendingPersistence;
+  /**
    * Write one account's rotated credential (and its flags) into the latest store.
    *
    * Read-merge-write inside the store transaction, and the merge REFUSES to
@@ -2063,10 +2083,11 @@ export declare class WorkBuddyAccountPool {
    * change is written: a refresh that hands back the same token and expiry has
    * nothing worth spending an at-rest write on.
    *
-   * Returns the credential the store won with when this write was refused, so
-   * the caller can move memory onto it. Returning nothing on that path used to
-   * leave the instance reporting success while holding a token the store had
-   * already replaced.
+   * The result is explicit rather than an optional credential, because
+   * `undefined` used to mean three different things at once — nothing to write,
+   * a write that was refused in favour of another process, and a write that
+   * failed. The last one was read as success, leaving the pool serving a token
+   * the store never recorded.
    */
   private persistAccountRow;
   /**
