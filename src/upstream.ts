@@ -1451,6 +1451,16 @@ function resetOffsetMinutes(body: string): number | null | undefined {
   if (!Number.isInteger(hours) || hours > 14) return null
   if (!Number.isInteger(tail) || tail > 59) return null
   const minutes = hours * 60 + tail
+  /**
+   * The bound is on the TOTAL, not on each field.
+   *
+   * `UTC+14:30` passes both per-field checks and is still not an offset: the
+   * largest one in use is `+14:00` exactly, so the minute half has to be empty
+   * at hour 14. Checking `minutes > 14 * 60` catches `14:01`–`14:59` as well as
+   * `15:00`, and matches the reference implementation, which bounds the total
+   * the same way.
+   */
+  if (minutes > 14 * 60) return null
   return match[1] === '-' ? -minutes : minutes
 }
 

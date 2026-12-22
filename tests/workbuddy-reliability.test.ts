@@ -583,6 +583,16 @@ describe('rate-limit time parsing stays bounded', () => {
     // Falling back to local time here would silently land 39 minutes off.
     expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+8:99')).toBeUndefined()
     expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+15:00')).toBeUndefined()
+    /**
+     * The bound is on the total offset, not on each field: `+14:00` is the
+     * largest one in use, so every `14:xx` with a non-zero minute is a misread.
+     */
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+14:30')).toBeUndefined()
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 GMT-14:59')).toBeUndefined()
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+14:00'))
+      .toBe(Date.UTC(2026, 9, 20, 5, 47, 41))
+    expect(parseRateLimitReset('reset at 2026-10-20 19:47:41 UTC+13:45'))
+      .toBe(Date.UTC(2026, 9, 20, 6, 2, 41))
   })
 
   it('rejects a Retry-After that would freeze the model', () => {
