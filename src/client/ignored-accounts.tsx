@@ -164,7 +164,7 @@ export function IgnoredAccountsPanel({
         {t?.('row.ignoredSummary' as never, { count: rows.length })
           ?? `${String(rows.length)} 个账号已不在池中`}
         {t?.('row.ignoredNote' as never)
-          ?? '恢复后会重新扫描账号池；若凭据已不在本机，需要重新登录或重新导入。'}
+          ?? '。桌面端重登不会自动回池，只有在这里点「恢复」才会重新加入；若凭据已不在本机，需要重新登录或重新导入。'}
       </p>
       <div className="accts ic-accts">
         {rows.map(row => {

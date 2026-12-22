@@ -40374,17 +40374,17 @@ var TRAE_CHANNELS = resolveChannelList(
   process.env.DSH_TRAE_CHANNELS
 );
 function resolveChannelList(raw) {
+  // [xdpool-local] issue #339: 上游可用通道已变化：剔除 `solo_agent` / `builder_v3`，
+  // 并按以下优先级排序。`DSH_TRAE_CHANNELS` 显式覆盖的逻辑保持原样。
   const fallback = [
-    // ── 通用通道（顺序即优先级）──
-    "solo_agent",
+    // ── 通用 / Work 通道（顺序即优先级）──
+    "solo_work_remote",
     "solo_work_lite",
     "solo_agent_remote",
-    "solo_work_remote",
-    "solo_agent_lite",
     // ── 专用通道（只有通用通道都不含某模型时才会命中）──
     "chat_v3",
-    "builder_v3",
     "solo_coder",
+    "solo_agent_lite",
     "solo_design_lite",
     "solo_design_remote",
     "git_ai",
@@ -41145,6 +41145,26 @@ var SESSION_DEAD_MARKERS = [
 ];
 var PLAN_LIMIT_MARKERS = ['"code":1005', "1005"];
 var QUOTA_EXCEEDED_MARKERS = ["4008", '"code":4008', "quota", "exceeded the quota"];
+// [xdpool-local] issue #339: HTTP 正文里的 4011 是业务码，不是普通数字。
+// classifyTraeError 与 TraeAdapter.stream 的穷尽分支共用这一个判定：
+// 正文是合法 JSON 时只看业务码字段（code === 4011 或 "4011"），JSON 一旦
+// 解析成功就不再回退正则，避免 request_id 等字段里的数字撞词；只有非 JSON
+// 正文才用词边界兜底。现有调用点传入的都是 response.text() 原文，没有
+// HTTP/SSE 前缀；上游 4011 的正文也是顶层 code 字段，未见 error.code。
+function isTrae4011(raw) {
+  if (typeof raw !== "string") return false;
+  const text = raw.trim();
+  if (text.length === 0) return false;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    return parsed.code === 4011 || parsed.code === "4011";
+  } catch {
+    // 非 JSON 才回退。前后不能是标识符字符或连字符：`40110`、`14011`、
+    // `req-4011-x` 不算，`error 4011` / `code:4011` 仍算。
+    return /(?:^|[^\w-])4011(?:$|[^\w-])/.test(text);
+  }
+}
 function classifyTraeError(status, body) {
   const lower = body.toLowerCase();
   for (const marker of PLAN_LIMIT_MARKERS) {
@@ -41155,7 +41175,7 @@ function classifyTraeError(status, body) {
   for (const marker of QUOTA_EXCEEDED_MARKERS) {
     if (body.includes(marker)) return "quota-exceeded";
   }
-  if (body.includes("4011") || body.includes('"code":4011')) {
+  if (isTrae4011(body)) {
     return "soft-rate";
   }
   if (status === 401) {
@@ -41817,6 +41837,18 @@ var TraeAdapter = class extends LlmAdapter5 {
         response = await this.send(credential, body, options);
         continue;
       }
+    }
+    // [xdpool-local] issue #339: 上游以业务码 4011 表示限流/风控。HTTP 层穷尽换号后
+    // 原先按 HTTP 状态码映射（401 会变成 AUTH），把「限流」误报成「登录态失效」，
+    // 引导用户重新登录。共用 isTrae4011：JSON 正文只认业务码字段，非 JSON 才用
+    // 词边界兜底（`40110`、`14011`、`req-4011-x` 都不算），命中即统一映射为
+    // QUOTA_EXCEEDED。
+    if (isTrae4011(lastErrorText)) {
+      throw new LlmError8(
+        `trae: 上游 4011 限流/风控，非登录态失效（模型 ${options.model}）：${errorDetail5(lastErrorText)}${traeRotateFailureSuffix(failures)}`,
+        "QUOTA_EXCEEDED",
+        { status: lastStatus }
+      );
     }
     if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {
       throw new LlmError8(
@@ -69903,6 +69935,10 @@ function apply(ctx, config = {}) {
         reportLedgerAccount(TRAE.id, available2.entry.id);
         return available2.credential;
       }
+      // [xdpool-local] issue #339: 池内 TRAE 账号全部限流时，必须在回退到
+      // `TRAE_ACCESS_TOKEN` 单凭据之前拦下；否则池内全限流会被拖到单凭据路径上，
+      // 误报成「未配置凭据 / 登录失效」。池为空（只用单凭据）时该检查不抛错。
+      throwIfAllAccountsRateLimited(TRAE, modelId);
       const resolved = await ctx.credentials.resolve(credentialRef16(TRAE.defaultCredentialRef));
       if (!resolved) return void 0;
       try {
