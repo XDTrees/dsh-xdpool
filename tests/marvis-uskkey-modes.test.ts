@@ -42,6 +42,7 @@ function fakeBeacon(ticket = 'NATIVE-TICKET', signed?: string[]) {
   return {
     init: () => 0,
     setCommonParams: () => {},
+    setLoginIdentity: () => {},
     getUskey: (_busId: string, busInfo: string) => {
       signed?.push(busInfo)
       return ticket
@@ -178,6 +179,7 @@ describe('auto mode', () => {
     setMarvisBeaconLoaderForTesting(() => ({
       init: () => 0,
       setCommonParams: () => {},
+      setLoginIdentity: () => {},
       getUskey: () => { throw new Error('boom') },
       getQimei: () => '',
     }))

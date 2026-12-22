@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  MarvisSignatureError,
   isTencentSigner,
   marvisExt,
   marvisContext,
@@ -205,6 +206,75 @@ describe('error frames inside an HTTP 200 stream', () => {
     ])
     await expect(chat(QQ)).rejects.toThrow(/登录态已过期/u)
     expect(calls).toHaveLength(1)
+  })
+})
+
+describe('native identity binding fails closed', () => {
+  it('refuses to sign when the SDK has no setLoginIdentity', async () => {
+    const calls = recordFetch([])
+    const getUskey = vi.fn(() => 'SHOULD-NOT-BE-USED')
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      getUskey,
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(MarvisSignatureError)
+    expect((error as Error).message).toContain('setLoginIdentity')
+    // 关键：身份绑定不可用时不再继续调 getUskey，也不发请求。
+    expect(getUskey).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('refuses to sign when setLoginIdentity throws', async () => {
+    const calls = recordFetch([])
+    const getUskey = vi.fn(() => 'SHOULD-NOT-BE-USED')
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => { throw new Error('bind boom') },
+      getUskey,
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(MarvisSignatureError)
+    expect((error as Error).message).toContain('setLoginIdentity 抛错')
+    expect(getUskey).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('refuses to sign when setCommonParams is missing', async () => {
+    const calls = recordFetch([])
+    const getUskey = vi.fn(() => 'SHOULD-NOT-BE-USED')
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setLoginIdentity: () => {},
+      getUskey,
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(MarvisSignatureError)
+    expect((error as Error).message).toContain('setCommonParams')
+    expect(getUskey).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('refuses to sign when setCommonParams throws', async () => {
+    const calls = recordFetch([])
+    const getUskey = vi.fn(() => 'SHOULD-NOT-BE-USED')
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => { throw new Error('common boom') },
+      setLoginIdentity: () => {},
+      getUskey,
+      getQimei: () => '',
+    }))
+    const error = await chat(QQ, { uskeyMode: 'native' }).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(MarvisSignatureError)
+    expect((error as Error).message).toContain('setCommonParams 抛错')
+    expect(getUskey).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(0)
   })
 })
 

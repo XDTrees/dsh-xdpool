@@ -35,6 +35,7 @@ beforeEach(() => {
   setMarvisBeaconLoaderForTesting(() => ({
     init: () => 0,
     setCommonParams: () => {},
+    setLoginIdentity: () => {},
     getUskey: () => 'TEST-TICKET',
     getQimei: () => '',
   }))

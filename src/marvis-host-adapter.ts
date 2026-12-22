@@ -49,6 +49,7 @@ import { refreshMarvisAccount, MarvisRefreshExpiredError } from './marvis-refres
 import { saveMarvisAccount } from './marvis-store.ts'
 import {
   clearMarvisDeviceCooldown,
+  marvisDeviceCooldownEpoch,
   marvisDeviceCooldownRemaining,
   marvisDeviceKey,
   noteMarvisDeviceCooldown,
@@ -504,6 +505,11 @@ export class MarvisHostAdapter extends LlmAdapter {
           if (hasNext) break
           throw lastFailure
         }
+        /**
+         * 发请求前采集冷却版本号：本轮成功只有版本没变才允许清退避。
+         * 否则「冷却触发前就在途」的旧请求晚到成功，会把刚建立的冷却清掉。
+         */
+        const attemptEpoch = marvisDeviceCooldownEpoch(deviceKey)
         /** Chunks are queued and drained so a long answer arrives progressively. */
         const queue: MarvisDelta[] = []
         let done = false
@@ -649,6 +655,15 @@ export class MarvisHostAdapter extends LlmAdapter {
         await turn
 
         if (failure !== undefined) {
+          /*
+            风控冷却**必须先于早退**：HTTP 200 的 SSE 也可能在吐过几段 delta 之后才回 4100404
+            —— 那仍然是上游判的风控，不记冷却就等于让设备继续被打。本地 AbortError 不是
+            MarvisError/risk，不会被误记。记完冷却立刻抛：不重试、不换号、不换出票方式。
+          */
+          if (failure instanceof MarvisError && failure.kind === 'risk') {
+            const cooldown = noteMarvisDeviceCooldown(deviceKey)
+            throw marvisDeviceCooldownFailure(cooldown, failure)
+          }
           if (emittedAny || signal.aborted || failure instanceof MarvisSignatureError) {
             throw marvisLlmFailure(failure)
           }
@@ -678,14 +693,6 @@ export class MarvisHostAdapter extends LlmAdapter {
               lastFailure = marvisLlmFailure(failure)
               if (hasNext) break
               throw lastFailure
-            }
-            if (failure.kind === 'risk') {
-              /**
-               * 4100404：按**设备**冷却（10 分钟起、指数退避到 2 小时），然后立刻停手 ——
-               * 不换号、不重试、不换出票方式。换号只会延长上游对这台设备的窗口。
-               */
-              const cooldown = noteMarvisDeviceCooldown(deviceKey)
-              throw marvisDeviceCooldownFailure(cooldown, failure)
             }
             if (failure.kind === 'rate_limit') {
               markMarvisAccountCooldown(usable.openid, marvisRiskCooldownMs())
@@ -738,8 +745,8 @@ export class MarvisHostAdapter extends LlmAdapter {
         const kind: 'tool-calls' | 'max-tokens' | 'stop' = calledTools
           ? 'tool-calls'
           : ended === 'length' || ended === 'max_tokens' ? 'max-tokens' : 'stop'
-        // 这一轮真的跑通了：设备退避归零，下次撞上风控又从 10 分钟起算。
-        clearMarvisDeviceCooldown(deviceKey)
+        // 这一轮真的跑通了：只有冷却版本没变才清退避（迟到的成功不能清新冷却）。
+        clearMarvisDeviceCooldown(deviceKey, attemptEpoch)
         yield { type: 'finish', reason: { kind } }
         return
       }

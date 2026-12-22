@@ -106,6 +106,12 @@ export interface MarvisAccount {
  *
  * 加载**只**认这里或显式的 `MARVIS_NATIVE_DIR` —— 绝不直接 `require` 官方安装目录里的文件，
  * 否则那几个 DLL 会被本进程占着，用户卸载客户端时会被「文件正在使用」拦住。
+ *
+ * 信任边界（P2-2，明确不做「每次加载都重验签」）：Authenticode 校验只发生在**自动发现并首次
+ * 复制**这四个文件时（见 `verifySourceSignatures()`）。一旦落到缓存目录，缓存目录本身
+ * （或用户显式指定的 `MARVIS_NATIVE_DIR`）就是用户的信任边界 —— 与加载本地 DLL 的任何插件
+ * 一样，能写这个目录的人本来就能改宿主进程。因此不在每次进程启动时重验签，避免把启动变成
+ * 一次 30 秒的 PowerShell 调用。
  */
 export const MARVIS_NATIVE_BASE = join(homedir(), '.dsh', 'marvis-native')
 
@@ -764,18 +770,57 @@ const QIMEI_SKIP_DIR = /(node_modules|Cache|GPUCache|Code Cache|Crashpad)/iu
 const QIMEI_FILE = /(\.log$|\.txt$|\.ldb$|\.sst$|\.json$|manifest|current)/iu
 /** 单个文件的上限，超过就不读。 */
 const QIMEI_MAX_FILE = 8 * 1024 * 1024
-/** `qimei36` 后面跟 36–40 位 hex。 */
-const QIMEI_RX = /qimei36\W{0,3}([0-9a-f]{36,40})\b/iu
+/**
+ * 扫描匹配：**恰好** 36 位 hex，且两侧都不是 hex 字符。
+ *
+ * 旧写法 `[0-9a-f]{36,40}` 会把 37～40 位的长串截成前 36 位当成一台「设备」，
+ * 拿它签出来的票和真实设备对不上，只会喂给上游一个假的 qimei36。
+ */
+const QIMEI_RX = /(?<![0-9a-f])([0-9a-f]{36})(?![0-9a-f])/iu
+
+/** 扫描的全局预算：最多看多少个候选文件、最多累计读多少字节。 */
+const QIMEI_SCAN_MAX_FILES = 2000
+const QIMEI_SCAN_MAX_BYTES = 32 * 1024 * 1024
+
+/** 单测/诊断用：把扫描预算调小，生产不设。 */
+function scanBudget(knob: string, fallback: number): number {
+  const raw = Number.parseInt(process.env[knob] ?? '', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : fallback
+}
 
 /** 本进程读到的设备 qimei36；设备不变，一次就够。 */
 let marvisQimeiCached = ''
 let marvisQimeiResolved = false
+/** 最近一次解析失败的原因（**只写来源名与原因，绝不写值本身**），给卡片诊断用。 */
+let marvisQimeiIssue = ''
 
-/** qimei36 的一个来源：缓存目录里的文件。 */
+/**
+ * 读入即校验：必须严格 36 位 hex（大小写都可，统一小写）。
+ *
+ * 空串 = 这一级没有可用值；非法值**不返回、不缓存**，只记一条不含值的诊断，让调用方继续
+ * 试下一级来源。这样「环境变量写错」不会把后面本来正确的文件/SDK 值一起挡掉。
+ */
+function acceptQimei(raw: string | undefined, source: string): string {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (value === '') return ''
+  if (!isMarvisQimei36(value)) {
+    marvisQimeiIssue = `${source} 不是 36 位 hex，已忽略`
+    return ''
+  }
+  marvisQimeiIssue = ''
+  return value.toLowerCase()
+}
+
+/** 诊断入口：为什么这次没拿到 qimei36（空串 = 没有失败记录）。 */
+export function marvisQimeiProblem(): string {
+  return marvisQimeiIssue
+}
+
+/** qimei36 的一个来源：缓存目录里的文件。非法文件跳过，继续下一个。 */
 function readQimeiFile(dir: string): string {
   for (const name of ['qimei36.txt', 'qimei.txt']) {
     try {
-      const value = readFileSync(join(dir, name), 'utf8').trim()
+      const value = acceptQimei(readFileSync(join(dir, name), 'utf8'), `缓存目录 ${name}`)
       if (value !== '') return value
     } catch { /* 文件不存在就继续 */ }
   }
@@ -785,28 +830,40 @@ function readQimeiFile(dir: string): string {
 /**
  * 把 SDK / 扫描得到的真值写进缓存目录，下次启动就不用再问 SDK。
  *
- * 先写临时文件再 rename：宿主被强杀时不会留下半截文件。写不进去（只读盘、目录不存在）就算了，
- * 内存里已经有值，不影响本次会话。
+ * 先写临时文件再 rename：宿主被强杀时不会留下半截文件。文件按 `0o600` 创建；Windows 上
+ * mode 只影响创建属性，实际可见性仍由 `~/.dsh/marvis-native` 目录的 ACL 继承决定。
+ * 目录不存在或写不进去就只留进程内值，并在诊断里注明。
  */
 function persistQimei36(dir: string, value: string): void {
   if (!isMarvisQimei36(value)) return
-  if (!existsSync(dir)) return
+  if (!existsSync(dir)) {
+    marvisQimeiIssue = '缓存目录不存在，qimei36 仅进程内生效'
+    return
+  }
   const target = join(dir, 'qimei36.txt')
   const temp = `${target}.${String(process.pid)}.tmp`
   try {
-    writeFileSync(temp, `${value}\n`, 'utf8')
+    writeFileSync(temp, `${value.toLowerCase()}\n`, { encoding: 'utf8', mode: 0o600 })
     renameSync(temp, target)
   } catch {
+    marvisQimeiIssue = '写入 qimei36.txt 失败，qimei36 仅进程内生效'
     try {
       rmSync(temp, { force: true })
     } catch { /* 清理失败不影响出票 */ }
   }
 }
 
-/** 在客户端数据目录里找 `qimei36`。只在显式开启时调用，且只返回匹配到的那一段。 */
+/**
+ * 在客户端数据目录里找 `qimei36`。只在显式开启时调用，且只返回匹配到的那一段。
+ *
+ * 有全局预算（候选文件数 + 累计读取字节）：极端大的日志目录不会把进程卡住。
+ */
 function detectQimeiFromClientData(): string {
+  const maxFiles = scanBudget('MARVIS_QIMEI_SCAN_MAX_FILES', QIMEI_SCAN_MAX_FILES)
+  const maxBytes = scanBudget('MARVIS_QIMEI_SCAN_MAX_BYTES', QIMEI_SCAN_MAX_BYTES)
+  const budget = { files: 0, bytes: 0, exhausted: false }
   const scan = (dir: string, depth: number): string => {
-    if (depth > 5) return ''
+    if (depth > 5 || budget.exhausted) return ''
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -814,6 +871,7 @@ function detectQimeiFromClientData(): string {
       return ''
     }
     for (const entry of entries) {
+      if (budget.exhausted) return ''
       const file = join(dir, entry.name)
       if (entry.isDirectory()) {
         if (QIMEI_SKIP_DIR.test(entry.name)) continue
@@ -822,8 +880,19 @@ function detectQimeiFromClientData(): string {
         continue
       }
       if (!entry.isFile() || !QIMEI_FILE.test(entry.name)) continue
+      budget.files += 1
+      if (budget.files > maxFiles) {
+        budget.exhausted = true
+        return ''
+      }
       try {
-        if (statSync(file).size > QIMEI_MAX_FILE) continue
+        const size = statSync(file).size
+        if (size > QIMEI_MAX_FILE) continue
+        budget.bytes += size
+        if (budget.bytes > maxBytes) {
+          budget.exhausted = true
+          return ''
+        }
         const match = QIMEI_RX.exec(readFileSync(file, 'utf8'))
         if (match?.[1] !== undefined) return match[1].toLowerCase()
       } catch { /* 单个文件读不了就跳过 */ }
@@ -835,6 +904,7 @@ function detectQimeiFromClientData(): string {
     const found = scan(join(base, 'Tencent', 'Marvis'), 0)
     if (found !== '') return found
   }
+  if (budget.exhausted) marvisQimeiIssue = '客户端数据目录扫描预算用尽（文件数/字节数）'
   return ''
 }
 
@@ -842,6 +912,7 @@ function detectQimeiFromClientData(): string {
 export function resetMarvisQimeiForTesting(): void {
   marvisQimeiCached = ''
   marvisQimeiResolved = false
+  marvisQimeiIssue = ''
 }
 
 /**
@@ -857,7 +928,7 @@ export function resetMarvisQimeiForTesting(): void {
  */
 export function marvisQimei36(identity: MarvisDeviceIdentity): string {
   if (marvisQimeiCached !== '') return marvisQimeiCached
-  const fromEnv = (process.env['MARVIS_QIMEI36'] ?? '').trim()
+  const fromEnv = acceptQimei(process.env['MARVIS_QIMEI36'], '环境变量 MARVIS_QIMEI36')
   if (fromEnv !== '') {
     marvisQimeiCached = fromEnv
     return fromEnv
@@ -875,17 +946,18 @@ export function marvisQimei36(identity: MarvisDeviceIdentity): string {
   const mod = loadMarvisBeacon()
   if (mod !== null && typeof mod.getQimei === 'function') {
     try {
-      const value = String(mod.getQimei() ?? '').trim()
-      if (value !== '' && value !== 'null') {
+      const value = acceptQimei(String(mod.getQimei() ?? ''), 'beacon.getQimei()')
+      if (value !== '') {
         marvisQimeiCached = value
         persistQimei36(dir, value)
         return value
       }
-    } catch { /* 取不到就换下一条来源 */
+    } catch {
+      marvisQimeiIssue = 'beacon.getQimei() 调用失败'
     }
   }
   if (process.env[QIMEI_SCAN_ENV] === '1') {
-    const scanned = detectQimeiFromClientData()
+    const scanned = acceptQimei(detectQimeiFromClientData(), '客户端数据目录扫描')
     if (scanned !== '') {
       marvisQimeiCached = scanned
       persistQimei36(dir, scanned)
@@ -906,39 +978,49 @@ export class MarvisSignatureError extends Error {
 /**
  * 按当前账号重设 SDK 的 common 参数，并绑定登录身份。
  *
- * `setCommonParams` / `setLoginIdentity` 改的都是进程级单例，所以**每次出票前**都要重设；
- * 它们和 `getUskey` 都是同步调用、中间没有 await，账号池里 A/B 两个号轮换时不会拿 A 的 guid
- * 给 B 出票。
+ * 两个入口都是**必需**的，缺一个或抛错就失败闭合（抛 `MarvisSignatureError`），绝不再
+ * 「记一条错、继续出票」：
+ *
+ *   - `setCommonParams`：写入 guid / login_openid / login_type。它改的是进程级单例，
+ *     账号池轮换时不重设就会拿上一个号的设备身份出票；
+ *   - `setLoginIdentity`：把「这张票属于哪个账号、哪种登录方式」写进票据。0.2.61 的
+ *     实测结论是：不调用它，票里没有账号绑定，上游按未登录身份回 4100404
+ *     （`fingerprint.mjs:99-110`）。
  *
  * `login_type` 用**账号自己的** QC/WX 码（`1` / `2`），不是聊天头里的 `6`：前者是 SDK 侧的
- * 登录身份，后者是 client 的 `LOGIN_TYPE_PC_MARVIS`。两边混用会让票绑错身份 → 4100404
- * （0.2.61 于 2026-12-17 抓包实测：官方 beacon 上报里 login_type 是 `QC`）。
+ * 登录身份，后者是 client 的 `LOGIN_TYPE_PC_MARVIS`。两边混用会让票绑错身份。
  */
 function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): void {
   const loginType = identity.loginType !== undefined && identity.loginType !== ''
     ? identity.loginType
     : process.env['MARVIS_LOGIN_TYPE'] ?? '6'
-  if (typeof mod.setCommonParams === 'function') {
-    try {
-      mod.setCommonParams({
-        guid: identity.guid,
-        login_openid: identity.openid ?? '',
-        login_type: loginType,
-      })
-    } catch (error: unknown) {
-      marvisBeaconError = marvisBeaconError || `setCommonParams: ${reasonOf(error)}`
-    }
+  if (typeof mod.setCommonParams !== 'function') {
+    throw new MarvisSignatureError(
+      'Beacon SDK 未导出 setCommonParams，无法把当前账号/设备写进出票上下文；已中止请求。',
+    )
   }
-  /**
-   * 只把「这张票属于哪个账号、哪种登录方式」写进票据，上游才会按已登录身份校验。
-   * 不调用它 → 票里没有账号绑定 → 按未登录身份 4100404（0.2.61 实测）。
-   */
-  if (typeof mod.setLoginIdentity === 'function') {
-    try {
-      mod.setLoginIdentity(identity.openid ?? '', loginTypeWord(loginType))
-    } catch (error: unknown) {
-      marvisBeaconError = marvisBeaconError || `setLoginIdentity: ${reasonOf(error)}`
-    }
+  try {
+    mod.setCommonParams({
+      guid: identity.guid,
+      login_openid: identity.openid ?? '',
+      login_type: loginType,
+    })
+  } catch (error: unknown) {
+    throw new MarvisSignatureError(
+      `Beacon setCommonParams 抛错（${reasonOf(error)}）；已中止请求，不会用错的账号身份出票。`,
+    )
+  }
+  if (typeof mod.setLoginIdentity !== 'function') {
+    throw new MarvisSignatureError(
+      'Beacon SDK 未导出 setLoginIdentity，票里无法绑定账号身份（上游会按未登录身份 4100404）；已中止请求。',
+    )
+  }
+  try {
+    mod.setLoginIdentity(identity.openid ?? '', loginTypeWord(loginType))
+  } catch (error: unknown) {
+    throw new MarvisSignatureError(
+      `Beacon setLoginIdentity 抛错（${reasonOf(error)}）；已中止请求，不会在身份绑定失败时继续出票。`,
+    )
   }
 }
 
@@ -1071,6 +1153,8 @@ export interface MarvisUskeyStatus {
   nativeMissing: readonly string[]
   nativeSource?: string
   nativeProblem?: string
+  /** 为什么这次没拿到可用的 qimei36（只写来源名与原因，不含值）。 */
+  qimeiProblem?: string
   platform: string
 }
 
@@ -1088,6 +1172,7 @@ export function marvisUskeyStatus(mode: MarvisUskeyMode = 'auto'): MarvisUskeySt
     nativeMissing: native.missing,
     ...(native.source === undefined ? {} : { nativeSource: native.source }),
     ...(marvisNativeProblem === '' ? {} : { nativeProblem: marvisNativeProblem }),
+    ...(marvisQimeiProblem() === '' ? {} : { qimeiProblem: marvisQimeiProblem() }),
     platform: native.platform,
   }
 }
@@ -1193,7 +1278,12 @@ export function marvisExt(
     isIoa: false,
   }
   const qimei = marvisQimei36(account)
-  return JSON.stringify(qimei === '' ? body : { qimei36: qimei, ...body })
+  /*
+    最后一道闸：无论 qimei36 从哪条来源来（环境变量 / 文件 / SDK / 扫描），非 36 位 hex
+    一律不进请求体 —— 宁可字段缺席，也不能把一个对不上设备的串发给上游。
+  */
+  const qimeiField = isMarvisQimei36(qimei) ? qimei.toLowerCase() : ''
+  return JSON.stringify(qimeiField === '' ? body : { qimei36: qimeiField, ...body })
 }
 
 /** The headers a chat request needs. */

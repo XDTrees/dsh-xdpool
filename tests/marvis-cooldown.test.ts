@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MARVIS_DEVICE_COOLDOWN_BASE_MS,
   MARVIS_DEVICE_COOLDOWN_MAX_MS,
+  MARVIS_DEVICE_STREAK_RETAIN_MS,
   clearMarvisDeviceCooldown,
   marvisDeviceBackoffMs,
+  marvisDeviceCooldownEpoch,
   marvisDeviceCooldownRemaining,
   marvisDeviceKey,
   marvisDeviceRiskStreak,
@@ -94,21 +96,63 @@ describe('device backoff', () => {
     expect(marvisDeviceKey({})).toBe('')
   })
 
-  it('counts down, expires, and clears on success', () => {
+  it('counts down, expires but keeps the streak inside the retention window', () => {
     const key = marvisDeviceKey({ guid: GUID })
     const now = 1_000_000
     expect(noteMarvisDeviceCooldown(key, now)).toBe(10 * 60_000)
     expect(marvisDeviceCooldownRemaining(key, now)).toBe(10 * 60_000)
     expect(marvisDeviceCooldownRemaining(key, now + 9 * 60_000)).toBe(60_000)
     expect(marvisDeviceCooldownRemaining(key, now + 11 * 60_000)).toBe(0)
-    expect(marvisDeviceRiskStreak(key)).toBe(0)
+    // 到期只解除阻塞：轮次还留着，下一次风控从 20 分钟起算。
+    expect(marvisDeviceRiskStreak(key, now + 11 * 60_000)).toBe(1)
+    expect(noteMarvisDeviceCooldown(key, now + 11 * 60_000)).toBe(20 * 60_000)
 
-    noteMarvisDeviceCooldown(key, now)
-    noteMarvisDeviceCooldown(key, now)
-    expect(marvisDeviceRiskStreak(key)).toBe(2)
     clearMarvisDeviceCooldown(key)
     expect(marvisDeviceRiskStreak(key)).toBe(0)
     expect(noteMarvisDeviceCooldown(key, now)).toBe(10 * 60_000)
+  })
+
+  it('escalates 10m → 20m → 40m across consecutive expiries', () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    const t0 = 1_000_000
+    expect(noteMarvisDeviceCooldown(key, t0)).toBe(10 * 60_000)
+    const t1 = t0 + 10 * 60_000 + 1_000
+    expect(marvisDeviceCooldownRemaining(key, t1)).toBe(0)
+    expect(noteMarvisDeviceCooldown(key, t1)).toBe(20 * 60_000)
+    const t2 = t1 + 20 * 60_000 + 1_000
+    expect(marvisDeviceCooldownRemaining(key, t2)).toBe(0)
+    expect(noteMarvisDeviceCooldown(key, t2)).toBe(40 * 60_000)
+  })
+
+  it('forgets the streak beyond the retention window (until + 2h)', () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    const t0 = 1_000_000
+    noteMarvisDeviceCooldown(key, t0)
+    const late = t0 + 10 * 60_000 + MARVIS_DEVICE_STREAK_RETAIN_MS + 1
+    expect(marvisDeviceCooldownRemaining(key, late)).toBe(0)
+    expect(marvisDeviceRiskStreak(key, late)).toBe(0)
+    expect(noteMarvisDeviceCooldown(key, late)).toBe(10 * 60_000)
+  })
+
+  it('only clears when the epoch still matches (in-flight success cannot cancel a new cooldown)', () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    const t0 = 1_000_000
+    const before = marvisDeviceCooldownEpoch(key)
+    noteMarvisDeviceCooldown(key, t0)
+    const epoch = marvisDeviceCooldownEpoch(key)
+    expect(epoch).not.toBe(before)
+
+    // 冷却触发前发出的请求，带着旧版本号回来：什么都不清。
+    clearMarvisDeviceCooldown(key, before)
+    expect(marvisDeviceRiskStreak(key, t0)).toBe(1)
+    expect(marvisDeviceCooldownRemaining(key, t0)).toBe(10 * 60_000)
+
+    // 到期后新发的请求带当前版本号：正常清零。
+    const t1 = t0 + 11 * 60_000
+    const fresh = marvisDeviceCooldownEpoch(key)
+    expect(fresh).toBe(epoch)
+    clearMarvisDeviceCooldown(key, fresh)
+    expect(marvisDeviceRiskStreak(key, t1)).toBe(0)
   })
 })
 
@@ -148,5 +192,61 @@ describe('the adapter refuses to hammer a cooled-down device', () => {
     // 成功那一轮把计数清零，下一次风控又从 10 分钟起算。
     expect(marvisDeviceRiskStreak(key)).toBe(0)
     expect(noteMarvisDeviceCooldown(key, Date.now())).toBe(10 * 60_000)
+  })
+
+  it('a stray success from an in-flight request cannot clear a newer cooldown', async () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    let releaseA: ((response: Response) => void) | undefined
+    let aStarted!: () => void
+    const started = new Promise<void>((resolve) => { aStarted = resolve })
+    let calls = 0
+    vi.stubGlobal('fetch', async () => {
+      calls += 1
+      if (calls === 1) {
+        aStarted()
+        return await new Promise<Response>((resolve) => { releaseA = resolve })
+      }
+      return riskResponse()
+    })
+
+    // A 先发出（此时还没有任何冷却记录）。
+    const a = drain(adapterWith([makeAccount(1)]))
+    await started
+    // B 在 A 在途时撞上 4100404，建立冷却。
+    const bError = await drain(adapterWith([makeAccount(2)])).catch((caught: unknown) => caught)
+    expect((bError as Error).message).toContain('冷却')
+    expect(marvisDeviceRiskStreak(key)).toBe(1)
+
+    // A 晚到成功：带着旧 epoch，不能清掉 B 刚建立的冷却与轮次。
+    releaseA?.(okStream())
+    await a
+    expect(marvisDeviceRiskStreak(key)).toBe(1)
+    expect(marvisDeviceCooldownRemaining(key)).toBeGreaterThan(0)
+  })
+
+  it('records the device cooldown when 4100404 arrives after streamed deltas', async () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    const body = 'data: {"choices":[{"delta":{"content":"半截话"}}]}\n\n'
+      + 'data: {"code":4100404,"msg":"请求被风控拦截"}\n\n'
+    const fetchCount = countFetch([
+      new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    ])
+    const error = await drain(adapterWith([makeAccount(1)])).catch((caught: unknown) => caught)
+    // 已经吐过 delta：不重试、按冷却抛错，但设备冷却必须记下来。
+    expect((error as Error).message).toContain('冷却')
+    expect(fetchCount()).toBe(1)
+    expect(marvisDeviceRiskStreak(key)).toBe(1)
+  })
+
+  it('records the device cooldown for a first-frame 4100404 inside HTTP 200 too', async () => {
+    const key = marvisDeviceKey({ guid: GUID })
+    const body = 'data: {"code":4100404,"msg":"请求被风控拦截"}\n\n'
+    const fetchCount = countFetch([
+      new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    ])
+    const error = await drain(adapterWith([makeAccount(1)])).catch((caught: unknown) => caught)
+    expect((error as Error).message).toContain('冷却')
+    expect(fetchCount()).toBe(1)
+    expect(marvisDeviceRiskStreak(key)).toBe(1)
   })
 })
