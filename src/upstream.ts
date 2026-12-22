@@ -389,7 +389,20 @@ export interface WorkBuddyCompensationClaim {
 /** Result of one upstream chat attempt. */
 export type ChatStreamResult =
   | { ok: true; response: Response }
-  | { ok: false; kind: UpstreamErrorKind; status: number; message: string }
+  | {
+    ok: false
+    kind: UpstreamErrorKind
+    status: number
+    message: string
+    /**
+     * The wait the gateway asked for in `Retry-After`, in ms.
+     *
+     * Carried separately from `message` because it is the only reset signal a
+     * 429 sometimes has: the international build names one in prose, but a
+     * gateway in front of it may answer a bare 429 with the header alone.
+     */
+    retryAfterMs?: number
+  }
 
 export interface UpstreamClientOptions {
   /** Injectable fetch, primarily for tests. */
@@ -441,16 +454,32 @@ const CN_BILLING_BASE = 'https://www.codebuddy.cn'
 /** Global base for `workbuddy.ai` logins. */
 const GLOBAL_BASE = 'https://www.workbuddy.ai'
 
-/** Client UA the desktop CLI uses. */
-/** Client UA the desktop CLI uses — the CN gateway answers this one. */
-const CLIENT_UA = 'CLI/2.63.2 CodeBuddy/2.63.2'
+/**
+ * Client UA the desktop CLI uses on the CN build.
+ *
+ * Shaped exactly as the vendor's `UAGenerator.buildUserAgent` composes it —
+ * platform at the app's version, the CLI's applicationName at the same version,
+ * then `CLI/<the CLI's own version>` — and kept in step with
+ * `@magpie-community/opencode-workbuddy-auth@0.2.81` (`CLIENT_VERSIONS.workbuddy`
+ * = app 5.13.2 / cli 2.185.0). Its module header states the gate refuses a
+ * request whose UA is not `WorkBuddy/<version>` (error 10085); the old
+ * `CLI/2.63.2 CodeBuddy/…` spelling carried no `WorkBuddy/` prefix at all. The
+ * domestic gateway has been accepting that older spelling, so whether the gate
+ * is enforced there is UNVERIFIED — this is an alignment with the reference
+ * client, not a reproduced failure.
+ */
+const CLIENT_UA = 'WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0'
 
 /**
- * Desktop app UA. The global gateway serves its product config only to this
- * client channel: the CLI UA gets a truncated roster (or an HTTP 500), which
- * is why the international catalog must be read with the desktop spelling.
+ * Desktop app UA for the international build.
+ *
+ * The global gateway serves its product config only to this client channel: the
+ * bare CLI UA gets a truncated roster (or an HTTP 500), which is why the
+ * international catalog must be read with the desktop spelling. The app/cli pair
+ * matches `CLIENT_VERSIONS['workbuddy-ai']` in the 0.2.81 plugin (5.12.5 /
+ * 2.181.0), including its `workbuddy-ai` product segment.
  */
-const DESKTOP_UA = 'WorkBuddy/5.5.2'
+const DESKTOP_UA = 'WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0'
 
 /** CN model catalog. */
 const MODELS_CATALOG_PATH = '/v2/enterprises/personal/models'
@@ -513,6 +542,14 @@ const HARD_CREDIT_CODES = ['14018', '14003']
  *  and pinned the pool to the first account (the "API 密钥无效" bug). */
 const SESSION_DEAD_MARKERS = [
   'Offline user session not found', '12153',
+  'invalid_grant',
+  /**
+   * The refresh endpoint's own spelling for "this access token is not accepted".
+   * It used to miss EVERY table here, so a 400 carrying it fell through to
+   * `client` — terminal in the shim, which stopped the pool on the first account
+   * instead of refreshing and moving on.
+   */
+  'invalid_token',
   'api key is invalid', 'invalid api key', 'invalid_api_key',
   'api密钥无效', '密钥无效', '无效的密钥',
   'unauthorized', 'token expired', 'token is invalid',
@@ -630,6 +667,16 @@ function originReferer(credential: WorkBuddyCredential): string {
   return regionOf(credential.domain) === 'global' ? globalBase(credential) : CN_BILLING_BASE
 }
 
+/**
+ * The User-Agent for one credential's build.
+ *
+ * The two builds ship different apps and identify themselves differently, so one
+ * shared literal was wrong for whichever region it was not measured on.
+ */
+function clientUserAgent(credential: WorkBuddyCredential): string {
+  return regionOf(credential.domain) === 'global' ? DESKTOP_UA : CLIENT_UA
+}
+
 /** Headers every upstream request shares. */
 function commonHeaders(credential: WorkBuddyCredential): Record<string, string> {
   return {
@@ -637,7 +684,7 @@ function commonHeaders(credential: WorkBuddyCredential): Record<string, string> 
     'X-Requested-With': 'XMLHttpRequest',
     'Origin': originReferer(credential),
     'Referer': `${originReferer(credential)}/`,
-    'User-Agent': CLIENT_UA,
+    'User-Agent': clientUserAgent(credential),
   }
 }
 
@@ -680,13 +727,25 @@ function chatHeaders(credential: WorkBuddyCredential): Record<string, string> {
  * was never reported broken. Only the two chat completions get these.
  *
  * The version is the same literal `openConversation()` already sends, so both
- * chat paths — the pool's and the automation's — claim the same client.
+ * chat paths — the pool's and the automation's — claim the same client. It is
+ * read per region because the two builds ship DIFFERENT app versions: the
+ * plugin pairs `X-IDE-Version` with the build it is talking to (`sign()` in
+ * `opencode-workbuddy-auth@0.2.81` uses `appOf(site)`: 5.13.2 CN, 5.12.5
+ * global). One shared literal claimed a version the installed clients of that
+ * build never had.
  */
-const CHAT_IDENTITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
-  'X-IDE-Name': 'WorkBuddy',
-  'X-IDE-Type': 'WorkBuddy',
-  'X-IDE-Version': '5.5.6',
+const IDE_APP_VERSION: Readonly<Record<WorkBuddyRegion, string>> = Object.freeze({
+  cn: '5.13.2',
+  global: '5.12.5',
 })
+
+function chatIdentityHeaders(region: WorkBuddyRegion): Record<string, string> {
+  return {
+    'X-IDE-Name': 'WorkBuddy',
+    'X-IDE-Type': 'WorkBuddy',
+    'X-IDE-Version': IDE_APP_VERSION[region],
+  }
+}
 
 /**
  * System-prompt strings the gateway treats as evidence of a non-official
@@ -923,7 +982,7 @@ export function chatCompletionHeaders(
   const identity = conversationIdentityOf(conversationKey)
   return {
     ...chatHeaders(credential),
-    ...CHAT_IDENTITY_HEADERS,
+    ...chatIdentityHeaders(regionOf(credential.domain)),
     'X-Conversation-ID': identity.conversationId,
     'X-Conversation-Request-ID': identity.conversationRequestId,
     'acp-connection-id': identity.acpConnectionId,
@@ -936,12 +995,22 @@ export function chatCompletionHeaders(
   }
 }
 
-/** Refresh-endpoint headers; X-Refresh-Token appears here and nowhere else. */
+/**
+ * Refresh-endpoint headers; X-Refresh-Token appears here and nowhere else.
+ *
+ * `X-Auth-Refresh-Source` names the component that rotated the token, and the
+ * two maintained implementations disagree with what this plugin used to send:
+ * the vendored channel pack sends `ide-main` (`pack.js`'s
+ * `AUTH_REFRESH_SOURCE`), and `opencode-workbuddy-auth@0.2.81` sends `plugin`
+ * on both builds. `workbuddy` was not a spelling either of them uses. Aligned to
+ * `plugin`, the reference implementation this file's header set is measured
+ * against.
+ */
 function refreshHeaders(credential: WorkBuddyCredential): Record<string, string> {
   const headers: Record<string, string> = {
     ...commonHeaders(credential),
     'X-Refresh-Token': credential.refreshToken,
-    'X-Auth-Refresh-Source': 'workbuddy',
+    'X-Auth-Refresh-Source': 'plugin',
   }
   if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
     headers['X-Enterprise-Id'] = credential.enterpriseId
@@ -961,7 +1030,7 @@ const CHAT_TIMEOUT_MS = 90_000
 const SSE_SCAN_LIMIT = 1 << 20
 /** Server request ids look like `cmb-<32 hex>` or a bare 32 hex string. */
 const SERVER_ID_PATTERN = /"id"\s*:\s*"((?:cmb-)?[0-9a-f]{32})"/
-const DESKTOP_TASK_UA = 'WorkBuddy/5.5.6 WorkBuddy/5.5.6 CLI/2.137.1'
+const DESKTOP_TASK_UA = 'WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0'
 
 /**
  * Derive a stable 36-hex device id from the account uid.
@@ -1176,6 +1245,57 @@ function contentOfFrame(frame: string): string {
 /** Business codes the gateway uses for "this account is risk-flagged". */
 const RISK_BLOCK_CODES: readonly string[] = ['11140', '11141']
 
+/** True when `body` carries `code` as a JSON business code, in any spelling. */
+function bodyHasCode(body: string, code: string): boolean {
+  return body.includes(`"code":${code}`)
+    || body.includes(`"code": ${code}`)
+    || body.includes(`"code":"${code}"`)
+}
+
+/**
+ * Classify a business code that arrived as `{code, msg}` instead of an HTTP status.
+ *
+ * Both gateways answer some failures inside a 200 with a non-zero `code` and no
+ * usable `choices`, and the international one also wraps risk control this way.
+ * The caller only reaches this once it has proved the answer is an envelope, not
+ * a completion (see `chatStream`), so an unknown code is left to the HTTP status.
+ */
+export function classifyEnvelopeCode(code: number): UpstreamErrorKind | undefined {
+  const text = String(code)
+  if (RISK_BLOCK_CODES.includes(text)) return 'risk_blocked'
+  if (HARD_CREDIT_CODES.includes(text)) return 'hard_credit'
+  if (text === '12153') return 'session_dead'
+  return undefined
+}
+
+/**
+ * The non-zero business code of a 2xx JSON refusal, or undefined.
+ *
+ * Only called on an answer that is not a stream, and it refuses to call a body
+ * a refusal when it carries `choices`: a completion that also happens to have a
+ * top-level `code` field is still a completion.
+ */
+function refusalEnvelopeCode(text: string): number | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+  const record = parsed as Record<string, unknown>
+  if (Array.isArray(record['choices'])) return undefined
+  const direct = typeof record['code'] === 'number' ? record['code'] : Number.NaN
+  const error = record['error']
+  const nested = typeof error === 'object' && error !== null
+    && typeof (error as Record<string, unknown>)['code'] === 'number'
+    ? (error as Record<string, unknown>)['code'] as number
+    : Number.NaN
+  const code = Number.isFinite(direct) ? direct : nested
+  if (!Number.isFinite(code) || code === 0) return undefined
+  return code
+}
+
 export function classifyUpstreamError(status: number, body: string): UpstreamErrorKind {
   // 确定性的 HTTP 状态先判：402 是明确的额度耗尽（整账号冷却），429 是明确的
   // 限流（per-model 冷却）。这两个不能被正文里的字样翻案。
@@ -1199,12 +1319,18 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
    * `11140` is what the gateway returns when the ACCOUNT is flagged. It arrives with 403, so
    * the blanket rule below swallowed it into `session_dead` and the card told the user their
    * key was invalid — several times, since re-signing in changes nothing about a flag.
+   *
+   * The status set is wider than 403 on purpose. The same flag is measured arriving as 400
+   * with the code in the body (the envelope case is `classifyEnvelopeCode`), and those fell
+   * through every marker table to `client`: terminal in the shim, so the pool stopped on the
+   * flagged account instead of switching to a healthy one. 401 is deliberately NOT included —
+   * an auth failure that mentions a stray number is still an auth failure, and parking it as
+   * flagged would hide a fixable session (`tests/risk-blocked-classification.test.ts`).
    */
-  if (status === 403) {
+  const riskEligible = status === 400 || status === 403 || (status >= 200 && status < 300)
+  if (riskEligible) {
     for (const code of RISK_BLOCK_CODES) {
-      if (body.includes(`"code":${code}`) || body.includes(`"code": ${code}`) || body.includes(`"code":"${code}"`)) {
-        return 'risk_blocked'
-      }
+      if (bodyHasCode(body, code)) return 'risk_blocked'
     }
   }
   if (status === 401 || status === 403) return 'session_dead'
@@ -1278,20 +1404,86 @@ export function isNoCompensation(error: unknown): boolean {
 }
 
 /**
+ * How far ahead a reset time is still believable, as a guard against a parse
+ * that would otherwise park a model for years.
+ *
+ * The vendor's own window is a day (`deepseek-v4.1-flash`'s token window resets
+ * 24 h after it opens), so anything past a week is a misread number, not a real
+ * reset — the caller then falls back to its short cooldown instead of freezing
+ * the model.
+ */
+const MAX_TRUSTED_RESET_HORIZON_MS = 7 * 24 * 60 * 60 * 1000
+
+/** A `UTC+8` / `GMT-5` offset in minutes east of UTC, or undefined. */
+function resetOffsetMinutes(body: string): number | undefined {
+  const match = /\b(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?\b/i.exec(body)
+  if (match === null) return undefined
+  const minutes = Number(match[2]) * 60 + Number(match[3] ?? 0)
+  // Real offsets never exceed +14:00; beyond that the number is part of
+  // something else (a version string, a request id).
+  if (!Number.isFinite(minutes) || minutes > 14 * 60) return undefined
+  return match[1] === '-' ? -minutes : minutes
+}
+
+/**
  * Parse the reset time the upstream reports for a rate limit, when present.
- * Recognises an epoch-millisecond field and the Chinese-localised sentence
- * form, so the pool can resume exactly when the window reopens.
+ *
+ * Three shapes are recognised, in the order the vendor uses them:
+ *
+ *   1. a `resetAt`/`resetTime` epoch-millisecond field;
+ *   2. the English sentence the international build sends —
+ *      `your usage will reset at 2026-10-20 19:47:41 UTC+8` — the only place
+ *      that build ever names its window (its credit meter does not show the
+ *      token allowance at all);
+ *   3. the Chinese sentence the domestic build sends —
+ *      `将在 2026-11-02 19:17:02 UTC+8 重置`.
+ *
+ * Both sentence forms are wall-clock times in a NAMED offset, so the offset is
+ * read too: parsing `2026-10-20 19:47:41` with `Date.parse` alone reads the
+ * machine's zone, which is right only on a UTC+8 host. When no offset is named
+ * the old local-time reading is kept, since that is the only guess available.
  */
 export function parseRateLimitReset(body: string): number | undefined {
   const epochMs = /"(?:resetAt|reset_at|resetTime|reset_time)"\s*:\s*(\d{13})/.exec(body)
-  if (epochMs !== null) return Number(epochMs[1])
+  if (epochMs !== null) return trustReset(Number(epochMs[1]))
 
-  const localized = /将在\s*([0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2})/.exec(body)
-  if (localized !== null) {
-    const parsed = Date.parse(localized[1]!.replace(' ', 'T'))
-    if (!Number.isNaN(parsed)) return parsed
+  const named = /(?:reset at|将在)\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/i.exec(body)
+  if (named === null) return undefined
+  const offsetMinutes = resetOffsetMinutes(body)
+  const parsed = offsetMinutes === undefined
+    ? Date.parse(`${named[1]}-${named[2]}-${named[3]}T${named[4]}:${named[5]}:${named[6]}`)
+    : Date.UTC(
+      Number(named[1]), Number(named[2]) - 1, Number(named[3]),
+      Number(named[4]), Number(named[5]), Number(named[6]),
+    ) - offsetMinutes * 60_000
+  return trustReset(parsed)
+}
+
+/** Reject non-finite and implausibly distant instants. */
+function trustReset(value: number): number | undefined {
+  if (!Number.isFinite(value) || value <= 0) return undefined
+  if (value - Date.now() > MAX_TRUSTED_RESET_HORIZON_MS) return undefined
+  return value
+}
+
+/**
+ * Parse a `Retry-After` header into a wait in milliseconds.
+ *
+ * RFC 9110 allows both spellings, and the gateway uses either: a delta in whole
+ * seconds, or an HTTP-date. A date in the past means "no wait left", so it
+ * collapses to 0 rather than to a negative offset.
+ */
+export function parseRetryAfter(value: string | null | undefined, now: number = Date.now()): number | undefined {
+  if (value === null || value === undefined) return undefined
+  const text = value.trim()
+  if (text === '') return undefined
+  if (/^\d+$/u.test(text)) {
+    const seconds = Number(text)
+    return Number.isFinite(seconds) ? seconds * 1000 : undefined
   }
-  return undefined
+  const at = Date.parse(text)
+  if (Number.isNaN(at)) return undefined
+  return Math.max(0, at - now)
 }
 
 /** Parse the upstream's `credits` string into a multiplier. */
@@ -1917,13 +2109,53 @@ export class WorkBuddyUpstreamClient {
     } catch (error: unknown) {
       return { ok: false, kind: 'server', status: 0, message: `transport error: ${String(error)}` }
     }
-    if (response.ok) return { ok: true, response }
+    if (response.ok) return await this.inspectSuccessfulAnswer(response)
     const text = (await response.text().catch(() => '')).slice(0, ERROR_BODY_LIMIT)
+    const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
     return {
       ok: false,
       kind: classifyUpstreamError(response.status, text),
       status: response.status,
       message: text,
+      ...retryAfterMs === undefined ? {} : { retryAfterMs },
+    }
+  }
+
+  /**
+   * Turn a 2xx into either the stream to serve or the refusal it really is.
+   *
+   * Not every refusal carries a 4xx: both gateways answer some of them as a 200
+   * with `{code: <non-zero>, msg}` and no `choices` — risk control (`11140`) is
+   * measured this way on the international build. Treating those as success
+   * handed the caller an empty completion, which read as "the model said
+   * nothing" and left the flagged account in rotation.
+   *
+   * The SSE branch is untouched by design: a stream cannot be inspected without
+   * consuming it, and every measured refusal of this shape is a JSON answer.
+   * A plain JSON completion is read and handed back as a rebuilt Response, so a
+   * successful non-streaming call loses nothing.
+   */
+  private async inspectSuccessfulAnswer(response: Response): Promise<ChatStreamResult> {
+    const type = response.headers.get('content-type') ?? ''
+    if (type.includes('text/event-stream')) return { ok: true, response }
+    const text = await response.text().catch(() => '')
+    const refusal = refusalEnvelopeCode(text)
+    if (refusal === undefined) {
+      return {
+        ok: true,
+        response: new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        }),
+      }
+    }
+    const message = text.slice(0, ERROR_BODY_LIMIT)
+    return {
+      ok: false,
+      kind: classifyEnvelopeCode(refusal) ?? classifyUpstreamError(response.status, message),
+      status: response.status,
+      message,
     }
   }
 
@@ -2737,7 +2969,7 @@ export class WorkBuddyUpstreamClient {
         method: 'POST',
         headers: {
           ...chatHeaders(credential),
-          ...CHAT_IDENTITY_HEADERS,
+          ...chatIdentityHeaders(regionOf(credential.domain)),
           'Accept': 'text/event-stream',
           'User-Agent': DESKTOP_TASK_UA,
           'X-Conversation-ID': conversationId,

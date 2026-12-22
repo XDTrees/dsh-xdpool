@@ -408,6 +408,14 @@ type ChatStreamResult = {
   kind: UpstreamErrorKind;
   status: number;
   message: string;
+  /**
+   * The wait the gateway asked for in `Retry-After`, in ms.
+   *
+   * Carried separately from `message` because it is the only reset signal a
+   * 429 sometimes has: the international build names one in prose, but a
+   * gateway in front of it may answer a bare 429 with the header alone.
+   */
+  retryAfterMs?: number;
 };
 interface UpstreamClientOptions {
   /** Injectable fetch, primarily for tests. */
@@ -428,8 +436,21 @@ type WorkBuddyRegion = 'cn' | 'global';
 export declare function classifyUpstreamError(status: number, body: string): UpstreamErrorKind;
 /**
  * Parse the reset time the upstream reports for a rate limit, when present.
- * Recognises an epoch-millisecond field and the Chinese-localised sentence
- * form, so the pool can resume exactly when the window reopens.
+ *
+ * Three shapes are recognised, in the order the vendor uses them:
+ *
+ *   1. a `resetAt`/`resetTime` epoch-millisecond field;
+ *   2. the English sentence the international build sends —
+ *      `your usage will reset at 2026-10-20 19:47:41 UTC+8` — the only place
+ *      that build ever names its window (its credit meter does not show the
+ *      token allowance at all);
+ *   3. the Chinese sentence the domestic build sends —
+ *      `将在 2026-11-02 19:17:02 UTC+8 重置`.
+ *
+ * Both sentence forms are wall-clock times in a NAMED offset, so the offset is
+ * read too: parsing `2026-10-20 19:47:41` with `Date.parse` alone reads the
+ * machine's zone, which is right only on a UTC+8 host. When no offset is named
+ * the old local-time reading is kept, since that is the only guess available.
  */
 export declare function parseRateLimitReset(body: string): number | undefined;
 /** One growth-centre task, flattened from the upstream's loosely-shaped entry. */
@@ -647,6 +668,21 @@ export declare class WorkBuddyUpstreamClient {
   completeChat(credential: WorkBuddyCredential, prepared: string, signal?: AbortSignal, conversationKey?: string): Promise<string>;
   /** Forward one chat completion. Never throws for upstream failures. */
   chatStream(credential: WorkBuddyCredential, prepared: string, signal?: AbortSignal, conversationKey?: string): Promise<ChatStreamResult>;
+  /**
+   * Turn a 2xx into either the stream to serve or the refusal it really is.
+   *
+   * Not every refusal carries a 4xx: both gateways answer some of them as a 200
+   * with `{code: <non-zero>, msg}` and no `choices` — risk control (`11140`) is
+   * measured this way on the international build. Treating those as success
+   * handed the caller an empty completion, which read as "the model said
+   * nothing" and left the flagged account in rotation.
+   *
+   * The SSE branch is untouched by design: a stream cannot be inspected without
+   * consuming it, and every measured refusal of this shape is a JSON answer.
+   * A plain JSON completion is read and handed back as a rebuilt Response, so a
+   * successful non-streaming call loses nothing.
+   */
+  private inspectSuccessfulAnswer;
   /** POST the token-refresh endpoint; the caller merges the outcome. */
   refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome>;
   /**
@@ -1109,6 +1145,17 @@ interface WorkBuddyAccount {
   modelCooldowns: Record<string, number>;
   /** Consecutive rate-limit hits, for diagnostics. */
   rateLimitHits: number;
+  /**
+   * SHA-256 of a refresh token the upstream said it had revoked.
+   *
+   * A digest — never the token itself — so the fact can be written to the store
+   * and logged without widening where the plaintext appears. It survives
+   * restarts and outlives the 30-minute `credentialDeadUntilMs` mark, because
+   * the failure it records is terminal: replaying a revoked refresh token is
+   * what gets a whole sign-in chain revoked. It clears itself the moment the
+   * account carries a different refresh token (a new sign-in or scan login).
+   */
+  revokedRefreshSha256?: string;
   /**
    * Epoch ms until which this account is skipped because the upstream REJECTED
    * its sign-in (401/403), not because of a rate limit.
@@ -1594,6 +1641,16 @@ export declare class WorkBuddyAccountPool {
    */
   anyAvailable(modelId?: string, region?: WorkBuddyRegion, reserveExempt?: ReadonlySet<string>): boolean;
   /**
+   * How long until the soonest cooling account for this model can be tried again.
+   *
+   * Exposed so a 429 can say `retry in ~42m` instead of leaving the reader to
+   * guess whether "cooling" means seconds or the rest of the day. Accounts that
+   * are disabled, revoked or parked below their credit floor are skipped: their
+   * recovery is not a matter of waiting, so quoting them would be a false wait.
+   * Returns undefined when nothing is cooling — the caller then says nothing.
+   */
+  soonestRecoveryMs(modelId?: string, region?: WorkBuddyRegion): number | undefined;
+  /**
    * The pool ordered into three bands, so a resting account is deferred instead of
    * discarded.
    *
@@ -1954,6 +2011,40 @@ export declare class WorkBuddyAccountPool {
    */
   freshCredential(id: string): Promise<WorkBuddyCredential | undefined>;
   private ensureFresh;
+  /**
+   * Spend one refresh token, serialized against every other process doing the same.
+   *
+   * The in-process single-flight above covers concurrent requests; this covers
+   * the OTHER refreshers on the machine — most of all the channel pack's own
+   * 30-minute `refreshAll`, which holds the same credentials for accounts it
+   * signed in. Rotating twice is not a slow path, it is a destructive one.
+   *
+   * Inside the lease the store is read again: if another process already spent
+   * this token and saved the answer, that answer is adopted and no request goes
+   * out. A lease that cannot be taken is logged and treated as a transient
+   * failure — one unrefreshed token is recoverable, a wrong "revoked" verdict is not.
+   */
+  private refreshUnderLease;
+  /**
+   * Take another process's rotation instead of spending the one we hold.
+   *
+   * Two things count as "already handled": the store row carries a credential
+   * issued later than ours (adopt it), or it records the very token we hold as
+   * revoked (adopt the verdict, so the caller stops asking).
+   */
+  private adoptStoredRotation;
+  /** The upstream round trip itself, plus the two durable outcomes it can have. */
+  private spendRefresh;
+  /**
+   * Write one account's rotated credential (and its flags) into the latest store.
+   *
+   * Read-merge-write inside the store transaction, and the merge REFUSES to
+   * replace a credential another process issued later — the same rule
+   * {@link adoptStoredRotation} applies in the other direction. Only a material
+   * change is written: a refresh that hands back the same token and expiry has
+   * nothing worth spending an at-rest write on.
+   */
+  private persistAccountRow;
   /**
    * Cool a whole account after the upstream reports its credits are spent.
    *

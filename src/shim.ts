@@ -294,6 +294,36 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
  * turn rather than leaving the user staring at a spinner.
  */
 const MEMBER_TIMEOUT_MS = 180_000
+
+/**
+ * When a rate-limited account should be tried again.
+ *
+ * The reset the upstream NAMES wins, because that is the window it is enforcing
+ * (the international build's token allowance resets a day after it opens, and
+ * only the refusal ever says so). `Retry-After` is the fallback for a gateway
+ * that answers a bare 429, and no answer at all leaves the pool's short cooldown
+ * in charge.
+ */
+function rateLimitResetAt(result: { message: string; retryAfterMs?: number }): number | undefined {
+  const named = parseRateLimitReset(result.message)
+  if (named !== undefined) return named
+  return result.retryAfterMs === undefined ? undefined : Date.now() + result.retryAfterMs
+}
+
+/**
+ * A wait, short and human: `~35s`, `~42m`, `~3h`.
+ *
+ * Rounded DOWN on purpose — "~42m" must never promise more than what is left —
+ * and capped at hours because a day-scale wait is better said in hours than in
+ * a four-digit minute count.
+ */
+function formatRetryIn(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return `~${String(Math.max(1, Math.floor(ms / 1000)))}s`
+  if (minutes < 60) return `~${String(minutes)}m`
+  return `~${String(Math.floor(minutes / 60))}h`
+}
+
 /** HTTP status each upstream failure class surfaces as. */
 const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   hard_credit: 402,
@@ -1523,7 +1553,7 @@ function withBareModelId(raw: string, modelId: string): string {
           return
         }
         last = { kind: result.kind, status: result.status, message: result.message }
-        if (result.kind === 'soft_rate') pool.penalize(account.id, parseRateLimitReset(result.message), member.modelId)
+        if (result.kind === 'soft_rate') pool.penalize(account.id, rateLimitResetAt(result), member.modelId)
         else if (result.kind === 'session_dead') pool.penalizeCredentialDead(account.id)
         // A flagged account is not a dead one: refreshing its token changes nothing, so the
         // pool cools it and moves on rather than retrying the same credential (issue #127).
@@ -1842,11 +1872,21 @@ function withBareModelId(raw: string, modelId: string): string {
           // user's only move is to wait; naming the twin gives them a way out
           // that costs a little rather than nothing.
           const twin = modelId === undefined ? undefined : paidTwinHint(modelId)
+          /**
+           * How long the wait actually is.
+           *
+           * "cooling" alone left the reader unable to tell twenty seconds from
+           * the rest of the day, and the honest answer is already known: the
+           * soonest account's remaining cooldown. Quoted only when something IS
+           * cooling, so the sentence never promises a wait nobody scheduled.
+           */
+          const recovery = pool.soonestRecoveryMs(modelId, region)
+          const wait = recovery === undefined ? '' : `, retry in ${formatRetryIn(recovery)}`
           writeOpenAIError(
             res,
             429,
             'soft_rate',
-            `${subject} (${why.cooling}/${why.total} cooling, tried ${tried.length})`
+            `${subject} (${why.cooling}/${why.total} cooling, tried ${tried.length}${wait})`
               + `${tried.length === 0 ? '' : `: ${tried.join(' → ')}`}${upstream}`
               + (twin === undefined ? '' : ` — ${twin}`),
           )
@@ -2570,7 +2610,7 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       continue
     }
     if (result.kind === 'soft_rate') {
-      pool.penalize(account.id, parseRateLimitReset(result.message), modelId)
+      pool.penalize(account.id, rateLimitResetAt(result), modelId)
       continue
     }
     return { ok: false, detail: `upstream ${result.kind} after compaction` }

@@ -47,6 +47,15 @@ export interface StoredAccount {
   cooldownUntilMs?: number
   /** Unexpired dead-credential cooldown timestamp (ms). */
   credentialDeadUntilMs?: number
+  /**
+   * SHA-256 of a refresh token the upstream has REVOKED.
+   *
+   * The digest never expires on a timer: the only thing that clears it is a
+   * credential carrying a different refresh token (a new sign-in). See
+   * `refreshRevoked()` in accounts.ts for why replaying a revoked token is worse
+   * than leaving the account parked.
+   */
+  revokedRefreshSha256?: string
 }
 
 /**
@@ -61,6 +70,7 @@ interface PersistableAccount {
   modelCooldowns?: Record<string, number>
   cooldownUntilMs?: number
   credentialDeadUntilMs?: number
+  revokedRefreshSha256?: string
 }
 
 /** Absolute path of the durable account list. */
@@ -243,6 +253,77 @@ export async function withAccountStoreTransaction<T>(path: string, work: () => P
 }
 
 /**
+ * How long one refresh waits for another process's refresh before giving up.
+ *
+ * Longer than the refresh request's own timeout (30 s) on purpose: the point of
+ * waiting is to adopt the rotation the other holder is about to save, and a
+ * waiter that gives up first would spend the same refresh token a second time.
+ */
+function refreshLeaseWaitMs(): number {
+  const raw = Number(process.env['DSH_XDPOOL_REFRESH_LEASE_WAIT_MS'] ?? '')
+  return Number.isSafeInteger(raw) && raw >= 50 ? raw : 45_000
+}
+
+/**
+ * Serialize ONE account's token refresh across processes — a lease, not the store lock.
+ *
+ * Rotating a refresh token is destructive: the upstream treats the old one as
+ * spent, and a second consumer of it is answered `invalid_grant`/`12153` and may
+ * have the whole sign-in revoked (the plugin this file's refresh path is modelled
+ * on records five accounts revoked at once, plugins#2156). Two refreshers can
+ * reach the same token here — this pool, and the channel pack's own 30-minute
+ * `refreshAll` — so the spend has to be serialized.
+ *
+ * It is a SEPARATE lock file from `accounts.json.lock` because a refresh holds
+ * it across a network round trip: sharing the store's lock would make every scan
+ * and every cooldown write wait on the network, and fail after `storeLockWaitMs`.
+ * The holder re-reads the store once it has the lease, so a rotation another
+ * process already saved is adopted instead of being spent again.
+ *
+ * Reclamation mirrors the store lock: only an owner this host can prove dead is
+ * ever taken over, and anything else fails closed.
+ */
+export async function withRefreshLease<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const lockPath = `${path}.refresh.lock`
+  await ensureSecretDir(join(path, '..'))
+  const deadline = Date.now() + refreshLeaseWaitMs()
+  let handle
+  let reclaimed = false
+  while (handle === undefined) {
+    try {
+      handle = await open(lockPath, 'wx', 0o600)
+      const owner: StoreLockOwner = { pid: process.pid, host: hostname(), startedAt: new Date().toISOString() }
+      await handle.write(JSON.stringify(owner))
+    } catch (error) {
+      if (handle !== undefined) {
+        await handle.close().catch(() => undefined)
+        await unlink(lockPath).catch(() => undefined)
+        handle = undefined
+      }
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      if (Date.now() >= deadline) {
+        if (!reclaimed) {
+          const owner = await readStoreLockOwner(lockPath)
+          if (owner !== undefined && storeLockOwnerIsDead(owner)) {
+            await unlink(lockPath).catch(() => undefined)
+            reclaimed = true
+            continue
+          }
+          throw new Error(
+            `Another process is refreshing this account's token (${owner === undefined
+              ? 'unidentifiable owner'
+              : `pid ${owner.pid} on ${owner.host} since ${owner.startedAt}`}); lock file: ${lockPath}`,
+          )
+        }
+        throw new Error(`Token refresh lease stayed locked after reclaiming a dead owner; lock file: ${lockPath}`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  try { return await work() } finally { await handle.close(); await unlink(lockPath) }
+}
+
+/**
  * Read valid records with diagnostics. A damaged primary is never rewritten;
  * a validated previous generation can supply missing records in memory.
  */
@@ -307,6 +388,10 @@ export async function saveStoredAccounts(path: string, accounts: readonly Persis
     const credentialDeadUntilMs = typeof account.credentialDeadUntilMs === 'number' && account.credentialDeadUntilMs > now
       ? account.credentialDeadUntilMs
       : undefined
+    const revokedRefreshSha256 = typeof account.revokedRefreshSha256 === 'string'
+      && account.revokedRefreshSha256 !== ''
+      ? account.revokedRefreshSha256
+      : undefined
     return {
       id: account.id,
       label: account.label,
@@ -315,6 +400,7 @@ export async function saveStoredAccounts(path: string, accounts: readonly Persis
       ...(Object.keys(activeModels).length === 0 ? {} : { modelCooldowns: activeModels }),
       ...(cooldownUntilMs === undefined ? {} : { cooldownUntilMs }),
       ...(credentialDeadUntilMs === undefined ? {} : { credentialDeadUntilMs }),
+      ...(revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256 }),
     }
   })
   const document = JSON.stringify({ version: 1, accounts: stored }, null, 2) + '\n'
