@@ -25,16 +25,18 @@ const sseError = (code: number, msg: string): string => `data: ${JSON.stringify(
 
 function fakeBeacon(options: { failGetUskey?: boolean; emptyUskey?: boolean } = {}) {
   const commons: Record<string, string>[] = []
+  const identities: [string, string][] = []
   const mod = {
     init: () => 0,
     setCommonParams: (common: Record<string, string>) => { commons.push(common) },
+    setLoginIdentity: (openid: string, loginType: string) => { identities.push([openid, loginType]) },
     getUskey: () => {
       if (options.failGetUskey === true) throw new Error('boom')
       return options.emptyUskey === true ? '' : 'SIGNED-TICKET'
     },
     getQimei: () => '',
   }
-  return { mod, commons }
+  return { mod, commons, identities }
 }
 
 /** 记录每次 fetch 的请求，并按顺序返回给定响应。 */
@@ -107,7 +109,7 @@ describe('the chat path refuses to send an unsigned request', () => {
 })
 
 describe('setCommonParams follows the account in use', () => {
-  it('passes the current account every time, including its login type', async () => {
+  it('passes the current account every time, with its own login type (1/2)', async () => {
     const { mod, commons } = fakeBeacon()
     setMarvisBeaconLoaderForTesting(() => mod)
     recordFetch([okStream(), okStream()])
@@ -116,20 +118,39 @@ describe('setCommonParams follows the account in use', () => {
     await chat(WX)
 
     expect(commons).toHaveLength(2)
-    expect(commons[0]).toEqual({ guid: QQ.guid, login_openid: QQ.openid, login_type: '6' })
-    expect(commons[1]).toEqual({ guid: WX.guid, login_openid: WX.openid, login_type: '6' })
+    /*
+      SDK 侧要的是**账号自己的** QC/WX 码（1/2），不是聊天头里的 `6`：前者是登录身份，
+      后者是 client 的 LOGIN_TYPE_PC_MARVIS。两边混用会让票绑错身份 → 4100404。
+    */
+    expect(commons[0]).toEqual({ guid: QQ.guid, login_openid: QQ.openid, login_type: '1' })
+    expect(commons[1]).toEqual({ guid: WX.guid, login_openid: WX.openid, login_type: '2' })
     // 两个号之间没有把 guid 串在一起。
     expect(commons[0]?.['guid']).not.toBe(commons[1]?.['guid'])
   })
 
-  it('lets MARVIS_LOGIN_TYPE override the Beacon value', async () => {
+  it('binds each ticket to its account with the SDK login identity (QC / WX)', async () => {
+    const { mod, identities } = fakeBeacon()
+    setMarvisBeaconLoaderForTesting(() => mod)
+    recordFetch([okStream(), okStream()])
+
+    await chat(QQ)
+    await chat(WX)
+
+    // 不调用 setLoginIdentity，票里没有账号绑定，上游会按未登录身份 4100404。
+    expect(identities).toEqual([
+      [QQ.openid, 'QC'],
+      [WX.openid, 'WX'],
+    ])
+  })
+
+  it('falls back to MARVIS_LOGIN_TYPE only when the account carries no login type', async () => {
     const { mod, commons } = fakeBeacon()
     setMarvisBeaconLoaderForTesting(() => mod)
     recordFetch([okStream()])
     const previous = process.env['MARVIS_LOGIN_TYPE']
     process.env['MARVIS_LOGIN_TYPE'] = '9'
     try {
-      await chat(QQ)
+      await chat({ ...QQ, loginType: '' } as typeof QQ)
     } finally {
       if (previous === undefined) delete process.env['MARVIS_LOGIN_TYPE']
       else process.env['MARVIS_LOGIN_TYPE'] = previous

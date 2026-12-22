@@ -101,6 +101,54 @@ describe('the chat headers', () => {
     // 401 and sends the reader looking for an expired session.
     expect(chatHeaders(account, ctx)['Ual-Access-Signature']).toBeUndefined()
   })
+
+  it('always declares the PC chat login type, not the account QQ/WeChat code', () => {
+    /*
+      官方客户端发 chat 时 `Ual-Access-Login-Type` 恒为 `6`（LOGIN_TYPE_PC_MARVIS）。
+      账号自己的 1/2 只用于 SDK 的登录身份绑定；拿它发 chat 会让头与票对不上 → 4100404。
+    */
+    for (const loginType of ['1', '2']) {
+      const headers = chatHeaders({ ...account, loginType }, ctx)
+      expect(headers['Ual-Access-Login-Type'], loginType).toBe('6')
+    }
+  })
+
+  it('does not send headers the official client never sends', () => {
+    // 多一个特征头同样会被判风控；`Marvis-Model-Level` 是 0.2.61 明确删掉的那个。
+    expect(chatHeaders(account, ctx)['Marvis-Model-Level']).toBeUndefined()
+  })
+
+  it('keeps the two stainless headers lowercase, like the official SDK', () => {
+    const headers = chatHeaders(account, ctx)
+    expect(headers['x-stainless-read-timeout']).toBe('600.0')
+    expect(headers['x-stainless-retry-count']).toBe('0')
+    expect(headers['X-Stainless-Read-Timeout']).toBeUndefined()
+    expect(headers['X-Stainless-Retry-Count']).toBeUndefined()
+  })
+
+  it('builds the ext in the official field order, without originOpenID', () => {
+    const parsed = JSON.parse(chatHeaders(account, ctx)['Ual-Access-MarvisExt'] ?? '{}') as Record<string, unknown>
+    expect(Object.keys(parsed)).toEqual([
+      'osVersion',
+      'guid',
+      'uskey',
+      'nonce',
+      'reqScene',
+      'taskType',
+      'clientVersion',
+      'clientPlatform',
+      'clientPlatformVersion',
+      'isIoa',
+    ])
+    // 主 chat 的 reqScene 是 0；版本号是 1.60.3800.x 那一代。
+    expect(parsed['reqScene']).toBe(0)
+    expect(parsed['clientVersion']).toBe('1.60.3800.870')
+    expect(parsed['clientPlatformVersion']).toBe('1.60.3800.92')
+    expect(parsed['osVersion']).toBe('Windows-10-10.0.26200')
+    expect(parsed['isIoa']).toBe(false)
+    // originOpenID 只在 uskey 的 busInfo 里，ext 里没有这个字段（多了会被判风控）。
+    expect(parsed['originOpenID']).toBeUndefined()
+  })
 })
 
 describe('the business signature', () => {

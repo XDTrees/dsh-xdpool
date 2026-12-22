@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import {
   MARVIS_USKEY_MODES,
@@ -18,8 +18,9 @@ import { marvisLlmFailure } from '../src/marvis-host-adapter.ts'
  * uskey 两模式（auto / native）与失败归因。
  *
  * 这里守的边界：
- *   1. auto 只用原生组件；不可用时在 fetch 前中止，**不会**发随机票。
- *   2. native 不可用时同样中止，绝不发随机票。
+ *   1. auto 先走纯 JS 本地现签（需要 qimei36，504 字符）；签不了才退回原生组件；两者都不可用时
+ *      在 fetch 前中止，**不会**发随机票。
+ *   2. native 只走原生组件；不可用时同样中止，绝不发随机票。
  *   3. 旧设置里的 local 已移除：仍可读取，但按 auto 失败闭合，不再生成随机票。
  *   4. 4100404 风控 / 4100403 登录过期 / 配额限制各归各类；风控绝不自动换一种
  *      生成方式重发。普通 HTTP 403 只有正文明确写风控才算 risk。
@@ -189,6 +190,49 @@ describe('auto mode', () => {
     setMarvisBeaconLoaderForTesting(() => fakeBeacon(''))
     await expect(chat({ uskeyMode: 'auto' })).rejects.toThrow(/空票/u)
     expect(calls).toHaveLength(0)
+  })
+})
+
+describe('auto mode with qimei36', () => {
+  const QIMEI = 'a'.repeat(36)
+  let previous: string | undefined
+
+  beforeEach(() => {
+    previous = process.env['MARVIS_QIMEI36']
+    process.env['MARVIS_QIMEI36'] = QIMEI
+  })
+
+  afterEach(() => {
+    if (previous === undefined) delete process.env['MARVIS_QIMEI36']
+    else process.env['MARVIS_QIMEI36'] = previous
+  })
+
+  it('signs a 504-character local ticket and leaves the SDK untouched', () => {
+    const signed: string[] = []
+    setMarvisBeaconLoaderForTesting(() => fakeBeacon('NATIVE-TICKET', signed))
+    let ticket: MarvisUskeyTicket | undefined
+    const ext = marvisExt(QQ, marvisContext('main-auto'), {
+      uskeyMode: 'auto',
+      onTicket: (value) => { ticket = value },
+    })
+    expect(ticket?.source).toBe('local')
+    expect(ticket?.uskey).toHaveLength(504)
+    expect(ticket?.dir).toBeUndefined()
+    expect(ticket?.reason).toContain('本地现签')
+    expect(extOf({ 'Ual-Access-MarvisExt': ext })['uskey']).toHaveLength(504)
+    // 本地签成功就不该再调原生 SDK 出票。
+    expect(signed).toHaveLength(0)
+  })
+
+  it('attributes a 4100404 to the local signer without retrying through the SDK', async () => {
+    const signed: string[] = []
+    setMarvisBeaconLoaderForTesting(() => fakeBeacon('NATIVE-TICKET', signed))
+    const calls = recordFetch([jsonError(403, { code: 4100404, msg: '请求被风控拦截' })])
+    const error = await chat().catch((caught: unknown) => caught)
+    expect((error as MarvisError).kind).toBe('risk')
+    expect((error as Error).message).toContain('纯 JS 本地现签')
+    expect(calls).toHaveLength(1)
+    expect(signed).toHaveLength(0)
   })
 })
 

@@ -15,12 +15,15 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
+import { isMarvisQimei36, mintMarvisLocalUskey } from './marvis-local-uskey.ts'
 
 /** The one host this channel serves. */
 export const MARVIS_BASE = 'https://yybadaccess.3g.qq.com'
@@ -48,6 +51,15 @@ export const MARVIS_BROWSER_UA =
 
 /** The business id every request declares. */
 export const BUSINESS_ID = 'marvis_client'
+
+/**
+ * 聊天请求的 `Ual-Access-Login-Type`。
+ *
+ * 官方客户端发 chat 时恒为 `6`（agent 侧的 `LOGIN_TYPE_PC_MARVIS`），与账号本身是 QQ 还是
+ * 微信登录无关。拿账号自己的 `1` / `2` 发 chat，会让头与票里的身份对不上 → 4100404
+ * （0.2.61 于 2026-12-17 实测：改成 `6` 才过风控）。
+ */
+export const MARVIS_CHAT_LOGIN_TYPE = '6'
 
 /**
  * The signing key for `/v3/*`.
@@ -106,8 +118,8 @@ export const MARVIS_NATIVE_PLATFORM_REASON = '腾讯 Marvis 本地签名组件�
 /** 上游 appKey —— 来自 Marvis 客户端 `resources/.env` 的 `MARVIS_QIMEI_APPKEY`。 */
 const MARVIS_BEACON_APP_KEY = process.env['MARVIS_QIMEI_APPKEY'] ?? '0WIN06Y06DKV1IUQ'
 
-/** SDK 初始化版本；与 Marvis 1.60.3400.x 客户端一致。 */
-const MARVIS_BEACON_APP_VERSION = process.env['MARVIS_APP_VERSION'] ?? '1.60.3400.35'
+/** SDK 初始化版本；与 Marvis 1.60.3800.x 客户端一致（0.2.61 同一取值）。 */
+const MARVIS_BEACON_APP_VERSION = process.env['MARVIS_APP_VERSION'] ?? '1.60.3800.92'
 
 /** `getUskey` 的业务 id —— **不是** `/v3` 的 `marvis_client`，两者不是一回事。 */
 const MARVIS_BUS_ID = process.env['MARVIS_USKEY_BUSID'] ?? 'marvis'
@@ -117,6 +129,13 @@ interface MarvisBeacon {
   getUskey?: (busId: string, busInfo: string) => unknown
   getQimei?: () => unknown
   setCommonParams?: (common: Record<string, string>) => unknown
+  /**
+   * 官方 SDK 的登录身份绑定入口。
+   *
+   * 只有它能把「这张票属于哪个账号、哪种登录方式」写进票据；不调用它，票里没有账号绑定，
+   * 上游会按未登录身份判风控（4100404，0.2.61 实测）。`beacon_shim` 之类没有这个导出。
+   */
+  setLoginIdentity?: (openid: string, loginType: string) => unknown
 }
 
 /**
@@ -133,8 +152,11 @@ export interface MarvisDeviceIdentity {
 /**
  * uskey 生成模式。
  *
- *   - `auto`（默认）：只用官方 Windows 原生组件；不可用时在发请求前给出明确诊断并中止。
- *   - `native`：同 auto，只强调原生；不可用时在发请求前抛错，绝不退回随机票。
+ *   - `auto`（默认）：先用纯 JS 本地签 504 字符票（需要 qimei36；2026-12-18 起上游只认它），
+ *     本地签不了才退回官方 Windows 原生组件；两者都不可用时给出明确诊断并中止。
+ *   - `native`：只走官方组件（带 `setLoginIdentity` 绑定账号）；不可用时在发请求前抛错。
+ *
+ * 任何模式都不生成随机票。
  *
  * 旧的 `local`（随机占位）已移除：旧配置仍可读取，但按 `auto` 处理并失败闭合。
  * 模式只决定**请求怎么出票**；上游回 4100404 风控时绝不因为模式不同而换一种方式重试。
@@ -154,8 +176,13 @@ export function normalizeMarvisUskeyMode(raw: unknown): MarvisUskeyMode {
   return raw === 'native' ? 'native' : 'auto'
 }
 
-/** 一张 uskey 的实际来源。主线只剩官方原生组件。 */
-export type MarvisUskeySource = 'native'
+/**
+ * 一张 uskey 的实际来源。
+ *
+ *   - `local`：纯 JS 本地现签（504 字符，需要 qimei36；2026-12-18 起唯一能过上游的路径）；
+ *   - `native`：官方 Beacon SDK 现签（`beacon_napi.node`；上游已不再接受它，留作次选/对照）。
+ */
+export type MarvisUskeySource = 'local' | 'native'
 
 /** 一次出票的结果与来源说明（诊断、日志、错误文案共用）。 */
 export interface MarvisUskeyTicket {
@@ -197,6 +224,9 @@ export function resetMarvisNative(): void {
   marvisNativeDir = undefined
   marvisBeacon = undefined
   marvisBeaconError = ''
+  // 缓存目录可能换了（ensure 拷完组件 / 单测换了 MARVIS_NATIVE_DIR），qimei 也要重读。
+  marvisQimeiCached = ''
+  marvisQimeiResolved = false
 }
 
 /** 解析 native 目录，只做一次。 */
@@ -712,29 +742,157 @@ export function marvisBeaconProblem(): string {
 const LOGIN_PLACEHOLDER_BYTES = 376
 
 /**
- * 设备 qimei36；拿不到就是空串，调用方据此决定要不要带这个字段。
+ * 单测隔离开关：置 `1` 时 `marvisQimei36()` 只认显式环境变量，**不读本机文件、不调 SDK**。
  *
- * 非 Windows 平台除了环境变量之外不探任何目录 —— 与原生组件的平台闸门保持一致。
+ * 单测默认打开（`vitest.config.ts`）：否则同一份测试在装了客户端的机器上会读到真设备号，
+ * 出票来源从原生悄悄变成本地，结果随机器而变。
  */
-function marvisQimei36(identity: MarvisDeviceIdentity): string {
-  const fromEnv = (process.env['MARVIS_QIMEI36'] ?? '').trim()
-  if (fromEnv !== '') return fromEnv
-  if (process.platform !== 'win32') return ''
-  const { dir } = nativeDir()
+const QIMEI_DISABLE_ENV = 'MARVIS_QIMEI_DISABLE'
+
+/**
+ * 扫描本机 Marvis 客户端数据目录的开关，默认关闭。
+ *
+ * 0.2.61 会默认去 `%APPDATA%` / `%LOCALAPPDATA%` / `%TEMP%\Tencent\Marvis` 里翻
+ * `qimei36 <hex>`。那些 `.log` / `.ldb` 里同时可能躺在登录态，所以这里改成显式 opt-in：
+ * 需要时设 `MARVIS_QIMEI_SCAN=1`，默认只用 环境变量 / `qimei36.txt` / SDK `getQimei()`。
+ */
+const QIMEI_SCAN_ENV = 'MARVIS_QIMEI_SCAN'
+
+/** 扫描时跳过的目录。 */
+const QIMEI_SKIP_DIR = /(node_modules|Cache|GPUCache|Code Cache|Crashpad)/iu
+/** 扫描时只看这些文件类型。 */
+const QIMEI_FILE = /(\.log$|\.txt$|\.ldb$|\.sst$|\.json$|manifest|current)/iu
+/** 单个文件的上限，超过就不读。 */
+const QIMEI_MAX_FILE = 8 * 1024 * 1024
+/** `qimei36` 后面跟 36–40 位 hex。 */
+const QIMEI_RX = /qimei36\W{0,3}([0-9a-f]{36,40})\b/iu
+
+/** 本进程读到的设备 qimei36；设备不变，一次就够。 */
+let marvisQimeiCached = ''
+let marvisQimeiResolved = false
+
+/** qimei36 的一个来源：缓存目录里的文件。 */
+function readQimeiFile(dir: string): string {
   for (const name of ['qimei36.txt', 'qimei.txt']) {
     try {
       const value = readFileSync(join(dir, name), 'utf8').trim()
       if (value !== '') return value
     } catch { /* 文件不存在就继续 */ }
   }
-  const mod = loadMarvisBeacon()
-  if (mod === null || typeof mod.getQimei !== 'function') return ''
+  return ''
+}
+
+/**
+ * 把 SDK / 扫描得到的真值写进缓存目录，下次启动就不用再问 SDK。
+ *
+ * 先写临时文件再 rename：宿主被强杀时不会留下半截文件。写不进去（只读盘、目录不存在）就算了，
+ * 内存里已经有值，不影响本次会话。
+ */
+function persistQimei36(dir: string, value: string): void {
+  if (!isMarvisQimei36(value)) return
+  if (!existsSync(dir)) return
+  const target = join(dir, 'qimei36.txt')
+  const temp = `${target}.${String(process.pid)}.tmp`
   try {
-    const value = String(mod.getQimei() ?? '').trim()
-    return value === 'null' ? '' : value
+    writeFileSync(temp, `${value}\n`, 'utf8')
+    renameSync(temp, target)
   } catch {
+    try {
+      rmSync(temp, { force: true })
+    } catch { /* 清理失败不影响出票 */ }
+  }
+}
+
+/** 在客户端数据目录里找 `qimei36`。只在显式开启时调用，且只返回匹配到的那一段。 */
+function detectQimeiFromClientData(): string {
+  const scan = (dir: string, depth: number): string => {
+    if (depth > 5) return ''
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return ''
+    }
+    for (const entry of entries) {
+      const file = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (QIMEI_SKIP_DIR.test(entry.name)) continue
+        const found = scan(file, depth + 1)
+        if (found !== '') return found
+        continue
+      }
+      if (!entry.isFile() || !QIMEI_FILE.test(entry.name)) continue
+      try {
+        if (statSync(file).size > QIMEI_MAX_FILE) continue
+        const match = QIMEI_RX.exec(readFileSync(file, 'utf8'))
+        if (match?.[1] !== undefined) return match[1].toLowerCase()
+      } catch { /* 单个文件读不了就跳过 */ }
+    }
     return ''
   }
+  for (const base of [process.env['APPDATA'], process.env['LOCALAPPDATA'], process.env['TEMP']]) {
+    if (base === undefined || base === '') continue
+    const found = scan(join(base, 'Tencent', 'Marvis'), 0)
+    if (found !== '') return found
+  }
+  return ''
+}
+
+/** 单测用：清掉 qimei 缓存，让下一次调用重新按环境变量解析。 */
+export function resetMarvisQimeiForTesting(): void {
+  marvisQimeiCached = ''
+  marvisQimeiResolved = false
+}
+
+/**
+ * 设备 qimei36；拿不到就是空串，调用方据此决定要不要带这个字段。
+ *
+ * 取值顺序（与 0.2.61 对齐，扫描一步改为 opt-in）：
+ *   1. `MARVIS_QIMEI36` 环境变量；
+ *   2. 缓存目录里的 `qimei36.txt` / `qimei.txt`；
+ *   3. 原生 SDK 的 `getQimei()`（首次取到后原子落盘，下次直接读文件）；
+ *   4. `MARVIS_QIMEI_SCAN=1` 时，扫本机 Marvis 客户端数据目录。
+ *
+ * 非 Windows 平台除了环境变量之外不探任何目录 —— 与原生组件的平台闸门保持一致。
+ */
+export function marvisQimei36(identity: MarvisDeviceIdentity): string {
+  if (marvisQimeiCached !== '') return marvisQimeiCached
+  const fromEnv = (process.env['MARVIS_QIMEI36'] ?? '').trim()
+  if (fromEnv !== '') {
+    marvisQimeiCached = fromEnv
+    return fromEnv
+  }
+  if (marvisQimeiResolved) return ''
+  if (process.env[QIMEI_DISABLE_ENV] === '1') return ''
+  if (process.platform !== 'win32') return ''
+  marvisQimeiResolved = true
+  const { dir } = nativeDir()
+  const fromFile = readQimeiFile(dir)
+  if (fromFile !== '') {
+    marvisQimeiCached = fromFile
+    return fromFile
+  }
+  const mod = loadMarvisBeacon()
+  if (mod !== null && typeof mod.getQimei === 'function') {
+    try {
+      const value = String(mod.getQimei() ?? '').trim()
+      if (value !== '' && value !== 'null') {
+        marvisQimeiCached = value
+        persistQimei36(dir, value)
+        return value
+      }
+    } catch { /* 取不到就换下一条来源 */
+    }
+  }
+  if (process.env[QIMEI_SCAN_ENV] === '1') {
+    const scanned = detectQimeiFromClientData()
+    if (scanned !== '') {
+      marvisQimeiCached = scanned
+      persistQimei36(dir, scanned)
+      return scanned
+    }
+  }
+  return ''
 }
 
 /** 聊天请求必须真签，签不出来时抛这个错 —— 调用方据此在 fetch 之前中止。 */
@@ -746,26 +904,50 @@ export class MarvisSignatureError extends Error {
 }
 
 /**
- * 按当前账号重设 SDK 的 common 参数。
+ * 按当前账号重设 SDK 的 common 参数，并绑定登录身份。
  *
- * `setCommonParams` 改的是进程级单例，所以**每次出票前**都要重设；它和 `getUskey` 都是同步
- * 调用、中间没有 await，账号池里 A/B 两个号轮换时不会拿 A 的 guid 给 B 出票。
+ * `setCommonParams` / `setLoginIdentity` 改的都是进程级单例，所以**每次出票前**都要重设；
+ * 它们和 `getUskey` 都是同步调用、中间没有 await，账号池里 A/B 两个号轮换时不会拿 A 的 guid
+ * 给 B 出票。
  *
- * `login_type` 用的是 Beacon 自己的枚举（不是 Marvis 线上的 1/2）：magpie-marvis 对 **QQ 与
- * 微信都固定传 `6`**，没有按平台区分的实测映射 —— 所以这里维持同一个默认值，只留
- * `MARVIS_LOGIN_TYPE` 供需要时覆盖。微信的 Beacon 侧取值仍待实测，不做过度承诺。
+ * `login_type` 用**账号自己的** QC/WX 码（`1` / `2`），不是聊天头里的 `6`：前者是 SDK 侧的
+ * 登录身份，后者是 client 的 `LOGIN_TYPE_PC_MARVIS`。两边混用会让票绑错身份 → 4100404
+ * （0.2.61 于 2026-12-17 抓包实测：官方 beacon 上报里 login_type 是 `QC`）。
  */
 function applyCommonParams(mod: MarvisBeacon, identity: MarvisDeviceIdentity): void {
-  if (typeof mod.setCommonParams !== 'function') return
-  try {
-    mod.setCommonParams({
-      guid: identity.guid,
-      login_openid: identity.openid ?? '',
-      login_type: process.env['MARVIS_LOGIN_TYPE'] ?? '6',
-    })
-  } catch (error: unknown) {
-    marvisBeaconError = marvisBeaconError || `setCommonParams: ${reasonOf(error)}`
+  const loginType = identity.loginType !== undefined && identity.loginType !== ''
+    ? identity.loginType
+    : process.env['MARVIS_LOGIN_TYPE'] ?? '6'
+  if (typeof mod.setCommonParams === 'function') {
+    try {
+      mod.setCommonParams({
+        guid: identity.guid,
+        login_openid: identity.openid ?? '',
+        login_type: loginType,
+      })
+    } catch (error: unknown) {
+      marvisBeaconError = marvisBeaconError || `setCommonParams: ${reasonOf(error)}`
+    }
   }
+  /**
+   * 只把「这张票属于哪个账号、哪种登录方式」写进票据，上游才会按已登录身份校验。
+   * 不调用它 → 票里没有账号绑定 → 按未登录身份 4100404（0.2.61 实测）。
+   */
+  if (typeof mod.setLoginIdentity === 'function') {
+    try {
+      mod.setLoginIdentity(identity.openid ?? '', loginTypeWord(loginType))
+    } catch (error: unknown) {
+      marvisBeaconError = marvisBeaconError || `setLoginIdentity: ${reasonOf(error)}`
+    }
+  }
+}
+
+/** 账号的 `1` / `2`（或已经写好的 QC/WX）→ SDK 侧的身份词。 */
+function loginTypeWord(code: string): string {
+  const value = code.trim().toUpperCase()
+  if (value === '1' || value === 'QC') return 'QC'
+  if (value === '2' || value === 'WX') return 'WX'
+  return value === '' ? 'WX' : value
 }
 
 /**
@@ -781,31 +963,38 @@ export function loginPlaceholderUskey(): string {
 
 /**
  * 当前模式下这次出票会选哪个来源；不抛错、不出票，供诊断与错误归因。
- * 非 Windows 上探测只走平台闸门，不碰文件系统。
+ *
+ * `auto` 先看纯 JS 本地签票能不能用（唯一硬依赖是 qimei36），能用就直接用，不再碰原生 SDK；
+ * `native` 只走官方组件。非 Windows 上探测只走平台闸门，不碰文件系统。
  */
 export function selectMarvisUskeyBackend(mode: MarvisUskeyMode = 'auto'): {
   source: MarvisUskeySource | null
   reason: string
 } {
   const normalized = normalizeMarvisUskeyMode(mode)
+  if (normalized === 'auto' && isMarvisQimei36(marvisQimei36({ guid: '' }))) {
+    return { source: 'local', reason: '纯 JS 本地现签可用（504 字符，qimei36 已就绪）' }
+  }
   const mod = loadMarvisBeacon()
   if (mod !== null) {
     return { source: 'native', reason: `原生组件可用（目录 ${nativeDir().dir}）` }
   }
   const why = marvisBeaconError === '' ? '原生组件未能加载' : marvisBeaconError
-  if (normalized === 'native') return { source: null, reason: why }
+  if (normalized === 'native') {
+    return { source: null, reason: `${why}；不会使用随机票，请求会在发出前中止` }
+  }
   return {
     source: null,
-    reason: `auto 模式：原生组件不可用（${why}）；不会使用随机票或未验证的本地生成`,
+    reason: `auto 模式：本地纯 JS 现签缺 qimei36；原生组件不可用（${why}）；不会使用随机票，请求会在发出前中止`,
   }
 }
 
 /**
  * 出一张 uskey，并返回来源。
  *
- * 主线只剩官方原生组件一条出票实现。`auto` / `native` 在原生不可用时直接抛
- * `MarvisSignatureError`；原生已经加载但 `getUskey` 抛错或返回空票时同样中止，
- * 不会悄悄换票，也不会退回随机票。
+ * `auto`（默认）先用纯 JS 本地签 504 字符票；qimei36 拿不到、或本地签票本身失败时，退回官方
+ * Beacon SDK（带 `setLoginIdentity`）。两条路都不行就抛 `MarvisSignatureError`，绝不用随机票
+ * —— 随机票只会换来 4100404，还会把设备压进风控。
  */
 export function marvisUskeyTicket(
   busInfo: string,
@@ -814,34 +1003,47 @@ export function marvisUskeyTicket(
 ): MarvisUskeyTicket {
   const normalized = normalizeMarvisUskeyMode(mode)
   const choice = selectMarvisUskeyBackend(normalized)
-  if (choice.source === null) {
-    /**
-     * 平台闸门在 `loadMarvisBeacon()` 里：非 Windows 根本不会去探目录、require 或 init。
-     * 这里的文案要区分两种「不可用」—— 平台本身不支持，和 Windows 上没装/没缓存组件。
-     */
-    const detail = process.platform !== 'win32'
-      ? `${MARVIS_NATIVE_PLATFORM_REASON}：聊天请求需要 Windows 上安装的 Marvis 客户端提供签名组件，当前平台不会扫描或加载它。`
-      : `聊天请求需要官方 Beacon SDK 现签 uskey，但组件不可用：${marvisBeaconError === '' ? '未能加载' : marvisBeaconError}。`
-    const guidance = normalized === 'auto'
-      ? 'auto 模式不会使用随机票或未验证的本地生成；请安装或修复 Windows 上的 Marvis 客户端。'
-      : '当前为 native 模式。'
-    throw new MarvisSignatureError(`${detail}${guidance}已中止请求，不会用随机票去撞 4100404。`)
+  let localProblem = ''
+  if (choice.source === 'local') {
+    const qimei = marvisQimei36(identity)
+    try {
+      const uskey = mintMarvisLocalUskey(qimei, busInfo)
+      return { uskey, source: 'local', reason: choice.reason }
+    } catch (error: unknown) {
+      // qimei 在读它的时候还在、签的时候坏了：记下来，auto 模式继续试原生次选。
+      localProblem = `纯 JS 本地签票失败：${reasonOf(error)}`
+    }
   }
   const mod = loadMarvisBeacon()
-  if (mod === null || typeof mod.getUskey !== 'function') {
+  if (mod !== null && typeof mod.getUskey === 'function') {
+    applyCommonParams(mod, identity)
+    let signed = ''
+    try {
+      signed = String(mod.getUskey(MARVIS_BUS_ID, busInfo) ?? '').trim()
+    } catch (error: unknown) {
+      throw new MarvisSignatureError(`Beacon getUskey 抛错：${reasonOf(error)}；已中止请求，不会回退随机票。`)
+    }
+    if (signed === '' || signed === 'null') {
+      throw new MarvisSignatureError('Beacon getUskey 返回空票；已中止请求，不会回退随机票。')
+    }
+    return { uskey: signed, source: 'native', dir: nativeDir().dir, reason: choice.reason }
+  }
+  if (mod !== null) {
     throw new MarvisSignatureError('Beacon SDK 未导出 getUskey，无法现签 uskey；已中止请求。')
   }
-  applyCommonParams(mod, identity)
-  let signed = ''
-  try {
-    signed = String(mod.getUskey(MARVIS_BUS_ID, busInfo) ?? '').trim()
-  } catch (error: unknown) {
-    throw new MarvisSignatureError(`Beacon getUskey 抛错：${reasonOf(error)}；已中止请求，不会回退随机票。`)
-  }
-  if (signed === '' || signed === 'null') {
-    throw new MarvisSignatureError('Beacon getUskey 返回空票；已中止请求，不会回退随机票。')
-  }
-  return { uskey: signed, source: 'native', dir: nativeDir().dir, reason: choice.reason }
+  /**
+   * 平台闸门在 `loadMarvisBeacon()` 里：非 Windows 根本不会去探目录、require 或 init。
+   * 文案要区分三种「不可用」—— 平台不支持、本地缺 qimei36、Windows 上组件没装/没缓存。
+   */
+  const beaconWhy = marvisBeaconError === '' ? '未能加载' : marvisBeaconError
+  const localWhy = localProblem === '' ? '本地纯 JS 现签不可用（缺 qimei36）' : localProblem
+  const detail = process.platform !== 'win32'
+    ? `${MARVIS_NATIVE_PLATFORM_REASON}：本地纯 JS 现签仍需要设备 qimei36，当前平台不会扫描或加载签名组件。`
+    : `聊天请求需要设备指纹现签 uskey，但两条路径都不可用：${localWhy}；原生组件：${beaconWhy}。`
+  const guidance = normalized === 'auto'
+    ? 'auto 模式不会使用随机票或未验证的本地生成；请补齐 qimei36，或安装/修复 Windows 上的 Marvis 客户端。'
+    : '当前为 native 模式。'
+  throw new MarvisSignatureError(`${detail}${guidance}已中止请求，不会用随机票去撞 4100404。`)
 }
 
 /**
@@ -859,7 +1061,7 @@ export function uskeyForChat(
 /** 出票状态：给卡片与诊断接口看，不产生 uskey、不改配置。 */
 export interface MarvisUskeyStatus {
   mode: MarvisUskeyMode
-  /** 按当前模式这次请求会用的来源；组件不可用时为 null。 */
+  /** 按当前模式这次请求会用的来源（`local` 纯 JS / `native` 官方组件）；都不可用时为 null。 */
   active: MarvisUskeySource | null
   /** 选择依据 / 不可用原因。 */
   reason: string
@@ -976,15 +1178,18 @@ export function marvisExt(
     uskey = ticket.uskey
   }
   const body: Record<string, unknown> = {
-    osVersion: process.env['MARVIS_OS_VERSION'] ?? 'Windows-10-10.0.26100',
+    osVersion: process.env['MARVIS_OS_VERSION'] ?? 'Windows-10-10.0.26200',
     guid: account.guid,
     uskey,
     nonce: ctx === undefined ? randomUUID() : ctx.nonce,
-    reqScene: 1,
+    // 主 chat 的 reqScene 恒为 0；1 是 memory 一类子场景（0.2.61 按官方样本对齐）。
+    reqScene: Number(process.env['MARVIS_REQ_SCENE'] ?? 0),
     taskType: 'user',
-    clientVersion: process.env['MARVIS_CLIENT_VERSION'] ?? '1.60.3400.795',
+    // clientVersion 是 agent 版本，clientPlatformVersion 才是 app 版本 —— 两个别写反。
+    clientVersion: process.env['MARVIS_CLIENT_VERSION'] ?? '1.60.3800.870',
     clientPlatform: 'Windows',
-    clientPlatformVersion: process.env['MARVIS_CLIENT_PLATFORM_VERSION'] ?? '1.60.3400.35',
+    clientPlatformVersion: process.env['MARVIS_CLIENT_PLATFORM_VERSION'] ?? '1.60.3800.92',
+    // 字段顺序照抄官方 ext：isIoa 恒在最后。
     isIoa: false,
   }
   const qimei = marvisQimei36(account)
@@ -1010,19 +1215,23 @@ export function chatHeaders(
     'X-Stainless-Runtime-Version': '3.11.9',
     'X-Stainless-Async': 'async:asyncio',
     'X-Stainless-Raw-Response': 'true',
-    'X-Stainless-Read-Timeout': '600.0',
-    'X-Stainless-Retry-Count': '0',
+    // 官方 openai SDK 2.32.0 的这两个头是小写；照抄，别自己改成 Title-Case。
+    'x-stainless-read-timeout': '600.0',
+    'x-stainless-retry-count': '0',
     Authorization: 'Bearer placeholder',
     'Ual-Access-Openid': account.openid,
     'Ual-Access-Access-Token': account.accessToken,
-    'Ual-Access-Login-Type': account.loginType,
+    'Ual-Access-Login-Type': MARVIS_CHAT_LOGIN_TYPE,
     'Ual-Access-Guid': account.guid,
     'Ual-Access-Requestid': ctx.responseId,
     'Marvis-AgentTag': ctx.agentTag,
     'Marvis-Conversation-ID': ctx.conversationId,
     'Marvis-Response-ID': ctx.responseId,
     'Marvis-Scene': ctx.scene,
-    'Marvis-Model-Level': '1',
+    /*
+      官方请求头里**没有** `Marvis-Model-Level`（0.2.61 按 2026-12-17 线格式抓包核对）；
+      多发一个头同样会被判风控（4100404），所以这里刻意不带。
+    */
     'Marvis-Protocol-Version': '1000',
     'X-Device-GUID': account.guid,
     'Ual-Access-MarvisExt': marvisExt(account, ctx, options),
