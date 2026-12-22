@@ -1956,9 +1956,10 @@ export declare class WorkBuddyAccountPool {
    *
    * Returns `true` when the token is known good afterwards (renewed, adopted from
    * another process, or a transient failure left the old one in place), `false`
-   * when the credential was proven dead, and `undefined` when ANOTHER process
-   * holds the refresh lease — nothing was attempted, and the caller must not
-   * read that as either success or death.
+   * when the credential was proven dead OR a rotation could not be persisted
+   * (the new token is then discarded, so nothing usable was gained), and
+   * `undefined` when ANOTHER process holds the refresh lease — nothing was
+   * attempted, and the caller must not read that as either success or death.
    */
   refreshAccount(accountId: string, options?: {
     force?: boolean;
@@ -2063,10 +2064,11 @@ export declare class WorkBuddyAccountPool {
    * change is written: a refresh that hands back the same token and expiry has
    * nothing worth spending an at-rest write on.
    *
-   * Returns the credential the store won with when this write was refused, so
-   * the caller can move memory onto it. Returning nothing on that path used to
-   * leave the instance reporting success while holding a token the store had
-   * already replaced.
+   * The result is explicit rather than an optional credential, because
+   * `undefined` used to mean three different things at once — nothing to write,
+   * a write that was refused in favour of another process, and a write that
+   * failed. The last one was read as success, leaving the pool serving a token
+   * the store never recorded.
    */
   private persistAccountRow;
   /**

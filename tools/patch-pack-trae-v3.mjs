@@ -637,6 +637,23 @@ replaceOnce(
 )
 
 // 5. SSE 里的 4011：与 HTTP 4011 同义，先问一次 task。
+/**
+ * 上游业务码的 JSON 类型不固定：同一个 4011 可能以数字 `4011` 或字符串 `"4011"`
+ * 出现。旧判定只认数字，字符串形态会静默跳过 V3 回退，把本来能答的账号写进冷却。
+ * 这一行先把已打过旧版补丁的 bundle 升到字符串比较；下面的第 5 步只生成新文本，
+ * 所以全新文件与已打补丁的文件最终是同一段代码。
+ */
+const LEGACY_SSE_4011 = '          if (error.upstreamCode === 4011 && this.agentV3Eligible(credential, options)) {'
+const CURRENT_SSE_4011 = '          if (error.upstreamCode != null && String(error.upstreamCode) === "4011" && this.agentV3Eligible(credential, options)) {'
+const legacySseCount = text.split(LEGACY_SSE_4011).length - 1
+if (legacySseCount > 1) throw new Error('sse 4011 upgrade: legacy text is not unique')
+if (legacySseCount === 1) {
+  if (text.includes(CURRENT_SSE_4011)) throw new Error('sse 4011 upgrade: legacy and current text are both present')
+  text = text.replace(LEGACY_SSE_4011, CURRENT_SSE_4011)
+  changed = true
+  console.log('patched trae agent v3 sse 4011 string compare')
+}
+
 replaceOnce(
   [
     '        if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {',
@@ -646,7 +663,7 @@ replaceOnce(
     '        if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {',
     '          // [xdpool-local] traeAgentV3: SSE 内的 4011 与 HTTP 4011 同义 —— 先问一次',
     '          // agent task，再决定这个账号要不要进冷却 / 换号。',
-    '          if (error.upstreamCode === 4011 && this.agentV3Eligible(credential, options)) {',
+    '          if (error.upstreamCode != null && String(error.upstreamCode) === "4011" && this.agentV3Eligible(credential, options)) {',
     '            const agentV3Key3 = traeAgentV3StickyKey(credential, currentAccountId);',
     '            try {',
     '              yield* this.agentV3Turn(credential, options, agentV3Key3);',

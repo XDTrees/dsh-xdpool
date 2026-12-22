@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3113643 | `c0d37064662c9955e0104ae757fc49fe29d7f192766f72fd7ee35d19d1394570` |
+| `pack.js` | 3114088 | `ed99523d4a2a05dcb78171a4c5a08762218b32e3bab62b7e121944472c93b48a` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,9 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 84 处（当前文件实测；本轮 #336 与 WB 定时器抑制各新增 1 处）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 84 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮四个脚本写入的 12 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+
+**应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序未记录。
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -84,7 +86,7 @@
 - 准入只对 `agentHost === TRAE_AGENT_HOST` 的 CN 站点；凭据明确带企业 `console.enterprise.trae.cn` host 时跳过。**不因 `enterprise_id` 跳过**：实测带 `enterprise_id`、无企业 host 的 CN 账号与其它账号一样 `llm_utils_chat=4011` / `create_agent_task=200`（A/B 已核）。最后一轮用户消息带图片时不走 V3，早前轮次图片替换为占位符。
 - AES-256-GCM 封包（客户端 key 前 8 字节与随机 salt 异或、`X-Request-Pin` / `X-Requested-At` 作 AAD 与时间戳），15 位 `device_id` / 64 hex `machine_id` 原样使用，旧 16/32 只在请求时派生（不回写磁盘）。
 - 模型名只在不是目录条目时剥离 `-max`；`mcp_tool_list` 单 `client` server、`mcp_tool_name` 是 map，`run_mcp` 拆包剥离 `client_`。
-- `llm_utils_chat` 以业务码 4011 拒绝该账号时（HTTP 或 SSE 层），先问一次 task 再判定冷却 / 换号；task 成功后该账号进入 1 小时有界内存粘性（键为账号 id 或 token 的 SHA-256，不写 `state.json`）。
+- `llm_utils_chat` 以业务码 4011 拒绝该账号时（HTTP 或 SSE 层），先问一次 task 再判定冷却 / 换号；SSE 层的判定按 `String(error.upstreamCode) === "4011"` 比较，数字 `4011` 与字符串 `"4011"` 两种 JSON 形态都触发 V3（旧实现只认数字，字符串形态会静默跳过回退）。task 成功后该账号进入 1 小时有界内存粘性（键为账号 id 或 token 的 SHA-256，不写 `state.json`）。
 - task 的拒绝按 0.2.85 `taskRefusedRequest` 分流：请求级拒绝写/保留粘性并原样返回 task 错误，不冷却账号；4011 / 鉴权类则清粘性并回到既有轮换 / 冷却 / `QUOTA_EXCEEDED`。错误与日志只带业务码与 Trae 的 message，不含 token、封包体、pin、uid、设备号。
 - 只要 task 已经向调用方交出块（正文 / 思考 / 工具调用），之后任何错误都原样抛出（错误上带 `agentV3Emitted`），三处回退点据此停止换号与回退 chat —— 与 chat SSE 的 `emittedAnyOutput` 保护等价，避免已输出的半截内容与新账号的输出以同一块索引拼在一起。未输出任何内容时仍按账号级分类轮换。
 

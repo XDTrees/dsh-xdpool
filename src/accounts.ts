@@ -1093,8 +1093,25 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
  *                  recorded and never spent again.
  *   - `deferred` — another process held the refresh lease; NOTHING was spent and
  *                  nothing is known about the credential.
+ *   - `unpersisted` — the upstream rotation succeeded but the store refused the
+ *                  write. The new token is NOT safe to use: a restart would
+ *                  replay the token the upstream has already retired, so memory
+ *                  is rolled back and the caller must treat this as a failure.
  */
-type RefreshOutcome = 'ok' | 'revoked' | 'deferred'
+type RefreshOutcome = 'ok' | 'revoked' | 'deferred' | 'unpersisted'
+
+/**
+ * What {@link WorkBuddyAccountPool.persistAccountRow} actually did.
+ *
+ * `persisted` also covers "there was nothing material to write" and the
+ * non-persistent pool, where memory IS the authority. `adopted` carries the
+ * credential the store won with. `failed` means the write did not land and the
+ * caller must not treat the in-memory rotation as safe.
+ */
+type PersistOutcome =
+  | { kind: 'persisted' }
+  | { kind: 'adopted'; credential: WorkBuddyCredential }
+  | { kind: 'failed' }
 
 export class WorkBuddyAccountPool {
   private readonly logger: AccountPoolOptions['logger']
@@ -2819,9 +2836,10 @@ export class WorkBuddyAccountPool {
    *
    * Returns `true` when the token is known good afterwards (renewed, adopted from
    * another process, or a transient failure left the old one in place), `false`
-   * when the credential was proven dead, and `undefined` when ANOTHER process
-   * holds the refresh lease — nothing was attempted, and the caller must not
-   * read that as either success or death.
+   * when the credential was proven dead OR a rotation could not be persisted
+   * (the new token is then discarded, so nothing usable was gained), and
+   * `undefined` when ANOTHER process holds the refresh lease — nothing was
+   * attempted, and the caller must not read that as either success or death.
    */
   async refreshAccount(accountId: string, options?: { force?: boolean }): Promise<boolean | undefined> {
     const account = this.accounts.find(item => item.id === accountId)
@@ -3064,6 +3082,8 @@ export class WorkBuddyAccountPool {
       return 'revoked'
     }
     const hadDeadMark = (account.credentialDeadUntilMs ?? 0) > 0
+    const previousDeadUntil = account.credentialDeadUntilMs
+    const previousRevoked = account.revokedRefreshSha256
     try {
       const outcome = await this.client!.refreshToken(credential)
       const next: WorkBuddyCredential = {
@@ -3088,8 +3108,8 @@ export class WorkBuddyAccountPool {
       delete account.revokedRefreshSha256
       // The anchor moves only once the write lands; a failed write must leave
       // the scan's conflict detector believing the store still holds the old row.
-      const adopted = await this.persistAccountRow(account, credential, hadDeadMark)
-      if (adopted !== undefined) {
+      const persisted = await this.persistAccountRow(account, credential, hadDeadMark)
+      if (persisted.kind === 'adopted') {
         /**
          * Another process rotated the same account while this refresh was in
          * flight, and the store still holds ITS token. Keeping the one just
@@ -3097,12 +3117,31 @@ export class WorkBuddyAccountPool {
          * credentials, and the next request would spend a token the store has
          * already moved past.
          */
-        account.credential = adopted
+        account.credential = persisted.credential
         delete account.revokedRefreshSha256
         this.logger?.info?.(
           `dsh-xdpool: ${account.label} adopted the newer token another process saved; discarding this rotation`,
         )
         return 'ok'
+      }
+      if (persisted.kind === 'failed') {
+        /**
+         * The rotation happened upstream but the store never recorded it. The
+         * new token must not be used: after a restart the process would replay
+         * the one the upstream has already retired, which is exactly the
+         * revocation chain this file exists to prevent. Roll memory back to the
+         * credential the store still holds and report the failure.
+         */
+        account.credential = credential
+        if (previousDeadUntil === undefined) delete account.credentialDeadUntilMs
+        else account.credentialDeadUntilMs = previousDeadUntil
+        if (previousRevoked === undefined) delete account.revokedRefreshSha256
+        else account.revokedRefreshSha256 = previousRevoked
+        this.logger?.error?.(
+          `dsh-xdpool: ${account.label} rotated its token upstream but the store refused the write; `
+            + 'keeping the stored credential and reporting the refresh as failed',
+        )
+        return 'unpersisted'
       }
       this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
       return 'ok'
@@ -3117,10 +3156,10 @@ export class WorkBuddyAccountPool {
         account.revokedRefreshSha256 = refreshTokenDigest(credential.refreshToken)
         const until = Date.now() + this.credentialDeadCooldownMs
         account.credentialDeadUntilMs = Math.max(account.credentialDeadUntilMs ?? 0, until)
-        const adopted = await this.persistAccountRow(account, credential)
-        if (adopted !== undefined) {
+        const persisted = await this.persistAccountRow(account, credential)
+        if (persisted.kind === 'adopted') {
           // The verdict is about a token the store has already replaced.
-          account.credential = adopted
+          account.credential = persisted.credential
           account.credentialDeadUntilMs = 0
           delete account.revokedRefreshSha256
           this.logger?.info?.(
@@ -3128,6 +3167,9 @@ export class WorkBuddyAccountPool {
           )
           return 'ok'
         }
+        // A failed write is not a reason to keep using the token: the upstream
+        // itself said it is gone. `revoked` stays the answer; the durable mark
+        // simply falls back to the memory-only state this process already holds.
         this.logger?.warn?.(
           `dsh-xdpool: ${account.label} refresh token was revoked upstream; sign in again to restore it`,
           error,
@@ -3152,24 +3194,25 @@ export class WorkBuddyAccountPool {
    * change is written: a refresh that hands back the same token and expiry has
    * nothing worth spending an at-rest write on.
    *
-   * Returns the credential the store won with when this write was refused, so
-   * the caller can move memory onto it. Returning nothing on that path used to
-   * leave the instance reporting success while holding a token the store had
-   * already replaced.
+   * The result is explicit rather than an optional credential, because
+   * `undefined` used to mean three different things at once — nothing to write,
+   * a write that was refused in favour of another process, and a write that
+   * failed. The last one was read as success, leaving the pool serving a token
+   * the store never recorded.
    */
   private async persistAccountRow(
     account: WorkBuddyAccount,
     previous: WorkBuddyCredential,
     clearsDeadMark = false,
-  ): Promise<WorkBuddyCredential | undefined> {
-    if (!this.persistent) return undefined
+  ): Promise<PersistOutcome> {
+    if (!this.persistent) return { kind: 'persisted' }
     const next = account.credential
     const changed = clearsDeadMark
       || next.accessToken !== previous.accessToken
       || next.refreshToken !== previous.refreshToken
       || next.expiresAtMs !== previous.expiresAtMs
       || account.revokedRefreshSha256 !== undefined
-    if (!changed) return undefined
+    if (!changed) return { kind: 'persisted' }
     let adopted: WorkBuddyCredential | undefined
     try {
       await withAccountStoreTransaction(this.storePath, async () => {
@@ -3203,8 +3246,9 @@ export class WorkBuddyAccountPool {
       })
     } catch (error: unknown) {
       this.logger?.warn?.('dsh-xdpool: could not persist the refreshed token', error)
+      return { kind: 'failed' }
     }
-    return adopted
+    return adopted === undefined ? { kind: 'persisted' } : { kind: 'adopted', credential: adopted }
   }
 
   /**

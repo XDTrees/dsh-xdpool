@@ -42,12 +42,113 @@ const MARKER = '// [xdpool-local] #336：settings 兼容层误判 → 单一权�
 const START = 'function createChannelPackStore(ctx) {'
 const TAIL = 'return new FileStore(home, join(home, "channel-pack", "state.json"), ctx.logger);'
 
+/**
+ * The probe as B-02 requires it.
+ *
+ * It no longer calls `existsSync` first: that is a TOCTOU window, and it also
+ * answers before the file has a chance to say it is unreadable. Reading directly
+ * separates "absent" (ENOENT → missing) from "present but inaccessible"
+ * (EACCES/EPERM/anything else → invalid), and a document whose `accounts` is not
+ * an array is invalid rather than a valid empty pool.
+ */
+const PROBE_LINES = [
+  'function probeChannelPackStateFile(path2) {',
+  '  if (path2 === void 0) return { kind: "unknown", accounts: 0 };',
+  '  let text2;',
+  '  try {',
+  '    text2 = readFileSync(path2, "utf-8");',
+  '  } catch (error) {',
+  '    if (String(error?.code ?? "") === "ENOENT") return { kind: "missing", accounts: 0 };',
+  '    return { kind: "invalid", accounts: 0, reason: String(error?.code ?? error) };',
+  '  }',
+  '  try {',
+  '    const parsed = JSON.parse(text2);',
+  '    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0, reason: "not-an-object" };',
+  '    if (!Array.isArray(parsed.accounts)) return { kind: "invalid", accounts: 0, reason: "accounts-not-an-array" };',
+  '    return { kind: "ok", accounts: parsed.accounts.length };',
+  '  } catch (error) {',
+  '    return { kind: "invalid", accounts: 0, reason: "unparsable" };',
+  '  }',
+  '}',
+]
+
+const LEGACY_PROBE = [
+  'function probeChannelPackStateFile(path2) {',
+  '  if (path2 === void 0) return { kind: "unknown", accounts: 0 };',
+  '  try {',
+  '    if (!existsSync(path2)) return { kind: "missing", accounts: 0 };',
+  '    const parsed = JSON.parse(readFileSync(path2, "utf-8"));',
+  '    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0 };',
+  '    const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.length : 0;',
+  '    return { kind: "ok", accounts };',
+  '  } catch (error) {',
+  '    return { kind: "invalid", accounts: 0, reason: String(error) };',
+  '  }',
+  '}',
+].join('\n')
+
+const CURRENT_PROBE = PROBE_LINES.join('\n')
+
+const LEGACY_DECIDE_HEAD = [
+  '  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };',
+  '  if (!input.hasRegister) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };',
+].join('\n')
+
+const CURRENT_DECIDE_HEAD = [
+  '  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };',
+  '  // 结构非法或不可读：一律隔离到内存，绝不静默落到 SettingsStore（那会把损坏掩盖成空池）。',
+  '  if (corrupted) return { backend: "memory", warnings: [corruptWarning] };',
+  '  if (!input.hasRegister) return { backend: "file", warnings: [] };',
+].join('\n')
+
+/**
+ * Move an already-patched bundle from the old text to the new one.
+ *
+ * The whole-block splice below only runs on an unpatched file, so an installed
+ * patch would otherwise keep the old behaviour forever. This upgrades in place,
+ * keeps the EOL style, and does not write when the new text is already there.
+ */
+function replaceTextOnce(text, from, to, label) {
+  const pairs = [...new Map([
+    [from.replaceAll('\n', '\r\n'), to.replaceAll('\n', '\r\n')],
+    [from, to],
+  ]).entries()]
+  const count = (needle) => text.split(needle).length - 1
+  const already = pairs.filter(([, replacement]) => count(replacement) > 0)
+  if (already.length > 0) {
+    if (already.length > 1) throw new Error(`${label}: both EOL variants of the current text are present`)
+    if (pairs.some(([source]) => count(source) > 0)) {
+      throw new Error(`${label}: current and legacy text are both present`)
+    }
+    return text
+  }
+  const sources = pairs.filter(([source]) => count(source) > 0)
+  if (sources.length !== 1) {
+    throw new Error(`${label}: expected one legacy anchor, found ${String(sources.length)}`)
+  }
+  const [source, replacement] = sources[0]
+  if (count(source) !== 1) throw new Error(`${label}: legacy anchor is not unique`)
+  return text.replace(source, replacement)
+}
+
 const check = process.argv.includes('--check')
 const source = readFileSync(PATH, 'utf8')
 
 const patched = source.includes(MARKER)
 if (patched) {
-  console.log(check ? 'store-selection patch present' : 'already patched')
+  if (check) {
+    console.log('store-selection patch present')
+    process.exit(0)
+  }
+  let upgraded = source
+  upgraded = replaceTextOnce(upgraded, LEGACY_PROBE, CURRENT_PROBE, 'probeChannelPackStateFile direct read')
+  upgraded = replaceTextOnce(upgraded, LEGACY_DECIDE_HEAD, CURRENT_DECIDE_HEAD, 'decideChannelPackBackend corruption first')
+  if (upgraded === source) {
+    console.log('already patched')
+    process.exit(0)
+  }
+  writeFileSync(PATH, upgraded)
+  console.log('store-selection patch upgraded')
   process.exit(0)
 }
 if (check) {
@@ -96,25 +197,13 @@ const replacement = [
   `//   ⑥ 无 register → FileStore / MemoryStore（原生新版，与升级前一致）。`,
   `//`,
   `// 不按宿主代际硬猜；诊断只输出后端类型、路径与账号数（无 token / 账号 ID / 昵称）。`,
-  `function probeChannelPackStateFile(path2) {`,
-  `  if (path2 === void 0) return { kind: "unknown", accounts: 0 };`,
-  `  try {`,
-  `    if (!existsSync(path2)) return { kind: "missing", accounts: 0 };`,
-  `    const parsed = JSON.parse(readFileSync(path2, "utf-8"));`,
-  `    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0 };`,
-  `    const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.length : 0;`,
-  `    return { kind: "ok", accounts };`,
-  `  } catch (error) {`,
-  `    return { kind: "invalid", accounts: 0, reason: String(error) };`,
-  `  }`,
-  `}`,
+  ...PROBE_LINES,
   `function decideChannelPackBackend(input) {`,
   `  const file = input.file ?? { kind: "unknown", accounts: 0 };`,
   `  const corrupted = file.kind === "invalid";`,
   `  const fileNonEmpty = file.kind === "ok" && file.accounts > 0;`,
   `  const corruptWarning = "state.json \u635F\u574F/\u4E0D\u53EF\u8BFB\uFF0C\u4FDD\u7559\u539F\u6587\u4EF6\u4E0D\u8986\u76D6\uFF0C\u672C\u6B21\u4EE5\u5185\u5B58\u542F\u52A8";`,
-  `  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };`,
-  `  if (!input.hasRegister) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };`,
+  ...CURRENT_DECIDE_HEAD.split('\n'),
   `  if (typeof input.settingsAccounts === "number" && input.settingsAccounts > 0) {`,
   `    return {`,
   `      backend: "settings",`,
