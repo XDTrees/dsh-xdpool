@@ -955,7 +955,7 @@ export function resetMarvisQimeiForTesting(): void {
  *   3. 原生 SDK 的 `getQimei()`（首次取到后原子落盘，下次直接读文件）；
  *   4. `MARVIS_QIMEI_SCAN=1` 时，扫本机 Marvis 客户端数据目录。
  *
- * 非 Windows 平台除了环境变量之外不探任何目录 —— 与原生组件的平台闸门保持一致。
+ * 非 Windows 平台默认不探任何目录；只有显式 `MARVIS_NATIVE_DIR` 例外（用户主动指过来的目录）。
  */
 export function marvisQimei36(identity: MarvisDeviceIdentity): string {
   if (marvisQimeiCached !== '') return marvisQimeiCached
@@ -966,7 +966,13 @@ export function marvisQimei36(identity: MarvisDeviceIdentity): string {
   }
   if (marvisQimeiResolved) return ''
   if (process.env[QIMEI_DISABLE_ENV] === '1') return ''
-  if (process.platform !== 'win32') return ''
+  /*
+    平台闸门：非 Windows 默认**不探任何目录**（默认缓存路径没有意义）。
+    例外是显式 `MARVIS_NATIVE_DIR` —— 那是用户主动指过来的目录，读它不算「探测」。
+    这样 Linux / CI 上用临时目录指到 qimei36.txt 也能走同一条来源链，与 Windows 行为一致。
+  */
+  const explicitDir = (process.env['MARVIS_NATIVE_DIR'] ?? '').trim() !== ''
+  if (process.platform !== 'win32' && !explicitDir) return ''
   marvisQimeiResolved = true
   const { dir } = nativeDir()
   const fromFile = readQimeiFile(dir)

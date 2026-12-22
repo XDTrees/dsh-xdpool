@@ -104,7 +104,7 @@ describe('qimei36 resolution order', () => {
     expect(extOf(marvisExt(account()))['qimei36']).toBe(B)
   })
 
-  it.skipIf(process.platform !== 'win32')('falls back to the SDK and persists what it got', async () => {
+  it('falls back to the SDK and persists what it got', async () => {
     setMarvisBeaconLoaderForTesting(() => beaconOf(C))
     expect(extOf(marvisExt(account()))['qimei36']).toBe(C)
     // 落盘成功：下一次（甚至换了 SDK 都取不到时）直接从文件读。
@@ -114,12 +114,29 @@ describe('qimei36 resolution order', () => {
     expect(extOf(marvisExt(account()))['qimei36']).toBe(C)
   })
 
+  it('honours an explicit MARVIS_NATIVE_DIR even where the platform gate would otherwise stop', async () => {
+    await writeFile(join(dir, 'qimei36.txt'), `${B}\n`, 'utf8')
+    const original = process.platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
+    try {
+      resetMarvisNative()
+      resetMarvisQimeiForTesting()
+      setMarvisBeaconLoaderForTesting(() => beaconOf(''))
+      // 显式目录是用户主动指过来的，不算「探测本机 Windows 路径」。
+      expect(extOf(marvisExt(account()))['qimei36']).toBe(B)
+    } finally {
+      Object.defineProperty(process, 'platform', { value: original, configurable: true })
+      resetMarvisNative()
+      resetMarvisQimeiForTesting()
+    }
+  })
+
   it('omits the field entirely when every source is empty', () => {
     setMarvisBeaconLoaderForTesting(() => beaconOf(''))
     expect(extOf(marvisExt(account()))['qimei36']).toBeUndefined()
   })
 
-  it.skipIf(process.platform !== 'win32')('does not scan client data unless MARVIS_QIMEI_SCAN=1', async () => {
+  it('does not scan client data unless MARVIS_QIMEI_SCAN=1', async () => {
     const appData = join(dir, 'appdata')
     const logs = join(appData, 'Tencent', 'Marvis', 'Logs')
     await mkdir(logs, { recursive: true })
@@ -185,7 +202,7 @@ describe('qimei36 source validation', () => {
     expect(marvisUskeyStatus('auto').qimeiProblem).not.toContain('x'.repeat(36))
   })
 
-  it.skipIf(process.platform !== 'win32')('does not cache or persist an invalid SDK value', async () => {
+  it('does not cache or persist an invalid SDK value', async () => {
     setMarvisBeaconLoaderForTesting(() => beaconOf('b'.repeat(40)))
     expect(extOf(marvisExt(account()))['qimei36']).toBeUndefined()
     // 第二级：换一个合法 SDK 值应立刻可用 —— 说明非法值没有占住缓存。
@@ -197,7 +214,7 @@ describe('qimei36 source validation', () => {
     expect((await readFile(join(dir, 'qimei36.txt'), 'utf8')).trim()).toBe(C)
   })
 
-  it.skipIf(process.platform !== 'win32')('never truncates a 37-40 hex run to 36 in the scanner', async () => {
+  it('never truncates a 37-40 hex run to 36 in the scanner', async () => {
     const appData = join(dir, 'appdata')
     const logs = join(appData, 'Tencent', 'Marvis', 'Logs')
     await mkdir(logs, { recursive: true })
@@ -214,7 +231,7 @@ describe('qimei36 source validation', () => {
     expect(extOf(marvisExt(account()))['qimei36']).toBe(D)
   })
 
-  it.skipIf(process.platform !== 'win32')('stops scanning once the file budget is exhausted', async () => {
+  it('stops scanning once the file budget is exhausted', async () => {
     const appData = join(dir, 'appdata')
     const logs = join(appData, 'Tencent', 'Marvis', 'Logs')
     await mkdir(logs, { recursive: true })
@@ -228,7 +245,7 @@ describe('qimei36 source validation', () => {
     expect(marvisUskeyStatus('auto').qimeiProblem).toContain('预算')
   })
 
-  it.skipIf(process.platform !== 'win32')('stops scanning once the byte budget is exhausted', async () => {
+  it('stops scanning once the byte budget is exhausted', async () => {
     const appData = join(dir, 'appdata')
     const logs = join(appData, 'Tencent', 'Marvis', 'Logs')
     await mkdir(logs, { recursive: true })
