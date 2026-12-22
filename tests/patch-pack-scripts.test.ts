@@ -149,6 +149,29 @@ describe('patch-pack-store-selection', () => {
     expect(result.stderr).toContain('expected 1 function tail')
   })
 
+  it('--check rejects a marker that still carries the legacy existsSync probe', () => {
+    // The marker alone used to be enough; a half-upgraded bundle then reported
+    // success. The check now requires the current probe and the current decide
+    // head, and rejects the legacy guard outright.
+    const { dir } = tree([
+      STORE_MARKER,
+      'function probeChannelPackStateFile(path2) {',
+      '  if (path2 === void 0) return { kind: "unknown", accounts: 0 };',
+      '  try {',
+      '    if (!existsSync(path2)) return { kind: "missing", accounts: 0 };',
+      '    const parsed = JSON.parse(readFileSync(path2, "utf-8"));',
+      '    return { kind: "ok", accounts: Array.isArray(parsed.accounts) ? parsed.accounts.length : 0 };',
+      '  } catch (error) {',
+      '    return { kind: "invalid", accounts: 0, reason: String(error) };',
+      '  }',
+      '}',
+      '',
+    ].join('\n'))
+    const result = run(STORE, dir, '--check')
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('legacy existsSync')
+  })
+
   it('is present in the committed bundle', () => {
     const patched = readFileSync(PACK, 'utf8')
     expect(patched).toContain(STORE_MARKER)

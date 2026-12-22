@@ -25,7 +25,9 @@
 
 `pack.js` 中带 `[xdpool-local]` 标记的位置共 84 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮四个脚本写入的 12 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
 
-**应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序未记录。
+**应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序**不可恢复**。
+
+除上述三条已记录的依赖外，本清单**不是**完整的可重建清单：各补丁的先后关系与全文上下文无法从当前检出还原，条目只描述「改了什么」，不描述「按什么顺序重放」。升级渠道包时仍须逐个核对锚点，不能据此批量重跑。
 
 | 用途 | 脚本 |
 | --- | --- |

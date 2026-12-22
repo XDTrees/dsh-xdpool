@@ -102,6 +102,34 @@ const CURRENT_DECIDE_HEAD = [
 ].join('\n')
 
 /**
+ * Whether `text` really carries the current implementation, not just the marker.
+ *
+ * `--check` used to trust the marker alone, so a bundle that still had the old
+ * `existsSync` probe (or a half-upgraded one) reported success. Each required
+ * fragment must occur exactly once, and the legacy fragment must be gone.
+ */
+function verifyCurrent(text) {
+  const countBlock = (block) => {
+    const crlf = block.replaceAll('\n', '\r\n')
+    const lf = text.split(block).length - 1
+    if (crlf === block) return lf
+    return lf + text.split(crlf).length - 1
+  }
+  const problems = []
+  const probeCount = countBlock(CURRENT_PROBE)
+  const decideCount = countBlock(CURRENT_DECIDE_HEAD)
+  const legacyProbeCount = countBlock(LEGACY_PROBE)
+  if (probeCount !== 1) problems.push(`current probe occurs ${String(probeCount)} time(s), expected exactly 1`)
+  if (decideCount !== 1) problems.push(`current decide head occurs ${String(decideCount)} time(s), expected exactly 1`)
+  if (legacyProbeCount !== 0) problems.push(`legacy existsSync probe still present (${String(legacyProbeCount)} occurrence(s))`)
+  if (text.includes('if (!existsSync(path2)) return { kind: "missing"')) {
+    problems.push('legacy existsSync guard is still present')
+  }
+  if (probeCount > 0 && legacyProbeCount > 0) problems.push('current and legacy probe coexist')
+  return problems
+}
+
+/**
  * Move an already-patched bundle from the old text to the new one.
  *
  * The whole-block splice below only runs on an unpatched file, so an installed
@@ -137,6 +165,11 @@ const source = readFileSync(PATH, 'utf8')
 const patched = source.includes(MARKER)
 if (patched) {
   if (check) {
+    const problems = verifyCurrent(source)
+    if (problems.length > 0) {
+      for (const problem of problems) console.error(`store-selection check failed: ${problem}`)
+      process.exit(1)
+    }
     console.log('store-selection patch present')
     process.exit(0)
   }

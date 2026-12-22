@@ -1094,9 +1094,12 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
  *   - `deferred` — another process held the refresh lease; NOTHING was spent and
  *                  nothing is known about the credential.
  *   - `unpersisted` — the upstream rotation succeeded but the store refused the
- *                  write. The new token is NOT safe to use: a restart would
- *                  replay the token the upstream has already retired, so memory
- *                  is rolled back and the caller must treat this as a failure.
+ *                  write. The new token is kept in memory (the old one is
+ *                  already retired upstream, so falling back to it would fail
+ *                  AND burn the fresh one), the account is marked as having an
+ *                  unconfirmed rotation, and every later refresh entry retries
+ *                  the write instead of spending another token. The caller must
+ *                  still treat this as a failure.
  */
 type RefreshOutcome = 'ok' | 'revoked' | 'deferred' | 'unpersisted'
 
@@ -1323,6 +1326,15 @@ export class WorkBuddyAccountPool {
   private refreshInflight = new Map<string, Promise<RefreshOutcome>>()
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials = new Map<string, string>()
+  /**
+   * Rotations that happened upstream but never reached the store.
+   *
+   * The value holds the credential the store still has (`previous`) and the one
+   * memory carries (`next`). While an entry exists the account must not be
+   * refreshed again: the only remaining work is retrying the write, and spending
+   * another token would widen the gap between memory and disk even further.
+   */
+  private pendingPersistence = new Map<string, { previous: WorkBuddyCredential; next: WorkBuddyCredential }>()
   /** A scan can already hold the lock when a new local penalty or reset arrives. */
   private readonly pendingCooldowns = new Set<CooldownChange>()
   /**
@@ -2837,9 +2849,10 @@ export class WorkBuddyAccountPool {
    * Returns `true` when the token is known good afterwards (renewed, adopted from
    * another process, or a transient failure left the old one in place), `false`
    * when the credential was proven dead OR a rotation could not be persisted
-   * (the new token is then discarded, so nothing usable was gained), and
-   * `undefined` when ANOTHER process holds the refresh lease — nothing was
-   * attempted, and the caller must not read that as either success or death.
+   * (the new token stays in memory, marked unconfirmed, and the next call only
+   * retries the write), and `undefined` when ANOTHER process holds the refresh
+   * lease — nothing was attempted, and the caller must not read that as either
+   * success or death.
    */
   async refreshAccount(accountId: string, options?: { force?: boolean }): Promise<boolean | undefined> {
     const account = this.accounts.find(item => item.id === accountId)
@@ -2981,6 +2994,19 @@ export class WorkBuddyAccountPool {
   }
 
   private async refreshOutcome(account: WorkBuddyAccount, force = false): Promise<RefreshOutcome> {
+    /**
+     * A rotation that never reached the store owns the next attempt.
+     *
+     * Refreshing again here would spend a token while the previous one is still
+     * unrecorded; only the write is outstanding, so retry that. A pending entry
+     * whose `next` is no longer what memory holds describes a credential nothing
+     * uses any more (a fresh sign-in replaced it) and is simply dropped.
+     */
+    const pending = this.pendingPersistence.get(account.id)
+    if (pending !== undefined) {
+      if (account.credential === pending.next) return await this.flushPendingPersistence(account, pending)
+      this.pendingPersistence.delete(account.id)
+    }
     if (this.client === undefined) return 'ok'
     const credential = account.credential
     const expiring = credential.expiresAtMs <= 0 || credential.expiresAtMs <= Date.now() + this.refreshMarginMs
@@ -3082,8 +3108,6 @@ export class WorkBuddyAccountPool {
       return 'revoked'
     }
     const hadDeadMark = (account.credentialDeadUntilMs ?? 0) > 0
-    const previousDeadUntil = account.credentialDeadUntilMs
-    const previousRevoked = account.revokedRefreshSha256
     try {
       const outcome = await this.client!.refreshToken(credential)
       const next: WorkBuddyCredential = {
@@ -3126,23 +3150,22 @@ export class WorkBuddyAccountPool {
       }
       if (persisted.kind === 'failed') {
         /**
-         * The rotation happened upstream but the store never recorded it. The
-         * new token must not be used: after a restart the process would replay
-         * the one the upstream has already retired, which is exactly the
-         * revocation chain this file exists to prevent. Roll memory back to the
-         * credential the store still holds and report the failure.
+         * The rotation happened upstream but the store never recorded it.
+         *
+         * Falling back to the OLD token is not an option: the upstream has just
+         * retired it, so the next request would fail and the fresh token would be
+         * wasted. Keep the new one in memory, remember that it is not on disk, and
+         * make every later refresh entry retry the write instead of spending a
+         * second token.
          */
-        account.credential = credential
-        if (previousDeadUntil === undefined) delete account.credentialDeadUntilMs
-        else account.credentialDeadUntilMs = previousDeadUntil
-        if (previousRevoked === undefined) delete account.revokedRefreshSha256
-        else account.revokedRefreshSha256 = previousRevoked
-        this.logger?.error?.(
-          `dsh-xdpool: ${account.label} rotated its token upstream but the store refused the write; `
-            + 'keeping the stored credential and reporting the refresh as failed',
+        this.pendingPersistence.set(account.id, { previous: credential, next: account.credential })
+        this.logger?.warn?.(
+          `dsh-xdpool: ${account.label} rotated its token but the store refused the write; `
+            + 'the new credential is kept in memory only and may not survive a restart',
         )
         return 'unpersisted'
       }
+      this.pendingPersistence.delete(account.id)
       this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
       return 'ok'
     } catch (error: unknown) {
@@ -3183,6 +3206,39 @@ export class WorkBuddyAccountPool {
       }
       return 'ok'
     }
+  }
+
+  /**
+   * Retry the store write for a rotation that already happened upstream.
+   *
+   * Reached from every refresh entry while {@link pendingPersistence} holds an
+   * entry, so no new token is spent until this one is on disk. `previous` is the
+   * credential the store still has, which is what makes the write count as a
+   * material change even though memory already carries `next`.
+   */
+  private async flushPendingPersistence(
+    account: WorkBuddyAccount,
+    pending: { previous: WorkBuddyCredential; next: WorkBuddyCredential },
+  ): Promise<RefreshOutcome> {
+    const persisted = await this.persistAccountRow(account, pending.previous)
+    if (persisted.kind === 'adopted') {
+      account.credential = persisted.credential
+      this.pendingPersistence.delete(account.id)
+      this.logger?.info?.(
+        `dsh-xdpool: ${account.label} adopted the newer token another process saved; discarding this rotation`,
+      )
+      return 'ok'
+    }
+    if (persisted.kind === 'failed') {
+      this.logger?.warn?.(
+        `dsh-xdpool: ${account.label} still cannot write its rotated token; `
+          + 'the new credential exists in this process memory only and may not survive a restart',
+      )
+      return 'unpersisted'
+    }
+    this.pendingPersistence.delete(account.id)
+    this.logger?.info?.(`dsh-xdpool: ${account.label} persisted the token rotated in an earlier attempt`)
+    return 'ok'
   }
 
   /**
