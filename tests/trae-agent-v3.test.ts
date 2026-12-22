@@ -82,6 +82,7 @@ class TestLlmError extends Error {
   readonly extra: unknown
   agentV3Why?: unknown
   agentV3RequestRefused?: boolean
+  agentV3Emitted?: boolean
   upstreamCode?: number
 
   constructor(message: string, code: string, extra?: unknown) {
@@ -622,6 +623,117 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     const secondOptions = (second.host as unknown as { options: Record<string, unknown> }).options
     await drain((second.host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(secondOptions))
     expect(second.fetched).toHaveLength(0)
+  })
+
+  // V3 已经把块交给调用方之后就不能换号重放：宿主已经收到 index 0 的正文 / 工具调用，
+  // 换到新账号后块索引从头再来，用户会看到重复或错位的输出。
+  const v3TextThenError = (code: number) => response(200, sse([
+    ['thought', { thought: '半截正文' }],
+    ['error', { code, message: 'rate limit' }],
+  ]), 'text/event-stream')
+  const v3ToolThenError = (code: number) => response(200, sse([
+    ['tool_call', { toolcall_id: 'c1', tool_name: 'run_mcp', arguments: '{"tool_name":"client_get_time"}' }],
+    ['error', { code, message: 'rate limit' }],
+  ]), 'text/event-stream')
+  const v3SilentError = (code: number) => response(200, sse([
+    ['error', { code, message: 'rate limit' }],
+  ]), 'text/event-stream')
+
+  it('V3 输出正文后收到 4011：不换号、不冷却、不重复输出', async () => {
+    const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [v3TextThenError(4011)] }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const { chunks, error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(error?.message).toContain('4011')
+    // 错误上带「已输出」标记，调用方据此判断不能换号。
+    expect(error?.agentV3Emitted).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+    // 只有 V3 已经交出去的那一段；没有第二个账号的 chat 输出，也没有 finish。
+    expect(chunks.filter(chunk => chunk.type === 'text-delta')).toHaveLength(1)
+    expect(chunks.map(chunk => chunk.type)).not.toContain('finish')
+  })
+
+  it('V3 输出工具调用后收到 4011：不换号、不冷却、工具调用不重放', async () => {
+    const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [v3ToolThenError(4011)] }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const { chunks, error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(error?.message).toContain('4011')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+    expect(chunks.filter(chunk => chunk.type === 'tool-call-delta')).toHaveLength(1)
+    expect(chunks.map(chunk => chunk.type)).not.toContain('finish')
+  })
+
+  it('V3 尚未输出任何内容时收到 4011：仍按账号级失败换号并冷却', async () => {
+    const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [v3SilentError(4011)] }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const { chunks, error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(error).toBeUndefined()
+    expect(rateLimited).toEqual(['acc-1'])
+    expect(sent).toHaveLength(2)
+    expect(fetched).toHaveLength(1)
+    expect(chunks.find(chunk => chunk.type === 'text-delta')?.text).toBe('chat')
+  })
+
+  it('V3 输出正文后收到请求级 4001：保留粘性、不冷却、不换号', async () => {
+    const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [v3TextThenError(4001), v3TextThenError(4001)] }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const first = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(first.error?.message).toContain('4001')
+    expect(sent).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+
+    // 粘性仍在：下一次仍然直问 task，chat 不再被问。
+    const second = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(second.error?.message).toContain('4001')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(2)
+  })
+
+  it('粘性直走 V3 时输出后出错：不回退 chat、不换号', async () => {
+    const scenario: Scenario = { chatResponses: [chat4011()], v3Responses: [v3OK(), v3TextThenError(4011), chatOK()] }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const first = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(first.error).toBeUndefined()
+    expect(sent).toHaveLength(1)
+
+    const second = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(second.error?.message).toContain('4011')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(2)
+    expect(rateLimited).toEqual([])
+    expect(second.chunks.filter(chunk => chunk.type === 'text-delta')).toHaveLength(1)
+  })
+
+  it('chat SSE 4011 触发 V3，V3 输出后出错：同样不换号、不重复输出', async () => {
+    const rotatable = () => {
+      const error = new TestLlmError('rotatable', 'TRAE_ROTATABLE_STREAM_ERROR')
+      error.upstreamCode = 4011
+      return error
+    }
+    const scenario: Scenario = { chatResponses: [chatOK(), chatOK()], v3Responses: [v3TextThenError(4011)], consumeSseError: rotatable }
+    const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const { chunks, error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(error?.message).toContain('4011')
+    expect(error?.agentV3Emitted).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+    expect(chunks.filter(chunk => chunk.type === 'text-delta')).toHaveLength(1)
   })
 })
 

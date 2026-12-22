@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3108035 | `846a5f6a6f4cbda849f6526d85b7c4b260a4e33e80047c535e0b3ce460bd1498` |
+| `pack.js` | 3109091 | `1a8955997bb2b9d870a67c2e88c345d03f49dd3887ae858d3b5eb6a22e1910d5` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -32,7 +32,7 @@
 | 权益缺失与 Qoder 嵌套错误的分类文案 | `patch-pack-error-kinds.mjs` |
 | TRAE 国内站设备字段兼容 | `patch-pack-trae-device.mjs` |
 | TRAE 回退通道表与 4011 限流映射（回退单凭据前的全池限流检查、通道顺序、HTTP 穷尽分支） | `patch-pack-trae-4011.mjs` |
-| TRAE CN Agent V3 回退（`create_agent_task` 封包、准入、粘性、请求级 vs 账号级拒绝分流） | `patch-pack-trae-v3.mjs` |
+| TRAE CN Agent V3 回退（`create_agent_task` 封包、准入、粘性、请求级 vs 账号级拒绝分流、已输出后不换号） | `patch-pack-trae-v3.mjs` |
 | TRAE 僵尸会话去重（按 uid/user_id/phone 跳过已被真号接管的旧 cred-* 凭证） | `collectOrphanAccounts` 原地补丁 |
 | 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
 
@@ -84,6 +84,7 @@
 - 模型名只在不是目录条目时剥离 `-max`；`mcp_tool_list` 单 `client` server、`mcp_tool_name` 是 map，`run_mcp` 拆包剥离 `client_`。
 - `llm_utils_chat` 以业务码 4011 拒绝该账号时（HTTP 或 SSE 层），先问一次 task 再判定冷却 / 换号；task 成功后该账号进入 1 小时有界内存粘性（键为账号 id 或 token 的 SHA-256，不写 `state.json`）。
 - task 的拒绝按 0.2.85 `taskRefusedRequest` 分流：请求级拒绝写/保留粘性并原样返回 task 错误，不冷却账号；4011 / 鉴权类则清粘性并回到既有轮换 / 冷却 / `QUOTA_EXCEEDED`。错误与日志只带业务码与 Trae 的 message，不含 token、封包体、pin、uid、设备号。
+- 只要 task 已经向调用方交出块（正文 / 思考 / 工具调用），之后任何错误都原样抛出（错误上带 `agentV3Emitted`），三处回退点据此停止换号与回退 chat —— 与 chat SSE 的 `emittedAnyOutput` 保护等价，避免已输出的半截内容与新账号的输出以同一块索引拼在一起。未输出任何内容时仍按账号级分类轮换。
 
 回归由 `tests/trae-agent-v3.test.ts` 执行 bundle 中的真实封包、准入、工具拆包、SSE 解析与 `TraeAdapter.stream()` 状态机（`fetch` 与 chat `send` 为 mock）守护；另有脚本幂等性用例直接复跑两次并校验 `pack.js` 字节不变。
 

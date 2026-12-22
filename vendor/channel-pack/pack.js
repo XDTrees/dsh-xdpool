@@ -42187,6 +42187,8 @@ var TraeAdapter = class extends LlmAdapter5 {
           traeAgentV3Hold(agentV3Key);
           throw error;
         }
+        // 已经向调用方输出过正文 / 思考 / 工具调用：原错误抛出，不回退 chat、不换号。
+        if (error.agentV3Emitted === true) throw error;
         traeAgentV3Release(agentV3Key);
       }
     }
@@ -42239,6 +42241,8 @@ var TraeAdapter = class extends LlmAdapter5 {
               traeAgentV3Hold(agentV3Key2);
               throw error;
             }
+            // 已经输出过内容：原错误抛出，不再换号重发。
+            if (error.agentV3Emitted === true) throw error;
             traeAgentV3Release(agentV3Key2);
           }
         }
@@ -42274,6 +42278,8 @@ var TraeAdapter = class extends LlmAdapter5 {
                 traeAgentV3Hold(agentV3Key3);
                 throw v3Error;
               }
+              // 已经输出过内容：原错误抛出，不再换号重发。
+              if (v3Error.agentV3Emitted === true) throw v3Error;
               traeAgentV3Release(agentV3Key3);
             }
           }
@@ -42432,7 +42438,19 @@ var TraeAdapter = class extends LlmAdapter5 {
       const text = await response.text().catch(() => "");
       throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
     }
-    yield* this.agentV3Events(response, options, stickyKey);
+    // 一旦有块交给调用方，之后的错误就不能再换号 / 回退：宿主已经收到 index 0 的
+    // 正文 / 工具调用，换号重放会让块索引从头再来（重复或错位输出）。与 chat SSE 的
+    // emittedAnyOutput 保护等价；未输出时错误照旧交给调用方按账号级分流。
+    let emittedAnyOutput = false;
+    try {
+      for await (const chunk of this.agentV3Events(response, options, stickyKey)) {
+        emittedAnyOutput = true;
+        yield chunk;
+      }
+    } catch (error) {
+      if (emittedAnyOutput && error instanceof LlmError8) error.agentV3Emitted = true;
+      throw error;
+    }
   }
   /**
    * agent task 的 SSE：`thought` 里正文（thought）与思考（reasoning_content）分开，
