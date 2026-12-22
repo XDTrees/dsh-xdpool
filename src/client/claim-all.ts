@@ -104,6 +104,15 @@ export interface ClaimRunSummary {
   channels: number
   claimed: number
   alreadyClaimed: number
+  /**
+   * Accounts that had nothing to claim at all (activity closed / no verdict).
+   *
+   * Summed here as well as counted per channel: a run where every channel was
+   * skipped must not be reported as "nothing to claim" — that sentence is for a
+   * run with no targets at all, and the two read very differently to a user
+   * whose activity is simply not open yet.
+   */
+  skipped: number
   failed: number
   failures: readonly { name: string; error: string }[]
 }
@@ -112,11 +121,14 @@ export interface ClaimRunSummary {
 export function summarizeClaimRun(outcomes: readonly ClaimOutcome[]): ClaimRunSummary {
   let claimed = 0
   let alreadyClaimed = 0
+  let skipped = 0
   let failed = 0
   const failures: { name: string; error: string }[] = []
   for (const outcome of outcomes) {
     claimed += outcome.claimed
     alreadyClaimed += outcome.alreadyClaimed
+    /* 没带这个字段的调用方（早期目标、pack 汇总）按 0 处理。 */
+    skipped += outcome.skipped ?? 0
     failed += outcome.failed
     if (outcome.error !== undefined && outcome.error !== '') {
       failures.push({ name: outcome.name, error: outcome.error })
@@ -124,5 +136,5 @@ export function summarizeClaimRun(outcomes: readonly ClaimOutcome[]): ClaimRunSu
       failures.push({ name: outcome.name, error: String(outcome.failed) })
     }
   }
-  return { channels: outcomes.length, claimed, alreadyClaimed, failed, failures }
+  return { channels: outcomes.length, claimed, alreadyClaimed, skipped, failed, failures }
 }

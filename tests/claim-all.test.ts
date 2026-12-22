@@ -85,6 +85,7 @@ describe('summarizeClaimRun', () => {
       channels: 3,
       claimed: 3,
       alreadyClaimed: 1,
+      skipped: 0,
       failed: 1,
       failures: [{ name: 'ZCode', error: '需要验证码' }],
     })
@@ -94,5 +95,34 @@ describe('summarizeClaimRun', () => {
     expect(summarizeClaimRun([
       { name: 'Trae', claimed: 0, alreadyClaimed: 0, failed: 2, credit: 0 },
     ]).failures).toEqual([{ name: 'Trae', error: '2' }])
+  })
+
+  it('sums skipped separately from already-claimed accounts', () => {
+    expect(summarizeClaimRun([
+      { name: 'WorkBuddy 国际版', claimed: 0, alreadyClaimed: 0, skipped: 2, failed: 0, credit: 0 },
+      { name: 'WorkBuddy 国内版', claimed: 1, alreadyClaimed: 1, skipped: 1, failed: 0, credit: 10 },
+    ])).toEqual({
+      channels: 2,
+      claimed: 1,
+      alreadyClaimed: 1,
+      skipped: 3,
+      failed: 0,
+      failures: [],
+    })
+  })
+
+  it('treats a target that never reported skipped as zero', () => {
+    expect(summarizeClaimRun([
+      { name: 'CodeArts', claimed: 2, alreadyClaimed: 0, failed: 0, credit: 20 },
+    ]).skipped).toBe(0)
+  })
+
+  it('keeps an all-skipped run visible instead of folding it into nothing', () => {
+    const summary = summarizeClaimRun([
+      { name: 'WorkBuddy 国内版', claimed: 0, alreadyClaimed: 0, skipped: 3, failed: 0, credit: 0 },
+    ])
+    /* 没有任何“领取成功 / 今日已领”，但 skipped 记录仍在，提示不会说“没有可领取的账号”。 */
+    expect(summary.claimed + summary.alreadyClaimed).toBe(0)
+    expect(summary.skipped).toBe(3)
   })
 })

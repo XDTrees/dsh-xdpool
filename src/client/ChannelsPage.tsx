@@ -207,6 +207,14 @@ export function createRescanScheduler(run: () => Promise<unknown>): RescanSchedu
     try { caller.finish() } catch { /* 收尾失败不影响其它调用 */ }
   }
   const start = (batch: readonly SignInRescanCaller[]): void => {
+    /*
+     * 防御：`start` 只应在空闲时被调用。真被重入调用时，这批调用原样退回队首
+     * （保持到达顺序），由真正结束的那一轮在 `finally` 里启动，绝不并行两轮。
+     */
+    if (running) {
+      waiting.unshift(...batch)
+      return
+    }
     running = true
     void (async (): Promise<void> => {
       try {
@@ -219,8 +227,12 @@ export function createRescanScheduler(run: () => Promise<unknown>): RescanSchedu
         /*
          * 本轮进行中到达的调用必须等「本轮之后才启动」的扫描：这里才启动它，
          * 所以每个等待者都至少经历一次在自己到达之后开始的扫描。
+         *
+         * `!running` 不可省：settle 里的 refresh()/finish() 可能同步重入
+         * schedule() 并当场开起下一轮 —— 此时不能再从这一轮里抢着启动等待队列，
+         * 否则就有两轮扫描同时在飞。等待者留在队列里，由那一轮结束时接手。
          */
-        if (waiting.length > 0) start(waiting.splice(0))
+        if (!running && waiting.length > 0) start(waiting.splice(0))
       }
     })()
   }

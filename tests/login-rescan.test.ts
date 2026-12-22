@@ -43,21 +43,31 @@ async function flush(): Promise<void> {
 /**
  * 可以手放行的扫描：`run` 记录启动次数，`release()` 放行当前那一轮。
  *
- * 用它就能精确断言「第 1 轮结束前第 2 个登录不会 finish」「第 2 轮一定启动」。
+ * 用它就能精确断言「第 1 轮结束前第 2 个登录不会 finish」「第 2 轮一定启动」；
+ * `maxActive()` 用来锁死「任意时刻最多一个 run() 在飞」。
  */
 function controllableRun(): {
   run: () => Promise<boolean>
   starts: () => number
+  maxActive: () => number
   release: () => void
 } {
   let starts = 0
+  let active = 0
+  let maxActive = 0
   const pending: (() => void)[] = []
   return {
     run: () => new Promise<boolean>(resolve => {
       starts += 1
-      pending.push(() => { resolve(true) })
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      pending.push(() => {
+        active -= 1
+        resolve(true)
+      })
     }),
     starts: () => starts,
+    maxActive: () => maxActive,
     release: () => {
       const next = pending.shift()
       if (next === undefined) throw new Error('no run in flight')
@@ -200,6 +210,76 @@ describe('调度器：并发登录不重叠、也不丢收尾', () => {
     run.release()
     await flush()
     expect(events).toEqual(['a-finish', 'b-refresh', 'b-finish'])
+  })
+
+  /*
+   * settle 里的 refresh()/finish() 会同步重入 schedule()。旧写法在旧轮的 finally
+   * 里无条件 `start(waiting)`，于是重入开起的下一轮与旧轮各拉起一轮 —— 两次磁盘
+   * 扫描同时在飞。这里同时盯住「最大并发 1」和「每个调用都在自己那轮之后才 finish」。
+   */
+  it('stays serial when refresh() and finish() re-enter schedule() synchronously', async () => {
+    const run = controllableRun()
+    const scheduler = createRescanScheduler(run.run)
+    const events: string[] = []
+    scheduler.schedule({
+      refresh: () => {
+        events.push('a-refresh')
+        scheduler.schedule(callerOf('b', events))
+      },
+      finish: () => {
+        events.push('a-finish')
+        scheduler.schedule(callerOf('c', events))
+      },
+    })
+    expect(run.starts()).toBe(1)
+
+    run.release()
+    await flush()
+    /* B 的轮次在 A 的收尾里同步开跑；C 还在队列里，不能跟着抢跑。 */
+    expect(events).toEqual(['a-refresh', 'a-finish'])
+    expect(run.starts()).toBe(2)
+    expect(scheduler.pending()).toBe(1)
+    expect(run.maxActive()).toBe(1)
+
+    run.release()
+    await flush()
+    expect(events).toEqual(['a-refresh', 'a-finish', 'b-refresh', 'b-finish'])
+    expect(run.starts()).toBe(3)
+    expect(run.maxActive()).toBe(1)
+
+    run.release()
+    await flush()
+    expect(events).toEqual([
+      'a-refresh',
+      'a-finish',
+      'b-refresh',
+      'b-finish',
+      'c-refresh',
+      'c-finish',
+    ])
+    expect(scheduler.busy()).toBe(false)
+    expect(scheduler.pending()).toBe(0)
+    expect(run.maxActive()).toBe(1)
+  })
+
+  it('does not let a throwing finish() kill the queue', async () => {
+    const run = controllableRun()
+    const scheduler = createRescanScheduler(run.run)
+    const events: string[] = []
+    scheduler.schedule({
+      refresh: () => { events.push('a-refresh') },
+      finish: () => { throw new Error('finish blew up') },
+    })
+    scheduler.schedule(callerOf('b', events))
+
+    run.release()
+    await flush()
+    expect(events).toEqual(['a-refresh'])
+    run.release()
+    await flush()
+    expect(events).toEqual(['a-refresh', 'b-refresh', 'b-finish'])
+    expect(run.maxActive()).toBe(1)
+    expect(scheduler.busy()).toBe(false)
   })
 })
 

@@ -4670,9 +4670,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           claimed: summary.claimed,
           already: summary.alreadyClaimed,
         }) ?? `共 ${String(summary.channels)} 个渠道，新领 ${String(summary.claimed)} 个账号，今日已领 ${String(summary.alreadyClaimed)} 个。`)
-      } else {
+      } else if (summary.skipped === 0) {
         parts.push(t?.('channelpool.claimAllNone') ?? '没有可领取的账号。')
       }
+      /*
+       * 活动未开放 / 上游没给结论的账号单独说。全部都是 skipped 时不能再落到
+       * 「没有可领取的账号」—— 那句话读起来像渠道不存在，而这里其实是「今天
+       * 没这个活动」；部分 skipped 也必须从提示里露出来，不能悄悄消失。
+       */
+      if (summary.skipped > 0) parts.push(`${String(summary.skipped)} 个当前没有签到活动`)
       if (summary.failures.length > 0) {
         const shown = summary.failures.slice(0, 4).map(row => `${row.name}（${row.error}）`)
         if (summary.failures.length > 4) shown.push(`等 ${String(summary.failures.length)} 个`)
