@@ -1692,6 +1692,110 @@ export async function runSingleAccountCheckin(
 }
 
 /**
+ * 一键全部领取里的 lane 分支：逐个账号走插件自己的签到入口。
+ *
+ * pack 的 `credits.claimAll` 对 buddy / workbuddy 答 "unsupported provider"，
+ * 而且它按 pack 自己账号库里的 id 认人 —— 本池的 16 位 hex 账号在那里不存在。
+ * 原来名册给 buddy 声明了 `credits.claim`，于是「全部领取」把整条 lane 发给了
+ * pack，用户看到的是「领取失败」（#326 的残留）。这里改成与每行「签到」按钮
+ * 同一条路：每个账号先核对它确实属于这条 lane（重复 id / 缺失 id 一律拒绝），
+ * 再 POST `/dsh-xdpool/checkin`，绝不回退到「整条渠道」或别人的账号。
+ */
+export async function runLaneClaimAll(
+  target: { provider: string; name: string },
+  accounts: readonly { id?: unknown }[] | undefined,
+  fetchImpl?: typeof fetch,
+): Promise<ClaimOutcome> {
+  const rows = Array.isArray(accounts) ? accounts : []
+  const failed = (error: string): ClaimOutcome => ({
+    name: target.name,
+    claimed: 0,
+    alreadyClaimed: 0,
+    failed: 1,
+    credit: 0,
+    error,
+  })
+  if (laneRegionOf(target.provider) === undefined) return failed('不是 lane 渠道，已拒绝领取')
+  if (rows.length === 0) return failed('这个渠道没有可签到的账号')
+  let claimed = 0
+  let alreadyClaimed = 0
+  let skipped = 0
+  let credit = 0
+  const errors: string[] = []
+  for (const row of rows) {
+    /*
+     * 行来自宿主的状态文档，可能混进 null / 非对象：取 id 之前先挡住，否则一处
+     * 脏数据会让整条 lane 的领取抛错（其它账号明明可以签）。
+     */
+    const accountId = row !== null && typeof row === 'object'
+      ? (row as { id?: unknown }).id
+      : undefined
+    const resolved = resolveLaneCheckinTarget(target.provider, accountId, rows)
+    if (!resolved.ok) {
+      errors.push(resolved.message)
+      continue
+    }
+    const attempt = await requestLaneCheckin(resolved.target, fetchImpl)
+    if (!attempt.ok) {
+      errors.push(attempt.message)
+      continue
+    }
+    if (attempt.outcome.kind === 'claimed') {
+      claimed += 1
+      credit += attempt.outcome.credit ?? 0
+    } else if (attempt.outcome.kind === 'already-claimed') {
+      alreadyClaimed += 1
+    } else if (attempt.outcome.kind === 'inactive' || attempt.outcome.kind === 'unknown') {
+      /*
+       * 活动没开放 / 上游没给结论：都不是「今天已经签过」，单独算跳过。
+       */
+      skipped += 1
+    } else {
+      /*
+       * `requestLaneCheckin` 只会产出上面四种 kind；`failed` 在这里是防御分支，
+       * 真出现也要算失败并留住原因，不能静默吞掉。
+       */
+      errors.push(attempt.outcome.message ?? '上游拒绝签到')
+    }
+  }
+  return {
+    name: target.name,
+    claimed,
+    alreadyClaimed,
+    failed: errors.length,
+    credit,
+    ...skipped > 0 ? { skipped } : {},
+    ...errors.length > 0 ? { error: errors[0] } : {},
+  }
+}
+
+/**
+ * lane 整渠道签到之后给用户看的那句话。
+ *
+ * 三个数字都要能看见：这次新签的、今天本来就已签的、失败的。活动未开放或上游
+ * 没给结论（`skipped`）单独说 —— 把它们算进「今日已签」会让一个从没有过活动的
+ * 渠道显示成「今天已签 N 个」。全部已签时也不能退化成「今天没有可签到的账号」，
+ * 那读起来像这个渠道不存在。
+ */
+export function laneClaimNotice(
+  outcome: ClaimOutcome,
+  formatCredit: (credit: number) => string = String,
+): string {
+  const parts: string[] = []
+  if (outcome.claimed > 0) {
+    parts.push(`已签 ${String(outcome.claimed)} 个账号${outcome.credit > 0 ? `，+${formatCredit(outcome.credit)}` : ''}`)
+    if (outcome.alreadyClaimed > 0) parts.push(`${String(outcome.alreadyClaimed)} 个今天已签`)
+  } else if (outcome.alreadyClaimed > 0) {
+    parts.push(`今天已签 ${String(outcome.alreadyClaimed)} 个账号`)
+  }
+  if ((outcome.skipped ?? 0) > 0) parts.push(`${String(outcome.skipped)} 个当前没有签到活动`)
+  if (outcome.failed > 0) {
+    parts.push(`${String(outcome.failed)} 个失败${outcome.error === undefined ? '' : `（${outcome.error}）`}`)
+  }
+  return parts.length > 0 ? parts.join('；') : (outcome.error ?? '今天没有可签到的账号')
+}
+
+/**
  * 领一个渠道的签到积分。
  *
  * 一个分发器而不是四处复制：文案与随后的余额刷新必须一致，复制四份就会漂。
@@ -3428,6 +3532,23 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     refreshSeq.current.invalidate(provider)
     markBusy(provider, true)
     try {
+      /*
+       * lane 渠道不能用 pack 的 `credits.claimAll`：pack 按自己账号库里的 id
+       * 认人，对 buddy 答 "unsupported provider" —— 整渠道领取在这里就是
+       * 「逐个账号走插件自己的签到路由」，和每行的签到按钮同一条路。
+       */
+      if (laneRegionOf(provider) !== undefined) {
+        const laneEntry = entriesRef.current.find(item => item.channel.id === provider)
+        const outcome = await runLaneClaimAll(
+          { provider, name: laneEntry?.channel.name ?? provider },
+          laneEntry?.accounts,
+        )
+        if (!mountedRef.current) return
+        setNotice(laneClaimNotice(outcome, amount))
+        await refreshCreditStatuses(provider)
+        await refreshBalances(provider, true)
+        return
+      }
       const envelope = await callPack('credits.claimAll', { provider })
       if (!mountedRef.current) return
       const result = claimResultFrom(envelope)
@@ -4395,7 +4516,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     顺序执行而不是并发：pack 的领取本身就在逐个账号之间留了间隔，十二家一起
     打过去只会更容易触发风控；按钮上显示进度，读者知道它没卡住。
   */
-  const claimTargets = claimTargetsOf(entries, OWN_CHECKIN_CHANNELS)
+  const claimTargets = claimTargetsOf(entries, OWN_CHECKIN_CHANNELS, laneRegionOf)
 
   /** One channel's answer, without touching the page notice. */
   const claimQuietly = async (target: ClaimTarget, accountCount: number): Promise<ClaimOutcome> => {
@@ -4435,6 +4556,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       }
       const claimed = typeof body?.lastClaimed === 'number' ? body.lastClaimed : 0
       return { name: target.name, claimed, alreadyClaimed: 0, failed: 0, credit: claimed }
+    }
+    /*
+     * lane 渠道逐个账号走插件自己的签到入口。这里不能落到下面的 pack 分支：
+     * `credits.claimAll` 对 buddy 答 "unsupported provider"，而且它按 pack
+     * 自己账号库里的 id 认人，本池的账号在那里一个都找不到 —— 整条 lane 会被
+     * 当成「一次都没领到」或「全部失败」。
+     */
+    if (target.kind === 'lane') {
+      const laneAccounts = entries.find(entry => entry.channel.id === target.provider)?.accounts
+      return runLaneClaimAll(target, laneAccounts)
     }
     const envelope = await callPack('credits.claimAll', { provider: target.provider })
     const result = claimResultFrom(envelope)
@@ -4506,7 +4637,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     setClaimAllProgress({ done: 0, total: claimTargets.length })
     const outcomes: ClaimOutcome[] = []
     try {
-      const buddyNote = automation === undefined ? undefined : await startBuddyCheckin()
+      /*
+       * lane 渠道现在由 claimQuietly 自己逐个账号领取。同一轮里再启动一次桌面
+       * 签到任务，两条路会同时领同一个账号（第二条撞「今天已签」，并发时甚至
+       * 会和第一条撞上游）。所以只有本轮没有 lane 目标时才启动后台任务。
+       */
+      const laneHandled = claimTargets.some(target => target.kind === 'lane')
+      const buddyNote = automation === undefined || laneHandled ? undefined : await startBuddyCheckin()
       for (const [index, target] of claimTargets.entries()) {
         const accountCount = entries.find(entry => entry.channel.id === target.provider)?.accounts.length ?? 1
         try {
@@ -4533,9 +4670,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           claimed: summary.claimed,
           already: summary.alreadyClaimed,
         }) ?? `共 ${String(summary.channels)} 个渠道，新领 ${String(summary.claimed)} 个账号，今日已领 ${String(summary.alreadyClaimed)} 个。`)
-      } else {
+      } else if (summary.skipped === 0) {
         parts.push(t?.('channelpool.claimAllNone') ?? '没有可领取的账号。')
       }
+      /*
+       * 活动未开放 / 上游没给结论的账号单独说。全部都是 skipped 时不能再落到
+       * 「没有可领取的账号」—— 那句话读起来像渠道不存在，而这里其实是「今天
+       * 没这个活动」；部分 skipped 也必须从提示里露出来，不能悄悄消失。
+       */
+      if (summary.skipped > 0) parts.push(`${String(summary.skipped)} 个当前没有签到活动`)
       if (summary.failures.length > 0) {
         const shown = summary.failures.slice(0, 4).map(row => `${row.name}（${row.error}）`)
         if (summary.failures.length > 4) shown.push(`等 ${String(summary.failures.length)} 个`)
