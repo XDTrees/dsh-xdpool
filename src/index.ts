@@ -823,7 +823,7 @@ export const Config: z<Config> = z.object({
    */
   marvisUskeyMode: asVolatile(
     z.union(['auto', 'native', 'local']).default('auto')
-      .description('Marvis uskey generation: auto (Windows native SDK only; stop with a diagnosis when unavailable) or native (same, explicit). Legacy "local" is still accepted for old settings but maps to auto and never generates random tickets.'),
+      .description('Marvis uskey generation: auto (pure-JS local signing first, requires qimei36; falls back to the Windows native SDK; stop with a diagnosis when neither is available) or native (native SDK only). Legacy "local" is still accepted for old settings but maps to auto and never generates random tickets.'),
   ),
   marvisSoftCapTokens: asVolatile(
     z.number().min(0).default(0)

@@ -722,9 +722,12 @@ function marvisFailure(
      * 无论哪种来源，都不在这里换一种生成方式重发：那只会把服务端限制伪装成一次新请求。
      */
     let cause: string
-    if (ticket?.source === 'native') {
+    if (ticket?.source === 'local') {
+      cause = '本次 uskey 由纯 JS 本地现签（504 字符，模式 auto），仍被拒绝：'
+        + '可能是请求节奏或环境触发了设备风控，也可能是 qimei36 与当前设备不符。'
+    } else if (ticket?.source === 'native') {
       cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
-        + '可能是请求节奏或环境触发了风控，也可能是组件版本已失效。'
+        + '官方 SDK 的 524 字符票自 2026-12-18 起已被上游弃用，请改用 auto 模式的纯 JS 本地现签。'
     } else {
       const problem = marvisBeaconProblem()
       cause = problem === ''

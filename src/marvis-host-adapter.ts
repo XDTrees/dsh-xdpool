@@ -47,6 +47,14 @@ import {
 } from './marvis-upstream.ts'
 import { refreshMarvisAccount, MarvisRefreshExpiredError } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
+import {
+  clearMarvisDeviceCooldown,
+  marvisDeviceCooldownEpoch,
+  marvisDeviceCooldownRemaining,
+  marvisDeviceKey,
+  noteMarvisDeviceCooldown,
+  resetMarvisDeviceCooldownsForTest,
+} from './marvis-cooldown.ts'
 
 /** The provider id the picker groups by. */
 export const MARVIS_PROVIDER_ID = 'marvis'
@@ -234,6 +242,23 @@ export function resetMarvisSchedulingStateForTest(): void {
   marvisFatalAuthOpenids.clear()
   marvisActiveFillOpenid = undefined
   marvisRoundRobinLastOpenid = undefined
+  resetMarvisDeviceCooldownsForTest()
+}
+
+/**
+ * 设备还在 4100404 冷却里时给出的失败。
+ *
+ * 与上游那句「风控拦截」分开写：这一条是**本地**拒绝 —— 请求根本没出网，用户等窗口过去就好，
+ * 换账号也没用（上游按设备判）。
+ */
+function marvisDeviceCooldownFailure(remainingMs: number, cause?: MarvisError): LlmError {
+  const minutes = Math.max(1, Math.ceil(remainingMs / 60_000))
+  const prefix = cause === undefined ? 'Marvis 这台设备刚被上游风控拦截。' : `${cause.message}\n`
+  return new LlmError(
+    `${prefix}已按设备冷却，约 ${String(minutes)} 分钟后可重试；冷却期内不会换号重试。`,
+    'PERMISSION',
+    cause === undefined ? {} : { status: cause.status, cause },
+  )
 }
 
 function cyclicOrderFrom<T>(list: readonly T[], startIndex: number): T[] {
@@ -464,8 +489,27 @@ export class MarvisHostAdapter extends LlmAdapter {
         }
       }
 
+      /** 这台设备（guid）是所有账号共享的冷却键 —— 上游按设备判风控，不按账号。 */
+      const deviceKey = marvisDeviceKey(usable)
       let retriedAuth = false
       while (true) {
+        /**
+         * 设备级冷却：冷却期内这台设备**一个请求都不发**。
+         *
+         * 不是「换个号再试」—— 同一台设备换号只会把风控窗口拖得更长。候选都不可用时把
+         * 最后一条冷却说明抛出去，用户看到的是一句可执行的等待提示，而不是上游原文。
+         */
+        const cooling = marvisDeviceCooldownRemaining(deviceKey)
+        if (cooling > 0) {
+          lastFailure = marvisDeviceCooldownFailure(cooling)
+          if (hasNext) break
+          throw lastFailure
+        }
+        /**
+         * 发请求前采集冷却版本号：本轮成功只有版本没变才允许清退避。
+         * 否则「冷却触发前就在途」的旧请求晚到成功，会把刚建立的冷却清掉。
+         */
+        const attemptEpoch = marvisDeviceCooldownEpoch(deviceKey)
         /** Chunks are queued and drained so a long answer arrives progressively. */
         const queue: MarvisDelta[] = []
         let done = false
@@ -611,6 +655,15 @@ export class MarvisHostAdapter extends LlmAdapter {
         await turn
 
         if (failure !== undefined) {
+          /*
+            风控冷却**必须先于早退**：HTTP 200 的 SSE 也可能在吐过几段 delta 之后才回 4100404
+            —— 那仍然是上游判的风控，不记冷却就等于让设备继续被打。本地 AbortError 不是
+            MarvisError/risk，不会被误记。记完冷却立刻抛：不重试、不换号、不换出票方式。
+          */
+          if (failure instanceof MarvisError && failure.kind === 'risk') {
+            const cooldown = noteMarvisDeviceCooldown(deviceKey)
+            throw marvisDeviceCooldownFailure(cooldown, failure)
+          }
           if (emittedAny || signal.aborted || failure instanceof MarvisSignatureError) {
             throw marvisLlmFailure(failure)
           }
@@ -641,7 +694,7 @@ export class MarvisHostAdapter extends LlmAdapter {
               if (hasNext) break
               throw lastFailure
             }
-            if (failure.kind === 'risk' || failure.kind === 'rate_limit') {
+            if (failure.kind === 'rate_limit') {
               markMarvisAccountCooldown(usable.openid, marvisRiskCooldownMs())
               lastFailure = marvisLlmFailure(failure)
               if (hasNext) break
@@ -692,6 +745,8 @@ export class MarvisHostAdapter extends LlmAdapter {
         const kind: 'tool-calls' | 'max-tokens' | 'stop' = calledTools
           ? 'tool-calls'
           : ended === 'length' || ended === 'max_tokens' ? 'max-tokens' : 'stop'
+        // 这一轮真的跑通了：只有冷却版本没变才清退避（迟到的成功不能清新冷却）。
+        clearMarvisDeviceCooldown(deviceKey, attemptEpoch)
         yield { type: 'finish', reason: { kind } }
         return
       }

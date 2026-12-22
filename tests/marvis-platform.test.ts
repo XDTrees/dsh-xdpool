@@ -167,6 +167,7 @@ describe('on Windows', () => {
       mod: {
         init: () => 0,
         setCommonParams: () => {},
+        setLoginIdentity: () => {},
         getUskey: () => 'SIGNED-TICKET',
         getQimei: () => '',
       },
