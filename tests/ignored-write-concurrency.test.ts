@@ -13,7 +13,7 @@
  * 并用屏障把两次并发写入都停在 rename 之前（确定性复现竞争），其余行为透传。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readdir, readFile } from 'node:fs/promises'
+import { chmod, mkdtemp, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -34,6 +34,8 @@ const gate = vi.hoisted(() => ({
   renameTail: Promise.resolve(),
   /** 下一次 rename 直接失败，用于验证临时文件清理。 */
   failNextRename: false,
+  /** 下一次针对本次写者临时文件的 rm 失败，用于验证原始异常不被清理错误覆盖。 */
+  failRmOnce: false,
 }))
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -63,6 +65,17 @@ vi.mock('node:fs/promises', async importOriginal => {
         ))
       gate.renameTail = run.then(() => undefined, () => undefined)
       await run
+    },
+    rm: async (path: unknown, options?: unknown) => {
+      const name = String(path)
+      if (gate.failRmOnce && name.startsWith(`${gate.target}.`) && name.endsWith('.tmp')) {
+        gate.failRmOnce = false
+        throw Object.assign(new Error('EPERM: simulated cleanup failure'), { code: 'EPERM' })
+      }
+      return actual.rm(
+        path as Parameters<typeof actual.rm>[0],
+        options as Parameters<typeof actual.rm>[1],
+      )
     },
   }
 })
@@ -95,6 +108,7 @@ afterEach(() => {
   gate.parked = null
   gate.renameTail = Promise.resolve()
   gate.failNextRename = false
+  gate.failRmOnce = false
 })
 
 describe('ignored.json 并发写使用唯一临时文件', () => {
@@ -139,6 +153,8 @@ describe('ignored.json 并发写使用唯一临时文件', () => {
   it('rename 失败时清掉本次临时文件，再把错误抛给调用方', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'xdpool-ignored-cleanup-'))
     const path = join(dir, 'ignored.json')
+    const unrelated = join(dir, 'unrelated.tmp')
+    await writeFile(unrelated, 'keep-me', 'utf8')
     gate.target = path
     gate.holdRenames = 0
     gate.failNextRename = true
@@ -148,6 +164,37 @@ describe('ignored.json 并发写使用唯一临时文件', () => {
     ], path)).rejects.toThrow('simulated rename failure')
 
     const leftovers = (await readdir(dir)).filter(name => name.endsWith('.tmp'))
-    expect(leftovers).toEqual([])
+    // 只清本次的临时文件；同目录里别人的 .tmp 不能被误删。
+    expect(leftovers).toEqual(['unrelated.tmp'])
+    expect(await readFile(unrelated, 'utf8')).toBe('keep-me')
+  })
+
+  it('清理临时文件失败时仍抛出原始 rename 异常，且旁路 .tmp 不受影响', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xdpool-ignored-cleanup-fail-'))
+    const path = join(dir, 'ignored.json')
+    const unrelated = join(dir, 'unrelated.tmp')
+    await writeFile(unrelated, 'keep-me', 'utf8')
+    // 让旁路文件在 POSIX 上以 owner-only 模式存在，清理逻辑不应改动它。
+    if (process.platform !== 'win32') await chmod(unrelated, 0o600)
+    gate.target = path
+    gate.holdRenames = 0
+    gate.failNextRename = true
+    gate.failRmOnce = true
+
+    // rm 抛 EPERM 被吞掉，调用方看到的仍是 rename 的原始错误。
+    await expect(writeIgnoredAccounts([
+      { id: 'acct-d', label: '账号 D', ignoredAt: '2026-12-22T00:00:03.000Z' },
+    ], path)).rejects.toThrow('simulated rename failure')
+
+    expect(await readFile(unrelated, 'utf8')).toBe('keep-me')
+    const temps = (await readdir(dir))
+      .filter(name => name.endsWith('.tmp') && name !== 'unrelated.tmp')
+    // 清理失败，本次临时文件会留下；关键是它没有污染旁路文件，且错误类型正确。
+    expect(temps).toHaveLength(1)
+    expect(join(dir, temps[0]!)).toMatch(tempPattern(path))
+    if (process.platform !== 'win32') {
+      const stats = await stat(join(dir, temps[0]!))
+      expect(stats.mode & 0o777).toBe(0o600)
+    }
   })
 })

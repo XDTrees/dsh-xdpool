@@ -9,9 +9,12 @@
  *   2. 单凭据回退前的全池限流检查：只统计池内已启用账号；池为空（只用
  *      `TRAE_ACCESS_TOKEN`）时 `allAccountsRateLimitedForModel` 返回 undefined，
  *      不拦截单凭据路径。注册块里该检查必须排在读取默认凭据之前。
- *   3. HTTP 穷尽分支：正文确实带业务码 4011 时映射为 QUOTA_EXCEEDED 并注明
- *      「上游 4011 限流/风控，非登录态失效」；`40110` / `14011` / 请求 id 内嵌
- *      的数字不算（带词边界），401 状态码也不再被误报成 AUTH。
+ *   3. 共用 `isTrae4011(raw)`：JSON 正文只认业务码字段，JSON 解析成功但业务码
+ *      不是 4011 时绝不回退正则；非 JSON 才用排除连字符的词边界兜底。`classifyTraeError`
+ *      与 HTTP 穷尽分支都改用它，命中统一映射 QUOTA_EXCEEDED。
+ *
+ * 完整 HTTP 路径的用例先跑真实 `classifyTraeError(status, body)`，再把分类结果
+ * 交给真实的穷尽分支执行，而不是绕开前置分类直接塞 `lastErrorText`。
  *
  * 全部是切出的纯函数与假错误类：不联网、不读写用户数据。
  */
@@ -73,6 +76,11 @@ const errorDetail5 = new Function(
    return errorDetail5;`,
 )() as (body: string) => string
 
+const httpErrorCode5 = new Function(
+  `${sliceBetween(pack, 'function httpErrorCode5(status) {', 'function traeStreamErrorMessage')}
+   return httpErrorCode5;`,
+)() as (status: number) => string
+
 const traeRotateFailureSuffix = new Function(
   `${sliceBetween(
     pack,
@@ -81,6 +89,22 @@ const traeRotateFailureSuffix = new Function(
   )}
    return traeRotateFailureSuffix;`,
 )() as (notes: string[]) => string
+
+/** trae-errors 模块：markers + isTrae4011 + classifyTraeError + shouldRotate。 */
+const traeErrorsSource = sliceBetween(
+  pack,
+  'var SESSION_DEAD_MARKERS = [',
+  'function recordsTraeRateLimit(kind) {',
+)
+
+const traeErrors = new Function(
+  `${traeErrorsSource}
+   return { isTrae4011, classifyTraeError, shouldRotateTraeAccount };`,
+)() as {
+  isTrae4011: (raw: unknown) => boolean
+  classifyTraeError: (status: number, body: string) => string
+  shouldRotateTraeAccount: (kind: string) => boolean
+}
 
 class TestLlmError extends Error {
   readonly code: string
@@ -94,50 +118,77 @@ class TestLlmError extends Error {
   }
 }
 
-/** HTTP 穷尽分支（从 4011 注释到 pool-exhausted 分支之前）的真实源码。 */
-const exhaustionBranch = sliceBetween(
+/**
+ * HTTP 穷尽分支的真实源码：从 4011 判定到方法结尾的全部兜底映射（不含方法外层 `}`）。
+ * 它引用 `this.options.accountPool`，执行时用 `.call()` 注入最小宿主。
+ */
+const exhaustionTail = sliceBetween(
   pack,
   '    // [xdpool-local] issue #339: 上游以业务码 4011',
-  '    if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {',
+  '  }\n  /**\n   * [xdpool-local] issue #271: 换到下一个',
 )
 
-const runExhaustionBranch = new Function(
+const runExhaustionTail = new Function(
   'lastErrorText',
   'failures',
   'lastStatus',
+  'lastKind',
   'options',
   'LlmError8',
   'errorDetail5',
+  'httpErrorCode5',
   'traeRotateFailureSuffix',
+  'isTrae4011',
+  'shouldRotateTraeAccount',
   `"use strict";
-   ${exhaustionBranch}
+   ${exhaustionTail}
    return undefined;`,
 ) as (
+  this: { options: { accountPool?: object } },
   lastErrorText: string,
   failures: string[],
   lastStatus: number,
+  lastKind: string,
   options: { model: string },
   errorClass: typeof TestLlmError,
   detail: typeof errorDetail5,
+  httpCode: typeof httpErrorCode5,
   suffix: typeof traeRotateFailureSuffix,
+  is4011: (raw: unknown) => boolean,
+  shouldRotate: (kind: string) => boolean,
 ) => undefined
 
-function runExhaustion(lastErrorText: string, lastStatus = 401): TestLlmError | undefined {
+/**
+ * 完整 HTTP 路径：真实分类 → 真实穷尽分支。
+ *
+ * `hasPool` 对应适配器是否配置了 accountPool（false 即只用单凭据）。
+ */
+function runHttpPath(
+  status: number,
+  body: string,
+  hasPool = true,
+): { kind: string; error: TestLlmError } {
+  const kind = traeErrors.classifyTraeError(status, body)
   try {
-    runExhaustionBranch(
-      lastErrorText,
+    runExhaustionTail.call(
+      { options: hasPool ? { accountPool: { id: 'fake-pool' } } : {} },
+      body,
       [],
-      lastStatus,
+      status,
+      kind,
       { model: 'deepseek-v4.1-flash' },
       TestLlmError,
       errorDetail5,
+      httpErrorCode5,
       traeRotateFailureSuffix,
+      traeErrors.isTrae4011,
+      traeErrors.shouldRotateTraeAccount,
     )
-    return undefined
   } catch (error) {
-    if (error instanceof TestLlmError) return error
+    if (error instanceof TestLlmError) return { kind, error }
     throw error
   }
+  throw new Error('HTTP 穷尽分支没有抛出错误')
 }
 
 describe('#339 TRAE fallback 通道表', () => {
@@ -181,37 +232,96 @@ describe('#339 单凭据回退前先检查池内是否全部限流', () => {
   })
 })
 
-describe('#339 HTTP 穷尽分支把上游 4011 映射为限额而非登录失效', () => {
-  it('正文携带业务码 4011 时报 QUOTA_EXCEEDED 并注明限流/风控', () => {
-    const failure = runExhaustion('{"code":4011,"message":"abnormal account limit"}', 401)
-    expect(failure).toBeInstanceOf(TestLlmError)
-    expect(failure?.code).toBe('QUOTA_EXCEEDED')
-    expect(failure?.message).toContain('上游 4011 限流/风控，非登录态失效')
-    expect(failure?.message).toContain('code=4011')
+describe('#339 isTrae4011 严格只认业务码字段', () => {
+  it('JSON 对象只认顶层 code，数字与字符串都命中', () => {
+    expect(traeErrors.isTrae4011('{"code":4011}')).toBe(true)
+    expect(traeErrors.isTrae4011('  {"code":"4011"}  ')).toBe(true)
+    expect(traeErrors.isTrae4011('{"code":4011,"message":"abnormal account limit"}')).toBe(true)
   })
 
-  it('带词边界：40110 / 14011 / 请求 id 内嵌的数字都不算 4011', () => {
+  it('JSON 解析成功但业务码不符时绝不回退正则', () => {
     for (const body of [
+      '{"code":401}',
       '{"code":40110}',
       '{"code":14011}',
-      '{"request_id":"a4011b"}',
-      '{"code":401}',
-      '',
+      '{"request_id":"req-4011-x"}',
+      '{"code":401,"request_id":"req-4011-x"}',
+      // 上游 4011 的正文是顶层 code；没有证据表明会包在 error.code 里。
+      '{"error":{"code":4011}}',
+      '"4011"',
+      '[4011]',
     ]) {
-      expect(runExhaustion(body), body).toBeUndefined()
+      expect(traeErrors.isTrae4011(body), body).toBe(false)
     }
   })
 
-  it('只有真正带边界 4011 的正文才命中，不改其它错误的映射', () => {
-    expect(runExhaustion('{"code":4011}')).toBeInstanceOf(TestLlmError)
-    expect(runExhaustion('{"code":"4011"}')).toBeInstanceOf(TestLlmError)
-    expect(runExhaustion('upstream returned 4011 (risk control)')).toBeInstanceOf(TestLlmError)
+  it('只有非 JSON 才回退词边界，并排除连字符 ID', () => {
+    expect(traeErrors.isTrae4011('upstream returned 4011 (risk control)')).toBe(true)
+    expect(traeErrors.isTrae4011('code:4011')).toBe(true)
+    expect(traeErrors.isTrae4011('error 4011')).toBe(true)
+    expect(traeErrors.isTrae4011('upstream returned 40110 (risk control)')).toBe(false)
+    expect(traeErrors.isTrae4011('upstream returned 14011 (risk control)')).toBe(false)
+    expect(traeErrors.isTrae4011('req-4011-x')).toBe(false)
+    expect(traeErrors.isTrae4011('')).toBe(false)
+    expect(traeErrors.isTrae4011(undefined)).toBe(false)
+  })
+})
+
+describe('#339 完整 HTTP 分类与穷尽映射', () => {
+  it('HTTP 401 + code 401 + req-4011-x 不归 soft-rate，最终不是 QUOTA_EXCEEDED', () => {
+    const body = '{"code":401,"request_id":"req-4011-x"}'
+    const kind = traeErrors.classifyTraeError(401, body)
+    expect(kind).toBe('session-dead')
+    expect(kind).not.toBe('soft-rate')
+    const result = runHttpPath(401, body)
+    expect(result.kind).toBe('session-dead')
+    expect(result.error.code).toBe('AUTH')
+    expect(result.error.code).not.toBe('QUOTA_EXCEEDED')
   })
 
-  it('分支使用带词边界的 test，而不是宽松的 includes', () => {
-    expect(exhaustionBranch).toContain('/\\b4011\\b/.test(lastErrorText)')
-    expect(exhaustionBranch).not.toContain('.includes("4011")')
-    expect(pack.indexOf('    // [xdpool-local] issue #339: 上游以业务码 4011'))
-      .toBeLessThan(pack.indexOf('    if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {'))
+  it('JSON 里的 40110 / 14011 不归 soft-rate，也不映射 QUOTA_EXCEEDED', () => {
+    for (const body of ['{"code":40110}', '{"code":14011}']) {
+      const kind = traeErrors.classifyTraeError(401, body)
+      expect(kind, body).not.toBe('soft-rate')
+      expect(runHttpPath(401, body).error.code, body).not.toBe('QUOTA_EXCEEDED')
+    }
+  })
+
+  it('HTTP 429 + 4011 数字/字符串归 soft-rate，穷尽后 QUOTA_EXCEEDED', () => {
+    for (const body of [
+      '{"code":4011,"message":"abnormal account limit"}',
+      '{"code":"4011"}',
+    ]) {
+      expect(traeErrors.classifyTraeError(429, body), body).toBe('soft-rate')
+      const result = runHttpPath(429, body)
+      expect(result.error.code, body).toBe('QUOTA_EXCEEDED')
+      expect(result.error.message).toContain('上游 4011 限流/风控，非登录态失效')
+      expect(result.error.message).toContain('4011')
+    }
+  })
+
+  it('单凭据路径（无 accountPool）同样把 4011 映射为 QUOTA_EXCEEDED', () => {
+    const result = runHttpPath(429, '{"code":4011}', false)
+    expect(result.kind).toBe('soft-rate')
+    expect(result.error.code).toBe('QUOTA_EXCEEDED')
+  })
+
+  it('非 JSON 纯文本：4011 命中，40110 与 req-4011-x 不命中', () => {
+    expect(traeErrors.classifyTraeError(502, 'upstream returned 4011 (risk control)')).toBe('soft-rate')
+    expect(runHttpPath(502, 'upstream returned 4011 (risk control)').error.code).toBe('QUOTA_EXCEEDED')
+
+    expect(traeErrors.classifyTraeError(502, 'upstream returned 40110 (risk control)')).toBe('server')
+    expect(runHttpPath(502, 'upstream returned 40110 (risk control)').error.code).toBe('SERVER')
+
+    expect(traeErrors.isTrae4011('upstream request req-4011-x failed')).toBe(false)
+    expect(runHttpPath(502, 'upstream request req-4011-x failed').error.code).toBe('SERVER')
+  })
+
+  it('两处判定都改用 isTrae4011，不再保留宽松 includes / 旧正则', () => {
+    expect(traeErrorsSource).toContain('if (isTrae4011(body)) {')
+    expect(traeErrorsSource).not.toContain('body.includes("4011")')
+    expect(traeErrorsSource).not.toContain('"code":4011')
+    expect(exhaustionTail).toContain('if (isTrae4011(lastErrorText)) {')
+    expect(exhaustionTail).not.toContain('/\\b4011\\b/.test(lastErrorText)')
   })
 })

@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3069998 | `c8f971b54074b27427676ab5737f7e2a73033c99d73f999c4a030febf8e4c347` |
+| `pack.js` | 3071120 | `f48ae648fa71f19f0f75eae4dc2c3909b5273be21ebbc2728b0c9a665670fbd1` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 75 处：其中 43 处由 `tools/patch-pack-*.mjs` 写入，其余 32 处为直接修改（PR #296 26 处、PR #317 1 处、PR #318 5 处）（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 75 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 76 处：其中 44 处由 `tools/patch-pack-*.mjs` 写入，其余 32 处为直接修改（PR #296 26 处、PR #317 1 处、PR #318 5 处）（见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入这 76 处。按用途分组（**应用顺序没有记录，无法从当前检出恢复**）：
 
 | 用途 | 脚本 |
 | --- | --- |
@@ -64,15 +64,15 @@
 
 `remoteModelsStale` 对 `DSH_XDPOOL_CATALOG_TTL_MS` 的解析现在把未设置、空串或纯空白视为未配置，使用默认 `600000ms`；显式 `0`（含前后空白）保持立即过期。仅修正该 TTL 解析，不改变缓存失效后的刷新、回退或其他语义。回归由 `tests/pack-catalog-ttl.test.ts` 直接执行 `pack.js` 中的真实 `remoteModelsStale` 守护。
 
-### Issue #339 TRAE 三处修复（3 处新增 `[xdpool-local]` 标记）
+### Issue #339 TRAE 三处修复（4 处新增 `[xdpool-local]` 标记）
 
 由 `tools/patch-pack-trae-4011.mjs` 写入，脚本幂等且带锚点唯一性断言：
 
 - `registerTraeLlm` 的 `resolveCredential` 在回退读取 `TRAE.defaultCredentialRef`（`TRAE_ACCESS_TOKEN`）之前调用 `throwIfAllAccountsRateLimited(TRAE, modelId)`；池内 TRAE 账号全限流时直接报限流，不再误报「未配置凭据 / 登录失效」。池为空、只用单凭据时不拦截。
 - `resolveChannelList()` 的 fallback 表剔除 `solo_agent` 与 `builder_v3`，按 `solo_work_remote`、`solo_work_lite`、`solo_agent_remote`、`chat_v3`、`solo_coder`、`solo_agent_lite`、`solo_design_lite`、`solo_design_remote`、`git_ai`、`code_reviewer`、`code_review_summary`、`multimodal`、`system_diagnosis` 排序；`DSH_TRAE_CHANNELS` 覆盖逻辑不变。
-- `TraeAdapter.stream()` 的 HTTP 穷尽分支用 `/\b4011\b/.test(lastErrorText)` 确认正文确实携带业务码 `4011`，命中时统一映射为 `QUOTA_EXCEEDED`，并注明「上游 4011 限流/风控，非登录态失效」；不再按 HTTP 状态码把 401 报成 `AUTH`。
+- 新增共用 `isTrae4011(raw)`：正文是合法 JSON 时只认顶层业务码字段（`code === 4011` 或 `"4011"`，JSON 解析成功但业务码不符时绝不回退正则）；只有非 JSON 正文才用排除连字符的词边界正则兜底（`req-4011-x`、`40110`、`14011` 不算）。`classifyTraeError()` 与 `TraeAdapter.stream()` 的 HTTP 穷尽分支都用它替换宽松的 `.includes("4011")` / 正则；穷尽命中时统一映射为 `QUOTA_EXCEEDED`，并注明「上游 4011 限流/风控，非登录态失效」，不再按 HTTP 状态码把 401 报成 `AUTH`。
 
-回归由 `tests/trae-4011-339.test.ts` 执行 bundle 中的真实 `resolveChannelList`、`allAccountsRateLimitedForModel` 与穷尽分支守护。
+回归由 `tests/trae-4011-339.test.ts` 执行 bundle 中的真实 `resolveChannelList`、`allAccountsRateLimitedForModel`、`isTrae4011`、`classifyTraeError` 与穷尽分支守护。
 
 ## 宿主依赖
 
