@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('react-dom', () => ({ createPortal: () => null }))
 
-import { runLaneClaimAll } from '../src/client/ChannelPoolSection.tsx'
+import { laneClaimNotice, runLaneClaimAll } from '../src/client/ChannelPoolSection.tsx'
 import { POOL_CHECKIN_PATH } from '../src/status-paths.ts'
 
 const section = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
@@ -122,6 +122,64 @@ describe('#326 the buddy lane is claimed through the plugin route', () => {
       .toMatchObject({ failed: 1, error: '不是 lane 渠道，已拒绝领取' })
     expect(await runLaneClaimAll(buddy, undefined, fetchImpl)).toMatchObject({ failed: 1 })
     expect(calls).toHaveLength(0)
+  })
+
+  /*
+   * 活动没开放（409 / inactive）与上游没给结论（unknown）都不是「今天已经签过」：
+   * 混进 alreadyClaimed 会让一个从没有过活动的渠道显示成「今天已签 N 个」。
+   */
+  it('counts inactive and unknown as skipped, never as already claimed', async () => {
+    let seen = 0
+    const { fetchImpl } = recordingFetch(() => {
+      seen += 1
+      if (seen === 1) return jsonResponse({ error: 'check-in activity is not active' }, 409)
+      if (seen === 2) return jsonResponse({ ok: true })
+      return jsonResponse({ ok: true, alreadyCheckedIn: true })
+    })
+    const outcome = await runLaneClaimAll(buddy, [{ id: 'a' }, { id: 'b' }, { id: 'c' }], fetchImpl)
+    expect(outcome).toEqual({
+      name: 'WorkBuddy 国内版',
+      claimed: 0,
+      alreadyClaimed: 1,
+      failed: 0,
+      credit: 0,
+      skipped: 2,
+    })
+  })
+
+  it('skips null or id-less rows before any request instead of throwing', async () => {
+    const { fetchImpl, calls } = recordingFetch(() =>
+      jsonResponse({ ok: true, alreadyCheckedIn: false, claim: { credit: 1 } }))
+    const rows = [null, {}, { id: '' }, { id: 'pool-cn-1' }] as unknown as { id?: unknown }[]
+    const outcome = await runLaneClaimAll(buddy, rows, fetchImpl)
+    expect(outcome.claimed).toBe(1)
+    expect(outcome.failed).toBe(3)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.body).toEqual({ accountId: 'pool-cn-1', provider: 'buddy', region: 'cn' })
+  })
+})
+
+describe('#326 lane 整渠道签到的提示文案', () => {
+  it('says 今天已签 instead of 今天没有可签到的账号 when everything was already done', () => {
+    expect(laneClaimNotice({ name: 'b', claimed: 0, alreadyClaimed: 3, failed: 0, credit: 0 }))
+      .toBe('今天已签 3 个账号')
+  })
+
+  it('shows the failures next to what this run did land', () => {
+    expect(laneClaimNotice(
+      { name: 'b', claimed: 1, alreadyClaimed: 1, failed: 2, credit: 10, error: '上游拒绝签到' },
+      String,
+    )).toBe('已签 1 个账号，+10；1 个今天已签；2 个失败（上游拒绝签到）')
+  })
+
+  it('reports skipped accounts without calling them already claimed', () => {
+    expect(laneClaimNotice({ name: 'b', claimed: 0, alreadyClaimed: 0, skipped: 2, failed: 0, credit: 0 }))
+      .toBe('2 个当前没有签到活动')
+  })
+
+  it('falls back to the refusal reason when nothing ran', () => {
+    expect(laneClaimNotice({ name: 'b', claimed: 0, alreadyClaimed: 0, failed: 0, credit: 0, error: '没有签到路由' }))
+      .toBe('没有签到路由')
   })
 })
 

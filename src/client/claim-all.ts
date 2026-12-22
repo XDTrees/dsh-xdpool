@@ -84,6 +84,16 @@ export interface ClaimOutcome {
   name: string
   claimed: number
   alreadyClaimed: number
+  /**
+   * Accounts with nothing to claim right now — the activity is closed
+   * (`inactive`) or the upstream gave no verdict (`unknown`).
+   *
+   * Kept apart from `alreadyClaimed` on purpose: "this activity is not open" is
+   * a different sentence from "you already collected today", and folding them
+   * made the lane card say "今天已签 N 个" for accounts that never had a
+   * reward to collect.
+   */
+  skipped?: number | undefined
   failed: number
   credit: number
   error?: string | undefined

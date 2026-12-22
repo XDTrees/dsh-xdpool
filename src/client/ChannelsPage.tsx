@@ -163,31 +163,105 @@ export async function requestPoolRescan(fetchImpl?: typeof fetch, timeoutMs = 8_
   }
 }
 
+/** 一次「登录成功后重扫」的调用方收尾。 */
+export interface SignInRescanCaller {
+  /** 本轮扫描结束后刷新页面自己的数据（loadConnected / loadOwn）。 */
+  refresh: () => void
+  /** 本调用自己的收尾：通知宿主刷新账号数据、关掉内嵌面板。 */
+  finish: () => void
+}
+
+export interface RescanScheduler {
+  /** 挂上一个登录的收尾：必要时排队；返回后保证这次调用会被收尾恰好一次。 */
+  schedule(caller: SignInRescanCaller): void
+  /** 是否有一轮扫描在飞（诊断与测试用）。 */
+  busy(): boolean
+  /** 还在等下一轮的调用数（诊断与测试用）。 */
+  pending(): number
+}
+
 /**
- * 一次「登录 / 扫码 / 授权成功」之后的收尾顺序。
+ * 登录成功后的重扫调度器。
  *
- * 只有 lane 渠道需要重扫：其它渠道的账号在 pack 里，重扫读的是 WorkBuddy 的凭据
- * 目录，帮不上忙，也不该在普通登录（何况普通刷新）时多扫一次磁盘。重扫之后一定
- * 要刷新页面自己的 `loadConnected()` / `loadOwn()` —— 重扫失败只是没拿到新账号，
- * 不能连「已登录」的徽标一起停住，所以 `refresh` 在 try/catch 之外，永远执行。
+ * 登录可能几乎同时完成两次，而磁盘扫描既慢又没必要并行。四条不变量：
+ *
+ * 1. 任意时刻最多只有一个 `run()` 在执行；
+ * 2. 一轮进行中到达的调用**不会**当场返回、也不会当场 finish —— 它等的是「本
+ *    调用到达之后才启动」的那一轮；那一轮启动前到达的多个调用合并共用它；
+ * 3. 一轮结束（成功 / false / 抛错 / 超时）之后，才依次执行每个调用自己的
+ *    `refresh()` 与 `finish()`，某个调用抛错不拖死队列；
+ * 4. 队列排空、或某轮异常结束之后，新的登录仍能再启动一轮，不会卡死。
+ *
+ * 不用「先 `if (!running)` 再 `running = true`」那种有间隙的写法：两个调用落在
+ * 两次检查之间时，第二个会看到空闲并抢先开跑，正是要防的并发重叠。
  */
-export async function rescanAfterSignIn(
+export function createRescanScheduler(run: () => Promise<unknown>): RescanScheduler {
+  let running = false
+  const waiting: SignInRescanCaller[] = []
+  const settle = (caller: SignInRescanCaller): void => {
+    /*
+     * 每个调用自己的 refresh / finish 分开 try：一个调用的刷新失败不能连累同批
+     * 其它登录 —— 它们已经为这轮扫描等过一次了。
+     */
+    try { caller.refresh() } catch { /* 刷新失败不影响收尾 */ }
+    try { caller.finish() } catch { /* 收尾失败不影响其它调用 */ }
+  }
+  const start = (batch: readonly SignInRescanCaller[]): void => {
+    running = true
+    void (async (): Promise<void> => {
+      try {
+        await run()
+      } catch {
+        /* 失败 / 超时 abort 都只是「这一轮结束了」，不能让队列卡住。 */
+      } finally {
+        running = false
+        for (const caller of batch) settle(caller)
+        /*
+         * 本轮进行中到达的调用必须等「本轮之后才启动」的扫描：这里才启动它，
+         * 所以每个等待者都至少经历一次在自己到达之后开始的扫描。
+         */
+        if (waiting.length > 0) start(waiting.splice(0))
+      }
+    })()
+  }
+  return {
+    schedule(caller) {
+      if (!running && waiting.length === 0) {
+        start([caller])
+        return
+      }
+      waiting.push(caller)
+    },
+    busy: () => running,
+    pending: () => waiting.length,
+  }
+}
+
+/**
+ * 一次「登录 / 扫码 / 授权成功」之后的重扫入口。
+ *
+ * 只有 lane 渠道需要重扫：其它渠道的账号在 pack 里，重扫读的是 WorkBuddy 的
+ * 凭据目录，帮不上忙，也不该在普通登录（何况普通刷新）时多扫一次磁盘。
+ *
+ * 每次调用恰好收尾一次：非 lane 渠道同步 `finish()`（保持原来的即时行为），
+ * lane 渠道交给调度器排队；重扫失败只是没拿到新账号，`refresh()` 与 `finish()`
+ * 照常执行，所以调用方不会被一次扫描故障卡住。
+ */
+export function rescanAfterSignIn(
   channelId: string,
   hooks: {
-    rescan: () => Promise<boolean>
-    refresh: () => void
+    scheduler: RescanScheduler
     laneOf: (provider: string) => string | undefined
+    refresh: () => void
+    finish: () => void
   },
-): Promise<boolean> {
-  if (hooks.laneOf(channelId) === undefined) return false
-  let scanned = false
-  try {
-    scanned = await hooks.rescan()
-  } catch {
-    scanned = false
+): boolean {
+  if (hooks.laneOf(channelId) === undefined) {
+    hooks.finish()
+    return false
   }
-  hooks.refresh()
-  return scanned
+  hooks.scheduler.schedule({ refresh: hooks.refresh, finish: hooks.finish })
+  return true
 }
 
 /**
@@ -346,12 +420,12 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
   /** Timers for in-flight logins, keyed by channel id. */
   const timers = useRef(new Map<string, number>())
   /**
-   * 登录成功后的重扫是否正在跑。
+   * 登录成功后的重扫调度器。
    *
-   * 两次登录几乎同时完成时，只需要一次磁盘扫描：第二次直接走收尾，不重复打
-   * `POST /dsh-xdpool/accounts/rescan`。
+   * 只建一次：登录可能几乎同时完成两次，而每轮磁盘扫描都要串起来排队 ——
+   * 一轮进行中到达的登录等「它到达之后才启动」的下一轮，绝不提前 finish。
    */
-  const rescanRunning = useRef(false)
+  const rescanScheduler = useMemo(() => createRescanScheduler(() => requestPoolRescan()), [])
   /**
    * 每家渠道的登录「第几次」。
    *
@@ -520,30 +594,20 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     }
     /*
      * lane 渠道（buddy / workbuddy）的账号刚写进凭据目录，插件池的内存列表要
-     * 重扫一次才看得见。先重扫、再通知宿主刷新账号数据：顺序反了的话宿主读到
-     * 的还是重扫前的旧文档，「登上了但池子没同步」正是这么来的。
+     * 重扫一次才看得见。重扫交给调度器排队：先重扫、再 refresh、最后才 finish，
+     * 顺序反了的话宿主读到的还是重扫前的旧文档（「登上了但池子没同步」）。
      *
-     * 重扫失败只是没拿到新账号（`requestPoolRescan` 从不抛），finish 照常执行；
-     * 已经有一次重扫在跑时也不再打第二次磁盘扫描，这一轮的结果同样由它覆盖。
+     * 重扫失败只是没拿到新账号（`requestPoolRescan` 从不抛），refresh / finish
+     * 照常执行；一轮进行中到达的登录**不会**被当场 finish，它等的是自己到达之后
+     * 才启动的下一轮，否则内嵌面板会比扫描先关，宿主读到的仍是旧文档。
      */
-    if (laneRegionOf(channelId) === undefined || rescanRunning.current) {
-      finish()
-      return
-    }
-    rescanRunning.current = true
-    void (async (): Promise<void> => {
-      try {
-        await rescanAfterSignIn(channelId, {
-          rescan: () => requestPoolRescan(),
-          refresh: () => { if (mounted.current) refresh() },
-          laneOf: laneRegionOf,
-        })
-      } finally {
-        rescanRunning.current = false
-        finish()
-      }
-    })()
-  }, [onExit, onSignedIn, refresh])
+    rescanAfterSignIn(channelId, {
+      scheduler: rescanScheduler,
+      laneOf: laneRegionOf,
+      refresh: () => { if (mounted.current) refresh() },
+      finish,
+    })
+  }, [onExit, onSignedIn, refresh, rescanScheduler])
   const fail = useCallback((channelId: string, message: string, via?: ChannelUiState['via']): void => {
     // 保留上一步的 loginType / loginId 等：失败页的「改用系统浏览器登录」要用它们。
     setUi(prev => ({ ...prev, [channelId]: { ...(prev[channelId] ?? IDLE), phase: 'failed', message, via } }))

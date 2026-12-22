@@ -1719,10 +1719,18 @@ export async function runLaneClaimAll(
   if (rows.length === 0) return failed('这个渠道没有可签到的账号')
   let claimed = 0
   let alreadyClaimed = 0
+  let skipped = 0
   let credit = 0
   const errors: string[] = []
   for (const row of rows) {
-    const resolved = resolveLaneCheckinTarget(target.provider, row.id, rows)
+    /*
+     * 行来自宿主的状态文档，可能混进 null / 非对象：取 id 之前先挡住，否则一处
+     * 脏数据会让整条 lane 的领取抛错（其它账号明明可以签）。
+     */
+    const accountId = row !== null && typeof row === 'object'
+      ? (row as { id?: unknown }).id
+      : undefined
+    const resolved = resolveLaneCheckinTarget(target.provider, accountId, rows)
     if (!resolved.ok) {
       errors.push(resolved.message)
       continue
@@ -1735,11 +1743,19 @@ export async function runLaneClaimAll(
     if (attempt.outcome.kind === 'claimed') {
       claimed += 1
       credit += attempt.outcome.credit ?? 0
-    } else if (attempt.outcome.kind === 'failed') {
-      errors.push(attempt.outcome.message ?? '上游拒绝签到')
-    } else {
-      /* already-claimed / inactive / unknown：今天没有新积分，但不是失败。 */
+    } else if (attempt.outcome.kind === 'already-claimed') {
       alreadyClaimed += 1
+    } else if (attempt.outcome.kind === 'inactive' || attempt.outcome.kind === 'unknown') {
+      /*
+       * 活动没开放 / 上游没给结论：都不是「今天已经签过」，单独算跳过。
+       */
+      skipped += 1
+    } else {
+      /*
+       * `requestLaneCheckin` 只会产出上面四种 kind；`failed` 在这里是防御分支，
+       * 真出现也要算失败并留住原因，不能静默吞掉。
+       */
+      errors.push(attempt.outcome.message ?? '上游拒绝签到')
     }
   }
   return {
@@ -1748,8 +1764,35 @@ export async function runLaneClaimAll(
     alreadyClaimed,
     failed: errors.length,
     credit,
+    ...skipped > 0 ? { skipped } : {},
     ...errors.length > 0 ? { error: errors[0] } : {},
   }
+}
+
+/**
+ * lane 整渠道签到之后给用户看的那句话。
+ *
+ * 三个数字都要能看见：这次新签的、今天本来就已签的、失败的。活动未开放或上游
+ * 没给结论（`skipped`）单独说 —— 把它们算进「今日已签」会让一个从没有过活动的
+ * 渠道显示成「今天已签 N 个」。全部已签时也不能退化成「今天没有可签到的账号」，
+ * 那读起来像这个渠道不存在。
+ */
+export function laneClaimNotice(
+  outcome: ClaimOutcome,
+  formatCredit: (credit: number) => string = String,
+): string {
+  const parts: string[] = []
+  if (outcome.claimed > 0) {
+    parts.push(`已签 ${String(outcome.claimed)} 个账号${outcome.credit > 0 ? `，+${formatCredit(outcome.credit)}` : ''}`)
+    if (outcome.alreadyClaimed > 0) parts.push(`${String(outcome.alreadyClaimed)} 个今天已签`)
+  } else if (outcome.alreadyClaimed > 0) {
+    parts.push(`今天已签 ${String(outcome.alreadyClaimed)} 个账号`)
+  }
+  if ((outcome.skipped ?? 0) > 0) parts.push(`${String(outcome.skipped)} 个当前没有签到活动`)
+  if (outcome.failed > 0) {
+    parts.push(`${String(outcome.failed)} 个失败${outcome.error === undefined ? '' : `（${outcome.error}）`}`)
+  }
+  return parts.length > 0 ? parts.join('；') : (outcome.error ?? '今天没有可签到的账号')
 }
 
 /**
@@ -3501,9 +3544,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           laneEntry?.accounts,
         )
         if (!mountedRef.current) return
-        setNotice(outcome.claimed > 0
-          ? `已签到 ${String(outcome.claimed)} 个账号${outcome.credit > 0 ? `，+${amount(outcome.credit)}` : ''}`
-          : (outcome.error ?? '今天没有可签到的账号'))
+        setNotice(laneClaimNotice(outcome, amount))
         await refreshCreditStatuses(provider)
         await refreshBalances(provider, true)
         return
