@@ -42,7 +42,7 @@ describe('the channel cards survive a remount', () => {
     // The defect, precisely: a result that arrived after the reader switched
     // tabs was dropped for not being watched. The store must be filled first,
     // so the answer survives even when nobody is looking.
-    const storeWrite = loadBody.indexOf('poolSnapshot = { entries: next, error: undefined }')
+    const storeWrite = loadBody.indexOf('poolSnapshot = { entries: generationGuarded, error: undefined }')
     const mountedCheck = loadBody.indexOf('if (!mountedRef.current) return', storeWrite === -1 ? 0 : storeWrite)
     expect(storeWrite).toBeGreaterThan(-1)
     expect(mountedCheck).toBeGreaterThan(storeWrite)
@@ -85,7 +85,7 @@ describe('the cards do not wait for the balance RPC', () => {
     // Quiet: marking the provider busy would disable its claim button for a
     // read the reader never asked for.
     expect(loadBody).toMatch(/void refreshBalances\(entry\.channel\.id, false, true, seq\)/u)
-    expect(section).toMatch(/const refreshBalances = async \(provider: string, force: boolean, quiet = false, seq\?: number\)/u)
+    expect(section).toMatch(/const refreshBalances = async \(\s*provider: string,\s*force: boolean,\s*quiet = false,\s*seq\?: number,\s*token\?: number,\s*\)/u)
     // A quiet read that fails must land in balanceError, not the section notice.
     expect(section).toContain('balanceError: envelope.error?.message ?? \'credits.balances refused\'')
   })

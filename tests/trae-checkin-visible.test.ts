@@ -75,7 +75,8 @@ describe('A/2 每个账号都有自己的签到入口与结果', () => {
     const end = section.indexOf('Claim the ONE-OFF rewards', start)
     expect(end).toBeGreaterThan(start)
     const body = section.slice(start, end)
-    expect(body).toContain('await refreshCreditStatuses(provider)')
+    expect(body).toContain('await runCheckinRefreshChain({')
+    expect(body).toContain('refreshCreditStatuses,')
     // Success is only reported from the pack's own outcome kinds.
     expect(body).toContain("outcome.kind === 'claimed'")
     expect(body).toContain("outcome.kind === 'failed'")
@@ -163,7 +164,8 @@ describe('A/4 TRAE 的签到态必须真的被读取与同步', () => {
 
   it('成功后仍会重新读 status（刷新页面后靠它保持一致）', () => {
     const body = section.slice(section.indexOf('const claimOne = async'), section.indexOf('Claim the ONE-OFF rewards'))
-    expect(body).toContain('await refreshCreditStatuses(provider)')
+    expect(body).toContain('await runCheckinRefreshChain({')
+    expect(body).toContain('refreshCreditStatuses,')
   })
 })
 

@@ -249,7 +249,7 @@ describe('#287 the page wires the panel to the delete it undoes', () => {
     expect(section).toContain("const result = await restoreIgnoredAccount(accountId)")
     // The HTTP 200 is followed by a load-backed check: the account must really
     // be visible in this lane before the page says "restored" (#287).
-    expect(section).toContain('const visible = loaded !== undefined && accountListedIn(loaded, provider, accountId)')
+    expect(section).toContain('const visible = loaded !== undefined && accountListedInAnyRegion(loaded, accountId)')
     expect(section).not.toContain('loaded ?? poolSnapshot?.entries')
   })
 

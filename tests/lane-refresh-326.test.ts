@@ -223,7 +223,7 @@ describe('#326 the wiring keeps the lane refresh off the pack path', () => {
   it('short-circuits refreshBalances before the pack path', () => {
     const body = section.slice(section.indexOf('const refreshBalances = async'), section.indexOf('const refreshOwnWallet') === -1 ? undefined : section.indexOf('const refreshOwnWallet'))
     const laneBranch = body.indexOf('if (laneRegionOf(provider) !== undefined) {')
-    const inlineStatus = body.indexOf('void refreshCreditStatuses(provider, token)')
+    const inlineStatus = body.indexOf('void refreshCreditStatuses(provider, currentToken)')
     const packCall = body.indexOf("callPack('credits.balances'")
     expect(laneBranch).toBeGreaterThan(-1)
     expect(laneBranch).toBeLessThan(inlineStatus)
@@ -248,8 +248,9 @@ describe('#326 the wiring keeps the lane refresh off the pack path', () => {
 
   it('keeps claimOne refreshing through both paths, in order', () => {
     const body = section.slice(section.indexOf('const claimOne = async'), section.indexOf('Claim the ONE-OFF rewards'))
-    expect(body).toContain('await refreshCreditStatuses(provider)')
-    expect(body).toContain('await refreshBalances(provider, true)')
+    expect(body).toContain('await runCheckinRefreshChain({')
+    expect(body).toContain('refreshCreditStatuses,')
+    expect(body).toContain('refreshBalances,')
   })
 })
 

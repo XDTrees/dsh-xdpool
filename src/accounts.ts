@@ -183,6 +183,12 @@ export interface WorkBuddyAccount {
   credentialDeadUntilMs?: number
 }
 
+/** Freeze the operation when it happens, before waiting for the store lock. */
+type CooldownChange =
+  | { kind: 'reset'; ids: ReadonlySet<string> }
+  | { kind: 'penalty'; id: string; until: number; modelId?: string }
+  | { kind: 'credential'; id: string; credential: WorkBuddyCredential; until: number }
+
 function nonEmptyEnv(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
@@ -1173,6 +1179,8 @@ export class WorkBuddyAccountPool {
   private refreshInflight = new Map<string, Promise<boolean>>()
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials = new Map<string, string>()
+  /** A scan can already hold the lock when a new local penalty or reset arrives. */
+  private readonly pendingCooldowns = new Set<CooldownChange>()
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1300,6 +1308,36 @@ export class WorkBuddyAccountPool {
     const retained = [...this.retainedIgnored.values()].filter(account =>
       !this.accounts.some(row => row.id === account.id))
     return [...this.accounts, ...retained]
+  }
+
+  /** Apply only this operation to the latest rows, including any ignored accounts (#287, #335). */
+  private storedAccountsAfterCooldown(stored: readonly StoredAccount[], change: CooldownChange): StoredAccount[] {
+    return stored.map(current => {
+      if (change.kind === 'reset') {
+        if (!change.ids.has(current.id)) return current
+        const cleared = { ...current }
+        delete cleared.cooldownUntilMs
+        delete cleared.modelCooldowns
+        delete cleared.credentialDeadUntilMs
+        return cleared
+      }
+      if (current.id !== change.id) return current
+      if (change.kind === 'credential') {
+        // An old rejection (or a successful probe) says nothing about a new login.
+        if (current.credential.accessToken !== change.credential.accessToken
+          || current.credential.refreshToken !== change.credential.refreshToken) return current
+        const next = { ...current }
+        if (change.until === 0) delete next.credentialDeadUntilMs
+        else next.credentialDeadUntilMs = Math.max(current.credentialDeadUntilMs ?? 0, change.until)
+        return next
+      }
+      if (change.modelId === undefined) {
+        return { ...current, cooldownUntilMs: Math.max(current.cooldownUntilMs ?? 0, change.until) }
+      }
+      const models = current.modelCooldowns ?? {}
+      const until = Math.max(models[change.modelId] ?? 0, change.until)
+      return { ...current, modelCooldowns: { ...models, [change.modelId]: until } }
+    })
   }
 
   /** Whether this account has been thrown out of the pool for good. */
@@ -1525,10 +1563,13 @@ export class WorkBuddyAccountPool {
     // ADD an account, never overwrite a fresher in-memory credential.
     const retainedIgnored: WorkBuddyAccount[] = []
     if (this.persistent) {
-      const stored = await loadStoredAccounts(this.storePath, message => {
+      let stored = await loadStoredAccounts(this.storePath, message => {
         if (this.logger?.warn !== undefined) this.logger.warn(message)
         else process.emitWarning(message)
       })
+      // Preserve changes queued while this scan was reading its sources. Replaying
+      // every in-memory cooldown here would undo another instance's reset.
+      for (const change of this.pendingCooldowns) stored = this.storedAccountsAfterCooldown(stored, change)
       for (const entry of stored) {
         /*
          * An ignored row is NOT deleted from the store (#287): `accounts.json`
@@ -1544,12 +1585,16 @@ export class WorkBuddyAccountPool {
           const anchor = this.persistedCredentials.get(entry.id)
           const memory = JSON.stringify(existing.credential)
           const disk = JSON.stringify(entry.credential)
+          const latest = accountFromStored(entry)
           if (anchor !== undefined && disk !== anchor && memory !== disk) {
             if (memory !== anchor) throw new Error(`Account store conflict for ${entry.id}; both versions preserved, no write performed`)
-            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label,
-              credentialDeadUntilMs: 0 })
+            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
           } else if (anchor === undefined && isFresher(entry.credential, existing.credential, liveCredentials)) {
-            byId.set(entry.id, { ...existing, credential: entry.credential, label: entry.label })
+            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
+          } else {
+            existing.cooldownUntilMs = latest.cooldownUntilMs
+            existing.modelCooldowns = latest.modelCooldowns
+            if (memory === disk) existing.credentialDeadUntilMs = latest.credentialDeadUntilMs ?? 0
           }
           continue
         }
@@ -2626,6 +2671,7 @@ export class WorkBuddyAccountPool {
     if (account === undefined) return
     const until = Date.now() + this.credentialDeadCooldownMs
     account.credentialDeadUntilMs = Math.max(account.credentialDeadUntilMs ?? 0, until)
+    this.persistCooldowns({ kind: 'credential', id: accountId, credential: account.credential, until })
     this.logger?.warn(
       `dsh-xdpool: ${account.label} sign-in was rejected by the upstream; `
         + `keeping it out of rotation until ${new Date(until).toISOString()} (sign in again to restore it)`,
@@ -2635,8 +2681,9 @@ export class WorkBuddyAccountPool {
   /** Put an account back in rotation after its sign-in was proven good again. */
   clearCredentialDead(accountId: string): void {
     const account = this.accounts.find(item => item.id === accountId)
-    if (account === undefined) return
+    if (account === undefined || !account.credentialDeadUntilMs) return
     account.credentialDeadUntilMs = 0
+    this.persistCooldowns({ kind: 'credential', id: accountId, credential: account.credential, until: 0 })
   }
 
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
@@ -2743,6 +2790,8 @@ export class WorkBuddyAccountPool {
       }
       try {
         const outcome = await this.client!.refreshToken(credential)
+        // Clear the rejection for the login that was actually refreshed.
+        this.clearCredentialDead(account.id)
         account.credential = {
           ...credential,
           accessToken: outcome.accessToken,
@@ -2752,9 +2801,6 @@ export class WorkBuddyAccountPool {
             : credential.expiresAtMs,
           ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
         }
-        // A working refresh is the strongest possible proof the sign-in is
-        // alive again — undo any earlier dead mark.
-        this.clearCredentialDead(account.id)
         this.logger?.info?.(`dsh-xdpool: refreshed token for ${account.label}`)
         return true
       } catch (error: unknown) {
@@ -2812,15 +2858,28 @@ ${new Date(until).toISOString()}
   }
 
   /** Persist active cooldown/dead-credential state so restarts do not retry already rate-limited accounts. */
-  private persistCooldowns(): void {
+  private persistCooldowns(change: CooldownChange): void {
     if (!this.persistent || (this.accounts.length === 0 && this.retainedIgnored.size === 0)) return
+    this.pendingCooldowns.add(change)
     void withAccountStoreTransaction(this.storePath, async () => {
       // Include ignored rows: a cooldown write must not erase the store's only
-      // copy of a credential the user may still restore (#287).
-      await saveStoredAccounts(this.storePath, this.accountsToPersist())
+      // copy of a credential the user may still restore (#287). Read the latest
+      // primary and validated backup inside the transaction, then write only this
+      // instance's cooldown fields over that generation; a concurrent sign-in or
+      // token rotation on another instance must not be overwritten (#335).
+      const stored = await loadStoredAccounts(this.storePath, message => {
+        if (this.logger?.warn !== undefined) this.logger.warn(message)
+        else process.emitWarning(message)
+      })
+      const merged = this.storedAccountsAfterCooldown(stored, change)
+      // A reset also backs up the current generation when this instance only
+      // knows ignored rows. Never seed that backup from retainedIgnored.
+      if (change.kind === 'reset' ? stored.length > 0 : merged.some((entry, index) => entry !== stored[index])) {
+        await saveStoredAccounts(this.storePath, merged)
+      }
     }).catch((error: unknown) => {
       this.logger?.warn(`dsh-xdpool: failed to persist cooldown state: ${error instanceof Error ? error.message : String(error)}`)
-    })
+    }).finally(() => this.pendingCooldowns.delete(change))
   }
 
   /**
@@ -2842,14 +2901,14 @@ ${new Date(until).toISOString()}
         `dsh-xdpool: ${account.label} rate-limited on model ${modelId}; ` +
           `cooling that model until ${new Date(until).toISOString()}`,
       )
-      this.persistCooldowns()
+      this.persistCooldowns({ kind: 'penalty', id: accountId, modelId, until })
       return
     }
     account.cooldownUntilMs = Math.max(account.cooldownUntilMs, until)
     this.logger?.warn(
       `dsh-xdpool: account ${account.label} rate-limited; cooling until ${new Date(until).toISOString()}`,
     )
-    this.persistCooldowns()
+    this.persistCooldowns({ kind: 'penalty', id: accountId, until })
   }
 
   /** Clear all cooldowns (account-wide and per-model), e.g. from a reset command. */
@@ -2864,7 +2923,7 @@ ${new Date(until).toISOString()}
       // and the benefit is that a working account is never hidden by a stale mark.
       account.credentialDeadUntilMs = 0
     }
-    this.persistCooldowns()
+    this.persistCooldowns({ kind: 'reset', ids: new Set(this.accounts.map(account => account.id)) })
   }
 
   /** Diagnostics snapshot. Account-wide cooling count (per-model cooling excluded:

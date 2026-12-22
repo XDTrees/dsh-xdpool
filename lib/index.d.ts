@@ -1426,6 +1426,8 @@ export declare class WorkBuddyAccountPool {
   private refreshInflight;
   /** Three-way reconciliation anchor: only advanced after a successful store write. */
   private persistedCredentials;
+  /** A scan can already hold the lock when a new local penalty or reset arrives. */
+  private readonly pendingCooldowns;
   /**
    * Whether `scan()` seeds from and writes back the durable account store.
    *
@@ -1493,6 +1495,8 @@ export declare class WorkBuddyAccountPool {
    * replaces `retainedIgnored` with its own snapshot.
    */
   private accountsToPersist;
+  /** Apply only this operation to the latest rows, including any ignored accounts (#287, #335). */
+  private storedAccountsAfterCooldown;
   /** Whether this account has been thrown out of the pool for good. */
   isIgnored(accountId: string): boolean;
   /** Every ignored id currently in force, in insertion order. */

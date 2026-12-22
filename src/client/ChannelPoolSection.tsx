@@ -1836,6 +1836,89 @@ export function accountListedIn(
     ?.accounts.some(account => account.id === accountId) === true
 }
 
+/**
+ * Whether a restored account has been verified in any channel.
+ *
+ * A legacy ignore record has no region, so after an un-ignore the account may
+ * belong to either lane. Checking only the lane the button was pressed in turns a
+ * real cross-region restore into a false credential-loss report (#335).
+ */
+export function accountListedInAnyRegion(
+  entries: readonly { channel: { id: string }; accounts: readonly { id: string }[] }[],
+  accountId: string,
+): boolean {
+  return entries.some(entry => entry.accounts.some(account => account.id === accountId))
+}
+
+/**
+ * Whether a balance refresh should follow a check-in status refresh.
+ *
+ * The status read owns the generation it began. If it was invalidated before
+ * returning, its balance refresh must not be started: doing so advances the
+ * generation again and discards the newer valid request (#335).
+ */
+export function shouldRefreshBalanceAfterCheckin(
+  statusFresh: boolean,
+  statusToken: number,
+  currentToken: number,
+): boolean {
+  return statusFresh && statusToken === currentToken
+}
+
+/**
+ * The refresh sequence used after a successful single-account check-in.
+ *
+ * One generation is shared by the badge read and the balance read, so an expired
+ * status read ends the chain and does not advance the balance generation.
+ */
+export async function runCheckinRefreshChain(options: {
+  provider: string
+  sequencer: RefreshSequencer
+  refreshCreditStatuses: (provider: string, token?: number) => Promise<boolean>
+  refreshBalances: (
+    provider: string,
+    force: boolean,
+    quiet?: boolean,
+    seq?: number,
+    token?: number,
+  ) => Promise<void>
+  token?: number
+}): Promise<void> {
+  const token = options.token ?? options.sequencer.begin(options.provider)
+  const statusFresh = await options.refreshCreditStatuses(options.provider, token)
+  if (!shouldRefreshBalanceAfterCheckin(statusFresh, token, options.sequencer.current(options.provider))) return
+  await options.refreshBalances(options.provider, true, false, undefined, token)
+}
+
+/**
+ * Record the refresh generations that a full load read for each channel.
+ *
+ * The values are read before the slow balance and fact sweeps, so a later
+ * partial refresh can advance them while this load is still in flight.
+ */
+export function generationSnapshotOf(
+  entries: readonly { channel: { id: string } }[],
+  sequencer: RefreshSequencer,
+): Record<string, number> {
+  return Object.fromEntries(entries.map(entry => [entry.channel.id, sequencer.current(entry.channel.id)]))
+}
+
+/**
+ * Whether a full-load answer is still allowed to overwrite one channel.
+ *
+ * A channel whose generation has advanced since the load started has a newer
+ * partial answer in flight; its accounts and balances must be left alone while
+ * channels that did not advance apply normally.
+ */
+export function isLoadGenerationCurrent(
+  observedGenerations: Readonly<Record<string, number>> | undefined,
+  provider: string,
+  sequencer: RefreshSequencer,
+): boolean {
+  const observed = observedGenerations?.[provider]
+  return observed === undefined || observed === sequencer.current(provider)
+}
+
 export interface OwnCheckinResult {
   ok: boolean
   /** Today's reward was already there; nothing new was granted. */
@@ -2081,7 +2164,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    * and balances stay blank until the real answer arrives, because a number that appears and
    * then changes is worse than one that appears a moment late.
    */
-  const [entries, setEntries] = useState<readonly ChannelEntry[]>(() => {
+  const [entries, renderEntries] = useState<readonly ChannelEntry[]>(() => {
     const snapshot = poolSnapshot?.entries
     if (snapshot !== undefined && snapshot.length > 0) return snapshot
     /* 进程里没有（刚启动 DSH）→ 用上一次存在本机的真实数据，第一帧就有账号和模型 */
@@ -2187,7 +2270,18 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /** provider → what the reader typed into that card's model search box. */
   const [queries, setQueries] = useState<ReadonlyMap<string, string>>(new Map())
   const entriesRef = useRef(entries)
-  entriesRef.current = entries
+  // A status read and a full load can finish in the same React batch. Keep a
+  // single synchronous view for the next merge, the load caller and a remount.
+  // Only advance a snapshot that still belongs to this view (#102, #335).
+  const setEntries = useCallback((
+    update: readonly ChannelEntry[] | ((previous: readonly ChannelEntry[]) => readonly ChannelEntry[]),
+  ): void => {
+    const previous = entriesRef.current
+    const current = typeof update === 'function' ? update(previous) : update
+    entriesRef.current = current
+    if (poolSnapshot?.entries === previous) poolSnapshot = { ...poolSnapshot, entries: current }
+    renderEntries(current)
+  }, [])
   const mountedRef = useRef(true)
   /**
    * Which load is current.
@@ -2204,6 +2298,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    * two refreshes of one channel can overlap without a load in flight.
    */
   const refreshSeq = useRef<RefreshSequencer>(createRefreshSequencer())
+  /** Only an actual balance read can finish a pending indicator. Lanes use status alone. */
+  const balanceReads = useRef(new Map<string, number>())
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
@@ -2453,6 +2549,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       ...REGISTERED_CHANNELS.map(channel => channel.id),
     ]))
     setRefreshing(true)
+    /*
+     * A full load is not one request: balances and facts arrive later. Record
+     * every channel's refresh generation now, so a newer partial refresh during
+     * the sweep can keep its own accounts and balances instead of being rolled
+     * back by this load's older answer (#335).
+     */
+    const observedGenerations = generationSnapshotOf(entriesRef.current, refreshSeq.current)
     try {
       /*
         第一波四个请求并行发：渠道名册、各家账号数、豆包会话、Marvis 会话互不依赖。
@@ -2750,40 +2853,57 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       // result discarded because the reader happened to switch tabs mid-flight
       // is a result that has to be fetched again (#102).
       if (loadSeq.current !== seq) return undefined
-      poolSnapshot = { entries: next, error: undefined }
+      // Keep the entire credit reading together. A stale wave cannot restore
+      // an old badge or leave a spinner for a balance read we are skipping.
+      const generationGuarded = next.map(entry => {
+        const provider = entry.channel.id
+        const latest = previousById.get(provider)
+        if (latest === undefined || isLoadGenerationCurrent(observedGenerations, provider, refreshSeq.current)) return entry
+        return {
+          ...entry,
+          accounts: latest.accounts,
+          balances: latest.balances,
+          statuses: latest.statuses,
+          balancePending: latest.balancePending && balanceReads.current.get(provider) === refreshSeq.current.current(provider),
+          balanceError: latest.balanceError,
+        }
+      })
+      poolSnapshot = { entries: generationGuarded, error: undefined }
       // Remember the counts so the NEXT LAUNCH paints them on its first frame. Only counts
       // travel — the accounts themselves are re-read, because a cached credential is worse
       // than a stale number.
-      writeStoredCounts(next)
+      writeStoredCounts(generationGuarded)
       if (!mountedRef.current) return undefined
 
       // The fact sweep (`/channels/models`, which resolves every model against
       // the host's adapters) measured 16.5 seconds on a cold host, so the cards
       // land first and the facts merge in when they arrive.
       persistReady.current = true
-      setEntries(next)
+      setEntries(generationGuarded)
       setError(undefined)
       setLoading(false)
 
-      if (next.length === 0) {
+      if (generationGuarded.length === 0) {
         // Nothing to enrich, and the empty page would otherwise be silent. A
         // statuses answer that named providers but counted zero accounts is a
         // real "no sign-ins"; an answer that came back refused is not, and must
         // say so or the reader cannot tell the two apart.
         if (!statusAnswer.ok) {
           const message = statusAnswer.error?.message ?? 'provider.status refused'
-          poolSnapshot = { entries: next, error: message }
+          poolSnapshot = { entries: generationGuarded, error: message }
           setError(message)
         }
-        return next
+        return generationGuarded
       }
 
       // WAVE 2, unawaited on purpose: the credits cells show "…" until it lands.
       // Each channel is filled in on its own, so a slow vendor cannot hold up a
       // fast one, and a failure puts the token back to "—" AND writes the
       // reason, instead of leaving the cell pending forever.
-      for (const entry of next) {
+      for (const entry of generationGuarded) {
         if (entry.channel.credits === undefined) continue
+        // A channel refreshed after this load began owns the answer now.
+        if (!isLoadGenerationCurrent(observedGenerations, entry.channel.id, refreshSeq.current)) continue
         void refreshBalances(entry.channel.id, false, true, seq)
       }
 
@@ -2791,15 +2911,23 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       for (const [provider, entry] of perProvider) {
         if (entry.models.length > 0) idsByProvider[provider] = entry.models.map(model => model.id)
       }
-      const facts = await fetchChannelModels(next.map(entry => entry.channel.id), idsByProvider)
+      const facts = await fetchChannelModels(generationGuarded.map(entry => entry.channel.id), idsByProvider)
         .catch((): ReadonlyMap<string, readonly PoolWebChannelModel[]> => new Map())
       if (!mountedRef.current || loadSeq.current !== seq) return
-      if (facts.size === 0) return next
-      setEntries(previous => previous.map(entry => ({
-        ...entry,
-        facts: new Map((facts.get(entry.channel.id) ?? []).map(model => [model.id, model])),
-      })))
-      return next
+      // Start from the guarded cards, including any partial updates that
+      // landed while the catalogue was in flight. Facts own only their field.
+      if (facts.size > 0) {
+        setEntries(previous => previous.map(entry => {
+          const rows = facts.get(entry.channel.id)
+          return rows === undefined ? entry : { ...entry, facts: new Map(rows.map(model => [model.id, model])) }
+        }))
+      }
+      const loaded = entriesRef.current
+      // The first paint already saved counts. Only rewrite them when a newer
+      // reading arrived during the facts sweep, not for a facts-only change.
+      if (loaded.some((entry, index) => entry.accounts !== generationGuarded[index]?.accounts
+        || entry.balances !== generationGuarded[index]?.balances)) writeStoredCounts(loaded)
+      return loaded
     } catch (cause) {
       // A failure is a fact about the machine, so it belongs in the store too:
       // a remount must show the error rather than silently retrying into a
@@ -2831,6 +2959,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   }
 
   useEffect(() => { void loadWithRetry() }, [])
+
+  const retryLoad = () => {
+    setEnabled(new Map())
+    return load()
+  }
 
   /* 数据有变化就（防抖）写一次本机快照，下次打开 DSH 第一帧用它 */
   useEffect(() => {
@@ -3097,7 +3230,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
      * fresh generation (#326).
      */
     token?: number,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const seq = token ?? refreshSeq.current.begin(provider)
     /*
      * lane（buddy/workbuddy）的签到行与余额只在插件自己的 status 文档里。
@@ -3107,17 +3240,17 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
      */
     if (laneRegionOf(provider) !== undefined) {
       const reading = await requestLaneStatusRefresh(provider)
-      if (!mountedRef.current || !reading.ok) return
-      if (!refreshSeq.current.isCurrent(provider, seq)) return
+      if (!mountedRef.current || !reading.ok) return refreshSeq.current.isCurrent(provider, seq)
+      if (!refreshSeq.current.isCurrent(provider, seq)) return false
       setEntries(previous => previous.map(entry =>
         entry.channel.id === provider ? applyLaneStatusRefresh(entry, reading) : entry))
-      return
+      return true
     }
     const supports = supportsCreditStatus(
       entries.find(entry => entry.channel.id === provider)?.channel
       ?? REGISTERED_CHANNELS.find(channel => channel.id === provider),
     )
-    if (!supports) return
+    if (!supports) return true
     /*
      * 首次读取失败 / 被拒绝时，也要留下一条“读不到”的记录：没有记录等于
      * 未知，而不是未签；否则界面会先显示成「今日未签」，与真实原因不符。
@@ -3129,11 +3262,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       unknown: true as const,
     }))
     const answer = await callPack('credits.status', { provider }).catch(() => undefined)
-    if (!mountedRef.current) return
-    if (!refreshSeq.current.isCurrent(provider, seq)) return
+    if (!mountedRef.current) return refreshSeq.current.isCurrent(provider, seq)
+    if (!refreshSeq.current.isCurrent(provider, seq)) return false
     const rows = answer !== undefined && answer.ok ? creditStatusesFrom(answer) : []
     const next = rows.length > 0 ? rows : unknownRows()
-    if (next.length === 0) return
+    if (next.length === 0) return true
     /*
      * 合并而不是覆盖：上游这一轮读不到（status: null）不是“今天没签到”。
      * 直接覆盖会把刚显示的“已签”打回“未签”，正是切走/重读后回退的原因之一。
@@ -3143,18 +3276,23 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const merged = mergeCreditStatuses(entry.statuses, next)
       return merged === entry.statuses ? entry : { ...entry, statuses: merged }
     }))
+    return true
   }
 
-  const refreshBalances = async (provider: string, force: boolean, quiet = false, seq?: number): Promise<void> => {
-    const token = refreshSeq.current.begin(provider)
+  const refreshBalances = async (
+    provider: string,
+    force: boolean,
+    quiet = false,
+    seq?: number,
+    token?: number,
+  ): Promise<void> => {
     /*
      * `seq` is the FULL-LOAD generation (the wave-2 caller passes it); `token`
-     * is this channel's own refresh generation. Both must still be current
-     * before an answer may paint, which is what makes a late balance response
-     * unable to overwrite a newer load OR a newer refresh (#326).
+     * is this channel's own refresh generation. Begin the generation only after
+     * this call has established that it will actually read balances: a lane
+     * clear-pending path or any other early return must not cancel a valid refresh
+     * that is already in flight (#335).
      */
-    const current = (): boolean =>
-      (seq === undefined || loadSeq.current === seq) && refreshSeq.current.isCurrent(provider, token)
     if (!quiet) markBusy(provider, true)
     /*
      * lane 的余额就是 status 文档里的 `account.credits`，签到态是同一份文档的
@@ -3164,22 +3302,24 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
      * 在这里只收尾 pending，不再发第二个请求。
      */
     if (laneRegionOf(provider) !== undefined) {
-      if (current()) {
-        setEntries(previous => previous.map(entry =>
-          entry.channel.id === provider && entry.balancePending
-            ? { ...entry, balancePending: false }
-            : entry))
-      }
+      setEntries(previous => previous.map(entry =>
+        entry.channel.id === provider && entry.balancePending
+          ? { ...entry, balancePending: false }
+          : entry))
       if (!quiet && mountedRef.current) markBusy(provider, false)
       return
     }
+    const currentToken = token ?? refreshSeq.current.begin(provider)
+    balanceReads.current.set(provider, currentToken)
+    const current = (): boolean =>
+      (seq === undefined || loadSeq.current === seq) && refreshSeq.current.isCurrent(provider, currentToken)
     /*
      * The check-in badge rides along with every balance refresh ("今日已领"
      * has always been computed from `credits.status`, which nothing fetched).
      * Fire-and-forget on purpose: a refused status must not stop the balance
      * number from landing, and the badge simply keeps its previous value.
      */
-    void refreshCreditStatuses(provider, token)
+    void refreshCreditStatuses(provider, currentToken)
     setEntries(previous => previous.map(entry =>
       entry.channel.id === provider ? { ...entry, balancePending: true } : entry))
     try {
@@ -3277,6 +3417,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
        * and a newer action may not own that flag. Leaving it set after an
        * invalidated refresh would disable the card until a remount.
        */
+      if (balanceReads.current.get(provider) === currentToken) balanceReads.current.delete(provider)
       if (mountedRef.current && !quiet) markBusy(provider, false)
     }
   }
@@ -3386,8 +3527,12 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         })
       }
       /* 徽标与「今日签到 N/M」最终仍以 status 真值为准：成功之后再用真值读一次。 */
-      await refreshCreditStatuses(provider)
-      await refreshBalances(provider, true)
+      await runCheckinRefreshChain({
+        provider,
+        sequencer: refreshSeq.current,
+        refreshCreditStatuses,
+        refreshBalances,
+      })
     } catch (cause: unknown) {
       fail(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -3560,6 +3705,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       if (!mountedRef.current) return
       if (!result.ok) {
         setNotice(`没能恢复账号：${result.message}`)
+        /*
+         * A 409 means the ignore entry is already gone while the account did not
+         * come back. Refresh now rather than leaving the stale row in place: the
+         * next click would otherwise be rejected as an unknown ignore entry (#335).
+         */
+        invalidatePoolSnapshot()
+        await load()
         return
       }
       invalidatePoolSnapshot()
@@ -3567,12 +3719,12 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       if (!mountedRef.current) return
       /*
        * HTTP 200 only says the ignore entry is gone. The account must also be
-       * visible in the freshly loaded lane; otherwise its credential is gone
-       * and the honest answer is "sign in / import again", not "restored"
-       * (#287).
+       * visible in a freshly loaded pool; a legacy row without a region may
+       * have come back in either lane, so verify both rather than only the lane
+       * that was clicked (#287, #335).
        */
-      const visible = loaded !== undefined && accountListedIn(loaded, provider, accountId)
-      if (result.restored === false || !visible) {
+      const visible = loaded !== undefined && accountListedInAnyRegion(loaded, accountId)
+      if (!visible) {
         setNotice('没能恢复账号：它已从忽略列表移除，但重新扫描后仍未回到账号池。凭据可能已不在本机，请重新登录或重新导入。')
         return
       }
@@ -4023,7 +4175,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               t,
             )}
             <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
-              onClick={() => { setEnabled(new Map()); void load() }}>
+              onClick={retryLoad}>
               {t?.('channelpool.retry') ?? '重试'}
             </button>
           </p>
@@ -4400,8 +4552,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /** 「重新检测账号」：丢掉缓存，重读账号与余额。 */
   const recheck = async (provider: string): Promise<void> => {
     invalidatePoolSnapshot()
-    setEnabled(new Map())
-    await load()
+    await retryLoad()
     await refreshBalances(provider, true)
   }
 
@@ -4681,7 +4832,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               t,
             )}
             <button type="button" className="tiny" style={{ marginLeft: 'auto' }}
-              onClick={() => { setEnabled(new Map()); void load() }}>
+              onClick={retryLoad}>
               {t?.('channelpool.retry') ?? '重试'}
             </button>
           </p>
