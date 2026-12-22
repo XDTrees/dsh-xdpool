@@ -29795,22 +29795,94 @@ function resolveChannelPackHome(ctx) {
   if (envHome !== void 0 && envHome.trim().length > 0) return envHome.trim();
   return join(homedir(), ".dsh");
 }
+// [xdpool-local] #336：settings 兼容层误判 → 单一权威后端选择。
+//
+// 旧实现只看 `typeof settings?.register === "function"` 就选 SettingsStore。DSH 0.3
+// 原生与 gen-n 宿主补丁都暴露 `register`，但 channel-pack 是内嵌挂载、没有 profile
+// 条目，namespace 读到的永远是 schema 默认值 `accounts: []`，真正的索引在
+// `state.json` 里 → 池子恒空。以下按「可观测事实」选一个权威后端，其余只告警：
+//
+//   ① 显式 DSH_CHANNEL_PACK_STATE_DIR → FileStore（完全不碰 settings 命名空间）；
+//   ② SettingsStore 读到账号 → 保留（state.json 也有账号时仅告警双份，不合并）；
+//   ③ register 命中但 SettingsStore 为空、state.json 非空 → 锁定 FileStore 并告警；
+//   ④ state.json 损坏/不可读 → 告警并改用内存后端，绝不覆盖原文件；
+//   ⑤ 两者都空 → SettingsStore（真旧版宿主）；
+//   ⑥ 无 register → FileStore / MemoryStore（原生新版，与升级前一致）。
+//
+// 不按宿主代际硬猜；诊断只输出后端类型、路径与账号数（无 token / 账号 ID / 昵称）。
+function probeChannelPackStateFile(path2) {
+  if (path2 === void 0) return { kind: "unknown", accounts: 0 };
+  try {
+    if (!existsSync(path2)) return { kind: "missing", accounts: 0 };
+    const parsed = JSON.parse(readFileSync(path2, "utf-8"));
+    if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0 };
+    const accounts = Array.isArray(parsed.accounts) ? parsed.accounts.length : 0;
+    return { kind: "ok", accounts };
+  } catch (error) {
+    return { kind: "invalid", accounts: 0, reason: String(error) };
+  }
+}
+function decideChannelPackBackend(input) {
+  const file = input.file ?? { kind: "unknown", accounts: 0 };
+  const corrupted = file.kind === "invalid";
+  const fileNonEmpty = file.kind === "ok" && file.accounts > 0;
+  const corruptWarning = "state.json 损坏/不可读，保留原文件不覆盖，本次以内存启动";
+  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
+  if (!input.hasRegister) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
+  if (typeof input.settingsAccounts === "number" && input.settingsAccounts > 0) {
+    return {
+      backend: "settings",
+      warnings: fileNonEmpty ? ["SettingsStore 已读到账号，state.json 也有账号：以 settings 为唯一权威，未合并文件内容"] : []
+    };
+  }
+  if (fileNonEmpty) {
+    return { backend: "file", warnings: ["settings 命名空间为空但 state.json 有账号：回退 FileStore（旧版兼容层误判）"] };
+  }
+  if (corrupted) return { backend: "memory", warnings: [corruptWarning] };
+  return { backend: "settings", warnings: [] };
+}
 function createChannelPackStore(ctx) {
   const settings = settingsOf(ctx);
-  if (hasLegacyNamespaceRegistration(settings) && settings !== void 0) {
+  const hasRegister = hasLegacyNamespaceRegistration(settings) && settings !== void 0;
+  const override = process.env.DSH_CHANNEL_PACK_STATE_DIR;
+  const explicit = override !== void 0 && override.trim().length > 0;
+  const home = resolveChannelPackHome(ctx);
+  const statePath = home === void 0 ? void 0 : join(home, "channel-pack", "state.json");
+  const file = probeChannelPackStateFile(statePath);
+  let settingsStore;
+  let settingsAccounts;
+  if (hasRegister && !explicit) {
     try {
       const scope = settings.register(CHANNEL_PACK_NS, channelPackSchema);
-      return new SettingsStore(scope);
+      settingsStore = new SettingsStore(scope);
+      const loaded = settingsStore.load();
+      settingsAccounts = Array.isArray(loaded?.accounts) ? loaded.accounts.length : 0;
     } catch (error) {
-      ctx.logger?.warn?.(`[channel-pack] settings namespace \u6CE8\u518C\u5931\u8D25\uFF0C\u6539\u7528\u672C\u5730\u72B6\u6001\u6587\u6863: ${String(error)}`);
+      ctx.logger?.warn?.(`[channel-pack] settings namespace 注册失败，改用本地状态文档: ${String(error)}`);
+      settingsStore = void 0;
+      settingsAccounts = void 0;
     }
   }
-  const home = resolveChannelPackHome(ctx);
-  if (home === void 0) {
-    ctx.logger?.warn?.("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u8D26\u53F7\u5217\u8868\u4E0E\u6A21\u578B\u9ED1\u540D\u5355\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
-    return new MemoryStore();
+  const decision = decideChannelPackBackend({
+    explicit,
+    hasRegister: settingsStore !== void 0,
+    settingsAccounts,
+    file
+  });
+  for (const warning of decision.warnings) ctx.logger?.warn?.(`[channel-pack] ${warning}`);
+  if (decision.backend === "settings" && settingsStore !== void 0) {
+    ctx.logger?.info?.(`[channel-pack] 账号状态后端: settings（命名空间 ${CHANNEL_PACK_NS}，账号 ${String(settingsAccounts ?? 0)}）`);
+    return settingsStore;
   }
-  return new FileStore(home, join(home, "channel-pack", "state.json"), ctx.logger);
+  if (decision.backend === "file" && home !== void 0 && statePath !== void 0) {
+    ctx.logger?.info?.(`[channel-pack] 账号状态后端: file（${statePath}，账号 ${String(file.accounts)}${explicit ? "，显式 DSH_CHANNEL_PACK_STATE_DIR" : ""}）`);
+    return new FileStore(home, statePath, ctx.logger);
+  }
+  if (home === void 0) {
+    ctx.logger?.warn?.("[channel-pack] 无法定位 DSH home，账号列表与模型黑名单仅存在于内存中");
+  }
+  ctx.logger?.info?.(`[channel-pack] 账号状态后端: memory（账号 ${String(file.accounts)}）`);
+  return new MemoryStore();
 }
 
 // vendor/channel-pack/src/permanent-lock-store.ts
@@ -71121,7 +71193,11 @@ function apply(ctx, config = {}) {
   const refreshTargets = [
     ["codearts", (p) => service.refreshAll(p)],
     ["buddy", (p) => buddy.refreshAll(p)],
-    ["workbuddy", (p) => workbuddy.refreshAll(p)],
+    // [xdpool-local] WorkBuddy 定时 refreshAll 已暂停（3.5.8）。
+    // 30 分钟一轮的批量续期会对 WB 账号反复打上游刷新接口；本版本只由登录与
+    // 手动刷新驱动（workbuddy.refresh / refreshAccountCredential 不受影响）。
+    // 其他渠道的定时续期保持原样。
+    // ["workbuddy", (p) => workbuddy.refreshAll(p)],
     ["lobsterai", (p) => lobsterai.refreshAll(p)],
     ["qoder", (p) => qoder.refreshAll(p)],
     ["qodercn", (p) => qoderCn.refreshAll(p)],
