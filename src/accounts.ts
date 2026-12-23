@@ -505,6 +505,36 @@ function refreshRevoked(
   return digest === refreshTokenDigest(account.credential.refreshToken)
 }
 
+/**
+ * Why an account is out of rotation on credential grounds.
+ *
+ * Kept separate from the boolean so the card can say which action applies: a
+ * revoked token and an expired one both need a new sign-in, while a gateway
+ * rejection is the upstream refusing the sign-in exactly as it stands. The three
+ * read differently to a user even though all three mean "do not use it".
+ */
+export type CredentialDeadReason = 'revoked' | 'expired' | 'gateway_rejected'
+
+/**
+ * Classify a credential-dead account for display; undefined means "not dead".
+ *
+ * `revoked` outranks the cooldown on purpose: the digest survives the 30-minute
+ * bench, so the account stays out of rotation until a different refresh token
+ * arrives, and the card must keep saying so after the bench lapses.
+ */
+export function credentialDeadReasonOf(
+  account: Pick<WorkBuddyAccount, 'credential' | 'credentialDeadUntilMs' | 'revokedRefreshSha256'>,
+  now = Date.now(),
+): CredentialDeadReason | undefined {
+  if (refreshRevoked(account)) return 'revoked'
+  const credential = account.credential
+  const refreshExpired = credential.refreshExpiresAtMs === undefined
+    || credential.refreshExpiresAtMs <= now
+  if (credential.expiresAtMs > 0 && credential.expiresAtMs <= now && refreshExpired) return 'expired'
+  if ((account.credentialDeadUntilMs ?? 0) > now) return 'gateway_rejected'
+  return undefined
+}
+
 export function workbuddyAccountId(
   credential: Pick<WorkBuddyCredential, 'uin' | 'uid' | 'nickname'>,
 ): string {

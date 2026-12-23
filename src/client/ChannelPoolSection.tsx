@@ -72,6 +72,7 @@ import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
 import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
 import {
   accountCreditGauge,
+  accountCreditDisplay,
   accountUsable,
   channelHealth,
   checkinStateOf,
@@ -4009,7 +4010,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               return
             }
             if (row.credentialDead === true) {
-              setNotice('测试未通过：登录已失效，请在 WorkBuddy 桌面端重新登录该账号')
+              setNotice('测试未通过：登录已失效，请在账号池卡片点「重新登录」或「添加账号」重新授权')
             } else if (row.cooling === true) {
               // 冷却账号不查积分，没有 credits/creditsError，单独识别避免误报可用。
               const until = row.cooldownUntil !== undefined ? Date.parse(row.cooldownUntil) : Number.NaN
@@ -5479,6 +5480,10 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 const expired = typeof account.expiresAt === 'number' && Number.isFinite(account.expiresAt)
                   && account.expiresAt <= creditNow
                 const dead = (account as { credentialDead?: boolean }).credentialDead === true
+                /* 失效原因决定文案：只有新登录能救的（revoked）与网关拒绝的区别要讲清。 */
+                const deadReason = (account as {
+                  credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected'
+                }).credentialDeadReason
                 /* 与 firstChoiceAccountId() 同源：不可用的号不能被设为首选。 */
                 const selectable = accountUsable(account, creditNow)
                 const deleteKey = `${channel.id}:${account.id}`
@@ -5487,7 +5492,27 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 const deleteArmed = armedDelete === deleteKey
                 const deleting = deletingKey === deleteKey
                 const pending = chosenEntry.balancePending && value === undefined
-                const warning = expired ? '凭据已过期' : dead ? '登录已失效' : undefined
+                /* 三态：数字 / 还在读 / 读不到（后者不许画成 0）。 */
+                const creditDisplay = accountCreditDisplay(value, pending)
+                /*
+                 读不到余额本身也是一种状态，不该被画成「正常」。
+
+                 这里刻意**只依赖卡片自己拿到的结果**（`creditDisplay`），不依赖后端
+                 是否给出 `credentialDead` / `creditsErrorKind`：网关整页拒绝会被判死，
+                 但业务 401、非 JSON、网络异常、以及「冷却期直接跳过探测」都不会。
+                 现实里这几种都表现为「没有余额数字」，而以前它们一律落在
+                 「绿点 + 正常」上 —— 用户看到的是「这个号没事、只是 0 分」，两句都错。
+                */
+                const creditFailed = creditDisplay === 'unknown'
+                /*
+                  失效账号的动作固定在同一处：在账号池卡片点「重新登录」或「添加账号」。
+                  官方桌面端重登不会回到本池（凭据只在切换登录时被扫描），所以不再指路过去。
+                */
+                const warning = expired
+                  ? '凭据已过期：请在账号池卡片点「重新登录」或「添加账号」重新授权'
+                  : dead
+                    ? '登录已失效：请在账号池卡片点「重新登录」或「添加账号」重新授权'
+                    : undefined
                 /* 首选与上面同一口径：lane 读行标记，pack 渠道读数组第一个启用项。 */
                 const preferred = laneChannel ? account.preferred === true : account.id === preferredAccountId
                 const checkinFailure = checkinFailed.get(account.id)
@@ -5513,7 +5538,19 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                     <div className="ic-acct-body">
                       <div className="acct-head ic-acct-head">
                         <span className="acct-dot" aria-hidden="true"
-                          style={disabled ? { background: 'var(--line-3)' } : undefined} />
+                          /*
+                            绿点必须跟着真实状态走：登录已被上游拒绝时还是绿灯，
+                            等于告诉用户「这个号没事」，而它恰恰是唯一需要动手的。
+                          */
+                          style={
+                            disabled
+                              ? { background: 'var(--line-3)' }
+                              : expired || dead
+                                ? { background: 'var(--danger)' }
+                                : creditFailed
+                                  ? { background: 'var(--warn)' }
+                                  : undefined
+                          } />
                         <span className="acct-name" title={shown.full}>{shown.name}</span>
                         {servingAccountId === account.id ? (
                           <span className="ic-acct-serving">当前使用</span>
@@ -5522,8 +5559,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                           <span className="ic-acct-serving" title="下一次请求优先用这个账号">首选</span>
                         ) : null}
                         <span className="ic-acct-state"
-                          data-tone={expired || dead ? 'err' : disabled ? 'off' : 'ok'}>
-                          {expired ? '已过期' : dead ? '登录失效' : disabled ? '已停用' : '正常'}
+                          title={dead ? warning : undefined}
+                          data-tone={expired || dead ? 'err' : creditFailed ? 'off' : disabled ? 'off' : 'ok'}>
+                          {expired
+                            ? '已过期'
+                            : dead
+                              ? deadReason === 'revoked' ? '需重新授权' : '登录失效'
+                              : creditFailed
+                                ? '查询失败'
+                                : disabled ? '已停用' : '正常'}
                         </span>
                         <button
                           type="button"
@@ -5638,8 +5682,29 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                         </div>
                       ) : (
                         <div className="ic-acct-line2">
-                          <span className="ic-acct-balance num">{pending ? '…' : amount(value ?? 0)}</span>
+                          {/*
+                            读不到余额时**不许**画 0（见 accountCreditDisplay）。
+                            以前这里把「没读到」当 0 画：一次网关 401 就让卡片
+                            显示「0 积分」，和真正没额度无法区分。
+                          */}
+                          <span className="ic-acct-balance num">
+                            {creditDisplay === 'pending'
+                              ? '…'
+                              : creditDisplay === 'known'
+                                ? amount(value as number)
+                                : '—'}
+                          </span>
                           <span className="ic-acct-unit">{unit}</span>
+                          {creditDisplay === 'unknown' ? (
+                            /* 复用已有的「状态未知」标记样式（与签到的未知态同一套），
+                               不新造页面级类名 —— 见 AGENTS.md 的界面规则。 */
+                            <span className="ic-acct-checkin" data-tone="unknown"
+                              title={account.creditsErrorKind === undefined
+                                ? '这次没有读到余额；上一次成功读到的数字会保留显示'
+                                : `这次没有读到余额（${account.creditsErrorKind}）；上一次成功读到的数字会保留显示`}>
+                              未读取
+                            </span>
+                          ) : null}
                           <span className="ic-acct-sep" aria-hidden="true">·</span>
                           <span className="ic-acct-expiry">{soon ?? '长期有效'}</span>
                           {canClaim ? (

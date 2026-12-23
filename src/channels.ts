@@ -436,6 +436,26 @@ export interface ChannelAccount {
    */
   credits?: { total?: number; used?: number; remaining?: number; unit?: string }
   /**
+   * 这个账号的登录态已被上游拒绝（`credentialDead`）。
+   *
+   * 池文档里一直有这个字段，但 lane 的账号行以前没把它带过来，于是卡片只能看
+   * 到「启用中」——徽标是绿的「正常」，积分却是 0，用户无从判断该重登。
+   * 现在由 `readLaneAccounts` 原样透传；缺省表示「没有这个标记」，不是「正常」。
+   */
+  credentialDead?: boolean
+  /**
+   * 为什么被判失效（`revoked` / `expired` / `gateway_rejected`），见 status 文档。
+   *
+   * 卡片据此区分「需重新授权」和「已过期」；缺省表示后端没给原因，按「登录失效」讲。
+   */
+  credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected'
+  /**
+   * 上一次读余额失败时的脱敏分类（见 `credential-errors.ts`）。
+   *
+   * 界面用它决定是「登录失效」还是「查询失败，稍后重试」，不读长文案。
+   */
+  creditsErrorKind?: string
+  /**
    * 这个账号是不是账号池的首选。
    *
    * 首选是**整个池**的属性（下一次请求优先用它），不是某个渠道的 ——

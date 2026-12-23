@@ -153,6 +153,21 @@ export async function readLaneAccounts(
     enabled: !row.disabled,
     ...row.credits !== undefined ? { credits: row.credits } : {},
     ...row.id === preferredId ? { preferred: true } : {},
+    /*
+     * 登录失效标记必须一起带过来。
+     *
+     * 少了这一行，卡片对「上游已拒绝这个登录」的账号仍然是绿点「正常」+ 0 积分：
+     * 后端在 status 文档里明明写了 `credentialDead`（并且已经趁冷却期跳过探测），
+     * 界面却把「读不到」当成「余额就是 0」。这是本次修改的核心。
+     */
+    ...row.credentialDead === true ? { credentialDead: true } : {},
+    ...row.credentialDeadReason === 'revoked' || row.credentialDeadReason === 'expired'
+      || row.credentialDeadReason === 'gateway_rejected'
+      ? { credentialDeadReason: row.credentialDeadReason }
+      : {},
+    ...typeof row.creditsErrorKind === 'string' && row.creditsErrorKind !== ''
+      ? { creditsErrorKind: row.creditsErrorKind }
+      : {},
   }))
   // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
   // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。

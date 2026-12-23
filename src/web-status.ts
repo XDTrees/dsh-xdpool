@@ -22,8 +22,10 @@ import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
+import { credentialDeadReasonOf } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
+import { upstreamFailureKind } from './credential-errors.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
 import {
@@ -896,10 +898,15 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
    * 而卡片上什么标记都没有，用户唯一的线索是「领取失败」。现在这种账号直接标成
    * 「登录失效」，卡片上就能看到，点它也会得到一句能照做的中文提示。
    */
-  const credential = account.credential
-  const refreshExpired = credential.refreshExpiresAtMs === undefined || credential.refreshExpiresAtMs <= now
-  const expiredBeyondRepair = credential.expiresAtMs > 0 && credential.expiresAtMs <= now && refreshExpired
-  const credentialDead = deadUntil > now || expiredBeyondRepair
+  /**
+   * The reason, not just the flag: the card's copy differs between "the token
+   * was revoked upstream" (a new sign-in is the only fix), "it simply expired
+   * beyond repair" and "the gateway rejected the request as it stands". All
+   * three keep the account out of rotation, so the flag stays derived from the
+   * same classifier — one place decides, the card only renders.
+   */
+  const deadReason = credentialDeadReasonOf(account, now)
+  const credentialDead = deadReason !== undefined
   const modelCooldowns = Object.entries(account.modelCooldowns)
     .filter(([, until]) => until > now)
     .sort((a, b) => a[1] - b[1])
@@ -915,7 +922,10 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
     cooling,
     ...cooling ? { cooldownUntil: new Date(account.cooldownUntilMs).toISOString() } : {},
     credentialDead,
-    ...credentialDead ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
+    /* Only a live bench has an end time; an expired sign-in has none, and
+       formatting `0` produced a 1970 timestamp the card would print. */
+    ...deadUntil > now ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
+    ...deadReason === undefined ? {} : { credentialDeadReason: deadReason },
     ...modelCooldowns.length === 0 ? {} : { modelCooldowns },
     disabled,
     preferred,
@@ -1160,7 +1170,18 @@ export async function poolWebStatus(
           deadNow = true
           Object.assign(row, { credentialDead: true })
         }
-        Object.assign(row, { creditsError: safeMessage(error) })
+        /*
+         * 分类与时间戳单独落一行。
+         *
+         * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
+         * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
+         * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
+         */
+        Object.assign(row, {
+          creditsError: safeMessage(error),
+          creditsErrorKind: upstreamFailureKind(error),
+          creditsErrorAt: new Date().toISOString(),
+        })
       }
       // A dead sign-in cannot check in either, and probing it is another
       // guaranteed 401 — so the second probe is skipped, not just folded.
@@ -1550,11 +1571,12 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
            *
            * 「领取失败」没有信息量：它可能是活动没有、可能今天已经领过、也可能是
            * 登录态彻底过期（refresh token 也过了）。实测这一类占失败的大多数，
-           * 而用户能做的动作只有一个 —— 回 WorkBuddy 桌面端重新登录这个账号。
+           * 而用户能做的动作只有一个 —— 在账号池卡片点「重新登录」或「添加账号」。
+           * 官方桌面端重登不会回到本池，所以不往那里指路。
            */
           if (/401|rejected this credential/i.test(message)) {
             return json(res, 409, {
-              error: '这个账号的登录已失效（上游返回 401），refresh token 也过期了。请在 WorkBuddy 桌面端重新登录这个账号，然后在卡片上重新检测账号后再领取。',
+              error: '这个账号的登录已失效（上游返回 401），refresh token 也过期了。请在账号池卡片点「重新登录」或「添加账号」重新授权，然后在卡片上重新检测账号后再领取。',
             })
           }
           json(res, 500, { error: message })
