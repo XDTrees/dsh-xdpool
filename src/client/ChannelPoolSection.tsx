@@ -87,7 +87,7 @@ import {
 import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { formatResetDuration } from './quota-indicator.ts'
-import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, skippedFileReasonKey, POOL_LANE_NONE_ID } from './lane-helpers.ts'
+import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, skippedFileReasonKey, POOL_LANE_NONE_ID, type LaneReadOptions } from './lane-helpers.ts'
 import { IgnoredAccountsPanel, ignoredRowsForRegion, restoreIgnoredAccount } from './ignored-accounts.tsx'
 import {
   POOL_ASTUDIO_WALLET_PATH,
@@ -1817,10 +1817,11 @@ export type LaneStatusRefresh =
 export async function requestLaneStatusRefresh(
   provider: string,
   fetchImpl: typeof fetch = fetch,
+  options: LaneReadOptions = {},
 ): Promise<LaneStatusRefresh> {
   const region = laneRegionOf(provider)
   if (region === undefined) return { ok: false, message: '不是 lane 账号，无法按 lane 刷新' }
-  const answer = await readLaneAccounts(region, fetchImpl)
+  const answer = await readLaneAccounts(region, fetchImpl, options)
   if (!answer.ok) return { ok: false, message: answer.error.message }
   return { ok: true, accounts: answer.value.accounts, checkin: answer.value.checkin }
 }
@@ -3335,6 +3336,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
      * fresh generation (#326).
      */
     token?: number,
+    /**
+     * `true` only for an explicit user action (「刷新余额」/「测试」): the lane
+     * read then asks the server to probe instead of serving its 90 s document.
+     */
+    fresh = false,
   ): Promise<boolean> => {
     const seq = token ?? refreshSeq.current.begin(provider)
     /*
@@ -3344,7 +3350,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
      * statusOf(account.id) 随即什么都找不到。所以 lane 只读 GET /dsh-xdpool/status。
      */
     if (laneRegionOf(provider) !== undefined) {
-      const reading = await requestLaneStatusRefresh(provider)
+      const reading = await requestLaneStatusRefresh(provider, fetch, { fresh })
       if (!mountedRef.current || !reading.ok) return refreshSeq.current.isCurrent(provider, seq)
       if (!refreshSeq.current.isCurrent(provider, seq)) return false
       setEntries(previous => previous.map(entry =>
@@ -3996,7 +4002,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             return
           }
           if (action === 'test') {
-            const status = await readLaneStatus(laneRegion)
+            /* 测试是用户此刻要一个答案：穿透 90 秒缓存，否则会拿旧标记下结论。 */
+            const status = await readLaneStatus(laneRegion, undefined, { fresh: true })
             if (!mountedRef.current) return
             if (!status.ok) {
               setNotice(`测试失败：${status.error?.message ?? '无法读取账号状态'}`)
@@ -4697,6 +4704,14 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const recheck = async (provider: string): Promise<void> => {
     invalidatePoolSnapshot()
     await retryLoad()
+    /*
+     * 「刷新余额」是用户明确要求看现在。
+     *
+     * 对 lane 来说余额与签到都在 `/status` 文档里：`refreshBalances` 在 lane
+     * 分支只是收尾 pending、不再发请求（见它自己的注释），所以这里必须显式
+     * 走一次 `fresh` 读，否则按钮拿到的是 90 秒内的旧文档，看上去像没反应。
+     */
+    if (laneRegionOf(provider) !== undefined) await refreshCreditStatuses(provider, undefined, true)
     await refreshBalances(provider, true)
   }
 

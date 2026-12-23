@@ -1272,6 +1272,23 @@ interface AccountPoolOptions {
    */
   persistent?: boolean;
 }
+/**
+ * What a caller that needs a usable credential right now actually got.
+ *
+ * `deferred` is deliberately separate from `unavailable`: the former means
+ * another process holds the refresh lease and nothing was spent, the latter
+ * means the credential is not usable (revoked, or no account by that id).
+ * Folding them together is what made the check-in routes tell users to sign in
+ * again while their sign-in was fine.
+ */
+type CredentialOutcome = {
+  kind: 'ok';
+  credential: WorkBuddyCredential;
+} | {
+  kind: 'deferred';
+} | {
+  kind: 'unavailable';
+};
 export declare class WorkBuddyAccountPool {
   private readonly logger;
   private authDirs;
@@ -2033,10 +2050,22 @@ export declare class WorkBuddyAccountPool {
    * 说「领取失败」，而同一时刻对话却正常（对话走 `getAvailableAccount`，那里会
    * 先 `ensureFresh`）。用户反馈的「积分领取全部失败」就是这一处。
    *
-   * 返回 undefined 表示「刷新失败」：调用方应当直接告诉用户重新登录，
-   * 而不是拿旧 token 再去撞一次 401。
+   * 返回 undefined 表示「这次拿不到」：调用方应当直接告诉用户重新登录，
+   * 而不是拿旧 token 再去撞一次 401。需要区分「拿不到」的原因时用
+   * {@link credentialOutcome}。
    */
   freshCredential(id: string): Promise<WorkBuddyCredential | undefined>;
+  /**
+   * Same read as {@link freshCredential}, but says WHY nothing came back.
+   *
+   * `deferred` means another process holds the refresh lease: nothing was spent
+   * and nothing is known about the credential, so it must never be reported as
+   * "signed out" — the caller says "being renewed, try again" instead.
+   *
+   * `unpersisted` is a successful rotation whose store write failed; the token
+   * in memory is the one the upstream just issued, so it is usable now.
+   */
+  credentialOutcome(id: string): Promise<CredentialOutcome>;
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private ensureFresh;
   private refreshOutcome;

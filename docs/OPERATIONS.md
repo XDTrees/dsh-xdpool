@@ -77,7 +77,7 @@ free lane ready rows=N live=true
 | 切 xdpool 模型第一条就失败，宿主报 `PI_AI_ERROR … reading 'length'` | startup.log 的 `pi-ai generation` | 插件与宿主 pi-ai 不同代；profile 加 `pnpm.overrides` 钉到宿主版本后重装重启 |
 | 账号池页整页错乱（窄列 + 空白） | 客户端版本是否 ≥3.0.7 | `display:contents` 容器里多挂了 grid item；3.0.7 已修（见 FRONTEND.md） |
 | 点 WorkBuddy 以外渠道还显示 WorkBuddy 账号卡 | 客户端版本 | 3.0.7 加了 `showPoolAccounts` 门控 |
-| 签到失败「登录失效 / 401」 | 该账号的 `expiresAtMs` / `refreshExpiresAtMs` | refresh 也过期 → 回 WorkBuddy 桌面端重新登录该账号，再点「重新检测账号」 |
+| 签到失败「登录失效 / 401」 | 该账号的 `expiresAtMs` / `refreshExpiresAtMs` | refresh 也过期 → 在账号池卡片点「重新登录」或「添加账号」重新授权，再点「重新检测账号」 |
 | 领取显示「今日已签」但连登不涨 | 是否只做了 checkin、没做 report | 连登需要 activity report；自动化 10:00 的 report 必须成功（scheduler 顺序：report 早于 tasks） |
 | 账号表突然空了 | `channel-pack/state.json` 与备份 | 3.0.7 的 pack.js 有空表覆盖保护；若已发生，从 pre-update 备份恢复 |
 | 某一渠道登录失败 | 对应 `/dsh-xdpool/<channel>/session` POST 的 `reason` | 路由用 `200 {ok:false,reason}` 表业务失败；看 reason 原文 |

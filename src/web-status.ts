@@ -22,7 +22,7 @@ import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
-import { credentialDeadReasonOf } from './accounts.ts'
+import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
@@ -377,6 +377,17 @@ function safeMessage(error: unknown): string {
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, '[redacted token]')
     .replace(/(\b(?:code|token|refresh_token|access_token)=)[^&\s]+/giu, '$1[redacted]')
     .slice(0, 500)
+}
+/**
+ * One sentence per bench reason. The action is always the same pool card —
+ * signing in again in the desktop app does not put the account back in this
+ * pool, so it is never the instruction.
+ */
+function credentialDeadNotice(reason: CredentialDeadReason): string {
+  const action = '请在账号池卡片点「重新登录」或「添加账号」重新授权'
+  if (reason === 'revoked') return `这个账号的登录已被上游吊销，只能重新授权恢复：${action}`
+  if (reason === 'expired') return `这个账号的凭据已过期：${action}`
+  return `这个账号的登录已被上游拒绝：${action}`
 }
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
@@ -1698,19 +1709,36 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (matches.length > 1) return json(res, 409, { error: 'ambiguous account: more than one lane account matches this id' })
           const account = matches[0]!
           /**
+           * A benched sign-in must not be probed again by a button press.
+           *
+           * The upstream already answered 401/403 for it, and `poolWebStatus`
+           * skips it for exactly that reason. Sending the same dead token from
+           * here only earns another guaranteed 401 and prints "领取失败" over a
+           * problem no retry can fix.
+           */
+          const deadReason = credentialDeadReasonOf(account)
+          if (deadReason !== undefined) return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice(deadReason) })
+          /**
            * 先拿一份「能用」的凭据再发请求。
            *
            * 以前这里直接用 `account.credential`：凭据过期时上游回 401，用户看到
            * 的只有「领取失败」，而同一时刻对话正常（对话路径会先 ensureFresh）。
+           *
+           * `deferred` 必须与「失效」分开：另一个进程正持有续期租约、这次一个
+           * token 都没花，把它讲成「登录已失效，请重新登录」是在让用户去修一个
+           * 没有坏的东西。
            */
-          const credential = deps.pool.freshCredential === undefined
-            ? account.credential
-            : await deps.pool.freshCredential(accountId)
-          if (credential === undefined) {
+          const outcome = deps.pool.credentialOutcome === undefined
+            ? { kind: 'ok' as const, credential: account.credential }
+            : await deps.pool.credentialOutcome(accountId)
+          if (outcome.kind === 'deferred') {
             return json(res, 409, {
-              error: "this account's sign-in has expired and could not be renewed; sign in again in the WorkBuddy desktop app, then retry",
+              code: 'refresh-deferred',
+              error: '这个账号的凭据正在由另一个进程续期，本次没有发起领取；请稍后重试',
             })
           }
+          if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })
+          const credential = outcome.credential
           const before = await deps.client.fetchCheckinStatus(credential)
           // Second guard: never re-claim a reward the status already reports as
           // collected. Protects against a double-click or a stale card.

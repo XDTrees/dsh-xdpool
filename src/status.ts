@@ -9,6 +9,7 @@
  */
 
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
+import { credentialDeadReasonOf } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import type { WorkBuddyCredits, WorkBuddyUpstreamClient } from './upstream.ts'
 
@@ -82,7 +83,15 @@ export async function buildStatus(options: StatusOptions): Promise<WorkBuddyStat
       sourcePath: account.credential.sourcePath,
     }
 
-    if (options.includeCredits === true && !row.cooling) {
+    /*
+     * A benched sign-in is not probed here either.
+     *
+     * `poolWebStatus` skips it for the same reason: the upstream already said
+     * 401/403, so asking again only adds a guaranteed failure — and the CLI
+     * diagnostics would print "credits: query failed" for an account whose only
+     * problem is that it needs a new sign-in.
+     */
+    if (options.includeCredits === true && !row.cooling && credentialDeadReasonOf(account) === undefined) {
       try {
         Object.assign(row, { credits: await client.fetchCredits(account.credential) })
       } catch (error: unknown) {

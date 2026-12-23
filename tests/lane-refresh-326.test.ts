@@ -215,7 +215,8 @@ describe('#326 the wiring keeps the lane refresh off the pack path', () => {
     expect(laneBranch).toBeLessThan(supports)
     expect(laneBranch).toBeLessThan(packCall)
     const branch = body.slice(laneBranch, supports)
-    expect(branch).toContain('await requestLaneStatusRefresh(provider)')
+    /* v3.5.9：`fresh` 由「刷新余额」传到 lane 读，默认轮询仍吃缓存。 */
+    expect(branch).toContain('await requestLaneStatusRefresh(provider, fetch, { fresh })')
     expect(branch).toContain('applyLaneStatusRefresh(entry, reading)')
     expect(branch).not.toContain('callPack(')
   })

@@ -1134,6 +1134,20 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
 type RefreshOutcome = 'ok' | 'revoked' | 'deferred' | 'unpersisted'
 
 /**
+ * What a caller that needs a usable credential right now actually got.
+ *
+ * `deferred` is deliberately separate from `unavailable`: the former means
+ * another process holds the refresh lease and nothing was spent, the latter
+ * means the credential is not usable (revoked, or no account by that id).
+ * Folding them together is what made the check-in routes tell users to sign in
+ * again while their sign-in was fine.
+ */
+export type CredentialOutcome =
+  | { kind: 'ok'; credential: WorkBuddyCredential }
+  | { kind: 'deferred' }
+  | { kind: 'unavailable' }
+
+/**
  * What {@link WorkBuddyAccountPool.persistAccountRow} actually did.
  *
  * `persisted` also covers "there was nothing material to write" and the
@@ -3006,16 +3020,34 @@ export class WorkBuddyAccountPool {
    * 说「领取失败」，而同一时刻对话却正常（对话走 `getAvailableAccount`，那里会
    * 先 `ensureFresh`）。用户反馈的「积分领取全部失败」就是这一处。
    *
-   * 返回 undefined 表示「刷新失败」：调用方应当直接告诉用户重新登录，
-   * 而不是拿旧 token 再去撞一次 401。
+   * 返回 undefined 表示「这次拿不到」：调用方应当直接告诉用户重新登录，
+   * 而不是拿旧 token 再去撞一次 401。需要区分「拿不到」的原因时用
+   * {@link credentialOutcome}。
    */
   async freshCredential(id: string): Promise<WorkBuddyCredential | undefined> {
+    const outcome = await this.credentialOutcome(id)
+    return outcome.kind === 'ok' ? outcome.credential : undefined
+  }
+
+  /**
+   * Same read as {@link freshCredential}, but says WHY nothing came back.
+   *
+   * `deferred` means another process holds the refresh lease: nothing was spent
+   * and nothing is known about the credential, so it must never be reported as
+   * "signed out" — the caller says "being renewed, try again" instead.
+   *
+   * `unpersisted` is a successful rotation whose store write failed; the token
+   * in memory is the one the upstream just issued, so it is usable now.
+   */
+  async credentialOutcome(id: string): Promise<CredentialOutcome> {
     const account = this.accounts.find(item => item.id === id)
-    if (account === undefined) return undefined
-    // `deferred` reads as "no credential right now": another process is renewing
-    // it, and handing out the token it is replacing would be the wrong answer.
+    if (account === undefined) return { kind: 'unavailable' }
     const outcome = await this.refreshOutcome(account)
-    return outcome === 'ok' ? account.credential : undefined
+    if (outcome === 'ok' || outcome === 'unpersisted') {
+      return { kind: 'ok', credential: account.credential }
+    }
+    if (outcome === 'deferred') return { kind: 'deferred' }
+    return { kind: 'unavailable' }
   }
 
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
