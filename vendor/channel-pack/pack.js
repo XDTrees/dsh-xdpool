@@ -46294,12 +46294,29 @@ var BuddyAuth = class extends Service2 {
    */
   async refreshCredential(credential) {
     const token = await refreshToken(credential, this.fetchImpl, void 0, this.product);
+    // [xdpool-local] 空 access_token 视为续期失败，不写回半条凭据（3.5.9）。
+    if (typeof token.accessToken !== "string" || token.accessToken.trim().length === 0) {
+      throw new Error("刷新 token 响应缺少 access_token，凭据未更新");
+    }
     return {
       ...credential,
+      // [xdpool-local] 空值保护（3.5.9）：缺失 / 空串 / 纯空白都不覆盖旧值。
       access_token: token.accessToken,
-      refresh_token: token.refreshToken,
-      expires_at: token.expiresAt,
-      refresh_expires_at: token.refreshExpiresAt,
+      refresh_token: typeof token.refreshToken === "string" && token.refreshToken.trim().length > 0
+        ? token.refreshToken
+        : credential.refresh_token,
+      expires_at: typeof token.expiresAt === "string" && token.expiresAt.trim().length > 0
+        && (Number.isFinite(Number(token.expiresAt))
+          ? Number(token.expiresAt) > 0
+          : Number.isFinite(Date.parse(token.expiresAt)))
+        ? token.expiresAt
+        : credential.expires_at,
+      refresh_expires_at: typeof token.refreshExpiresAt === "string" && token.refreshExpiresAt.trim().length > 0
+        && (Number.isFinite(Number(token.refreshExpiresAt))
+          ? Number(token.refreshExpiresAt) > 0
+          : Number.isFinite(Date.parse(token.refreshExpiresAt)))
+        ? token.refreshExpiresAt
+        : credential.refresh_expires_at,
       token_type: token.tokenType,
       scope: token.scope,
       // 后端未返回 domain 时保留原值。
