@@ -1527,6 +1527,19 @@ export interface PoolWebStatus {
    * credential the desktop app was not running to unlock).
    */
   skippedFiles?: readonly PoolWebSkippedFile[]
+  /**
+   * When this answer was PROBED, ISO. Present on a cache hit and on a fresh
+   * probe; it is the honest timestamp of the numbers, not of the request.
+   */
+  cachedAt?: string
+  /**
+   * This document carries a failure: at least one account could not be probed
+   * since the numbers were last good. The rows still name their own failure;
+   * this flag is what keeps the card from presenting old numbers as current.
+   */
+  stale?: boolean
+  /** When the last fully successful probe ran, ISO; only while `stale`. */
+  lastSuccessAt?: string
 }
 /** A credential file the pool could not read. */
 export interface PoolWebSkippedFile {

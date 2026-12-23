@@ -18,7 +18,7 @@
 
 | 方法 | 路径 | 查询/请求 | 成功响应要点 | 位置 |
 |---|---|---|---|---|
-| GET | `/status` | `?region=global` 切国际，否则 cn | `PoolWebStatus`：`ok, accounts[], activeAccountId?, cooling, models[], selection, distribution, automation, creditReserves, ignored[], shim{...}, unreadable?`；token-free | web-status.ts:1096-1113 |
+| GET | `/status` | `?region=global` 切国际，否则 cn；`?cache=1` 允许命中 90 秒缓存，`?refresh=1` 强制立即探测 | `PoolWebStatus`：`ok, accounts[], activeAccountId?, cooling, models[], selection, distribution, automation, creditReserves, ignored[], shim{...}, unreadable?`；另含 `cachedAt?`、`stale?`、`lastSuccessAt?`；token-free。缓存按 `region + 池签名` 分键（TTL 90s），普通请求共用 in-flight，`refresh=1` 另起一条；探测失败保留上次成功数据并标 `stale`，命中缓存不写任何冷却；账号增删/忽略/停用/首选/手动刷新/签到/自动化/模型选择/rescan 后由 `invalidatePoolStatus()` 失效 | `poolWebStatus()` / `invalidatePoolStatus()`（web-status.ts） |
 | GET | `/channels` | — | `PoolWebChannelsStatus`：`state:'pending'|'ready'|'unavailable'`, `channels[]`；pack 未挂载时返回 unavailable + reason | web-status.ts:1080-1095 |
 | GET | `/aggregate` | — | `PoolWebAggregateStatus`：`enabled, configured, modelCount, models[], providers[]`；不回显 key，只给 `keyCount` | web-status.ts:1432-1447 |
 | GET | `/combos` | — | `PoolWebCombosStatus`：`combos[], candidates[]` | web-status.ts:1622-1638 |

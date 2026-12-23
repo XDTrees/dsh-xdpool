@@ -147,7 +147,7 @@ export function BalancePanel({ t }: { readonly t?: Translate | undefined }): Rea
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch(POOL_STATUS_PATH, { headers: { accept: 'application/json' } })
+      const res = await fetch(`${POOL_STATUS_PATH}?cache=1`, { headers: { accept: 'application/json' } })
       if (!res.ok) throw new Error(String(res.status))
       const next = channelsFromStatus(await res.json())
       if (!mounted.current) return
@@ -162,10 +162,19 @@ export function BalancePanel({ t }: { readonly t?: Translate | undefined }): Rea
   useEffect(() => {
     mounted.current = true
     void load()
-    const timer = window.setInterval(() => { void load() }, POLL_MS)
+    const timer = window.setInterval(() => {
+      /* Hidden tab: no upstream probe for a panel nobody is looking at. */
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void load()
+    }, POLL_MS)
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'hidden') void load()
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
     return () => {
       mounted.current = false
       window.clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load])
 

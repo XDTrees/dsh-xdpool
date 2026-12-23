@@ -1090,7 +1090,157 @@ async function taskBoardOf(
   }
 }
 
+/**
+ * How long one region's probed document is served before probing again.
+ *
+ * Every `/status` call costs three upstream round trips PER account (credits,
+ * check-in, task board), and three components poll it on their own timers
+ * (CreditDot 45 s, PoolCard 30 s, BalancePanel 60 s) for both regions. Nothing
+ * upstream changes meaningfully inside 90 s, so the second and third reader can
+ * share the first one's answer.
+ */
+export const POOL_STATUS_TTL_MS = 90_000
+
+interface PoolStatusCacheEntry {
+  /** When the document was PROBED (not when it was served). */
+  at: number
+  doc: PoolWebStatus
+  /** Account/preference fingerprint; a change means the answer no longer applies. */
+  signature: string
+  /**
+   * When a later probe had at least one failure.
+   *
+   * The entry itself stays the last SUCCESSFUL document — that is what "keep the
+   * last good numbers" means — but every serve after `failedAt` must say so
+   * rather than pass the old numbers off as this round's result.
+   */
+  failedAt?: number
+}
+
+const statusCache = new Map<PoolRegion, PoolStatusCacheEntry>()
+/**
+ * Normal and forced probes never share a promise.
+ *
+ * A forced read exists because the user asked for "now"; folding it into an
+ * in-flight normal read would hand back the very answer they distrusted.
+ */
+const normalFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
+const forceFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
+
+/**
+ * Drop the cached answer after anything that can change it.
+ *
+ * Called from every mutating route (account add/remove/ignore/enable/prefer,
+ * manual refresh, check-in, automation, reserve, model selection, rescan). With
+ * no argument both regions are dropped: an ignored account and the skipped-file
+ * list are reported on every region's document.
+ */
+export function invalidatePoolStatus(region?: PoolRegion): void {
+  if (region === undefined) statusCache.clear()
+  else statusCache.delete(region)
+}
+
+/**
+ * Stable id per dependency object, so a replaced client/catalog/pool invalidates
+ * the answer instead of serving one produced by the previous one.
+ *
+ * Production wires these once, so the id never changes there; tests and any
+ * in-process caller that swaps a collaborator get a fresh probe, which is what
+ * they asked for by swapping it.
+ */
+const dependencyIds = new WeakMap<object, number>()
+let nextDependencyId = 0
+function dependencyId(value: object): number {
+  const existing = dependencyIds.get(value)
+  if (existing !== undefined) return existing
+  const id = (nextDependencyId += 1)
+  dependencyIds.set(value, id)
+  return id
+}
+
+/** What makes one region's answer stale beyond the TTL: its rows, the pin, and the last scan. */
+function poolStatusSignature(deps: PoolStatusRouteOptions, region: PoolRegion): string {
+  const accounts = deps.pool.list(region)
+  const row = accounts.map(account => `${account.id}:${deps.pool.isDisabled(account.id) ? '0' : '1'}`)
+  /* `lastScanAtMs` covers sign-ins the pack merges in on its own (QR login), which
+     never pass through a mutating route and so cannot call the invalidator. */
+  const depIds = `${dependencyId(deps.pool)}:${dependencyId(deps.client)}:${dependencyId(deps.catalogs[region])}`
+  return `${depIds}|${deps.pool.preferredId() ?? ''}|${deps.pool.status().lastScanAtMs}|${row.join(',')}`
+}
+
+/** A cache hit is a pure read: no probe, no cooldown write, no state change. */
+function cachedStatusView(entry: PoolStatusCacheEntry): PoolWebStatus {
+  const at = new Date(entry.at).toISOString()
+  return entry.failedAt === undefined
+    ? { ...entry.doc, cachedAt: at }
+    : { ...entry.doc, cachedAt: at, stale: true, lastSuccessAt: at }
+}
+
+async function probeAndCache(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion,
+  signature: string,
+): Promise<PoolWebStatus> {
+  const started = Date.now()
+  const doc = await buildPoolWebStatus(deps, region)
+  const failed = doc.accounts.some(row => row.creditsErrorKind !== undefined)
+  const previous = statusCache.get(region)
+  if (!failed) {
+    statusCache.set(region, { at: Date.now(), doc, signature })
+    return { ...doc, cachedAt: new Date(started).toISOString() }
+  }
+  /*
+   * A failed probe must not overwrite the last good document, and it must not be
+   * presented as a success either. The caller still gets THIS round's rows (with
+   * their `creditsErrorKind`), plus `stale` and the timestamp of the numbers the
+   * card may still be showing.
+   */
+  if (previous === undefined) {
+    statusCache.set(region, { at: started, doc, signature, failedAt: started })
+    return { ...doc, cachedAt: new Date(started).toISOString(), stale: true }
+  }
+  if (previous.failedAt === undefined) statusCache.set(region, { ...previous, failedAt: started })
+  return {
+    ...doc,
+    cachedAt: new Date(started).toISOString(),
+    stale: true,
+    lastSuccessAt: new Date(previous.at).toISOString(),
+  }
+}
+
+/**
+ * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
+ *
+ * `force` bypasses the cached answer and starts its own flight. Neither path
+ * touches cooldown state on a hit: only a fresh probe may clear or set a
+ * credential-dead mark, because only a fresh probe actually asked the upstream.
+ */
 export async function poolWebStatus(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion = 'cn',
+  options: { force?: boolean } = {},
+): Promise<PoolWebStatus> {
+  const signature = poolStatusSignature(deps, region)
+  const cached = statusCache.get(region)
+  if (options.force !== true
+    && cached !== undefined
+    && cached.signature === signature
+    && Date.now() - cached.at < POOL_STATUS_TTL_MS) {
+    return cachedStatusView(cached)
+  }
+  const flights = options.force === true ? forceFlight : normalFlight
+  const existing = flights.get(region)
+  if (existing !== undefined) return await existing
+  const run = probeAndCache(deps, region, signature)
+  flights.set(region, run)
+  try {
+    return await run
+  } finally {
+    flights.delete(region)
+  }
+}
+
+async function buildPoolWebStatus(
   deps: PoolStatusRouteOptions,
   region: PoolRegion = 'cn',
 ): Promise<PoolWebStatus> {
@@ -1369,9 +1519,12 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // The card asks for one region at a time; an unknown value falls back
           // to cn rather than 400-ing, because the tab strip is not the source
           // of truth and a typo should not blank the card.
-          const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('region')
-          const region: PoolRegion = requested === 'global' ? 'global' : 'cn'
-          json(res, 200, await poolWebStatus(deps, region))
+          const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+          const region: PoolRegion = params.get('region') === 'global' ? 'global' : 'cn'
+          // `refresh=1` is the user asking for a probe right now; anything else
+          // (including the poll's `cache=1`) may be served from the 90 s answer.
+          const force = params.get('refresh') === '1' || params.get('refresh') === 'true'
+          json(res, 200, await poolWebStatus(deps, region, { force }))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -1475,6 +1628,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
         try {
           const result = await deps.refreshCatalog()
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...result })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1489,6 +1643,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
         try {
           const accounts = await deps.pool.scan()
+          invalidatePoolStatus()
           json(res, 200, { accounts: accounts.length })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1502,6 +1657,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
         deps.pool.resetCooldowns()
+        invalidatePoolStatus()
         json(res, 200, { ok: true })
       },
     })
@@ -1560,9 +1716,11 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // collected. Protects against a double-click or a stale card.
           if (!before.active) return json(res, 409, { error: 'check-in activity is not active' })
           if (before.todayCheckedIn) {
+            invalidatePoolStatus()
             return json(res, 200, { ok: true, alreadyCheckedIn: true, claim: { credit: 0, streakDays: before.streakDays, isStreakDay: before.isStreakDay } })
           }
           const claim = await deps.client.claimDailyCheckin(credential)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, claim })
         } catch (error: unknown) {
           const message = safeMessage(error)
@@ -1604,6 +1762,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // touch the other tab's list. An unknown value falls back to cn.
           const region: PoolRegion = body['region'] === 'global' ? 'global' : 'cn'
           await deps.saveSelection(region, selection)
+          invalidatePoolStatus(region)
           json(res, 200, { ok: true, region, selection })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1627,6 +1786,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const toggle = parseAccountToggle(body, id => known.has(id))
           if (toggle === undefined) return json(res, 400, { error: 'invalid account toggle payload' })
           await deps.setAccountDisabled(toggle.accountId, toggle.disabled)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...toggle })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1681,6 +1841,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             })
           }
           const restored = outcome !== undefined && outcome.restored === true
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed, ...restored ? { restored: true } : {} })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1705,6 +1866,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
           // `undefined` is "another process is renewing it right now" — neither a
           // success nor a failure, so the card must not say either.
+          invalidatePoolStatus()
           json(res, 200, refreshed === undefined
             ? { ok: true, refreshed: false, deferred: true, accountId }
             : { ok: true, refreshed, accountId })
@@ -1732,6 +1894,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const parsed = parseAccountPrefer(body, id => known.has(id))
           if (parsed === undefined) return json(res, 400, { error: 'invalid account prefer payload' })
           await deps.setPreferredAccount(parsed.accountId)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1768,6 +1931,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
               automation,
             })
           }
+          invalidatePoolStatus()
           json(res, 200, { ok: true, enabled: parsed.enabled, automation })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1803,6 +1967,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
            * 用户点「立即执行」像没反应。现在明确回 ok:false + reason，
            * 卡片可以据此显示「已在运行中」，且不改任何布局。
            */
+          invalidatePoolStatus()
           json(res, 200, {
             ok: started,
             job: run.job,
@@ -1836,6 +2001,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const parsed = parseCreditReserve(body, id => known.has(id))
           if (parsed === undefined) return json(res, 400, { error: 'invalid credit reserve payload' })
           await deps.setCreditReserve(parsed.accountId, parsed.reserve)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })

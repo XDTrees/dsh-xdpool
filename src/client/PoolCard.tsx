@@ -724,10 +724,19 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * read so the callback identity does not change with the tab: the polling
    * effect can key off it without restarting on every switch, and each region's
    * last answer stays in its own slot (see `statusByRegion`).
+   *
+   * `mode` decides whether the server may answer from its 90-second document
+   * (`cache`, the poll and post-action reloads) or must probe upstream now
+   * (`refresh`, a user pressing 刷新). Post-action reloads can stay on `cache`
+   * because the action's own route already dropped the cached document.
    */
-  const refresh = useCallback(async (region: PoolRegion, signal?: AbortSignal): Promise<PoolWebStatus | undefined> => {
+  const refresh = useCallback(async (
+    region: PoolRegion,
+    signal?: AbortSignal,
+    mode: 'cache' | 'refresh' = 'cache',
+  ): Promise<PoolWebStatus | undefined> => {
     try {
-      const response = await fetch(`${POOL_STATUS_PATH}?region=${region}`, {
+      const response = await fetch(`${POOL_STATUS_PATH}?region=${region}&${mode === 'refresh' ? 'refresh=1' : 'cache=1'}`, {
         headers: { accept: 'application/json' },
         credentials: 'same-origin',
         ...signal === undefined ? {} : { signal },
@@ -790,14 +799,22 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   useEffect(() => {
     const controller = new AbortController()
     const poll = (): void => {
+      /* Hidden tab: keep the last numbers rather than probing upstream for nobody. */
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       for (const region of [activeRegion, ...REGION_CARDS.filter(other => other !== activeRegion)]) {
         void refresh(region, controller.signal)
       }
     }
     poll()
     const timer = window.setInterval(poll, POLL_INTERVAL_MS)
+    /* Coming back is a reader arriving: read once immediately, then resume the timer. */
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'hidden') poll()
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
       controller.abort()
     }
   }, [refresh, activeRegion])
