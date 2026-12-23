@@ -2649,6 +2649,14 @@ interface PoolWebAccount {
   /** ISO timestamp when the dead mark expires and the account is retried; only while `credentialDead`. */
   credentialDeadUntil?: string;
   /**
+   * Why the account is marked dead, so the card can name the fix.
+   *
+   * `revoked` — the upstream killed this refresh token; only a new sign-in
+   * replaces it. `expired` — the access and refresh tokens are both past their
+   * time. `gateway_rejected` — the gateway refused the sign-in as it stands.
+   */
+  credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected';
+  /**
    * Per-model cooldowns currently active. The account is NOT `cooling` while a
    * model is limited — its other models still serve — but each entry tells the
    * card which model is out until when (e.g. `hy4-preview` cooling to 10:14,
@@ -2696,6 +2704,15 @@ interface PoolWebAccount {
   /** Aggregated credit summary for the account, read-only. */
   credits?: PoolWebCredits;
   creditsError?: string;
+  /**
+   * 失败分类（脱敏），供卡片决定显示哪一句话。
+   *
+   * 只有 `credits` 读不到时才出现；和 `creditsError` 分开是因为后者是给人看的
+   * 长文案，界面真正要分支的是这个标签（网关 401 HTML / 业务 401 / 限流 …）。
+   */
+  creditsErrorKind?: string;
+  /** 那次失败发生的时间（ISO），用于「非实时」提示，不含任何账号信息。 */
+  creditsErrorAt?: string;
   /**
    * Today's check-in state for this account, read-only. Present only when the
    * per-account check-in probe succeeded and the program is active. The card
@@ -2997,6 +3014,19 @@ interface PoolWebStatus {
    * credential the desktop app was not running to unlock).
    */
   skippedFiles?: readonly PoolWebSkippedFile[];
+  /**
+   * When this answer was PROBED, ISO. Present on a cache hit and on a fresh
+   * probe; it is the honest timestamp of the numbers, not of the request.
+   */
+  cachedAt?: string;
+  /**
+   * This document carries a failure: at least one account could not be probed
+   * since the numbers were last good. The rows still name their own failure;
+   * this flag is what keeps the card from presenting old numbers as current.
+   */
+  stale?: boolean;
+  /** When the last fully successful probe ran, ISO; only while `stale`. */
+  lastSuccessAt?: string;
 }
 /** A credential file the pool could not read. */
 interface PoolWebSkippedFile {
@@ -5479,7 +5509,16 @@ interface PoolStatusRouteOptions {
 /** The six schedule lists the automation block holds. */
 declare const AUTOMATION_HOUR_KEYS: readonly ['checkinHours', 'reportHours', 'taskHours', 'streakHours', 'travelHours', 'compensationHours'];
 type AutomationHourKey = typeof AUTOMATION_HOUR_KEYS[number];
-export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
+/**
+ * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
+ *
+ * `force` bypasses the cached answer and starts its own flight. Neither path
+ * touches cooldown state on a hit: only a fresh probe may clear or set a
+ * credential-dead mark, because only a fresh probe actually asked the upstream.
+ */
+export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion, options?: {
+  force?: boolean;
+}): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The
  * caller uses `ctx.inject(['webServer'], ...)` so Desktop startup order cannot

@@ -5338,6 +5338,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             <div className="sec-head">
               <span className="sec-title">账号</span>
               <span className="sec-n num">{String(accounts.length)}</span>
+              {accounts.length === 0 ? null : (
+                /* 常驻入口：添加账号不再只藏在「⋯ 操作」里。 */
+                <span className="sec-actions">
+                  <button type="button" className="ic-btn"
+                    aria-label={t?.('chan.login') ?? '添加账号'}
+                    onClick={() => { setLoginChannelId(channel.id) }}>
+                    <span aria-hidden="true">+</span>{t?.('chan.login') ?? '添加账号'}
+                  </button>
+                </span>
+              )}
             </div>
             {accounts.length === 0 ? (
               <button type="button" className="ic-models-empty"
@@ -5431,6 +5441,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           <div className="sec-head">
             <span className="sec-title">{t?.('channelpool.accountsTitle') ?? '账号'}</span>
             <span className="sec-n num">{String(accounts.length)}</span>
+            {accounts.length === 0 ? null : (
+              /* 常驻入口：与「⋯ 操作 → 添加账号」同一动作，同一个登录流程。 */
+              <span className="sec-actions">
+                <button type="button" className="ic-btn"
+                  aria-label={t?.('chan.login') ?? '添加账号'}
+                  onClick={() => { setLoginChannelId(channel.id) }}>
+                  <span aria-hidden="true">+</span>{t?.('chan.login') ?? '添加账号'}
+                </button>
+              </span>
+            )}
           </div>
           {/*
             #178：账号数比预期少时，先解释哪些凭据文件没读出来、为什么。
