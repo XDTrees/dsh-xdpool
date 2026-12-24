@@ -270,9 +270,17 @@ function refreshLeaseWaitMs(): number {
  * Rotating a refresh token is destructive: the upstream treats the old one as
  * spent, and a second consumer of it is answered `invalid_grant`/`12153` and may
  * have the whole sign-in revoked (the plugin this file's refresh path is modelled
- * on records five accounts revoked at once, plugins#2156). Two refreshers can
- * reach the same token here — this pool, and the channel pack's own 30-minute
- * `refreshAll` — so the spend has to be serialized.
+ * on records five accounts revoked at once, plugins#2156). Every refresher that
+ * persists into `accounts.json` — this plugin's instances, in this process and
+ * any other — takes this lease before spending a token.
+ *
+ * What it does NOT cover: `vendor/channel-pack/pack.js`. That bundle has its own
+ * credential store (`.credentials.yaml`) and never opens this file; the earlier
+ * version of this comment claimed its 30-minute `refreshAll` was serialized
+ * here, and that was never true. The pack's timer is paused for the
+ * international lane (`workbuddy`) and still active for the domestic one
+ * (`buddy`), so neither lane can be assumed coordinated until the pack either
+ * takes this same lease or stops refreshing on its own.
  *
  * It is a SEPARATE lock file from `accounts.json.lock` because a refresh holds
  * it across a network round trip: sharing the store's lock would make every scan

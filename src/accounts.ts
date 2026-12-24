@@ -505,6 +505,44 @@ function refreshRevoked(
   return digest === refreshTokenDigest(account.credential.refreshToken)
 }
 
+/**
+ * Why an account is out of rotation on credential grounds.
+ *
+ * Kept separate from the boolean so the card can say which action applies: a
+ * revoked token and an expired one both need a new sign-in, while a gateway
+ * rejection is the upstream refusing the sign-in exactly as it stands. The three
+ * read differently to a user even though all three mean "do not use it".
+ */
+export type CredentialDeadReason = 'revoked' | 'expired' | 'gateway_rejected'
+
+/**
+ * Classify a credential-dead account for display; undefined means "not dead".
+ *
+ * `revoked` outranks the cooldown on purpose: the digest survives the 30-minute
+ * bench, so the account stays out of rotation until a different refresh token
+ * arrives, and the card must keep saying so after the bench lapses.
+ */
+export function credentialDeadReasonOf(
+  account: Pick<WorkBuddyAccount, 'credential' | 'credentialDeadUntilMs' | 'revokedRefreshSha256'>,
+  now = Date.now(),
+): CredentialDeadReason | undefined {
+  if (refreshRevoked(account)) return 'revoked'
+  const credential = account.credential
+  /**
+   * `undefined` / `0` means "unknown", not "expired".
+   *
+   * A credential written by the channel pack can carry a working refresh token
+   * and no refresh expiry at all. Treating that as expired marked a renewable
+   * account dead — and the check-in and scheduler gates then refused to renew
+   * it, which is exactly the account that would have recovered on its own.
+   */
+  const refreshExpiresAt = credential.refreshExpiresAtMs
+  const refreshExpired = refreshExpiresAt !== undefined && refreshExpiresAt > 0 && refreshExpiresAt <= now
+  if (credential.expiresAtMs > 0 && credential.expiresAtMs <= now && refreshExpired) return 'expired'
+  if ((account.credentialDeadUntilMs ?? 0) > now) return 'gateway_rejected'
+  return undefined
+}
+
 export function workbuddyAccountId(
   credential: Pick<WorkBuddyCredential, 'uin' | 'uid' | 'nickname'>,
 ): string {
@@ -1102,6 +1140,21 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
  *                  still treat this as a failure.
  */
 type RefreshOutcome = 'ok' | 'revoked' | 'deferred' | 'unpersisted'
+
+/**
+ * What a caller that needs a usable credential right now actually got.
+ *
+ * `deferred` is deliberately separate from `unavailable`: the former means
+ * another process holds the refresh lease and nothing was spent, the latter
+ * means the credential is not usable (revoked, or no account by that id).
+ * Folding them together is what made the check-in routes tell users to sign in
+ * again while their sign-in was fine.
+ */
+export type CredentialOutcome =
+  | { kind: 'ok'; credential: WorkBuddyCredential }
+  | { kind: 'deferred' }
+  | { kind: 'externally-managed' }
+  | { kind: 'unavailable' }
 
 /**
  * What {@link WorkBuddyAccountPool.persistAccountRow} actually did.
@@ -1956,6 +2009,18 @@ export class WorkBuddyAccountPool {
     if (account === undefined) return
     const now = Date.now()
     if ((account.credentialDeadUntilMs ?? 0) > now) return
+    /*
+     * A channel-pack credential whose access token is expired (or expiring
+     * inside the safety lead) is waiting for the pack to renew it. Reading its
+     * credits with the stale token is an upstream call that can only 401, so it
+     * is skipped here just as the status probe skips it — no dead mark is
+     * written and no request is spent on an account this pool cannot renew.
+     */
+    if (isChannelPackSource(account.credential.sourcePath)
+      && account.credential.expiresAtMs > 0
+      && account.credential.expiresAtMs <= now + this.refreshMarginMs) {
+      return
+    }
     if (this.expiryWarmInflight.has(accountId)) return
     const reading = this.expiryReadingOf(accountId, now)
     // `none` is a finished answer and never expires; `at` is good until the TTL
@@ -2976,16 +3041,64 @@ export class WorkBuddyAccountPool {
    * 说「领取失败」，而同一时刻对话却正常（对话走 `getAvailableAccount`，那里会
    * 先 `ensureFresh`）。用户反馈的「积分领取全部失败」就是这一处。
    *
-   * 返回 undefined 表示「刷新失败」：调用方应当直接告诉用户重新登录，
-   * 而不是拿旧 token 再去撞一次 401。
+   * 返回 undefined 表示「这次拿不到」：调用方应当直接告诉用户重新登录，
+   * 而不是拿旧 token 再去撞一次 401。需要区分「拿不到」的原因时用
+   * {@link credentialOutcome}。
    */
   async freshCredential(id: string): Promise<WorkBuddyCredential | undefined> {
+    const outcome = await this.credentialOutcome(id)
+    return outcome.kind === 'ok' ? outcome.credential : undefined
+  }
+
+  /**
+   * Same read as {@link freshCredential}, but says WHY nothing came back.
+   *
+   * `deferred` means another process holds the refresh lease: nothing was spent
+   * and nothing is known about the credential, so it must never be reported as
+   * "signed out" — the caller says "being renewed, try again" instead.
+   *
+   * `unpersisted` is a successful rotation whose store write failed; the token
+   * in memory is the one the upstream just issued, so it is usable now.
+   *
+   * A credential that came from the channel pack (`sourcePath` starts with
+   * `channel-pack:`) is NOT renewed here. Its refresh token also lives in the
+   * pack's own store, and the pack renews it on its own schedule; spending it
+   * from this pool as well would be two owners on one token — the pack does not
+   * take this pool's lease, so a rotation here would leave the pack replaying a
+   * spent token (and this pool replaying the pack's). The stored credential is
+   * returned as-is; whoever owns the sign-in refreshes it.
+   */
+  async credentialOutcome(id: string): Promise<CredentialOutcome> {
     const account = this.accounts.find(item => item.id === id)
-    if (account === undefined) return undefined
-    // `deferred` reads as "no credential right now": another process is renewing
-    // it, and handing out the token it is replacing would be the wrong answer.
+    if (account === undefined) return { kind: 'unavailable' }
+    if (isChannelPackSource(account.credential.sourcePath)) {
+      /**
+       * The channel pack owns this account's renewal, so this pool never spends
+       * its refresh token. But returning the stored credential unconditionally
+       * was wrong in one direction: once the access token is expired (or
+       * expiring inside the same safety lead the refresh path uses), probing
+       * with it only earns a guaranteed gateway 401, which the status route
+       * then reads as a rejected sign-in and marks the account dead — an account
+       * this pool cannot revive, because the pack is the one that renews it.
+       *
+       * `externally-managed` tells the caller the truth: the credential is not
+       * usable right now and its renewal is someone else's job. Callers skip the
+       * probe and the dead mark, and wait for the pack to renew and the next
+       * scan to import the fresh token. A credential whose expiry is unknown
+       * (`expiresAtMs <= 0`) is still probed: nothing proves it is stale.
+       */
+      const credential = account.credential
+      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= Date.now() + this.refreshMarginMs) {
+        return { kind: 'externally-managed' }
+      }
+      return { kind: 'ok', credential: account.credential }
+    }
     const outcome = await this.refreshOutcome(account)
-    return outcome === 'ok' ? account.credential : undefined
+    if (outcome === 'ok' || outcome === 'unpersisted') {
+      return { kind: 'ok', credential: account.credential }
+    }
+    if (outcome === 'deferred') return { kind: 'deferred' }
+    return { kind: 'unavailable' }
   }
 
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */

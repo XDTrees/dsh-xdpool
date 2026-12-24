@@ -22,8 +22,10 @@ import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
+import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
+import { upstreamFailureKind } from './credential-errors.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
 import {
@@ -375,6 +377,17 @@ function safeMessage(error: unknown): string {
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/gu, '[redacted token]')
     .replace(/(\b(?:code|token|refresh_token|access_token)=)[^&\s]+/giu, '$1[redacted]')
     .slice(0, 500)
+}
+/**
+ * One sentence per bench reason. The action is always the same pool card —
+ * signing in again in the desktop app does not put the account back in this
+ * pool, so it is never the instruction.
+ */
+function credentialDeadNotice(reason: CredentialDeadReason): string {
+  const action = '请在账号池卡片点「重新登录」或「添加账号」重新授权'
+  if (reason === 'revoked') return `这个账号的登录已被上游吊销，只能重新授权恢复：${action}`
+  if (reason === 'expired') return `这个账号的凭据已过期：${action}`
+  return `这个账号的登录已被上游拒绝：${action}`
 }
 function json(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body)
@@ -896,10 +909,15 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
    * 而卡片上什么标记都没有，用户唯一的线索是「领取失败」。现在这种账号直接标成
    * 「登录失效」，卡片上就能看到，点它也会得到一句能照做的中文提示。
    */
-  const credential = account.credential
-  const refreshExpired = credential.refreshExpiresAtMs === undefined || credential.refreshExpiresAtMs <= now
-  const expiredBeyondRepair = credential.expiresAtMs > 0 && credential.expiresAtMs <= now && refreshExpired
-  const credentialDead = deadUntil > now || expiredBeyondRepair
+  /**
+   * The reason, not just the flag: the card's copy differs between "the token
+   * was revoked upstream" (a new sign-in is the only fix), "it simply expired
+   * beyond repair" and "the gateway rejected the request as it stands". All
+   * three keep the account out of rotation, so the flag stays derived from the
+   * same classifier — one place decides, the card only renders.
+   */
+  const deadReason = credentialDeadReasonOf(account, now)
+  const credentialDead = deadReason !== undefined
   const modelCooldowns = Object.entries(account.modelCooldowns)
     .filter(([, until]) => until > now)
     .sort((a, b) => a[1] - b[1])
@@ -915,7 +933,10 @@ function toWebAccount(account: WorkBuddyAccount, disabled: boolean, preferred: b
     cooling,
     ...cooling ? { cooldownUntil: new Date(account.cooldownUntilMs).toISOString() } : {},
     credentialDead,
-    ...credentialDead ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
+    /* Only a live bench has an end time; an expired sign-in has none, and
+       formatting `0` produced a 1970 timestamp the card would print. */
+    ...deadUntil > now ? { credentialDeadUntil: new Date(deadUntil).toISOString() } : {},
+    ...deadReason === undefined ? {} : { credentialDeadReason: deadReason },
     ...modelCooldowns.length === 0 ? {} : { modelCooldowns },
     disabled,
     preferred,
@@ -1080,10 +1101,402 @@ async function taskBoardOf(
   }
 }
 
+/**
+ * How long one region's probed document is served before probing again.
+ *
+ * Every `/status` call costs three upstream round trips PER account (credits,
+ * check-in, task board), and three components poll it on their own timers
+ * (CreditDot 45 s, PoolCard 30 s, BalancePanel 60 s) for both regions. Nothing
+ * upstream changes meaningfully inside 90 s, so the second and third reader can
+ * share the first one's answer.
+ */
+export const POOL_STATUS_TTL_MS = 90_000
+
+/**
+ * The expensive half of one account's row: the live upstream answers.
+ *
+ * Only these are cached. Everything that comes from the pool itself — dead
+ * marks, cooldown, enable/prefer flags, the automation run state, the model
+ * selection — is recomputed on every request. Caching those was what made a
+ * finished automation run look `runInProgress` for another 90 seconds and what
+ * let a failed probe keep a stale `credentialDead=false` row alive.
+ *
+ * A failed probe is stored too: the latest error kind is the honest answer, and
+ * the document flags itself `stale` instead of pretending the previous success
+ * is current.
+ */
+type AccountProbes = Pick<
+  PoolWebAccount,
+  | 'credits' | 'creditsError' | 'creditsErrorKind' | 'creditsErrorAt'
+  | 'checkin' | 'checkinError' | 'tasks' | 'tasksError'
+  | 'externallyManaged'
+>
+
+interface PoolStatusCacheEntry {
+  /** When the probes behind this entry were taken. */
+  at: number
+  /** Account/preference fingerprint; a change means the probes no longer apply. */
+  signature: string
+  probes: ReadonlyMap<string, AccountProbes>
+  /**
+   * Last time a probe completed with no failures.
+   *
+   * Only ever set from a successful probe — deriving it from the entry's `at`
+   * made a first-probe failure produce a success timestamp on the second read.
+   */
+  lastSuccessAt?: number
+  /** The most recent probe attempt had at least one failure. */
+  failed: boolean
+}
+
+const statusCache = new Map<PoolRegion, PoolStatusCacheEntry>()
+/**
+ * Normal and forced probes never share a promise.
+ *
+ * A forced read exists because the user asked for "now"; folding it into an
+ * in-flight normal read would hand back the very answer they distrusted. The
+ * other direction is fine: a normal poll that arrives while a forced probe runs
+ * waits for it, because that answer is fresher than anything it could start.
+ */
+const normalFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
+const forceFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
+
+/**
+ * Monotonic per-region probe generation.
+ *
+ * A probe owns its generation; everything it writes — the cache, `noteCredits`,
+ * a dead mark — is applied only while it is still the newest. Without this, an
+ * older normal poll finishing after a forced refresh would restore the balance
+ * that refresh had just corrected. That is enough to lift a credit-reserve
+ * floor and let the pool spend credits the user asked it to keep.
+ */
+const statusGeneration = new Map<PoolRegion, number>()
+
+/**
+ * Start a probe and return "am I still the newest?".
+ *
+ * Called before the first network round trip so an invalidation that lands while
+ * this probe is in flight moves the generation ahead of it: the invalidation
+ * then discards both its cache write and its pool side effects.
+ */
+function beginProbe(region: PoolRegion): () => boolean {
+  const generation = (statusGeneration.get(region) ?? 0) + 1
+  statusGeneration.set(region, generation)
+  return () => statusGeneration.get(region) === generation
+}
+
+/**
+ * Drop the cached answer and cancel any probe still running for it.
+ *
+ * Called from every mutating route (account add/remove/ignore/enable/prefer,
+ * manual refresh, check-in, automation, reserve, model selection, rescan). With
+ * no argument both regions are dropped: an ignored account and the skipped-file
+ * list are reported on every region's document.
+ */
+export function invalidatePoolStatus(region?: PoolRegion): void {
+  for (const item of region === undefined ? (['cn', 'global'] as const) : ([region] as const)) {
+    statusGeneration.set(item, (statusGeneration.get(item) ?? 0) + 1)
+  }
+  if (region === undefined) {
+    statusCache.clear()
+    /* A probe started before the invalidation answers a question that no longer
+       applies; a request arriving after it must not be handed that promise. */
+    normalFlight.clear()
+    forceFlight.clear()
+  } else {
+    statusCache.delete(region)
+    normalFlight.delete(region)
+    forceFlight.delete(region)
+  }
+}
+
+/**
+ * Stable id per dependency object, so a replaced client/catalog/pool invalidates
+ * the answer instead of serving one produced by the previous one.
+ *
+ * Production wires these once, so the id never changes there; tests and any
+ * in-process caller that swaps a collaborator get a fresh probe, which is what
+ * they asked for by swapping it.
+ */
+const dependencyIds = new WeakMap<object, number>()
+let nextDependencyId = 0
+function dependencyId(value: object): number {
+  const existing = dependencyIds.get(value)
+  if (existing !== undefined) return existing
+  const id = (nextDependencyId += 1)
+  dependencyIds.set(value, id)
+  return id
+}
+
+/** What makes one region's probes stale beyond the TTL: its rows, the pin, and the last scan. */
+function poolStatusSignature(deps: PoolStatusRouteOptions, region: PoolRegion): string {
+  const accounts = deps.pool.list(region)
+  const row = accounts.map(account => `${account.id}:${deps.pool.isDisabled(account.id) ? '0' : '1'}`)
+  /* `lastScanAtMs` covers sign-ins the pack merges in on its own (QR login), which
+     never pass through a mutating route and so cannot call the invalidator. */
+  const depIds = `${dependencyId(deps.pool)}:${dependencyId(deps.client)}:${dependencyId(deps.catalogs[region])}`
+  return `${depIds}|${deps.pool.preferredId() ?? ''}|${deps.pool.status().lastScanAtMs}|${row.join(',')}`
+}
+
+/**
+ * Probe every account of one region.
+ *
+ * `isCurrent` gates the only three things a probe writes: the credits mirror,
+ * the dead-mark clear and the dead-mark penalty. A superseded probe still
+ * returns its own rows to its own caller, but it must not touch shared state.
+ *
+ * Accounts whose access token has expired are renewed through the pool's normal
+ * refresh path BEFORE the gateway is asked for a balance. Skipping that step was
+ * a regression of its own: `/status` sent the stale token, got the gateway's
+ * HTML 401, benched the account, and the check-in and scheduler gates then
+ * refused to renew the very account that would have recovered by itself.
+ *
+ * The result separates "probed" from "skipped": a deferred lease or a benched
+ * account is skipped, and a round with no successful probe must not advance
+ * `lastSuccessAt`.
+ */
+async function probeAccountRows(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion,
+  isCurrent: () => boolean,
+): Promise<{ probes: Map<string, AccountProbes>; probed: number; failed: boolean }> {
+  const accounts = deps.pool.list(region)
+  const probes = new Map<string, AccountProbes>()
+  let probed = 0
+  let failed = false
+
+  const probe = async (account: (typeof accounts)[number]): Promise<void> => {
+    const row = toWebAccount(
+      account,
+      deps.pool.isDisabled(account.id),
+      deps.pool.preferredId() === account.id,
+      deps.pool.creditReserveOf(account.id),
+      deps.pool.isReserved(account.id),
+    )
+    // Dead sign-ins are skipped outright: the upstream already said no, so
+    // re-probing them on every card refresh only adds two guaranteed 401s per
+    // account (and a wall of red text the user cannot act on beyond signing in).
+    if (row.cooling || row.credentialDead === true) return
+
+    /*
+     * Renew first, probe second.
+     *
+     * `credentialOutcome` is the same gate the check-in route uses: it refreshes
+     * an expiring token, answers `deferred` while another process holds the
+     * lease, and answers `unavailable` for a credential that cannot be renewed.
+     * None of those three may be turned into a gateway 401 here.
+     */
+    const outcome = typeof deps.pool.credentialOutcome === 'function'
+      ? await deps.pool.credentialOutcome(account.id)
+      : { kind: 'ok' as const, credential: account.credential }
+    /*
+     * A channel-pack credential whose access token is expired (or expiring
+     * inside the safety lead) is NOT probed. The pack owns its renewal; sending
+     * the stale token only earns a guaranteed gateway 401, which would be read
+     * as a rejected sign-in and written as a dead mark on an account this pool
+     * cannot revive. Mark the row as waiting for the external renewal instead,
+     * spend no upstream call, and write no dead mark.
+     */
+    if (outcome.kind === 'externally-managed') {
+      const waiting: AccountProbes = { externallyManaged: true }
+      probes.set(account.id, waiting)
+      return
+    }
+    if (outcome.kind !== 'ok') return
+    const credential = outcome.credential
+    probed += 1
+
+    const result: AccountProbes = {}
+    let deadNow = false
+    try {
+      const credits = await deps.client.fetchCredits(credential)
+      // Feed the pool too: the reserve check reads the last known balance, and
+      // the card refresh is the most frequent place we learn it. A superseded
+      // probe must not write this — see `beginProbe`.
+      if (isCurrent()) {
+        deps.pool.noteCredits(account.id, credits.total, credits.nearestExpiryMs)
+        // A live read is proof the sign-in works, so undo any earlier dead mark
+        // the same way a successful token refresh does.
+        deps.pool.clearCredentialDead(account.id)
+      }
+      Object.assign(result, { credits: {
+        total: credits.total,
+        packages: credits.packages,
+        ...credits.expiringSoon === undefined ? {} : { expiringSoon: credits.expiringSoon },
+        ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
+      } })
+    } catch (error: unknown) {
+      // The gateway answering HTML 401/403 is not a transient hiccup: it is the
+      // same proof of a stale sign-in that a revoked refresh token is. Mark the
+      // account dead here so the mark survives past the next refresh (which
+      // never sees this error when the token has not expired yet), the row goes
+      // red instead of printing a paragraph, and later refreshes skip the
+      // account entirely instead of earning the same 401 again.
+      if (isGatewayRejectionError(error)) {
+        if (isCurrent()) deps.pool.penalizeCredentialDead(account.id)
+        deadNow = true
+      }
+      /*
+       * 分类与时间戳单独落一行。
+       *
+       * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
+       * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
+       * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
+       */
+      Object.assign(result, {
+        creditsError: safeMessage(error),
+        creditsErrorKind: upstreamFailureKind(error),
+        creditsErrorAt: new Date().toISOString(),
+      })
+      failed = true
+    }
+    // A dead sign-in cannot check in either, and probing it is another
+    // guaranteed 401 — so the second probe is skipped, not just folded. A
+    // superseded probe stops here as well: its answer would be discarded.
+    if (!deadNow && isCurrent()) {
+      try {
+        const checkin = await deps.client.fetchCheckinStatus(credential)
+        Object.assign(result, { checkin: {
+          active: checkin.active,
+          todayCheckedIn: checkin.todayCheckedIn,
+          streakDays: checkin.streakDays,
+          dailyCredit: checkin.dailyCredit,
+          todayCredit: checkin.todayCredit,
+          isStreakDay: checkin.isStreakDay,
+          nextStreakDay: checkin.nextStreakDay,
+          streakBonusCredit: checkin.streakBonusCredit,
+        } satisfies PoolWebCheckin })
+      } catch (error: unknown) {
+        Object.assign(result, { checkinError: safeMessage(error) })
+        failed = true
+      }
+      // The task board, for the same reason as the check-in probe: it answers
+      // "which rewards are still unclaimed" for THIS account, which neither
+      // the credit total nor the automation ledger can. Read-only.
+      try {
+        Object.assign(result, { tasks: await taskBoardOf(deps, account) })
+      } catch (error: unknown) {
+        Object.assign(result, { tasksError: safeMessage(error) })
+        failed = true
+      }
+    }
+    probes.set(account.id, result)
+  }
+
+  await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
+  return { probes, probed, failed }
+}
+
+/**
+ * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
+ *
+ * The cache holds probe results, never the assembled document: the document
+ * mixes in pool state and scheduler state that can change without an upstream
+ * trip (a claim finishing, an account being disabled), and freezing those for
+ * 90 seconds is a bug, not a saving.
+ *
+ * `force` bypasses the cached answer and starts its own flight; a normal poll
+ * that arrives while a forced probe runs simply waits for it. A cache hit is a
+ * pure read: no probe, no cooldown write, no state change.
+ */
 export async function poolWebStatus(
   deps: PoolStatusRouteOptions,
   region: PoolRegion = 'cn',
+  options: { force?: boolean } = {},
 ): Promise<PoolWebStatus> {
+  const signature = poolStatusSignature(deps, region)
+  /*
+   * A forced probe that is already running is the freshest answer available, so
+   * a normal poll waits for it BEFORE looking at the cache — the cached entry
+   * may predate the mutation that forced the probe.
+   */
+  if (options.force !== true) {
+    const forced = forceFlight.get(region)
+    if (forced !== undefined) return await forced
+  }
+  const cached = statusCache.get(region)
+  if (options.force !== true
+    && cached !== undefined
+    && cached.signature === signature
+    && Date.now() - cached.at < POOL_STATUS_TTL_MS) {
+    return assemblePoolWebStatus(deps, region, cached.probes, {
+      cachedAt: new Date(cached.at).toISOString(),
+      ...(cached.failed ? { stale: true } : {}),
+      ...(cached.lastSuccessAt === undefined ? {} : { lastSuccessAt: new Date(cached.lastSuccessAt).toISOString() }),
+    })
+  }
+  const flights = options.force === true ? forceFlight : normalFlight
+  const existing = flights.get(region)
+  if (existing !== undefined) return await existing
+  const run = runProbe(deps, region, signature)
+  flights.set(region, run)
+  try {
+    return await run
+  } finally {
+    /*
+     * Only clear OUR promise. `invalidatePoolStatus()` deletes the entry and a
+     * newer request may already have stored its own; deleting by region alone
+     * would drop that one and let the next request start a third probe.
+     */
+    if (flights.get(region) === run) flights.delete(region)
+  }
+}
+
+async function runProbe(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion,
+  signature: string,
+): Promise<PoolWebStatus> {
+  const started = Date.now()
+  const isCurrent = beginProbe(region)
+  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent)
+  /*
+   * "Nothing was probed" is not a success either.
+   *
+   * Every account can be skipped (benched, or a deferred lease) and each of
+   * those rounds previously kept `failed=false`, so the next cache hit invented
+   * a fresh `lastSuccessAt` for a round in which no upstream call succeeded.
+   */
+  const total = deps.pool.list(region).length
+  const failed = probeFailed || (probed === 0 && total > 0)
+  const previous = statusCache.get(region)
+  if (isCurrent()) {
+    /*
+     * `lastSuccessAt` moves only when something was actually probed and nothing
+     * failed. An empty pool is not a failure, but it is not a success either —
+     * stamping `started` there would claim a probe that never happened.
+     */
+    const lastSuccessAt = failed || probed === 0 ? previous?.lastSuccessAt : started
+    statusCache.set(region, {
+      at: started,
+      signature,
+      probes,
+      failed,
+      ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
+    })
+  }
+  return assemblePoolWebStatus(deps, region, probes, {
+    cachedAt: new Date(started).toISOString(),
+    ...(failed ? { stale: true } : {}),
+    ...(failed && previous?.lastSuccessAt !== undefined
+      ? { lastSuccessAt: new Date(previous.lastSuccessAt).toISOString() }
+      : {}),
+  })
+}
+
+/**
+ * Build the document served to the card.
+ *
+ * Everything here is cheap and current: rows are rebuilt from the pool, so a
+ * dead mark, a finished claim or a newly disabled account shows up immediately
+ * instead of waiting for the cache. Only the probe answers are merged in.
+ */
+function assemblePoolWebStatus(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion,
+  probes: ReadonlyMap<string, AccountProbes>,
+  meta: { cachedAt?: string; stale?: boolean; lastSuccessAt?: string } = {},
+): PoolWebStatus {
   // Only this region's accounts: the two gateways are separate providers, and
   // a card tab must never show the other region's credits or accounts.
   const accounts = deps.pool.list(region)
@@ -1105,15 +1518,8 @@ export async function poolWebStatus(
   // The selection the card diffs its draft against. Sourced from the
   // catalog, which is where the settings section pushes it.
   const selection: PoolWebModelSelection = deps.catalogs[region].currentSelection()
-  const rows: PoolWebAccount[] = new Array<PoolWebAccount>(accounts.length)
   const now = Date.now()
-  /**
-   * One account's live probes.
-   *
-   * The two calls stay sequential inside an account: a dead sign-in must not be
-   * probed for check-in, and the mark this iteration makes decides that.
-   */
-  const probe = async (account: (typeof accounts)[number], index: number): Promise<void> => {
+  const rows: PoolWebAccount[] = accounts.map(account => {
     const row = toWebAccount(
       account,
       deps.pool.isDisabled(account.id),
@@ -1121,89 +1527,24 @@ export async function poolWebStatus(
       deps.pool.creditReserveOf(account.id),
       deps.pool.isReserved(account.id),
     )
+    const probe = probes.get(account.id)
+    if (probe !== undefined) Object.assign(row, probe)
     // Today's automation take for this account, when the host wired a scheduler.
     // Absent means "earned nothing today", which the card renders as silence.
     const earned = deps.scheduler?.().earningsToday[account.id]
     if (earned !== undefined) Object.assign(row, { automationToday: earned })
-    // Dead sign-ins are skipped outright: the upstream already said no, so
-    // re-probing them on every card refresh only adds two guaranteed 401s per
-    // account (and a wall of red text the user cannot act on beyond signing in).
-    if (!row.cooling && row.credentialDead !== true) {
-      // Tracked locally as well as on the row: TypeScript keeps `row.credentialDead`
-      // narrowed to false here, and the check-in probe below must see the mark
-      // this iteration just made.
-      let deadNow = false
-      try {
-        const credits = await deps.client.fetchCredits(account.credential)
-        // Feed the pool too: the reserve check reads the last known balance, and
-        // the card refresh is the most frequent place we learn it. The expiry
-        // travels with it, because `expiry` mode sorts on it.
-        deps.pool.noteCredits(account.id, credits.total, credits.nearestExpiryMs)
-        // A live read is proof the sign-in works, so undo any earlier dead mark
-        // the same way a successful token refresh does.
-        deps.pool.clearCredentialDead(account.id)
-        Object.assign(row, { credits: {
-          total: credits.total,
-          packages: credits.packages,
-          ...credits.expiringSoon === undefined ? {} : { expiringSoon: credits.expiringSoon },
-          ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
-        } })
-      } catch (error: unknown) {
-        // The gateway answering HTML 401/403 is not a transient hiccup: it is
-        // the same proof of a stale sign-in that a revoked refresh token is. Mark
-        // the account dead here so the mark survives past the next refresh (which
-        // never sees this error when the token has not expired yet), the row goes
-        // red instead of printing a paragraph, and later refreshes skip the
-        // account entirely instead of earning the same 401 again.
-        if (isGatewayRejectionError(error)) {
-          deps.pool.penalizeCredentialDead(account.id)
-          deadNow = true
-          Object.assign(row, { credentialDead: true })
-        }
-        Object.assign(row, { creditsError: safeMessage(error) })
-      }
-      // A dead sign-in cannot check in either, and probing it is another
-      // guaranteed 401 — so the second probe is skipped, not just folded.
-      if (!deadNow) {
-        try {
-          const checkin = await deps.client.fetchCheckinStatus(account.credential)
-          const web: PoolWebCheckin = {
-            active: checkin.active,
-            todayCheckedIn: checkin.todayCheckedIn,
-            streakDays: checkin.streakDays,
-            dailyCredit: checkin.dailyCredit,
-            todayCredit: checkin.todayCredit,
-            isStreakDay: checkin.isStreakDay,
-            nextStreakDay: checkin.nextStreakDay,
-            streakBonusCredit: checkin.streakBonusCredit,
-          }
-          Object.assign(row, { checkin: web })
-        } catch (error: unknown) {
-          Object.assign(row, { checkinError: safeMessage(error) })
-        }
-        // The task board, for the same reason as the check-in probe: it answers
-        // "which rewards are still unclaimed" for THIS account, which neither
-        // the credit total nor the automation ledger can. Read-only.
-        try {
-          Object.assign(row, { tasks: await taskBoardOf(deps, account) })
-        } catch (error: unknown) {
-          Object.assign(row, { tasksError: safeMessage(error) })
-        }
-      }
-    }
-    rows[index] = row
-  }
-  await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
+    return row
+  })
   const cooling = rows.filter(row => row.cooling).length
-    // "In use now" is what actually served last, not what would serve next:
-    // under `balanced` the next pick is a weighted draw, so there is no fixed
-    // "next account" to report. Falls back to the head of the usable list before
-    // the first request of the process, when nothing has served yet.
-    const lastServed = deps.pool.lastServedId()
-    const lastServedHere = lastServed === undefined
-      ? undefined
-      : accounts.find(account => account.id === lastServed)
-    const firstUsable = lastServedHere ?? accounts.find(account => account.cooldownUntilMs <= now)
+  // "In use now" is what actually served last, not what would serve next:
+  // under `balanced` the next pick is a weighted draw, so there is no fixed
+  // "next account" to report. Falls back to the head of the usable list before
+  // the first request of the process, when nothing has served yet.
+  const lastServed = deps.pool.lastServedId()
+  const lastServedHere = lastServed === undefined
+    ? undefined
+    : accounts.find(account => account.id === lastServed)
+  const firstUsable = lastServedHere ?? accounts.find(account => account.cooldownUntilMs <= now)
   let shim: { running: boolean; baseUrl?: string }
   if (deps.shim === undefined) {
     shim = { running: false }
@@ -1286,7 +1627,7 @@ export async function poolWebStatus(
       ? {}
       : { catalogError: safeMessage(deps.catalogs[region].lastFetchError()) },
     // Files that were on disk but did not become accounts. Reported on every
-    // region's document for the same reason the ignore list is: it is a property
+    // region's document for the same reason as the ignore list is: it is a property
     // of the machine, and a short account list must be explainable from any tab.
     ...deps.pool.skippedFilesInOrder().length === 0
       ? {}
@@ -1296,8 +1637,10 @@ export async function poolWebStatus(
             reason: entry.reason,
           })),
         },
+    ...meta,
   }
 }
+
 /**
  * Mount the read-only routes on a context where `webServer` is available. The
  * caller uses `ctx.inject(['webServer'], ...)` so Desktop startup order cannot
@@ -1348,9 +1691,12 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // The card asks for one region at a time; an unknown value falls back
           // to cn rather than 400-ing, because the tab strip is not the source
           // of truth and a typo should not blank the card.
-          const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('region')
-          const region: PoolRegion = requested === 'global' ? 'global' : 'cn'
-          json(res, 200, await poolWebStatus(deps, region))
+          const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+          const region: PoolRegion = params.get('region') === 'global' ? 'global' : 'cn'
+          // `refresh=1` is the user asking for a probe right now; anything else
+          // (including the poll's `cache=1`) may be served from the 90 s answer.
+          const force = params.get('refresh') === '1' || params.get('refresh') === 'true'
+          json(res, 200, await poolWebStatus(deps, region, { force }))
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -1454,6 +1800,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
         try {
           const result = await deps.refreshCatalog()
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...result })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1468,6 +1815,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
         try {
           const accounts = await deps.pool.scan()
+          invalidatePoolStatus()
           json(res, 200, { accounts: accounts.length })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1481,6 +1829,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
         if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
         deps.pool.resetCooldowns()
+        invalidatePoolStatus()
         json(res, 200, { ok: true })
       },
     })
@@ -1521,27 +1870,57 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (matches.length > 1) return json(res, 409, { error: 'ambiguous account: more than one lane account matches this id' })
           const account = matches[0]!
           /**
+           * A benched sign-in must not be probed again by a button press.
+           *
+           * The upstream already answered 401/403 for it, and `poolWebStatus`
+           * skips it for exactly that reason. Sending the same dead token from
+           * here only earns another guaranteed 401 and prints "领取失败" over a
+           * problem no retry can fix.
+           */
+          const deadReason = credentialDeadReasonOf(account)
+          if (deadReason !== undefined) return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice(deadReason) })
+          /**
            * 先拿一份「能用」的凭据再发请求。
            *
            * 以前这里直接用 `account.credential`：凭据过期时上游回 401，用户看到
            * 的只有「领取失败」，而同一时刻对话正常（对话路径会先 ensureFresh）。
+           *
+           * `deferred` 必须与「失效」分开：另一个进程正持有续期租约、这次一个
+           * token 都没花，把它讲成「登录已失效，请重新登录」是在让用户去修一个
+           * 没有坏的东西。
            */
-          const credential = deps.pool.freshCredential === undefined
-            ? account.credential
-            : await deps.pool.freshCredential(accountId)
-          if (credential === undefined) {
+          const outcome = deps.pool.credentialOutcome === undefined
+            ? { kind: 'ok' as const, credential: account.credential }
+            : await deps.pool.credentialOutcome(accountId)
+          if (outcome.kind === 'deferred') {
             return json(res, 409, {
-              error: "this account's sign-in has expired and could not be renewed; sign in again in the WorkBuddy desktop app, then retry",
+              code: 'refresh-deferred',
+              error: '这个账号的凭据正在由另一个进程续期，本次没有发起领取；请稍后重试',
             })
           }
+          /**
+           * 渠道包账号的访问令牌已过期（或临期）：续期归渠道包，本池不拥有
+           * 续期权，也不该拿旧 token 去撞一次必 401 的请求。返回「等待外部
+           * 续期」，既不发请求，也不写死标记 —— 账号并未失效，只是暂时不可用。
+           */
+          if (outcome.kind === 'externally-managed') {
+            return json(res, 409, {
+              code: 'externally-managed',
+              error: '这个账号由渠道包负责续期，当前访问令牌已过期，正在等待渠道包续期；请稍后重试',
+            })
+          }
+          if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })
+          const credential = outcome.credential
           const before = await deps.client.fetchCheckinStatus(credential)
           // Second guard: never re-claim a reward the status already reports as
           // collected. Protects against a double-click or a stale card.
           if (!before.active) return json(res, 409, { error: 'check-in activity is not active' })
           if (before.todayCheckedIn) {
+            invalidatePoolStatus()
             return json(res, 200, { ok: true, alreadyCheckedIn: true, claim: { credit: 0, streakDays: before.streakDays, isStreakDay: before.isStreakDay } })
           }
           const claim = await deps.client.claimDailyCheckin(credential)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, claim })
         } catch (error: unknown) {
           const message = safeMessage(error)
@@ -1550,11 +1929,12 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
            *
            * 「领取失败」没有信息量：它可能是活动没有、可能今天已经领过、也可能是
            * 登录态彻底过期（refresh token 也过了）。实测这一类占失败的大多数，
-           * 而用户能做的动作只有一个 —— 回 WorkBuddy 桌面端重新登录这个账号。
+           * 而用户能做的动作只有一个 —— 在账号池卡片点「重新登录」或「添加账号」。
+           * 官方桌面端重登不会回到本池，所以不往那里指路。
            */
           if (/401|rejected this credential/i.test(message)) {
             return json(res, 409, {
-              error: '这个账号的登录已失效（上游返回 401），refresh token 也过期了。请在 WorkBuddy 桌面端重新登录这个账号，然后在卡片上重新检测账号后再领取。',
+              error: '这个账号的登录已失效（上游返回 401），refresh token 也过期了。请在账号池卡片点「重新登录」或「添加账号」重新授权，然后在卡片上重新检测账号后再领取。',
             })
           }
           json(res, 500, { error: message })
@@ -1582,6 +1962,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           // touch the other tab's list. An unknown value falls back to cn.
           const region: PoolRegion = body['region'] === 'global' ? 'global' : 'cn'
           await deps.saveSelection(region, selection)
+          invalidatePoolStatus(region)
           json(res, 200, { ok: true, region, selection })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1605,6 +1986,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const toggle = parseAccountToggle(body, id => known.has(id))
           if (toggle === undefined) return json(res, 400, { error: 'invalid account toggle payload' })
           await deps.setAccountDisabled(toggle.accountId, toggle.disabled)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...toggle })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1659,6 +2041,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             })
           }
           const restored = outcome !== undefined && outcome.restored === true
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed, ...restored ? { restored: true } : {} })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1683,6 +2066,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
           // `undefined` is "another process is renewing it right now" — neither a
           // success nor a failure, so the card must not say either.
+          invalidatePoolStatus()
           json(res, 200, refreshed === undefined
             ? { ok: true, refreshed: false, deferred: true, accountId }
             : { ok: true, refreshed, accountId })
@@ -1710,6 +2094,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const parsed = parseAccountPrefer(body, id => known.has(id))
           if (parsed === undefined) return json(res, 400, { error: 'invalid account prefer payload' })
           await deps.setPreferredAccount(parsed.accountId)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1746,6 +2131,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
               automation,
             })
           }
+          invalidatePoolStatus()
           json(res, 200, { ok: true, enabled: parsed.enabled, automation })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
@@ -1781,6 +2167,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
            * 用户点「立即执行」像没反应。现在明确回 ok:false + reason，
            * 卡片可以据此显示「已在运行中」，且不改任何布局。
            */
+          invalidatePoolStatus()
           json(res, 200, {
             ok: started,
             job: run.job,
@@ -1814,6 +2201,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const parsed = parseCreditReserve(body, id => known.has(id))
           if (parsed === undefined) return json(res, 400, { error: 'invalid credit reserve payload' })
           await deps.setCreditReserve(parsed.accountId, parsed.reserve)
+          invalidatePoolStatus()
           json(res, 200, { ok: true, ...parsed })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })

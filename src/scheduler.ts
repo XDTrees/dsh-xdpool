@@ -22,7 +22,8 @@
  * gateway has no growth/task system, so calling it would only produce noise.
  */
 
-import type { WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
+import type { CredentialDeadReason, WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
+import { credentialDeadReasonOf } from './accounts'
 import { randomUUID } from 'node:crypto'
 import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
@@ -588,9 +589,27 @@ function jobAllowsRegion(job: string, region: WorkBuddyRegion): boolean {
 /** Whether this account may be used for a job: not cooling, and right region. */
 function eligible(account: WorkBuddyAccount, now: number, job?: string): boolean {
   if (account.cooldownUntilMs > now) return false
+  /**
+   * A benched sign-in is out of EVERY job, not just out of rotation.
+   *
+   * `cooldownUntilMs` is a rate limit — waiting fixes it. A credential the
+   * upstream already rejected (or whose refresh token was revoked) is not
+   * fixed by waiting, and every job that ran anyway spent a guaranteed 401 on
+   * it: check-in, report and the task pass alike. `reviveBenched` is the one
+   * place allowed to probe a benched account, once per run, and only with a
+   * cheap read.
+   */
+  if (credentialDeadReasonOf(account, now) !== undefined) return false
   // Per-job region scope, not a blanket exclusion: see JOB_REGION_SCOPE.
   if (job !== undefined && !jobAllowsRegion(job, regionOf(account.credential.domain))) return false
   return true
+}
+
+/** One short label per bench reason, for the run detail line. */
+function credentialDeadLabel(reason: CredentialDeadReason): string {
+  if (reason === 'revoked') return '登录已被上游吊销，需重新授权'
+  if (reason === 'expired') return '凭据已过期，需重新登录'
+  return '登录已被上游拒绝，需重新登录'
 }
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, ms) })
@@ -1302,21 +1321,53 @@ export class WorkBuddyScheduler {
               // bad minute must not cost the user their check-in — in which case
               // the old behaviour (claim, translate the error) is the fallback.
               /**
+               * 死账号不参与任何上游调用。
+               *
+               * 上游已经拒过这个登录（401/403）或 refresh token 已被吊销，
+               * `poolWebStatus` 为此跳过它；定时任务若照旧拿死 token 去签到，
+               * 只是把必然的 401 再打一遍、并在日志/明细里多一条假失败。
+               */
+              const deadReason = credentialDeadReasonOf(account)
+              if (deadReason !== undefined) {
+                detail.push(`签到跳过：${credentialDeadLabel(deadReason)}`)
+                this.logger.warn?.(`automation checkin ${account.label}: sign-in is ${deadReason}; skipped without a request`)
+                break
+              }
+              /**
                * 定时签到也必须像手动领取一样先用新鲜凭据（issue: 自动签到全挂）。
                * 手动路由 web-status.ts 已用 freshCredential，但这条定时路径以前
                * 直接拿池里的旧 token —— 过期后上游 401，整轮静默失败。
+               *
+               * `deferred`（另一个进程正在续期）不是失败：这次一个 token 都没花，
+               * 既不能报「请重新登录」，也不该在下一轮之前反复重试。
                */
-              const fresh = await this.pool.freshCredential(account.id)
-              if (fresh === undefined) {
-                detail.push('签到跳过：登录已失效且刷新失败，请重新登录')
+              const fresh = await this.pool.credentialOutcome(account.id)
+              if (fresh.kind === 'deferred') {
+                detail.push('签到跳过：凭据正在由另一个进程续期，稍后重试')
+                this.logger.info?.(`automation checkin ${account.label}: refresh deferred by another process; skipped`)
+                break
+              }
+              /**
+               * 渠道包账号的访问令牌已过期（或临期）：续期归渠道包，本池不拥有
+               * 续期权。跳过本次签到，不拿旧 token 去撞必 401 的请求，也不写
+               * 死标记 —— 账号并未失效，等待渠道包续期后由 scan 导入新凭据。
+               */
+              if (fresh.kind === 'externally-managed') {
+                detail.push('签到跳过：账号由渠道包负责续期，当前访问令牌已过期，等待外部续期后重试')
+                this.logger.info?.(`automation checkin ${account.label}: credential is externally managed and expired; skipped`)
+                break
+              }
+              if (fresh.kind !== 'ok') {
+                detail.push('签到跳过：登录已失效，请在账号池卡片点「重新登录」或「添加账号」重新授权')
                 this.logger.warn?.(`automation checkin ${account.label}: credential could not be refreshed; skipped`)
                 break
               }
+              const credential = fresh.credential
               let alreadyDone = false
               let activityClosed = false
               let alreadyPaid = 0
               try {
-                const status = await this.client.fetchCheckinStatus(fresh)
+                const status = await this.client.fetchCheckinStatus(credential)
                 alreadyDone = status.todayCheckedIn === true
                 // activityClosed: claiming would only earn a 400 and a failure
                 // row; strictly `=== false`, so an upstream that omits the field
@@ -1345,7 +1396,7 @@ export class WorkBuddyScheduler {
                 break
               }
               try {
-                const claim = await this.client.claimDailyCheckin(fresh)
+                const claim = await this.client.claimDailyCheckin(credential)
                 // Check-in pays credits, so it belongs in the earnings ledger. A
                 // repeat check-in pays 0, which records as a no-op.
                 this.recordEarnings(account.id, today, { checkinCredit: claim.credit })
@@ -1363,7 +1414,7 @@ export class WorkBuddyScheduler {
                  * 同样补账（#221）：状态读取失败但 claim 回「已签到」时，
                  * 回读一次当天实发额；读不到就记 0（等于不写），不再让账本空着。
                  */
-                const after = await this.client.fetchCheckinStatus(fresh).catch(() => undefined)
+                const after = await this.client.fetchCheckinStatus(credential).catch(() => undefined)
                 const paid = Math.max(0, after?.todayCredit ?? 0)
                 this.recordEarnings(account.id, today, { checkinCredit: paid })
                 if (paid > 0) detail.push(`签到已领 +${paid}`)

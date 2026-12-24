@@ -65,13 +65,31 @@ export function skippedFileReasonKey(
 /** The last selection each lane reported, kept so a switch flip can send the whole field back. */
 const laneSelectionCache = new Map<string, PoolWebModelSelection>()
 
+/**
+ * Options for one lane read.
+ *
+ * `fresh` is for an explicit user action only (「刷新余额」/「测试」): it asks the
+ * server to probe now instead of serving its 90-second document. Polling and
+ * post-action reloads keep the default, because they would otherwise turn every
+ * click into three upstream round trips per account again.
+ */
+export interface LaneReadOptions {
+  readonly fresh?: boolean
+}
+
+/** `/status` URL for one region; `fresh` adds the server's force-probe flag. */
+function laneStatusPath(region: string, options?: LaneReadOptions): string {
+  return `${POOL_STATUS_PATH}?region=${region}${options?.fresh === true ? '&refresh=1' : ''}`
+}
+
 /** Read one lane status document (also refreshes the cached selection). */
 export async function readLaneStatus(
   region: string,
   fetchImpl: typeof fetch = fetch,
+  options: LaneReadOptions = {},
 ): Promise<{ ok: true; value: PoolWebStatus | undefined } | { ok: false; error: { message: string } }> {
   try {
-    const response = await fetchImpl(`${POOL_STATUS_PATH}?region=${region}`, {
+    const response = await fetchImpl(laneStatusPath(region, options), {
       headers: { accept: 'application/json' },
       credentials: 'same-origin',
     })
@@ -85,8 +103,8 @@ export async function readLaneStatus(
 }
 
 /** Models of one lane, in the shape the channel card already renders. */
-export async function readLaneModels(region: string): Promise<{ ok: true; value: { models: readonly ChannelModel[]; missingSelectedIds?: readonly string[] } } | { ok: false; error: { message: string } }> {
-  const status = await readLaneStatus(region)
+export async function readLaneModels(region: string, options: LaneReadOptions = {}): Promise<{ ok: true; value: { models: readonly ChannelModel[]; missingSelectedIds?: readonly string[] } } | { ok: false; error: { message: string } }> {
+  const status = await readLaneStatus(region, undefined, options)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.models ?? []
   const models: ChannelModel[] = []
@@ -121,8 +139,9 @@ export async function readLaneModels(region: string): Promise<{ ok: true; value:
 export async function readLaneAccounts(
   region: string,
   fetchImpl: typeof fetch = fetch,
+  options: LaneReadOptions = {},
 ): Promise<{ ok: true; value: { accounts: readonly ChannelAccount[]; checkin: readonly ChannelCreditStatus[]; ignored: readonly PoolWebIgnoredAccount[]; skippedFiles: readonly PoolWebSkippedFile[] } } | { ok: false; error: { message: string } }> {
-  const status = await readLaneStatus(region, fetchImpl)
+  const status = await readLaneStatus(region, fetchImpl, options)
   if (!status.ok) return { ok: false, error: status.error }
   const rows = (status.value as PoolWebStatus | undefined)?.accounts ?? []
   // 读不出来的凭据文件：账号数变少时唯一的解释（#178 的另一半 —— 以前连
@@ -153,6 +172,21 @@ export async function readLaneAccounts(
     enabled: !row.disabled,
     ...row.credits !== undefined ? { credits: row.credits } : {},
     ...row.id === preferredId ? { preferred: true } : {},
+    /*
+     * 登录失效标记必须一起带过来。
+     *
+     * 少了这一行，卡片对「上游已拒绝这个登录」的账号仍然是绿点「正常」+ 0 积分：
+     * 后端在 status 文档里明明写了 `credentialDead`（并且已经趁冷却期跳过探测），
+     * 界面却把「读不到」当成「余额就是 0」。这是本次修改的核心。
+     */
+    ...row.credentialDead === true ? { credentialDead: true } : {},
+    ...row.credentialDeadReason === 'revoked' || row.credentialDeadReason === 'expired'
+      || row.credentialDeadReason === 'gateway_rejected'
+      ? { credentialDeadReason: row.credentialDeadReason }
+      : {},
+    ...typeof row.creditsErrorKind === 'string' && row.creditsErrorKind !== ''
+      ? { creditsErrorKind: row.creditsErrorKind }
+      : {},
   }))
   // 两条 lane 的签到状态在 status 文档里，pack 对它们 stand down，credits.status 没有对应行。
   // 一并把 checkin 带回去，卡片才知道「今日已领」该算几个。

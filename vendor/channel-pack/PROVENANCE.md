@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3114088 | `ed99523d4a2a05dcb78171a4c5a08762218b32e3bab62b7e121944472c93b48a` |
+| `pack.js` | 3115157 | `aca77a5d490997ada44368ec93ce963a129d6bcdfa583652edc7a52db160a31c` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 84 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮四个脚本写入的 12 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 86 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
 
 **应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序**不可恢复**。
 
@@ -40,6 +40,7 @@
 | TRAE 僵尸会话去重（按 uid/user_id/phone 跳过已被真号接管的旧 cred-* 凭证） | `collectOrphanAccounts` 原地补丁 |
 | 系统提示文本的兼容改写 | `patch-pack-codex-banner.mjs` |
 | WorkBuddy 定时 `refreshAll` 抑制（仅 WB，其它渠道与手动刷新保留） | `patch-pack-buddy-refresh.mjs` |
+| Buddy 续期空值保护（`refreshToken` / 过期字段缺失或空白时保留旧值） | `patch-pack-buddy-refresh-token-guard.mjs` |
 | 账号状态后端选择：单一权威后端、不迁移、不双写（#336 / #344） | `patch-pack-store-selection.mjs` |
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
@@ -106,6 +107,15 @@
 ### WorkBuddy 定时 `refreshAll` 抑制（1 处新增 `[xdpool-local]` 标记）
 
 由 `tools/patch-pack-buddy-refresh.mjs` 从 `refreshTargets` 注释掉 `["workbuddy", (p) => workbuddy.refreshAll(p)]`。只停 WB 的 30 分钟批量续期；`codearts` / `buddy` / `lobsterai` / `qoder` / `qodercn` / `trae` / `cline` / `loomy` / `raccoon` / `minimax` / `zcode` / `gemini` 的定时器与登录、手动 `refresh` / `refreshCredential` 路径不变。脚本幂等、`--check` 只读，回归同上。
+
+### Buddy 续期空值保护（2 处新增 `[xdpool-local]` 标记）
+
+由 `tools/patch-pack-buddy-refresh-token-guard.mjs` 改写 `BuddyAuth.refreshCredential()`：
+
+- `refreshToken` 缺失、空串或纯空白时**保留旧值**。`parseTokenData()` 对响应里没有的字段返回 `""`，原实现直接写回，等于把可用凭据换成一把单向门（旧 token 已花、新的不能续，只能重新登录）。
+- `expires_at` / `refresh_expires_at` 为空或不可解析时保留旧值：`""` 不代表「没有有效期」，写回会让 `shouldRefreshNow()` 每轮都成立，也会让宿主把健康账号当作已过期。
+- `access_token` 为空则直接抛错，不写回半条凭据。
+- 脚本幂等、带锚点唯一性与相邻性断言、支持 `--check`，回归由 `tests/patch-pack-scripts.test.ts` 与 `tests/pack-refresh-token-guard-359.test.ts` 守护。
 
 ## 宿主依赖
 

@@ -61,7 +61,7 @@ export const RESPONSIVE_CSS = `
 /* 渠道列表变成顶栏下方的一条横滑胶囊条 */
 .app[data-w="mid"] .list,.app[data-w="narrow"] .list{
   flex:0 0 auto;border-right:0;border-bottom:1px solid var(--line);
-  background:var(--surface);min-width:0;overflow:hidden;
+  background:var(--surface);min-width:0;overflow:visible;height:auto;
 }
 .app[data-w="mid"] .list-head,.app[data-w="narrow"] .list-head{
   flex-direction:row;align-items:center;gap:var(--s3);
@@ -71,16 +71,18 @@ export const RESPONSIVE_CSS = `
 .app[data-w="mid"] .list-stats,.app[data-w="narrow"] .list-stats{
   flex:1 1 auto;max-width:none;min-width:0;
 }
-.app[data-w="mid"] .ls,.app[data-w="narrow"] .ls{padding:2px var(--s2)}
-.app[data-w="mid"] .ls-v,.app[data-w="narrow"] .ls-v{font-size:13px}
-.app[data-w="mid"] .list-scroll,.app[data-w="narrow"] .list-scroll{
-  display:flex;flex-direction:row;align-items:center;gap:6px;
-  padding:0 var(--s3) var(--s2);
-  overflow-x:auto;overflow-y:hidden;
-  scrollbar-width:none;overscroll-behavior-x:contain;
+/* 统计标签横排：窄档里高度更紧，竖排会把下半截压到渠道条下面 */
+.app[data-w="mid"] .ls,.app[data-w="narrow"] .ls{
+  flex-direction:row;align-items:baseline;gap:4px;
+  padding:2px var(--s2);
 }
-.app[data-w="mid"] .list-scroll::-webkit-scrollbar,
-.app[data-w="narrow"] .list-scroll::-webkit-scrollbar{display:none}
+.app[data-w="mid"] .ls-v,.app[data-w="narrow"] .ls-v{font-size:13px}
+/* 换行而不是横向滚动：藏掉滚动条后，靠右的渠道和「+ 添加渠道」会被裁掉 */
+.app[data-w="mid"] .list-scroll,.app[data-w="narrow"] .list-scroll{
+  display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;
+  padding:0 var(--s3) var(--s2);
+  overflow:visible;
+}
 .app[data-w="mid"] .list-group,.app[data-w="narrow"] .list-group{display:none}
 .app[data-w="mid"] .ch,.app[data-w="narrow"] .ch{
   flex:0 0 auto;width:auto;max-width:220px;padding:5px 10px;min-height:30px;
@@ -119,7 +121,7 @@ export const RESPONSIVE_CSS = `
 .app[data-w="phone"] .rail{display:none;position:static}
 .app[data-w="phone"] .list{
   flex:0 0 auto;border-right:0;border-bottom:1px solid var(--line);
-  background:var(--surface);min-width:0;overflow:hidden;
+  background:var(--surface);min-width:0;overflow:visible;height:auto;
 }
 .app[data-w="phone"] .list-head{
   flex-direction:row;align-items:center;gap:var(--s2);
@@ -130,12 +132,10 @@ export const RESPONSIVE_CSS = `
 .app[data-w="phone"] .ls{padding:2px var(--s2)}
 .app[data-w="phone"] .ls-v{font-size:12px}
 .app[data-w="phone"] .list-scroll{
-  display:flex;flex-direction:row;align-items:center;gap:6px;
+  display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:6px;
   padding:0 var(--s3) var(--s2);
-  overflow-x:auto;overflow-y:hidden;
-  scrollbar-width:none;overscroll-behavior-x:contain;
+  overflow:visible;
 }
-.app[data-w="phone"] .list-scroll::-webkit-scrollbar{display:none}
 .app[data-w="phone"] .list-group{display:none}
 .app[data-w="phone"] .ch{
   flex:0 0 auto;width:auto;max-width:180px;padding:5px 10px;min-height:30px;
@@ -445,13 +445,11 @@ export const RESPONSIVE_CSS = `
 .app .list-group{white-space:nowrap;flex-shrink:0;flex-wrap:nowrap}
 .app .list-group .list-group-n{flex:0 0 auto;white-space:nowrap}
 
-/* 横滑条统一藏原生滚动条（中窄与手机已在上面各自声明，这里再兜底一次） */
+/* 横滑条已改为换行（中窄与手机在上面各自声明），这里再兜底一次：
+   任何残留规则都不许把渠道条变回横向滚动，否则靠右渠道与「+ 添加渠道」又会被裁掉。 */
 .app[data-w="mid"] .list-scroll,.app[data-w="narrow"] .list-scroll,.app[data-w="phone"] .list-scroll{
-  scrollbar-width:none;
+  flex-wrap:wrap;overflow:visible;
 }
-.app[data-w="mid"] .list-scroll::-webkit-scrollbar,
-.app[data-w="narrow"] .list-scroll::-webkit-scrollbar,
-.app[data-w="phone"] .list-scroll::-webkit-scrollbar{display:none}
 
 /* ============================================================
    8. 显式压掉 design-css.ts 遗留的 viewport @media

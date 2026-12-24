@@ -443,6 +443,28 @@ function nearestOf(dated: readonly DatedAmount[], now: number): NearestExpiry | 
   return { at: earliest.at, amount, daysLeft: localDaysLeft(earliest.at, now) }
 }
 
+/** 卡片上「余额」一栏该画什么。 */
+export type AccountCreditDisplay = 'pending' | 'unknown' | 'known'
+
+/**
+ * 账号余额该画成数字、省略号，还是「未知」。
+ *
+ * WHY THIS EXISTS
+ *
+ * 卡片以前写的是 `amount(value ?? 0)`：读不到余额时 `value` 是 undefined，
+ * 于是屏幕上出现一个**真实的 0**。配合一个绿色的「正常」徽标，用户看到的是
+ * 「这个账号有 0 积分」——而事实是「这次没读到」。两者要采取的动作完全不同
+ * （一个是「没额度了」，一个是「登录态被拒，去重登」），所以这里把三态拆开：
+ *
+ * - `pending`：还在读，先画省略号，不假装知道；
+ * - `unknown`：读失败且没有上一次的值，不能画 0；
+ * - `known`：上游真的给了数，0 就是 0。
+ */
+export function accountCreditDisplay(value: number | undefined, pending: boolean): AccountCreditDisplay {
+  if (typeof value === 'number' && Number.isFinite(value)) return 'known'
+  return pending ? 'pending' : 'unknown'
+}
+
 /**
  * Summarize one channel's credits, per account and in total.
  *

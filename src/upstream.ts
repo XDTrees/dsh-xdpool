@@ -1128,11 +1128,28 @@ export function isGatewayRejectionError(error: unknown): boolean {
 async function readEnvelope(response: Response): Promise<Envelope> {
   const text = await response.text()
   if (isGatewayHtmlRejection(response.status, text)) {
-    throw new Error(
-      `${GATEWAY_REJECTION_MESSAGE} This usually means the ` +
-      'account is using a stale sign-in the upstream no longer accepts: sign in again in ' +
-      'the WorkBuddy desktop app, then pick the account on the plugin card. ' +
-      'Run `dsh-xdpool doctor` to list every credential found.',
+    throw Object.assign(
+      new Error(
+        `${GATEWAY_REJECTION_MESSAGE} This usually means the ` +
+        'account is using a stale sign-in the upstream no longer accepts: sign in again from ' +
+        'the pool card (「重新登录」 / 「添加账号」), then pick the account there. ' +
+        'Run `dsh-xdpool doctor` to list every credential found.',
+      ),
+      /*
+       * The status and the media type ride on the error itself.
+       *
+       * `isGatewayRejectionError` only needs the message prefix, but the card has
+       * to tell a 401 JSON answer apart from a 401 APISIX HTML page: the first is
+       * a business rejection, the second is the gateway refusing the sign-in
+       * outright. Recovering that from the formatted text would mean parsing an
+       * English sentence, so the two facts are attached where they are known.
+       * No body, no token, no account id — just the status and the media type.
+       */
+      {
+        httpStatus: response.status,
+        contentType: (response.headers.get('content-type') ?? '').split(';')[0]?.trim() ?? '',
+        failureKind: response.status === 401 ? 'gateway_401_html' : 'gateway_403_html',
+      },
     )
   }
   let parsed: unknown

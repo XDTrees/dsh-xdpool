@@ -1272,6 +1272,25 @@ interface AccountPoolOptions {
    */
   persistent?: boolean;
 }
+/**
+ * What a caller that needs a usable credential right now actually got.
+ *
+ * `deferred` is deliberately separate from `unavailable`: the former means
+ * another process holds the refresh lease and nothing was spent, the latter
+ * means the credential is not usable (revoked, or no account by that id).
+ * Folding them together is what made the check-in routes tell users to sign in
+ * again while their sign-in was fine.
+ */
+type CredentialOutcome = {
+  kind: 'ok';
+  credential: WorkBuddyCredential;
+} | {
+  kind: 'deferred';
+} | {
+  kind: 'externally-managed';
+} | {
+  kind: 'unavailable';
+};
 export declare class WorkBuddyAccountPool {
   private readonly logger;
   private authDirs;
@@ -2033,10 +2052,30 @@ export declare class WorkBuddyAccountPool {
    * 说「领取失败」，而同一时刻对话却正常（对话走 `getAvailableAccount`，那里会
    * 先 `ensureFresh`）。用户反馈的「积分领取全部失败」就是这一处。
    *
-   * 返回 undefined 表示「刷新失败」：调用方应当直接告诉用户重新登录，
-   * 而不是拿旧 token 再去撞一次 401。
+   * 返回 undefined 表示「这次拿不到」：调用方应当直接告诉用户重新登录，
+   * 而不是拿旧 token 再去撞一次 401。需要区分「拿不到」的原因时用
+   * {@link credentialOutcome}。
    */
   freshCredential(id: string): Promise<WorkBuddyCredential | undefined>;
+  /**
+   * Same read as {@link freshCredential}, but says WHY nothing came back.
+   *
+   * `deferred` means another process holds the refresh lease: nothing was spent
+   * and nothing is known about the credential, so it must never be reported as
+   * "signed out" — the caller says "being renewed, try again" instead.
+   *
+   * `unpersisted` is a successful rotation whose store write failed; the token
+   * in memory is the one the upstream just issued, so it is usable now.
+   *
+   * A credential that came from the channel pack (`sourcePath` starts with
+   * `channel-pack:`) is NOT renewed here. Its refresh token also lives in the
+   * pack's own store, and the pack renews it on its own schedule; spending it
+   * from this pool as well would be two owners on one token — the pack does not
+   * take this pool's lease, so a rotation here would leave the pack replaying a
+   * spent token (and this pool replaying the pack's). The stored credential is
+   * returned as-is; whoever owns the sign-in refreshes it.
+   */
+  credentialOutcome(id: string): Promise<CredentialOutcome>;
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private ensureFresh;
   private refreshOutcome;
@@ -2649,6 +2688,22 @@ interface PoolWebAccount {
   /** ISO timestamp when the dead mark expires and the account is retried; only while `credentialDead`. */
   credentialDeadUntil?: string;
   /**
+   * Why the account is marked dead, so the card can name the fix.
+   *
+   * `revoked` — the upstream killed this refresh token; only a new sign-in
+   * replaces it. `expired` — the access and refresh tokens are both past their
+   * time. `gateway_rejected` — the gateway refused the sign-in as it stands.
+   */
+  credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected';
+  /**
+   * The credential comes from the channel pack, whose renewal this pool does not
+   * own, and its access token is expired or expiring inside the safety lead. The
+   * account is NOT dead — it is waiting for the pack to renew it and the next
+   * scan to import the fresh token. Distinct from `credentialDead`: no upstream
+   * call is made while this is set, and no dead mark is written.
+   */
+  externallyManaged?: boolean;
+  /**
    * Per-model cooldowns currently active. The account is NOT `cooling` while a
    * model is limited — its other models still serve — but each entry tells the
    * card which model is out until when (e.g. `hy4-preview` cooling to 10:14,
@@ -2696,6 +2751,15 @@ interface PoolWebAccount {
   /** Aggregated credit summary for the account, read-only. */
   credits?: PoolWebCredits;
   creditsError?: string;
+  /**
+   * 失败分类（脱敏），供卡片决定显示哪一句话。
+   *
+   * 只有 `credits` 读不到时才出现；和 `creditsError` 分开是因为后者是给人看的
+   * 长文案，界面真正要分支的是这个标签（网关 401 HTML / 业务 401 / 限流 …）。
+   */
+  creditsErrorKind?: string;
+  /** 那次失败发生的时间（ISO），用于「非实时」提示，不含任何账号信息。 */
+  creditsErrorAt?: string;
   /**
    * Today's check-in state for this account, read-only. Present only when the
    * per-account check-in probe succeeded and the program is active. The card
@@ -2997,6 +3061,19 @@ interface PoolWebStatus {
    * credential the desktop app was not running to unlock).
    */
   skippedFiles?: readonly PoolWebSkippedFile[];
+  /**
+   * When this answer was PROBED, ISO. Present on a cache hit and on a fresh
+   * probe; it is the honest timestamp of the numbers, not of the request.
+   */
+  cachedAt?: string;
+  /**
+   * This document carries a failure: at least one account could not be probed
+   * since the numbers were last good. The rows still name their own failure;
+   * this flag is what keeps the card from presenting old numbers as current.
+   */
+  stale?: boolean;
+  /** When the last fully successful probe ran, ISO; only while `stale`. */
+  lastSuccessAt?: string;
 }
 /** A credential file the pool could not read. */
 interface PoolWebSkippedFile {
@@ -5479,7 +5556,21 @@ interface PoolStatusRouteOptions {
 /** The six schedule lists the automation block holds. */
 declare const AUTOMATION_HOUR_KEYS: readonly ['checkinHours', 'reportHours', 'taskHours', 'streakHours', 'travelHours', 'compensationHours'];
 type AutomationHourKey = typeof AUTOMATION_HOUR_KEYS[number];
-export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion): Promise<PoolWebStatus>;
+/**
+ * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
+ *
+ * The cache holds probe results, never the assembled document: the document
+ * mixes in pool state and scheduler state that can change without an upstream
+ * trip (a claim finishing, an account being disabled), and freezing those for
+ * 90 seconds is a bug, not a saving.
+ *
+ * `force` bypasses the cached answer and starts its own flight; a normal poll
+ * that arrives while a forced probe runs simply waits for it. A cache hit is a
+ * pure read: no probe, no cooldown write, no state change.
+ */
+export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion, options?: {
+  force?: boolean;
+}): Promise<PoolWebStatus>;
 /**
  * Mount the read-only routes on a context where `webServer` is available. The
  * caller uses `ctx.inject(['webServer'], ...)` so Desktop startup order cannot

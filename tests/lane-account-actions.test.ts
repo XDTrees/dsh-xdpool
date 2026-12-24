@@ -33,7 +33,8 @@ describe('lane account actions are routed to the plugin pool', () => {
 
   it('test re-reads the live status row instead of calling the pack', () => {
     expect(body).toContain("if (action === 'test') {")
-    expect(body).toContain('const status = await readLaneStatus(laneRegion)')
+    /* v3.5.9：「测试」是用户此刻要答案，必须绕过 /status 的 90 秒缓存。 */
+    expect(body).toContain('const status = await readLaneStatus(laneRegion, undefined, { fresh: true })')
     expect(body).toContain('status.value?.accounts?.find(account => account.id === accountId)')
     expect(body).toContain('row.credentialDead === true')
     expect(body).toContain('登录已失效')

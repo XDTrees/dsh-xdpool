@@ -1069,11 +1069,20 @@ export function CreditDot(input: {
     return () => { alive = false; clearInterval(timer) }
   }, [open])
 
-  const load = useCallback(async (): Promise<void> => {
+  /**
+   * Read both regions' status plus the spend/usage panels.
+   *
+   * `force` is the user asking for a probe right now (opening the panel); the
+   * 45-second poll asks for the cached answer instead. The server keeps one
+   * 90-second document per region, so three pollers — this dot, the pool card
+   * and the balance panel — no longer each cost a billing round trip per account.
+   */
+  const load = useCallback(async (force = false): Promise<void> => {
+    const statusQuery = force ? 'refresh=1' : 'cache=1'
     try {
       const [statusCnRes, statusGlobalRes, spendRes, usageRes] = await Promise.all([
-        fetch(`${POOL_STATUS_PATH}?region=cn`, { headers: { accept: 'application/json' } }).catch(() => undefined),
-        fetch(`${POOL_STATUS_PATH}?region=global`, { headers: { accept: 'application/json' } }).catch(() => undefined),
+        fetch(`${POOL_STATUS_PATH}?region=cn&${statusQuery}`, { headers: { accept: 'application/json' } }).catch(() => undefined),
+        fetch(`${POOL_STATUS_PATH}?region=global&${statusQuery}`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(`${POOL_CREDITS_SPEND_PATH}?days=1`, { headers: { accept: 'application/json' } }).catch(() => undefined),
         fetch(POOL_USAGE_PATH, { headers: { accept: 'application/json' }, credentials: 'same-origin' }).catch(() => undefined),
       ])
@@ -1366,10 +1375,24 @@ export function CreditDot(input: {
   useEffect(() => {
     mounted.current = true
     void load()
-    const timer = window.setInterval(() => { void load() }, POLL_MS)
+    /*
+     * Hidden tabs do not poll. The dot lives in the composer, which stays
+     * mounted while the user works elsewhere; a 45-second upstream probe cycle
+     * for a panel nobody is looking at is exactly the cost this change removes.
+     */
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void load()
+    }, POLL_MS)
+    /** Coming back is a reader arriving: read once immediately, then resume the timer. */
+    const onVisible = (): void => {
+      if (document.visibilityState !== 'hidden') void load()
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
     return () => {
       mounted.current = false
       window.clearInterval(timer)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
     }
   }, [load])
 
@@ -1380,9 +1403,9 @@ export function CreditDot(input: {
     return () => { window.clearTimeout(timer) }
   }, [recoverySwitchedTo])
 
-  /* 打开卡片时立刻刷新一次：读者点开就是要看现在的数 */
+  /* 打开卡片时立刻刷新一次：读者点开就是要看现在的数（绕过 90 秒缓存） */
   useEffect(() => {
-    if (open) void load()
+    if (open) void load(true)
   }, [open, load])
 
   /**
@@ -1748,7 +1771,8 @@ export function CreditDot(input: {
                 aria-label="立即刷新"
                 onClick={() => {
                   liveAtRef.current.clear()
-                  void load()
+                  /* 「立即刷新」就是现在：不允许被 90 秒缓存打发。 */
+                  void load(true)
                 }}
               >
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
