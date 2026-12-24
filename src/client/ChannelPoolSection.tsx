@@ -1858,7 +1858,15 @@ export function applyLaneStatusRefresh<T extends LaneRefreshableState>(
     ? entry.accounts
     : reading.accounts.map(fresh => {
       const old = oldById.get(fresh.id)
-      return fresh.credits === undefined && old?.credits !== undefined
+      /*
+       * 旧余额只在「这一轮没读到，但也没报错」时才补回（例如冷却期被跳过）。
+       * 一旦本轮带着 `creditsErrorKind` 失败，就**不许**拿上一次的数字顶上：
+       * 那会把「查询失败」画成「绿点 + 正常 + 旧余额」，正是复审复现的那一格。
+       * 数字可以缺，状态不能假。
+       */
+      return fresh.credits === undefined
+        && old?.credits !== undefined
+        && fresh.creditsErrorKind === undefined
         ? { ...fresh, credits: old.credits }
         : fresh
     })

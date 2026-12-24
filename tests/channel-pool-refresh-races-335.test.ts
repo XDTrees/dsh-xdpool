@@ -63,6 +63,7 @@ vi.mock('react', async importOriginal => ({
 import {
   ChannelPoolSection,
   accountListedInAnyRegion,
+  applyLaneStatusRefresh,
   createRefreshSequencer,
   generationSnapshotOf,
   invalidatePoolSnapshot,
@@ -323,5 +324,33 @@ describe('#335 restore verification accepts a cross-lane account', () => {
     expect(restore).not.toContain('accountListedIn(loaded, provider, accountId)')
     expect(restore).toContain('invalidatePoolSnapshot()')
     expect(restore).toContain('await load()')
+  })
+})
+
+/**
+ * 复审二（P2-2）：状态合并不能把「本轮查询失败」画成「绿点 + 旧余额」。
+ *
+ * `applyLaneStatusRefresh` 过去只要新行没有 credits 就补回上一次的数字，
+ * 于是 401/网络失败在界面上看起来仍然是「正常 + 上次余额」。
+ */
+describe('lane 状态合并：失败就是失败', () => {
+  it('本轮带 creditsErrorKind 时不回填旧余额', () => {
+    const entry = {
+      accounts: [{ id: 'a1', nickname: 'A', credits: { total: 10 } }],
+      statuses: [],
+    }
+    const reading = {
+      accounts: [{ id: 'a1', nickname: 'A', creditsErrorKind: 'network' }],
+      checkin: [],
+    }
+    const next = applyLaneStatusRefresh(entry, reading)
+    expect(next.accounts[0]?.credits).toBeUndefined()
+    expect(next.accounts[0]?.creditsErrorKind).toBe('network')
+  })
+
+  it('没有错误时保留上一次读数（冷却或跳过）', () => {
+    const entry = { accounts: [{ id: 'a1', credits: { total: 10 } }], statuses: [] }
+    const reading = { accounts: [{ id: 'a1' }], checkin: [] }
+    expect(applyLaneStatusRefresh(entry, reading).accounts[0]?.credits).toEqual({ total: 10 })
   })
 })

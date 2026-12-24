@@ -1195,8 +1195,17 @@ export function invalidatePoolStatus(region?: PoolRegion): void {
   for (const item of region === undefined ? (['cn', 'global'] as const) : ([region] as const)) {
     statusGeneration.set(item, (statusGeneration.get(item) ?? 0) + 1)
   }
-  if (region === undefined) statusCache.clear()
-  else statusCache.delete(region)
+  if (region === undefined) {
+    statusCache.clear()
+    /* A probe started before the invalidation answers a question that no longer
+       applies; a request arriving after it must not be handed that promise. */
+    normalFlight.clear()
+    forceFlight.clear()
+  } else {
+    statusCache.delete(region)
+    normalFlight.delete(region)
+    forceFlight.delete(region)
+  }
 }
 
 /**
@@ -1233,14 +1242,25 @@ function poolStatusSignature(deps: PoolStatusRouteOptions, region: PoolRegion): 
  * `isCurrent` gates the only three things a probe writes: the credits mirror,
  * the dead-mark clear and the dead-mark penalty. A superseded probe still
  * returns its own rows to its own caller, but it must not touch shared state.
+ *
+ * Accounts whose access token has expired are renewed through the pool's normal
+ * refresh path BEFORE the gateway is asked for a balance. Skipping that step was
+ * a regression of its own: `/status` sent the stale token, got the gateway's
+ * HTML 401, benched the account, and the check-in and scheduler gates then
+ * refused to renew the very account that would have recovered by itself.
+ *
+ * The result separates "probed" from "skipped": a deferred lease or a benched
+ * account is skipped, and a round with no successful probe must not advance
+ * `lastSuccessAt`.
  */
 async function probeAccountRows(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
   isCurrent: () => boolean,
-): Promise<{ probes: Map<string, AccountProbes>; failed: boolean }> {
+): Promise<{ probes: Map<string, AccountProbes>; probed: number; failed: boolean }> {
   const accounts = deps.pool.list(region)
   const probes = new Map<string, AccountProbes>()
+  let probed = 0
   let failed = false
 
   const probe = async (account: (typeof accounts)[number]): Promise<void> => {
@@ -1256,10 +1276,25 @@ async function probeAccountRows(
     // account (and a wall of red text the user cannot act on beyond signing in).
     if (row.cooling || row.credentialDead === true) return
 
+    /*
+     * Renew first, probe second.
+     *
+     * `credentialOutcome` is the same gate the check-in route uses: it refreshes
+     * an expiring token, answers `deferred` while another process holds the
+     * lease, and answers `unavailable` for a credential that cannot be renewed.
+     * None of those three may be turned into a gateway 401 here.
+     */
+    const outcome = typeof deps.pool.credentialOutcome === 'function'
+      ? await deps.pool.credentialOutcome(account.id)
+      : { kind: 'ok' as const, credential: account.credential }
+    if (outcome.kind !== 'ok') return
+    const credential = outcome.credential
+    probed += 1
+
     const result: AccountProbes = {}
     let deadNow = false
     try {
-      const credits = await deps.client.fetchCredits(account.credential)
+      const credits = await deps.client.fetchCredits(credential)
       // Feed the pool too: the reserve check reads the last known balance, and
       // the card refresh is the most frequent place we learn it. A superseded
       // probe must not write this — see `beginProbe`.
@@ -1305,7 +1340,7 @@ async function probeAccountRows(
     // superseded probe stops here as well: its answer would be discarded.
     if (!deadNow && isCurrent()) {
       try {
-        const checkin = await deps.client.fetchCheckinStatus(account.credential)
+        const checkin = await deps.client.fetchCheckinStatus(credential)
         Object.assign(result, { checkin: {
           active: checkin.active,
           todayCheckedIn: checkin.todayCheckedIn,
@@ -1318,6 +1353,7 @@ async function probeAccountRows(
         } satisfies PoolWebCheckin })
       } catch (error: unknown) {
         Object.assign(result, { checkinError: safeMessage(error) })
+        failed = true
       }
       // The task board, for the same reason as the check-in probe: it answers
       // "which rewards are still unclaimed" for THIS account, which neither
@@ -1326,13 +1362,14 @@ async function probeAccountRows(
         Object.assign(result, { tasks: await taskBoardOf(deps, account) })
       } catch (error: unknown) {
         Object.assign(result, { tasksError: safeMessage(error) })
+        failed = true
       }
     }
     probes.set(account.id, result)
   }
 
   await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
-  return { probes, failed }
+  return { probes, probed, failed }
 }
 
 /**
@@ -1353,6 +1390,15 @@ export async function poolWebStatus(
   options: { force?: boolean } = {},
 ): Promise<PoolWebStatus> {
   const signature = poolStatusSignature(deps, region)
+  /*
+   * A forced probe that is already running is the freshest answer available, so
+   * a normal poll waits for it BEFORE looking at the cache — the cached entry
+   * may predate the mutation that forced the probe.
+   */
+  if (options.force !== true) {
+    const forced = forceFlight.get(region)
+    if (forced !== undefined) return await forced
+  }
   const cached = statusCache.get(region)
   if (options.force !== true
     && cached !== undefined
@@ -1364,10 +1410,6 @@ export async function poolWebStatus(
       ...(cached.lastSuccessAt === undefined ? {} : { lastSuccessAt: new Date(cached.lastSuccessAt).toISOString() }),
     })
   }
-  if (options.force !== true) {
-    const forced = forceFlight.get(region)
-    if (forced !== undefined) return await forced
-  }
   const flights = options.force === true ? forceFlight : normalFlight
   const existing = flights.get(region)
   if (existing !== undefined) return await existing
@@ -1376,7 +1418,12 @@ export async function poolWebStatus(
   try {
     return await run
   } finally {
-    flights.delete(region)
+    /*
+     * Only clear OUR promise. `invalidatePoolStatus()` deletes the entry and a
+     * newer request may already have stored its own; deleting by region alone
+     * would drop that one and let the next request start a third probe.
+     */
+    if (flights.get(region) === run) flights.delete(region)
   }
 }
 
@@ -1387,7 +1434,16 @@ async function runProbe(
 ): Promise<PoolWebStatus> {
   const started = Date.now()
   const isCurrent = beginProbe(region)
-  const { probes, failed } = await probeAccountRows(deps, region, isCurrent)
+  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent)
+  /*
+   * "Nothing was probed" is not a success either.
+   *
+   * Every account can be skipped (benched, or a deferred lease) and each of
+   * those rounds previously kept `failed=false`, so the next cache hit invented
+   * a fresh `lastSuccessAt` for a round in which no upstream call succeeded.
+   */
+  const total = deps.pool.list(region).length
+  const failed = probeFailed || (probed === 0 && total > 0)
   const previous = statusCache.get(region)
   if (isCurrent()) {
     const lastSuccessAt = failed ? previous?.lastSuccessAt : started

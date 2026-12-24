@@ -18,7 +18,7 @@
 
 | 方法 | 路径 | 查询/请求 | 成功响应要点 | 位置 |
 |---|---|---|---|---|
-| GET | `/status` | `?region=global` 切国际，否则 cn；`?cache=1` 允许命中 90 秒缓存，`?refresh=1` 强制立即探测 | `PoolWebStatus`：`ok, accounts[], activeAccountId?, cooling, models[], selection, distribution, automation, creditReserves, ignored[], shim{...}, unreadable?`；另含 `cachedAt?`、`stale?`、`lastSuccessAt?`；token-free。缓存只存上游探测结果，按 `region + 池签名` 分键（TTL 90s）；池状态、冷却、自动化与模型选择每次现取。普通请求共用 in-flight，`refresh=1` 另起一条并按代次仲裁（旧请求晚返回不得覆盖新结果，失效会作废在飞请求）；探测失败时缓存本次失败状态并标 `stale`，不复用旧文档；命中缓存不写任何冷却；账号增删/忽略/停用/首选/手动刷新/签到/自动化/模型选择/rescan 后由 `invalidatePoolStatus()` 失效 | `poolWebStatus()` / `invalidatePoolStatus()`（web-status.ts） |
+| GET | `/status` | `?region=global` 切国际，否则 cn；`?cache=1` 允许命中 90 秒缓存，`?refresh=1` 强制立即探测 | `PoolWebStatus`：`ok, accounts[], activeAccountId?, cooling, models[], selection, distribution, automation, creditReserves, ignored[], shim{...}, unreadable?`；另含 `cachedAt?`、`stale?`、`lastSuccessAt?`；token-free。缓存只存上游探测结果，按 `region + 池签名` 分键（TTL 90s）；池状态、冷却、自动化与模型选择每次现取。普通请求共用 in-flight，`refresh=1` 另起一条并按代次仲裁（旧请求晚返回不得覆盖新结果，失效会作废在飞请求并解除其 Promise 复用）；探测失败时缓存本次失败状态并标 `stale`，不复用旧文档；命中缓存不写任何冷却；账号增删/忽略/停用/首选/手动刷新/签到/自动化/模型选择/rescan 后由 `invalidatePoolStatus()` 失效 | `poolWebStatus()` / `invalidatePoolStatus()`（web-status.ts） |
 | GET | `/channels` | — | `PoolWebChannelsStatus`：`state:'pending'|'ready'|'unavailable'`, `channels[]`；pack 未挂载时返回 unavailable + reason | web-status.ts:1080-1095 |
 | GET | `/aggregate` | — | `PoolWebAggregateStatus`：`enabled, configured, modelCount, models[], providers[]`；不回显 key，只给 `keyCount` | web-status.ts:1432-1447 |
 | GET | `/combos` | — | `PoolWebCombosStatus`：`combos[], candidates[]` | web-status.ts:1622-1638 |

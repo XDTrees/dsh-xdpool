@@ -72,6 +72,7 @@ interface Fixture {
   deps: PoolStatusRouteOptions
   pool: WorkBuddyAccountPool
   calls: () => number
+  refreshed: () => readonly string[]
   setCredits: (impl: () => Promise<unknown>) => void
 }
 
@@ -84,14 +85,20 @@ async function fixture(options: { cn?: number; global?: number } = {}): Promise<
 
   let creditsImpl: () => Promise<unknown> = async () => CREDITS
   let calls = 0
+  const refreshed: string[] = []
   const client = {
     async fetchCredits() { calls += 1; return await creditsImpl() },
     async fetchCheckinStatus() { calls += 1; return CHECKIN },
     async listTasks() { calls += 1; return [] },
+    async refreshToken() {
+      refreshed.push('refresh')
+      return { accessToken: `token-refreshed-${String(refreshed.length)}`, refreshToken: 'refresh-rotated', expiresInSec: 3600 }
+    },
   }
   return {
     pool,
     calls: () => calls,
+    refreshed: () => refreshed,
     setCredits: impl => { creditsImpl = impl },
     deps: {
       pool,
@@ -414,5 +421,135 @@ describe('续期到期时间未知时允许正常续期', () => {
     const outcome = await pool.credentialOutcome(account.id)
     expect(outcome.kind).toBe('ok')
     expect(refreshed).toEqual(['refresh'])
+  })
+})
+
+/**
+ * 复审二（P1-1）：先读 `/status` 再签到，不能把「可续期」的账号打成死号。
+ *
+ * `/status` 以前直接拿过期 access token 查余额，网关回 HTML 401 就把账号标记
+ * 失效；随后签到与调度器都跳过它，而它的 refresh token 明明还能换新。
+ */
+describe('读取状态前先续期过期凭据', () => {
+  it('access 过期、续期到期未知：先续期再探测，不写死标记', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xd-status-cache-'))
+    homes.push(dir)
+    const auth = join(dir, 'auth')
+    await mkdir(auth, { recursive: true })
+    await writeFile(join(auth, 'workbuddy-desktop.info'), JSON.stringify({
+      auth: {
+        accessToken: 'token-expired',
+        refreshToken: 'refresh-live',
+        expiresAt: Date.now() - 60_000,
+        /* 续期到期时间未知：渠道包允许这种账号。 */
+        domain: '',
+      },
+      account: { uid: `uid-renew-${'0'.repeat(20)}`, uin: '50000000001', nickname: 'Renewable' },
+    }), 'utf8')
+
+    const calls: string[] = []
+    const client = {
+      async refreshToken() { calls.push('refresh'); return { accessToken: 'token-new', refreshToken: 'refresh-new', expiresInSec: 3600 } },
+      async fetchCredits() { calls.push('credits'); return { total: 777, packages: [] } },
+      async fetchCheckinStatus() { calls.push('checkin'); return CHECKIN },
+      async listTasks() { calls.push('tasks'); return [] },
+    } as unknown as WorkBuddyUpstreamClient
+
+    const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
+    await pool.scan()
+    const penalized = vi.spyOn(pool, 'penalizeCredentialDead')
+    const deps: PoolStatusRouteOptions = {
+      pool,
+      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+      client,
+    }
+
+    const doc = await poolWebStatus(deps, 'cn')
+    /* 续期发生在余额探测之前，网关拿到的不是过期 token。 */
+    expect(calls.indexOf('refresh')).toBeGreaterThan(-1)
+    expect(calls.indexOf('refresh')).toBeLessThan(calls.indexOf('credits'))
+    expect(penalized).not.toHaveBeenCalled()
+    expect(doc.accounts[0]?.credits?.total).toBe(777)
+    expect(doc.accounts[0]?.credentialDead).toBe(false)
+    expect((pool.list('cn')[0]!.credentialDeadUntilMs ?? 0)).toBe(0)
+
+    /* 续期之后的签到路径不再需要刷新，直接可用。 */
+    const outcome = await pool.credentialOutcome(pool.list('cn')[0]!.id)
+    expect(outcome.kind).toBe('ok')
+  })
+})
+
+/**
+ * 复审二（P2-1）：失效不只作废代次，也要解除在飞 Promise 的复用。
+ */
+describe('失效解除在飞 Promise 的复用', () => {
+  it('普通请求在飞时失效：新请求重新探测而不是等旧结果', async () => {
+    const { deps, setCredits } = await fixture({ cn: 1 })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let value = 10
+    let first = true
+    setCredits(async () => {
+      const answer = value
+      if (first) { first = false; await gate }
+      return { total: answer, packages: [] }
+    })
+
+    const inflight = poolWebStatus(deps, 'cn')
+    await settle()
+    invalidatePoolStatus('cn')
+    value = 20
+
+    /* 旧请求还没结束：新请求必须自己探测并拿到 20。 */
+    const fresh = await poolWebStatus(deps, 'cn')
+    expect(fresh.accounts[0]?.credits?.total).toBe(20)
+
+    release()
+    await inflight
+  })
+
+  it('强制刷新在飞且有旧缓存：普通请求等强制结果，不返回缓存', async () => {
+    const { deps, setCredits } = await fixture({ cn: 1 })
+    await poolWebStatus(deps, 'cn') // 建立 10 的缓存
+
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    setCredits(async () => { await gate; return { total: 20, packages: [] } })
+
+    const forced = poolWebStatus(deps, 'cn', { force: true })
+    await settle()
+    const normal = poolWebStatus(deps, 'cn')
+    release()
+
+    expect((await normal).accounts[0]?.credits?.total).toBe(20)
+    await forced
+  })
+})
+
+/**
+ * 复审二（P2-3）：一轮里没有任何成功探测时，不许更新 `lastSuccessAt`。
+ */
+describe('没有成功探测的轮次不产生成功时间', () => {
+  it('首次 401，之后死账号被跳过：命中仍是 stale 且无 lastSuccessAt', async () => {
+    const { deps, setCredits } = await fixture({ cn: 1 })
+    setCredits(async () => {
+      throw Object.assign(new Error(`${GATEWAY_REJECTION_MESSAGE} sign in again`), {
+        httpStatus: 401,
+        failureKind: 'gateway_401_html',
+      })
+    })
+
+    const first = await poolWebStatus(deps, 'cn')
+    expect(first.stale).toBe(true)
+    expect(first.lastSuccessAt).toBeUndefined()
+
+    /* 这一轮账号已判死、被跳过：probed=0，同样不是成功。 */
+    const second = await poolWebStatus(deps, 'cn', { force: true })
+    expect(second.stale).toBe(true)
+    expect(second.lastSuccessAt).toBeUndefined()
+
+    const cached = await poolWebStatus(deps, 'cn')
+    expect(cached.stale).toBe(true)
+    expect(cached.lastSuccessAt).toBeUndefined()
   })
 })
