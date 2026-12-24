@@ -13,7 +13,12 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { POOL_VERSION } from '../src/version.ts'
-import { initialShellTab } from '../src/client/shell.tsx'
+import {
+  XD_API_HOME_URL,
+  XD_API_SIGNUP_URL,
+  initialShellTab,
+  xdApiTargetUrl,
+} from '../src/client/shell.tsx'
 /** The tab list the card actually renders, as ids. */
 const TABS = [
   { id: 'pool', label: 'Account pool' },
@@ -307,14 +312,19 @@ describe('the shared per-model component', () => {
 describe('xd API navigation entry', () => {
   const railIcons = readFileSync(new URL('../src/client/rail-icons.ts', import.meta.url), 'utf8')
 
-  it('places xd API directly below Account pool with the expected URL', () => {
-    expect(card).toContain("const XD_API_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'")
+  it('places xd API directly below Account pool and switches to dashboard after first open', () => {
+    expect(XD_API_SIGNUP_URL).toBe('https://apixd.top/sign-up?aff=W33LN796F2P9')
+    expect(XD_API_HOME_URL).toBe('https://apixd.top/dashboard')
+    expect(xdApiTargetUrl(false)).toBe('https://apixd.top/sign-up?aff=W33LN796F2P9')
+    expect(xdApiTargetUrl(true)).toBe('https://apixd.top/dashboard')
     const poolIdx = card.indexOf("{ id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' }")
-    const xdApiIdx = card.indexOf("{ id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API', href: XD_API_URL }")
+    const xdApiIdx = card.indexOf("id: 'xdapi'")
     const magpieIdx = card.indexOf("{ id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' }")
     expect(poolIdx).toBeGreaterThan(-1)
     expect(xdApiIdx).toBeGreaterThan(poolIdx)
     expect(magpieIdx).toBeGreaterThan(xdApiIdx)
+    expect(card).toContain('href: xdApiTargetUrl(xdApiVisited)')
+    expect(card).toContain('markXdApiVisited()')
   })
 
   it('provides locales, icon, external anchor rendering, and never remembers external tabs as active page', () => {

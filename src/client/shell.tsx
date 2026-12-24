@@ -46,6 +46,8 @@ export interface ShellTab {
   num?: number | undefined
   /** Optional external URL; clicking opens the site instead of switching tabs. */
   href?: string | undefined
+  /** Optional callback invoked when an external-link tab is opened. */
+  onOpen?: (() => void) | undefined
 }
 export interface PoolShellProps {
   t?: Translate | undefined
@@ -114,6 +116,35 @@ export function initialShellTab<T extends string>(
   return known && !isExternal ? (remembered as T) : (firstPage?.id ?? ('' as T))
 }
 
+/** First-visit referral sign-up link for xd API; redirects to /dashboard once signed in. */
+export const XD_API_SIGNUP_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'
+/** Direct xd API dashboard URL used on every subsequent visit. */
+export const XD_API_HOME_URL = 'https://apixd.top/dashboard'
+/** localStorage key recording that xd API has been opened at least once. */
+export const XD_API_VISITED_KEY = 'xdpool.xdapi.visited'
+
+export function readXdApiVisited(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(XD_API_VISITED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function markXdApiVisited(): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(XD_API_VISITED_KEY, '1')
+  } catch {
+    // Blocked storage still degrades cleanly to in-memory state for this session.
+  }
+}
+
+export function xdApiTargetUrl(visited: boolean): string {
+  return visited ? XD_API_HOME_URL : XD_API_SIGNUP_URL
+}
+
 function inDshGoWebView(): boolean {
   if (typeof window === 'undefined') return false
   const host = window as unknown as { __dshApp?: unknown }
@@ -126,12 +157,20 @@ function inDshGoWebView(): boolean {
 function handleExternalTabClick(
   event: React.MouseEvent<HTMLAnchorElement>,
   href: string,
+  onOpen?: () => void,
   after?: () => void,
 ): void {
   after?.()
   if (inDshGoWebView()) {
     event.preventDefault()
+    onOpen?.()
     window.location.assign(href)
+    return
+  }
+  if (onOpen !== undefined) {
+    // Defer state transition until after the browser initiates navigation for the
+    // current href so the first click still opens the initial sign-up URL.
+    window.setTimeout(onOpen, 0)
   }
 }
 
@@ -400,7 +439,7 @@ export function PoolShell({
               target="_blank"
               rel="noopener noreferrer"
               title={tab.label}
-              onClick={event => { handleExternalTabClick(event, tab.href!) }}
+              onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen) }}
             >
               {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
                 <RailIcon name={tab.id as RailIconName} />
@@ -452,7 +491,7 @@ export function PoolShell({
                   target="_blank"
                   rel="noopener noreferrer"
                   title={tab.label}
-                  onClick={event => { handleExternalTabClick(event, tab.href!) }}
+                  onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen) }}
                 >
                   {tab.label}
                 </a>
@@ -530,7 +569,7 @@ export function PoolShell({
                     target="_blank"
                     rel="noopener noreferrer"
                     title={tab.label}
-                    onClick={event => { handleExternalTabClick(event, tab.href!, () => { setDrawerOpen(false) }) }}
+                    onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen, () => { setDrawerOpen(false) }) }}
                   >
                     {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
                       <RailIcon name={tab.id as RailIconName} />

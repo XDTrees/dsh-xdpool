@@ -49,7 +49,15 @@ import {
 import { DEFAULT_AUTOMATION_HOURS } from '../status-paths.ts'
 import { POOL_AUTOMATION_JOB_KINDS } from '../status-paths.ts'
 import { POOL_CARD_AVATAR } from './avatar.ts'
-import { PoolShell, PageHero, initialShellTab, rememberedShellTab } from './shell.tsx'
+import {
+  PoolShell,
+  PageHero,
+  initialShellTab,
+  markXdApiVisited,
+  readXdApiVisited,
+  rememberedShellTab,
+  xdApiTargetUrl,
+} from './shell.tsx'
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
 import { MagpieFusionPage } from './MagpieFusionPage.tsx'
@@ -566,10 +574,19 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * page and then swaps to another one, which on a slow paint is a visible
    * flash of the wrong page's content.
    */
-  const XD_API_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'
+  const [xdApiVisited, setXdApiVisited] = useState<boolean>(() => readXdApiVisited())
+  const handleOpenXdApi = useCallback((): void => {
+    markXdApiVisited()
+    setXdApiVisited(true)
+  }, [])
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
-    { id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API', href: XD_API_URL },
+    {
+      id: 'xdapi',
+      label: t?.('shell.tabXdApi') ?? 'xd API',
+      href: xdApiTargetUrl(xdApiVisited),
+      onOpen: xdApiVisited ? undefined : handleOpenXdApi,
+    },
     { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
