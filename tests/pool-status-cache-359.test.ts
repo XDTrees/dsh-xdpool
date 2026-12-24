@@ -4,9 +4,9 @@
  *
  * - 命中：纯读，不探测、不写冷却；
  * - 过期：重新探测并照常执行状态变更；
- * - `force`：绕缓存，且**不**搭正在跑的普通请求顺风车；
- * - 失败：保留最后一次成功的数据并标 `stale`，不得把它当作本次成功；
- * - 两区不串数据；失效后立即重探。
+ * - `force`：绕缓存；普通轮询会等它，但两条探测的结果按代次仲裁；
+ * - 失败：缓存本次失败状态并标 `stale`（状态永远最新，不复用旧文档）；
+ * - 自动化/选择等非探测字段每次现取；两区不串数据；失效后立即重探。
  *
  * 用假凭据目录 + 计数型 client，不触真实网络、不读用户数据。
  */
@@ -14,7 +14,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { WorkBuddyAccountPool } from '../src/accounts.ts'
+import { WorkBuddyAccountPool, credentialDeadReasonOf } from '../src/accounts.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { GATEWAY_REJECTION_MESSAGE, type WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import {
@@ -189,8 +189,8 @@ describe('强制刷新与普通请求互不搭车', () => {
   })
 })
 
-describe('探测失败：保留上次成功数据，标 stale，不清冷却', () => {
-  it('失败后缓存仍是上次成功的那份，并明确标注', async () => {
+describe('探测失败：状态永远最新，标 stale，不清冷却', () => {
+  it('失败后缓存保留本次失败状态，不再用旧文档顶替', async () => {
     const { deps, pool, setCredits } = await fixture({ cn: 1 })
     const cleared = vi.spyOn(pool, 'clearCredentialDead')
     const good = await poolWebStatus(deps, 'cn')
@@ -210,13 +210,30 @@ describe('探测失败：保留上次成功数据，标 stale，不清冷却', (
     expect(failed.accounts[0]?.creditsErrorKind).toBe('gateway_401_html')
     expect(typeof failed.lastSuccessAt).toBe('string')
 
-    /* 命中缓存：给的是上一次成功的数据，但必须仍然标明 stale。 */
+    /*
+     * 命中缓存：给的必须是**本次失败**的状态（仍是 dead、仍带错误分类），
+     * 只额外标 stale 与上次成功时间。以前这里返回整份旧文档，会把刚拿到的
+     * `credentialDead` 一起丢掉，卡片又画成正常。
+     */
     const cached = await poolWebStatus(deps, 'cn')
     expect(cached.stale).toBe(true)
-    expect(cached.accounts[0]?.credits?.total).toBe(3487)
+    expect(cached.accounts[0]?.credits).toBeUndefined()
+    expect(cached.accounts[0]?.creditsErrorKind).toBe('gateway_401_html')
+    expect(cached.accounts[0]?.credentialDead).toBe(true)
     expect(typeof cached.lastSuccessAt).toBe('string')
     /* 命中不重新跑探测 → 成功路径的 clearCredentialDead 不会再被调用。 */
     expect(cleared.mock.calls.length).toBe(clearedAfterSuccess)
+  })
+
+  it('首次探测就失败时不伪造 lastSuccessAt', async () => {
+    const { deps, setCredits } = await fixture({ cn: 1 })
+    setCredits(async () => { throw new Error('boom') })
+    const first = await poolWebStatus(deps, 'cn')
+    expect(first.stale).toBe(true)
+    expect(first.lastSuccessAt).toBeUndefined()
+    const cached = await poolWebStatus(deps, 'cn')
+    expect(cached.stale).toBe(true)
+    expect(cached.lastSuccessAt).toBeUndefined()
   })
 
   it('失败不清除冷却：标记仍留在池里', async () => {
@@ -257,5 +274,145 @@ describe('失效入口让下一次请求立即重探', () => {
     expect(afterCn).toBeGreaterThan(probed)
     await poolWebStatus(deps, 'global')
     expect(calls()).toBe(afterCn)
+  })
+})
+
+/**
+ * 复审（P1-1 / P2-3）：先发的请求晚返回时，不许覆盖更新的结果。
+ *
+ * 场景：普通轮询先发出（被闸住），用户点「立即刷新」，force 先拿到 11；
+ * 随后旧轮询带着 22 返回。缓存和 pool 的余额镜像都必须停留在 11 ——
+ * 保留额 15 时，22 会让账号重新变成「可花」，11 才是真实值。
+ */
+describe('乱序完成：旧请求不得覆盖强制刷新', () => {
+  it('旧轮询晚返回时不写缓存、不写 noteCredits', async () => {
+    const { deps, pool, setCredits } = await fixture({ cn: 1 })
+    const note = vi.spyOn(pool, 'noteCredits')
+
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let index = 0
+    setCredits(async () => {
+      index += 1
+      if (index === 1) {
+        await gate
+        return { total: 22, packages: [] }
+      }
+      return { total: 11, packages: [] }
+    })
+
+    const normal = poolWebStatus(deps, 'cn')
+    await settle()
+    const forced = await poolWebStatus(deps, 'cn', { force: true })
+    expect(forced.accounts[0]?.credits?.total).toBe(11)
+
+    release()
+    await normal
+
+    /* 命中缓存必须是 force 的 11；旧轮询的 22 不许落进共享状态。 */
+    const cached = await poolWebStatus(deps, 'cn')
+    expect(cached.accounts[0]?.credits?.total).toBe(11)
+    const noted = note.mock.calls.map(call => call[1])
+    expect(noted).toContain(11)
+    expect(noted).not.toContain(22)
+  })
+
+  it('失效会作废在飞请求：它不写缓存，下一次立即重探', async () => {
+    const { deps, calls, setCredits } = await fixture({ cn: 1 })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let value = 10
+    let first = true
+    setCredits(async () => {
+      const answer = value
+      if (first) { first = false; await gate }
+      return { total: answer, packages: [] }
+    })
+
+    const inflight = poolWebStatus(deps, 'cn')
+    await settle()
+    invalidatePoolStatus('cn')
+    value = 20
+    const probedBefore = calls()
+    release()
+    await inflight
+
+    const after = await poolWebStatus(deps, 'cn')
+    expect(calls()).toBeGreaterThan(probedBefore)
+    expect(after.accounts[0]?.credits?.total).toBe(20)
+  })
+})
+
+/**
+ * 复审（P2-5）：调度器状态与自动化统计不进缓存，完成后立刻看得到。
+ */
+describe('缓存只覆盖上游探测，自动化状态每次现取', () => {
+  it('任务完成后命中缓存也能看到 runInProgress=false 与新统计', async () => {
+    const { deps } = await fixture({ cn: 1 })
+    const schedulerState = {
+      enabled: true,
+      running: false,
+      checkinHours: [],
+      reportHours: [],
+      taskHours: [],
+      streakHours: [],
+      travelHours: [],
+      compensationHours: [],
+      jobs: {},
+      claimableSeen: 0,
+      earningsToday: {},
+      runInProgress: true,
+    }
+    deps.scheduler = () => schedulerState as never
+
+    const first = await poolWebStatus(deps, 'cn')
+    expect(first.automation.runInProgress).toBe(true)
+
+    schedulerState.runInProgress = false
+    schedulerState.earningsToday = { [first.accounts[0]!.id]: { checkinCredit: 7 } }
+
+    const second = await poolWebStatus(deps, 'cn')
+    expect(second.cachedAt).toBeDefined()
+    expect(second.automation.runInProgress).toBe(false)
+    expect(second.accounts[0]?.automationToday).toEqual({ checkinCredit: 7 })
+  })
+})
+
+/**
+ * 复审（P1-2）：续期凭据存在但没有到期时间，是「未知」，不是「已过期」。
+ */
+describe('续期到期时间未知时允许正常续期', () => {
+  it('access 过期、refreshExpiresAt 缺失 → 不判 expired，续期仍可执行', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xd-status-cache-'))
+    homes.push(dir)
+    const auth = join(dir, 'auth')
+    await mkdir(auth, { recursive: true })
+    await writeFile(join(auth, 'workbuddy-desktop.info'), JSON.stringify({
+      auth: {
+        accessToken: 'token-old',
+        refreshToken: 'refresh-old',
+        expiresAt: Date.now() - 60_000,
+        /* 故意没有 refreshExpiresAt：渠道包允许这种账号。 */
+        domain: '',
+      },
+      account: { uid: `uid-unknown-${'0'.repeat(20)}`, uin: '40000000001', nickname: 'UnknownExpiry' },
+    }), 'utf8')
+
+    const refreshed: string[] = []
+    const client = {
+      async refreshToken() { refreshed.push('refresh'); return { accessToken: 'token-new', refreshToken: 'refresh-new', expiresInSec: 3600 } },
+      async fetchCredits() { return { total: 1, packages: [] } },
+      async fetchCheckinStatus() { return CHECKIN },
+      async listTasks() { return [] },
+    } as unknown as WorkBuddyUpstreamClient
+
+    const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
+    await pool.scan()
+    const account = pool.list()[0]!
+    expect(credentialDeadReasonOf(account)).toBeUndefined()
+
+    const outcome = await pool.credentialOutcome(account.id)
+    expect(outcome.kind).toBe('ok')
+    expect(refreshed).toEqual(['refresh'])
   })
 })

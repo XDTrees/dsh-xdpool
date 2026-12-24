@@ -5541,9 +5541,14 @@ type AutomationHourKey = typeof AUTOMATION_HOUR_KEYS[number];
 /**
  * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
  *
- * `force` bypasses the cached answer and starts its own flight. Neither path
- * touches cooldown state on a hit: only a fresh probe may clear or set a
- * credential-dead mark, because only a fresh probe actually asked the upstream.
+ * The cache holds probe results, never the assembled document: the document
+ * mixes in pool state and scheduler state that can change without an upstream
+ * trip (a claim finishing, an account being disabled), and freezing those for
+ * 90 seconds is a bug, not a saving.
+ *
+ * `force` bypasses the cached answer and starts its own flight; a normal poll
+ * that arrives while a forced probe runs simply waits for it. A cache hit is a
+ * pure read: no probe, no cooldown write, no state change.
  */
 export declare function poolWebStatus(deps: PoolStatusRouteOptions, region?: PoolRegion, options?: {
   force?: boolean;

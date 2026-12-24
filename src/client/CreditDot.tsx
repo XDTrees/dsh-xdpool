@@ -1771,7 +1771,8 @@ export function CreditDot(input: {
                 aria-label="立即刷新"
                 onClick={() => {
                   liveAtRef.current.clear()
-                  void load()
+                  /* 「立即刷新」就是现在：不允许被 90 秒缓存打发。 */
+                  void load(true)
                 }}
               >
                 <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

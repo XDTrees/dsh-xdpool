@@ -1112,20 +1112,39 @@ async function taskBoardOf(
  */
 export const POOL_STATUS_TTL_MS = 90_000
 
+/**
+ * The expensive half of one account's row: the live upstream answers.
+ *
+ * Only these are cached. Everything that comes from the pool itself — dead
+ * marks, cooldown, enable/prefer flags, the automation run state, the model
+ * selection — is recomputed on every request. Caching those was what made a
+ * finished automation run look `runInProgress` for another 90 seconds and what
+ * let a failed probe keep a stale `credentialDead=false` row alive.
+ *
+ * A failed probe is stored too: the latest error kind is the honest answer, and
+ * the document flags itself `stale` instead of pretending the previous success
+ * is current.
+ */
+type AccountProbes = Pick<
+  PoolWebAccount,
+  'credits' | 'creditsError' | 'creditsErrorKind' | 'creditsErrorAt' | 'checkin' | 'checkinError' | 'tasks' | 'tasksError'
+>
+
 interface PoolStatusCacheEntry {
-  /** When the document was PROBED (not when it was served). */
+  /** When the probes behind this entry were taken. */
   at: number
-  doc: PoolWebStatus
-  /** Account/preference fingerprint; a change means the answer no longer applies. */
+  /** Account/preference fingerprint; a change means the probes no longer apply. */
   signature: string
+  probes: ReadonlyMap<string, AccountProbes>
   /**
-   * When a later probe had at least one failure.
+   * Last time a probe completed with no failures.
    *
-   * The entry itself stays the last SUCCESSFUL document — that is what "keep the
-   * last good numbers" means — but every serve after `failedAt` must say so
-   * rather than pass the old numbers off as this round's result.
+   * Only ever set from a successful probe — deriving it from the entry's `at`
+   * made a first-probe failure produce a success timestamp on the second read.
    */
-  failedAt?: number
+  lastSuccessAt?: number
+  /** The most recent probe attempt had at least one failure. */
+  failed: boolean
 }
 
 const statusCache = new Map<PoolRegion, PoolStatusCacheEntry>()
@@ -1133,13 +1152,39 @@ const statusCache = new Map<PoolRegion, PoolStatusCacheEntry>()
  * Normal and forced probes never share a promise.
  *
  * A forced read exists because the user asked for "now"; folding it into an
- * in-flight normal read would hand back the very answer they distrusted.
+ * in-flight normal read would hand back the very answer they distrusted. The
+ * other direction is fine: a normal poll that arrives while a forced probe runs
+ * waits for it, because that answer is fresher than anything it could start.
  */
 const normalFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
 const forceFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
 
 /**
- * Drop the cached answer after anything that can change it.
+ * Monotonic per-region probe generation.
+ *
+ * A probe owns its generation; everything it writes — the cache, `noteCredits`,
+ * a dead mark — is applied only while it is still the newest. Without this, an
+ * older normal poll finishing after a forced refresh would restore the balance
+ * that refresh had just corrected. That is enough to lift a credit-reserve
+ * floor and let the pool spend credits the user asked it to keep.
+ */
+const statusGeneration = new Map<PoolRegion, number>()
+
+/**
+ * Start a probe and return "am I still the newest?".
+ *
+ * Called before the first network round trip so an invalidation that lands while
+ * this probe is in flight moves the generation ahead of it: the invalidation
+ * then discards both its cache write and its pool side effects.
+ */
+function beginProbe(region: PoolRegion): () => boolean {
+  const generation = (statusGeneration.get(region) ?? 0) + 1
+  statusGeneration.set(region, generation)
+  return () => statusGeneration.get(region) === generation
+}
+
+/**
+ * Drop the cached answer and cancel any probe still running for it.
  *
  * Called from every mutating route (account add/remove/ignore/enable/prefer,
  * manual refresh, check-in, automation, reserve, model selection, rescan). With
@@ -1147,6 +1192,9 @@ const forceFlight = new Map<PoolRegion, Promise<PoolWebStatus>>()
  * list are reported on every region's document.
  */
 export function invalidatePoolStatus(region?: PoolRegion): void {
+  for (const item of region === undefined ? (['cn', 'global'] as const) : ([region] as const)) {
+    statusGeneration.set(item, (statusGeneration.get(item) ?? 0) + 1)
+  }
   if (region === undefined) statusCache.clear()
   else statusCache.delete(region)
 }
@@ -1169,7 +1217,7 @@ function dependencyId(value: object): number {
   return id
 }
 
-/** What makes one region's answer stale beyond the TTL: its rows, the pin, and the last scan. */
+/** What makes one region's probes stale beyond the TTL: its rows, the pin, and the last scan. */
 function poolStatusSignature(deps: PoolStatusRouteOptions, region: PoolRegion): string {
   const accounts = deps.pool.list(region)
   const row = accounts.map(account => `${account.id}:${deps.pool.isDisabled(account.id) ? '0' : '1'}`)
@@ -1179,52 +1227,125 @@ function poolStatusSignature(deps: PoolStatusRouteOptions, region: PoolRegion): 
   return `${depIds}|${deps.pool.preferredId() ?? ''}|${deps.pool.status().lastScanAtMs}|${row.join(',')}`
 }
 
-/** A cache hit is a pure read: no probe, no cooldown write, no state change. */
-function cachedStatusView(entry: PoolStatusCacheEntry): PoolWebStatus {
-  const at = new Date(entry.at).toISOString()
-  return entry.failedAt === undefined
-    ? { ...entry.doc, cachedAt: at }
-    : { ...entry.doc, cachedAt: at, stale: true, lastSuccessAt: at }
-}
-
-async function probeAndCache(
+/**
+ * Probe every account of one region.
+ *
+ * `isCurrent` gates the only three things a probe writes: the credits mirror,
+ * the dead-mark clear and the dead-mark penalty. A superseded probe still
+ * returns its own rows to its own caller, but it must not touch shared state.
+ */
+async function probeAccountRows(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
-  signature: string,
-): Promise<PoolWebStatus> {
-  const started = Date.now()
-  const doc = await buildPoolWebStatus(deps, region)
-  const failed = doc.accounts.some(row => row.creditsErrorKind !== undefined)
-  const previous = statusCache.get(region)
-  if (!failed) {
-    statusCache.set(region, { at: Date.now(), doc, signature })
-    return { ...doc, cachedAt: new Date(started).toISOString() }
+  isCurrent: () => boolean,
+): Promise<{ probes: Map<string, AccountProbes>; failed: boolean }> {
+  const accounts = deps.pool.list(region)
+  const probes = new Map<string, AccountProbes>()
+  let failed = false
+
+  const probe = async (account: (typeof accounts)[number]): Promise<void> => {
+    const row = toWebAccount(
+      account,
+      deps.pool.isDisabled(account.id),
+      deps.pool.preferredId() === account.id,
+      deps.pool.creditReserveOf(account.id),
+      deps.pool.isReserved(account.id),
+    )
+    // Dead sign-ins are skipped outright: the upstream already said no, so
+    // re-probing them on every card refresh only adds two guaranteed 401s per
+    // account (and a wall of red text the user cannot act on beyond signing in).
+    if (row.cooling || row.credentialDead === true) return
+
+    const result: AccountProbes = {}
+    let deadNow = false
+    try {
+      const credits = await deps.client.fetchCredits(account.credential)
+      // Feed the pool too: the reserve check reads the last known balance, and
+      // the card refresh is the most frequent place we learn it. A superseded
+      // probe must not write this — see `beginProbe`.
+      if (isCurrent()) {
+        deps.pool.noteCredits(account.id, credits.total, credits.nearestExpiryMs)
+        // A live read is proof the sign-in works, so undo any earlier dead mark
+        // the same way a successful token refresh does.
+        deps.pool.clearCredentialDead(account.id)
+      }
+      Object.assign(result, { credits: {
+        total: credits.total,
+        packages: credits.packages,
+        ...credits.expiringSoon === undefined ? {} : { expiringSoon: credits.expiringSoon },
+        ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
+      } })
+    } catch (error: unknown) {
+      // The gateway answering HTML 401/403 is not a transient hiccup: it is the
+      // same proof of a stale sign-in that a revoked refresh token is. Mark the
+      // account dead here so the mark survives past the next refresh (which
+      // never sees this error when the token has not expired yet), the row goes
+      // red instead of printing a paragraph, and later refreshes skip the
+      // account entirely instead of earning the same 401 again.
+      if (isGatewayRejectionError(error)) {
+        if (isCurrent()) deps.pool.penalizeCredentialDead(account.id)
+        deadNow = true
+      }
+      /*
+       * 分类与时间戳单独落一行。
+       *
+       * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
+       * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
+       * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
+       */
+      Object.assign(result, {
+        creditsError: safeMessage(error),
+        creditsErrorKind: upstreamFailureKind(error),
+        creditsErrorAt: new Date().toISOString(),
+      })
+      failed = true
+    }
+    // A dead sign-in cannot check in either, and probing it is another
+    // guaranteed 401 — so the second probe is skipped, not just folded. A
+    // superseded probe stops here as well: its answer would be discarded.
+    if (!deadNow && isCurrent()) {
+      try {
+        const checkin = await deps.client.fetchCheckinStatus(account.credential)
+        Object.assign(result, { checkin: {
+          active: checkin.active,
+          todayCheckedIn: checkin.todayCheckedIn,
+          streakDays: checkin.streakDays,
+          dailyCredit: checkin.dailyCredit,
+          todayCredit: checkin.todayCredit,
+          isStreakDay: checkin.isStreakDay,
+          nextStreakDay: checkin.nextStreakDay,
+          streakBonusCredit: checkin.streakBonusCredit,
+        } satisfies PoolWebCheckin })
+      } catch (error: unknown) {
+        Object.assign(result, { checkinError: safeMessage(error) })
+      }
+      // The task board, for the same reason as the check-in probe: it answers
+      // "which rewards are still unclaimed" for THIS account, which neither
+      // the credit total nor the automation ledger can. Read-only.
+      try {
+        Object.assign(result, { tasks: await taskBoardOf(deps, account) })
+      } catch (error: unknown) {
+        Object.assign(result, { tasksError: safeMessage(error) })
+      }
+    }
+    probes.set(account.id, result)
   }
-  /*
-   * A failed probe must not overwrite the last good document, and it must not be
-   * presented as a success either. The caller still gets THIS round's rows (with
-   * their `creditsErrorKind`), plus `stale` and the timestamp of the numbers the
-   * card may still be showing.
-   */
-  if (previous === undefined) {
-    statusCache.set(region, { at: started, doc, signature, failedAt: started })
-    return { ...doc, cachedAt: new Date(started).toISOString(), stale: true }
-  }
-  if (previous.failedAt === undefined) statusCache.set(region, { ...previous, failedAt: started })
-  return {
-    ...doc,
-    cachedAt: new Date(started).toISOString(),
-    stale: true,
-    lastSuccessAt: new Date(previous.at).toISOString(),
-  }
+
+  await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
+  return { probes, failed }
 }
 
 /**
  * One region's status document, cached for {@link POOL_STATUS_TTL_MS}.
  *
- * `force` bypasses the cached answer and starts its own flight. Neither path
- * touches cooldown state on a hit: only a fresh probe may clear or set a
- * credential-dead mark, because only a fresh probe actually asked the upstream.
+ * The cache holds probe results, never the assembled document: the document
+ * mixes in pool state and scheduler state that can change without an upstream
+ * trip (a claim finishing, an account being disabled), and freezing those for
+ * 90 seconds is a bug, not a saving.
+ *
+ * `force` bypasses the cached answer and starts its own flight; a normal poll
+ * that arrives while a forced probe runs simply waits for it. A cache hit is a
+ * pure read: no probe, no cooldown write, no state change.
  */
 export async function poolWebStatus(
   deps: PoolStatusRouteOptions,
@@ -1237,12 +1358,20 @@ export async function poolWebStatus(
     && cached !== undefined
     && cached.signature === signature
     && Date.now() - cached.at < POOL_STATUS_TTL_MS) {
-    return cachedStatusView(cached)
+    return assemblePoolWebStatus(deps, region, cached.probes, {
+      cachedAt: new Date(cached.at).toISOString(),
+      ...(cached.failed ? { stale: true } : {}),
+      ...(cached.lastSuccessAt === undefined ? {} : { lastSuccessAt: new Date(cached.lastSuccessAt).toISOString() }),
+    })
+  }
+  if (options.force !== true) {
+    const forced = forceFlight.get(region)
+    if (forced !== undefined) return await forced
   }
   const flights = options.force === true ? forceFlight : normalFlight
   const existing = flights.get(region)
   if (existing !== undefined) return await existing
-  const run = probeAndCache(deps, region, signature)
+  const run = runProbe(deps, region, signature)
   flights.set(region, run)
   try {
     return await run
@@ -1251,10 +1380,47 @@ export async function poolWebStatus(
   }
 }
 
-async function buildPoolWebStatus(
+async function runProbe(
   deps: PoolStatusRouteOptions,
-  region: PoolRegion = 'cn',
+  region: PoolRegion,
+  signature: string,
 ): Promise<PoolWebStatus> {
+  const started = Date.now()
+  const isCurrent = beginProbe(region)
+  const { probes, failed } = await probeAccountRows(deps, region, isCurrent)
+  const previous = statusCache.get(region)
+  if (isCurrent()) {
+    const lastSuccessAt = failed ? previous?.lastSuccessAt : started
+    statusCache.set(region, {
+      at: started,
+      signature,
+      probes,
+      failed,
+      ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
+    })
+  }
+  return assemblePoolWebStatus(deps, region, probes, {
+    cachedAt: new Date(started).toISOString(),
+    ...(failed ? { stale: true } : {}),
+    ...(failed && previous?.lastSuccessAt !== undefined
+      ? { lastSuccessAt: new Date(previous.lastSuccessAt).toISOString() }
+      : {}),
+  })
+}
+
+/**
+ * Build the document served to the card.
+ *
+ * Everything here is cheap and current: rows are rebuilt from the pool, so a
+ * dead mark, a finished claim or a newly disabled account shows up immediately
+ * instead of waiting for the cache. Only the probe answers are merged in.
+ */
+function assemblePoolWebStatus(
+  deps: PoolStatusRouteOptions,
+  region: PoolRegion,
+  probes: ReadonlyMap<string, AccountProbes>,
+  meta: { cachedAt?: string; stale?: boolean; lastSuccessAt?: string } = {},
+): PoolWebStatus {
   // Only this region's accounts: the two gateways are separate providers, and
   // a card tab must never show the other region's credits or accounts.
   const accounts = deps.pool.list(region)
@@ -1276,15 +1442,8 @@ async function buildPoolWebStatus(
   // The selection the card diffs its draft against. Sourced from the
   // catalog, which is where the settings section pushes it.
   const selection: PoolWebModelSelection = deps.catalogs[region].currentSelection()
-  const rows: PoolWebAccount[] = new Array<PoolWebAccount>(accounts.length)
   const now = Date.now()
-  /**
-   * One account's live probes.
-   *
-   * The two calls stay sequential inside an account: a dead sign-in must not be
-   * probed for check-in, and the mark this iteration makes decides that.
-   */
-  const probe = async (account: (typeof accounts)[number], index: number): Promise<void> => {
+  const rows: PoolWebAccount[] = accounts.map(account => {
     const row = toWebAccount(
       account,
       deps.pool.isDisabled(account.id),
@@ -1292,100 +1451,24 @@ async function buildPoolWebStatus(
       deps.pool.creditReserveOf(account.id),
       deps.pool.isReserved(account.id),
     )
+    const probe = probes.get(account.id)
+    if (probe !== undefined) Object.assign(row, probe)
     // Today's automation take for this account, when the host wired a scheduler.
     // Absent means "earned nothing today", which the card renders as silence.
     const earned = deps.scheduler?.().earningsToday[account.id]
     if (earned !== undefined) Object.assign(row, { automationToday: earned })
-    // Dead sign-ins are skipped outright: the upstream already said no, so
-    // re-probing them on every card refresh only adds two guaranteed 401s per
-    // account (and a wall of red text the user cannot act on beyond signing in).
-    if (!row.cooling && row.credentialDead !== true) {
-      // Tracked locally as well as on the row: TypeScript keeps `row.credentialDead`
-      // narrowed to false here, and the check-in probe below must see the mark
-      // this iteration just made.
-      let deadNow = false
-      try {
-        const credits = await deps.client.fetchCredits(account.credential)
-        // Feed the pool too: the reserve check reads the last known balance, and
-        // the card refresh is the most frequent place we learn it. The expiry
-        // travels with it, because `expiry` mode sorts on it.
-        deps.pool.noteCredits(account.id, credits.total, credits.nearestExpiryMs)
-        // A live read is proof the sign-in works, so undo any earlier dead mark
-        // the same way a successful token refresh does.
-        deps.pool.clearCredentialDead(account.id)
-        Object.assign(row, { credits: {
-          total: credits.total,
-          packages: credits.packages,
-          ...credits.expiringSoon === undefined ? {} : { expiringSoon: credits.expiringSoon },
-          ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
-        } })
-      } catch (error: unknown) {
-        // The gateway answering HTML 401/403 is not a transient hiccup: it is
-        // the same proof of a stale sign-in that a revoked refresh token is. Mark
-        // the account dead here so the mark survives past the next refresh (which
-        // never sees this error when the token has not expired yet), the row goes
-        // red instead of printing a paragraph, and later refreshes skip the
-        // account entirely instead of earning the same 401 again.
-        if (isGatewayRejectionError(error)) {
-          deps.pool.penalizeCredentialDead(account.id)
-          deadNow = true
-          Object.assign(row, { credentialDead: true })
-        }
-        /*
-         * 分类与时间戳单独落一行。
-         *
-         * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
-         * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
-         * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
-         */
-        Object.assign(row, {
-          creditsError: safeMessage(error),
-          creditsErrorKind: upstreamFailureKind(error),
-          creditsErrorAt: new Date().toISOString(),
-        })
-      }
-      // A dead sign-in cannot check in either, and probing it is another
-      // guaranteed 401 — so the second probe is skipped, not just folded.
-      if (!deadNow) {
-        try {
-          const checkin = await deps.client.fetchCheckinStatus(account.credential)
-          const web: PoolWebCheckin = {
-            active: checkin.active,
-            todayCheckedIn: checkin.todayCheckedIn,
-            streakDays: checkin.streakDays,
-            dailyCredit: checkin.dailyCredit,
-            todayCredit: checkin.todayCredit,
-            isStreakDay: checkin.isStreakDay,
-            nextStreakDay: checkin.nextStreakDay,
-            streakBonusCredit: checkin.streakBonusCredit,
-          }
-          Object.assign(row, { checkin: web })
-        } catch (error: unknown) {
-          Object.assign(row, { checkinError: safeMessage(error) })
-        }
-        // The task board, for the same reason as the check-in probe: it answers
-        // "which rewards are still unclaimed" for THIS account, which neither
-        // the credit total nor the automation ledger can. Read-only.
-        try {
-          Object.assign(row, { tasks: await taskBoardOf(deps, account) })
-        } catch (error: unknown) {
-          Object.assign(row, { tasksError: safeMessage(error) })
-        }
-      }
-    }
-    rows[index] = row
-  }
-  await mapWithConcurrency(accounts, ACCOUNT_PROBE_CONCURRENCY, probe)
+    return row
+  })
   const cooling = rows.filter(row => row.cooling).length
-    // "In use now" is what actually served last, not what would serve next:
-    // under `balanced` the next pick is a weighted draw, so there is no fixed
-    // "next account" to report. Falls back to the head of the usable list before
-    // the first request of the process, when nothing has served yet.
-    const lastServed = deps.pool.lastServedId()
-    const lastServedHere = lastServed === undefined
-      ? undefined
-      : accounts.find(account => account.id === lastServed)
-    const firstUsable = lastServedHere ?? accounts.find(account => account.cooldownUntilMs <= now)
+  // "In use now" is what actually served last, not what would serve next:
+  // under `balanced` the next pick is a weighted draw, so there is no fixed
+  // "next account" to report. Falls back to the head of the usable list before
+  // the first request of the process, when nothing has served yet.
+  const lastServed = deps.pool.lastServedId()
+  const lastServedHere = lastServed === undefined
+    ? undefined
+    : accounts.find(account => account.id === lastServed)
+  const firstUsable = lastServedHere ?? accounts.find(account => account.cooldownUntilMs <= now)
   let shim: { running: boolean; baseUrl?: string }
   if (deps.shim === undefined) {
     shim = { running: false }
@@ -1468,7 +1551,7 @@ async function buildPoolWebStatus(
       ? {}
       : { catalogError: safeMessage(deps.catalogs[region].lastFetchError()) },
     // Files that were on disk but did not become accounts. Reported on every
-    // region's document for the same reason the ignore list is: it is a property
+    // region's document for the same reason as the ignore list is: it is a property
     // of the machine, and a short account list must be explainable from any tab.
     ...deps.pool.skippedFilesInOrder().length === 0
       ? {}
@@ -1478,8 +1561,10 @@ async function buildPoolWebStatus(
             reason: entry.reason,
           })),
         },
+    ...meta,
   }
 }
+
 /**
  * Mount the read-only routes on a context where `webServer` is available. The
  * caller uses `ctx.inject(['webServer'], ...)` so Desktop startup order cannot

@@ -528,8 +528,16 @@ export function credentialDeadReasonOf(
 ): CredentialDeadReason | undefined {
   if (refreshRevoked(account)) return 'revoked'
   const credential = account.credential
-  const refreshExpired = credential.refreshExpiresAtMs === undefined
-    || credential.refreshExpiresAtMs <= now
+  /**
+   * `undefined` / `0` means "unknown", not "expired".
+   *
+   * A credential written by the channel pack can carry a working refresh token
+   * and no refresh expiry at all. Treating that as expired marked a renewable
+   * account dead — and the check-in and scheduler gates then refused to renew
+   * it, which is exactly the account that would have recovered on its own.
+   */
+  const refreshExpiresAt = credential.refreshExpiresAtMs
+  const refreshExpired = refreshExpiresAt !== undefined && refreshExpiresAt > 0 && refreshExpiresAt <= now
   if (credential.expiresAtMs > 0 && credential.expiresAtMs <= now && refreshExpired) return 'expired'
   if ((account.credentialDeadUntilMs ?? 0) > now) return 'gateway_rejected'
   return undefined

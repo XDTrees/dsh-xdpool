@@ -15,11 +15,15 @@ const balancePanel = read('src/client/BalancePanel.tsx')
 const webStatus = read('src/web-status.ts')
 
 describe('CreditDot', () => {
-  it('轮询走缓存，打开卡片才是强制探测', () => {
+  it('轮询走缓存，打开卡片与「立即刷新」都是强制探测', () => {
     expect(creditDot).toContain("const statusQuery = force ? 'refresh=1' : 'cache=1'")
     expect(creditDot).toContain('?region=cn&${statusQuery}')
     expect(creditDot).toContain('?region=global&${statusQuery}')
     expect(creditDot).toContain('if (open) void load(true)')
+    /* 复审 P2-6：刷新按钮曾经仍走 load()（cache=1），点了等于没点。 */
+    expect(creditDot).toContain('void load(true)')
+    const refreshButton = creditDot.slice(creditDot.indexOf('aria-label="立即刷新"'))
+    expect(refreshButton.slice(0, 200)).toContain('void load(true)')
   })
 
   it('页面隐藏时不轮询，回来立刻补一次', () => {
@@ -74,12 +78,19 @@ describe('服务端契约', () => {
   })
 
   it('命中缓存不得写冷却（命中分支里没有 pen/clear 调用）', () => {
-    const hit = webStatus.indexOf('function cachedStatusView')
-    const probe = webStatus.indexOf('async function probeAndCache')
-    expect(hit).toBeGreaterThan(-1)
-    expect(probe).toBeGreaterThan(hit)
-    const body = webStatus.slice(hit, probe)
-    expect(body).not.toContain('clearCredentialDead')
-    expect(body).not.toContain('penalizeCredentialDead')
+    /* 命中直接走组装；组装只读探测结果，不碰池状态。 */
+    const hitStart = webStatus.indexOf('export async function poolWebStatus')
+    const runStart = webStatus.indexOf('async function runProbe')
+    expect(hitStart).toBeGreaterThan(-1)
+    expect(runStart).toBeGreaterThan(hitStart)
+    const hitBody = webStatus.slice(hitStart, runStart)
+    expect(hitBody).not.toContain('clearCredentialDead')
+    expect(hitBody).not.toContain('penalizeCredentialDead')
+
+    const assembleStart = webStatus.indexOf('function assemblePoolWebStatus')
+    expect(assembleStart).toBeGreaterThan(-1)
+    const assembleBody = webStatus.slice(assembleStart, assembleStart + 8000)
+    expect(assembleBody).not.toContain('clearCredentialDead')
+    expect(assembleBody).not.toContain('penalizeCredentialDead')
   })
 })
