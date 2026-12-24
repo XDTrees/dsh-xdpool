@@ -1446,7 +1446,12 @@ async function runProbe(
   const failed = probeFailed || (probed === 0 && total > 0)
   const previous = statusCache.get(region)
   if (isCurrent()) {
-    const lastSuccessAt = failed ? previous?.lastSuccessAt : started
+    /*
+     * `lastSuccessAt` moves only when something was actually probed and nothing
+     * failed. An empty pool is not a failure, but it is not a success either —
+     * stamping `started` there would claim a probe that never happened.
+     */
+    const lastSuccessAt = failed || probed === 0 ? previous?.lastSuccessAt : started
     statusCache.set(region, {
       at: started,
       signature,

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkBuddyAccountPool, credentialDeadReasonOf } from '../src/accounts.ts'
+import { accountStorePath, withRefreshLease } from '../src/account-store.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { GATEWAY_REJECTION_MESSAGE, type WorkBuddyUpstreamClient } from '../src/upstream.ts'
 import {
@@ -551,5 +552,181 @@ describe('没有成功探测的轮次不产生成功时间', () => {
     const cached = await poolWebStatus(deps, 'cn')
     expect(cached.stale).toBe(true)
     expect(cached.lastSuccessAt).toBeUndefined()
+  })
+})
+
+/**
+ * 复审三（P2-3 边界）：空账号池不是失败，但也没有发生任何探测 —— 不许写成功时间。
+ */
+describe('空账号池不伪造 lastSuccessAt', () => {
+  it('没有账号时不标 stale，也不产生 lastSuccessAt', async () => {
+    const { deps } = await fixture({})
+    const first = await poolWebStatus(deps, 'cn')
+    expect(first.stale).toBeUndefined()
+    expect(first.lastSuccessAt).toBeUndefined()
+
+    const cached = await poolWebStatus(deps, 'cn')
+    expect(cached.cachedAt).toBeDefined()
+    expect(cached.stale).toBeUndefined()
+    expect(cached.lastSuccessAt).toBeUndefined()
+  })
+})
+
+/**
+ * 复审三（P2-3 补测）：`credentialOutcome` 返回 deferred 时跳过本轮，
+ * 既不判失败也不伪造成功时间。
+ */
+describe('deferred 跳过探测不产生成功时间', () => {
+  it('租约被占时：无上游请求、无死标记、stale 且无 lastSuccessAt', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'xd-status-cache-home-'))
+    homes.push(home)
+    const savedHome = process.env['DSH_HOME']
+    const savedWait = process.env['DSH_XDPOOL_REFRESH_LEASE_WAIT_MS']
+    process.env['DSH_HOME'] = home
+    process.env['DSH_XDPOOL_REFRESH_LEASE_WAIT_MS'] = '60'
+    try {
+      const dir = await mkdtemp(join(tmpdir(), 'xd-status-cache-'))
+      homes.push(dir)
+      const auth = join(dir, 'auth')
+      await mkdir(auth, { recursive: true })
+      await writeFile(join(auth, 'workbuddy-desktop.info'), JSON.stringify({
+        auth: {
+          accessToken: 'token-expired',
+          refreshToken: 'refresh-live',
+          expiresAt: Date.now() - 60_000,
+          refreshExpiresAt: Date.now() + 30 * 24 * 3_600_000,
+          domain: '',
+        },
+        account: { uid: `uid-deferred-${'0'.repeat(20)}`, uin: '60000000001', nickname: 'Deferred' },
+      }), 'utf8')
+
+      const calls: string[] = []
+      const client = {
+        async refreshToken() { calls.push('refresh'); return { accessToken: 'x', expiresInSec: 3600 } },
+        async fetchCredits() { calls.push('credits'); return { total: 1, packages: [] } },
+        async fetchCheckinStatus() { calls.push('checkin'); return CHECKIN },
+        async listTasks() { calls.push('tasks'); return [] },
+      } as unknown as WorkBuddyUpstreamClient
+
+      const pool = new WorkBuddyAccountPool({ authDirs: [auth], persistent: true, client })
+      await pool.scan()
+      const penalized = vi.spyOn(pool, 'penalizeCredentialDead')
+      const deps: PoolStatusRouteOptions = {
+        pool,
+        catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+        client,
+      }
+
+      const doc = await withRefreshLease(accountStorePath(), async () => await poolWebStatus(deps, 'cn'))
+      expect(calls.filter(call => call === 'credits' || call === 'checkin' || call === 'tasks')).toEqual([])
+      expect(penalized).not.toHaveBeenCalled()
+      expect(doc.accounts[0]?.credentialDead).toBe(false)
+      expect(doc.stale).toBe(true)
+      expect(doc.lastSuccessAt).toBeUndefined()
+
+      const cached = await poolWebStatus(deps, 'cn')
+      expect(cached.stale).toBe(true)
+      expect(cached.lastSuccessAt).toBeUndefined()
+    } finally {
+      if (savedHome === undefined) delete process.env['DSH_HOME']
+      else process.env['DSH_HOME'] = savedHome
+      if (savedWait === undefined) delete process.env['DSH_XDPOOL_REFRESH_LEASE_WAIT_MS']
+      else process.env['DSH_XDPOOL_REFRESH_LEASE_WAIT_MS'] = savedWait
+    }
+  })
+})
+
+/**
+ * 复审三（P2-1 并发边界）：旧请求先完成时，它只能清掉自己的引用；
+ * 第三个请求必须加入仍在飞的新请求，而不是再起一次探测。
+ */
+describe('旧请求完成不误清新请求的在飞引用', () => {
+  it('旧请求先完成，第三个请求复用新请求', async () => {
+    const { deps, setCredits } = await fixture({ cn: 1 })
+    /* 让 scan() 的到期预热先跑完，计数只算本用例的探测。 */
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const gates: Array<() => void> = []
+    let index = 0
+    setCredits(async () => {
+      index += 1
+      const mine = index
+      if (mine <= 2) {
+        await new Promise<void>(resolve => { gates[mine] = resolve })
+      }
+      return { total: mine === 1 ? 10 : 20, packages: [] }
+    })
+
+    const first = poolWebStatus(deps, 'cn')
+    await settle()
+    invalidatePoolStatus('cn')
+    const second = poolWebStatus(deps, 'cn')
+    await settle()
+
+    /* 旧请求先完成（它的 finally 不能删掉新请求的引用）。 */
+    gates[1]!()
+    await first
+
+    const third = poolWebStatus(deps, 'cn')
+    await settle()
+
+    gates[2]!()
+    const [secondDoc, thirdDoc] = await Promise.all([second, third])
+
+    /* 只有两次探测：旧请求一次、新请求一次；第三个请求复用了新请求。 */
+    expect(secondDoc.accounts[0]?.credits?.total).toBe(20)
+    expect(thirdDoc.accounts[0]?.credits?.total).toBe(20)
+    expect(index).toBe(2)
+  })
+})
+
+/**
+ * 复审三（P1 阻断项）：渠道包账号的续期归渠道包，XDPool 不碰它的 refresh token。
+ */
+describe('渠道包来源账号不交给 XDPool 续期', () => {
+  it('sourcePath=channel-pack:* 时 credentialOutcome 不发起续期，/status 用现有凭据探测', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xd-status-cache-'))
+    homes.push(dir)
+    const auth = join(dir, 'auth')
+    await mkdir(auth, { recursive: true })
+    await writeFile(join(auth, 'workbuddy-desktop.info'), JSON.stringify({
+      auth: {
+        accessToken: 'pack-token',
+        refreshToken: 'pack-refresh',
+        expiresAt: Date.now() - 60_000,
+        refreshExpiresAt: Date.now() + 30 * 24 * 3_600_000,
+        domain: '',
+      },
+      account: { uid: `uid-pack-${'0'.repeat(20)}`, uin: '70000000001', nickname: 'PackSourced' },
+    }), 'utf8')
+
+    const calls: string[] = []
+    const client = {
+      async refreshToken() { calls.push('refresh'); return { accessToken: 'should-not-happen', expiresInSec: 3600 } },
+      async fetchCredits() { calls.push('credits'); return { total: 55, packages: [] } },
+      async fetchCheckinStatus() { calls.push('checkin'); return CHECKIN },
+      async listTasks() { calls.push('tasks'); return [] },
+    } as unknown as WorkBuddyUpstreamClient
+
+    const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
+    await pool.scan()
+    const account = pool.list('cn')[0]!
+    /* 模拟从渠道包合并进来的账号：来源标记是 channel-pack:*。 */
+    account.credential.sourcePath = 'channel-pack:buddy:BUDDY_ACCOUNT_X'
+
+    const outcome = await pool.credentialOutcome(account.id)
+    expect(outcome.kind).toBe('ok')
+    if (outcome.kind === 'ok') expect(outcome.credential.accessToken).toBe('pack-token')
+    expect(calls).not.toContain('refresh')
+
+    const deps: PoolStatusRouteOptions = {
+      pool,
+      catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+      client,
+    }
+    const doc = await poolWebStatus(deps, 'cn')
+    expect(doc.accounts[0]?.credits?.total).toBe(55)
+    /* 探测用的是渠道包给的现有凭据，没有第二次续期所有权。 */
+    expect(calls).not.toContain('refresh')
+    expect(calls.filter(call => call === 'credits')).toHaveLength(1)
   })
 })

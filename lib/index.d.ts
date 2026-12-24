@@ -2064,6 +2064,14 @@ export declare class WorkBuddyAccountPool {
    *
    * `unpersisted` is a successful rotation whose store write failed; the token
    * in memory is the one the upstream just issued, so it is usable now.
+   *
+   * A credential that came from the channel pack (`sourcePath` starts with
+   * `channel-pack:`) is NOT renewed here. Its refresh token also lives in the
+   * pack's own store, and the pack renews it on its own schedule; spending it
+   * from this pool as well would be two owners on one token — the pack does not
+   * take this pool's lease, so a rotation here would leave the pack replaying a
+   * spent token (and this pool replaying the pack's). The stored credential is
+   * returned as-is; whoever owns the sign-in refreshes it.
    */
   credentialOutcome(id: string): Promise<CredentialOutcome>;
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
