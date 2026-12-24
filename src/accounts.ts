@@ -1153,6 +1153,7 @@ type RefreshOutcome = 'ok' | 'revoked' | 'deferred' | 'unpersisted'
 export type CredentialOutcome =
   | { kind: 'ok'; credential: WorkBuddyCredential }
   | { kind: 'deferred' }
+  | { kind: 'externally-managed' }
   | { kind: 'unavailable' }
 
 /**
@@ -2008,6 +2009,18 @@ export class WorkBuddyAccountPool {
     if (account === undefined) return
     const now = Date.now()
     if ((account.credentialDeadUntilMs ?? 0) > now) return
+    /*
+     * A channel-pack credential whose access token is expired (or expiring
+     * inside the safety lead) is waiting for the pack to renew it. Reading its
+     * credits with the stale token is an upstream call that can only 401, so it
+     * is skipped here just as the status probe skips it — no dead mark is
+     * written and no request is spent on an account this pool cannot renew.
+     */
+    if (isChannelPackSource(account.credential.sourcePath)
+      && account.credential.expiresAtMs > 0
+      && account.credential.expiresAtMs <= now + this.refreshMarginMs) {
+      return
+    }
     if (this.expiryWarmInflight.has(accountId)) return
     const reading = this.expiryReadingOf(accountId, now)
     // `none` is a finished answer and never expires; `at` is good until the TTL
@@ -3059,6 +3072,25 @@ export class WorkBuddyAccountPool {
     const account = this.accounts.find(item => item.id === id)
     if (account === undefined) return { kind: 'unavailable' }
     if (isChannelPackSource(account.credential.sourcePath)) {
+      /**
+       * The channel pack owns this account's renewal, so this pool never spends
+       * its refresh token. But returning the stored credential unconditionally
+       * was wrong in one direction: once the access token is expired (or
+       * expiring inside the same safety lead the refresh path uses), probing
+       * with it only earns a guaranteed gateway 401, which the status route
+       * then reads as a rejected sign-in and marks the account dead — an account
+       * this pool cannot revive, because the pack is the one that renews it.
+       *
+       * `externally-managed` tells the caller the truth: the credential is not
+       * usable right now and its renewal is someone else's job. Callers skip the
+       * probe and the dead mark, and wait for the pack to renew and the next
+       * scan to import the fresh token. A credential whose expiry is unknown
+       * (`expiresAtMs <= 0`) is still probed: nothing proves it is stale.
+       */
+      const credential = account.credential
+      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= Date.now() + this.refreshMarginMs) {
+        return { kind: 'externally-managed' }
+      }
       return { kind: 'ok', credential: account.credential }
     }
     const outcome = await this.refreshOutcome(account)

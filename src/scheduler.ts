@@ -1347,6 +1347,16 @@ export class WorkBuddyScheduler {
                 this.logger.info?.(`automation checkin ${account.label}: refresh deferred by another process; skipped`)
                 break
               }
+              /**
+               * 渠道包账号的访问令牌已过期（或临期）：续期归渠道包，本池不拥有
+               * 续期权。跳过本次签到，不拿旧 token 去撞必 401 的请求，也不写
+               * 死标记 —— 账号并未失效，等待渠道包续期后由 scan 导入新凭据。
+               */
+              if (fresh.kind === 'externally-managed') {
+                detail.push('签到跳过：账号由渠道包负责续期，当前访问令牌已过期，等待外部续期后重试')
+                this.logger.info?.(`automation checkin ${account.label}: credential is externally managed and expired; skipped`)
+                break
+              }
               if (fresh.kind !== 'ok') {
                 detail.push('签到跳过：登录已失效，请在账号池卡片点「重新登录」或「添加账号」重新授权')
                 this.logger.warn?.(`automation checkin ${account.label}: credential could not be refreshed; skipped`)

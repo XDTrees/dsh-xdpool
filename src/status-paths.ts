@@ -1141,6 +1141,14 @@ export interface PoolWebAccount {
    */
   credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected'
   /**
+   * The credential comes from the channel pack, whose renewal this pool does not
+   * own, and its access token is expired or expiring inside the safety lead. The
+   * account is NOT dead — it is waiting for the pack to renew it and the next
+   * scan to import the fresh token. Distinct from `credentialDead`: no upstream
+   * call is made while this is set, and no dead mark is written.
+   */
+  externallyManaged?: boolean
+  /**
    * Per-model cooldowns currently active. The account is NOT `cooling` while a
    * model is limited — its other models still serve — but each entry tells the
    * card which model is out until when (e.g. `hy4-preview` cooling to 10:14,

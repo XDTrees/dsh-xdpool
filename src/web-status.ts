@@ -1127,7 +1127,9 @@ export const POOL_STATUS_TTL_MS = 90_000
  */
 type AccountProbes = Pick<
   PoolWebAccount,
-  'credits' | 'creditsError' | 'creditsErrorKind' | 'creditsErrorAt' | 'checkin' | 'checkinError' | 'tasks' | 'tasksError'
+  | 'credits' | 'creditsError' | 'creditsErrorKind' | 'creditsErrorAt'
+  | 'checkin' | 'checkinError' | 'tasks' | 'tasksError'
+  | 'externallyManaged'
 >
 
 interface PoolStatusCacheEntry {
@@ -1287,6 +1289,19 @@ async function probeAccountRows(
     const outcome = typeof deps.pool.credentialOutcome === 'function'
       ? await deps.pool.credentialOutcome(account.id)
       : { kind: 'ok' as const, credential: account.credential }
+    /*
+     * A channel-pack credential whose access token is expired (or expiring
+     * inside the safety lead) is NOT probed. The pack owns its renewal; sending
+     * the stale token only earns a guaranteed gateway 401, which would be read
+     * as a rejected sign-in and written as a dead mark on an account this pool
+     * cannot revive. Mark the row as waiting for the external renewal instead,
+     * spend no upstream call, and write no dead mark.
+     */
+    if (outcome.kind === 'externally-managed') {
+      const waiting: AccountProbes = { externallyManaged: true }
+      probes.set(account.id, waiting)
+      return
+    }
     if (outcome.kind !== 'ok') return
     const credential = outcome.credential
     probed += 1
@@ -1881,6 +1896,17 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
             return json(res, 409, {
               code: 'refresh-deferred',
               error: '这个账号的凭据正在由另一个进程续期，本次没有发起领取；请稍后重试',
+            })
+          }
+          /**
+           * 渠道包账号的访问令牌已过期（或临期）：续期归渠道包，本池不拥有
+           * 续期权，也不该拿旧 token 去撞一次必 401 的请求。返回「等待外部
+           * 续期」，既不发请求，也不写死标记 —— 账号并未失效，只是暂时不可用。
+           */
+          if (outcome.kind === 'externally-managed') {
+            return json(res, 409, {
+              code: 'externally-managed',
+              error: '这个账号由渠道包负责续期，当前访问令牌已过期，正在等待渠道包续期；请稍后重试',
             })
           }
           if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })

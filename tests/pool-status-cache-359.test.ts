@@ -692,7 +692,7 @@ describe('渠道包来源账号不交给 XDPool 续期', () => {
       auth: {
         accessToken: 'pack-token',
         refreshToken: 'pack-refresh',
-        expiresAt: Date.now() - 60_000,
+        expiresAt: Date.now() + 3_600_000,
         refreshExpiresAt: Date.now() + 30 * 24 * 3_600_000,
         domain: '',
       },
@@ -715,7 +715,7 @@ describe('渠道包来源账号不交给 XDPool 续期', () => {
 
     const outcome = await pool.credentialOutcome(account.id)
     expect(outcome.kind).toBe('ok')
-    if (outcome.kind === 'ok') expect(outcome.credential.accessToken).toBe('pack-token')
+    if (outcome.kind === 'ok') expect(outcome.credential.accessToken).toBe(account.credential.accessToken)
     expect(calls).not.toContain('refresh')
 
     const deps: PoolStatusRouteOptions = {
