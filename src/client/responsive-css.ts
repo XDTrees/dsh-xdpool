@@ -267,7 +267,7 @@ export const RESPONSIVE_CSS = `
   display:inline-flex;align-items:center;justify-content:center;
   padding:0 10px;border:0;border-radius:6px 6px 0 0;
   background:transparent;color:var(--muted);
-  font-size:12px;white-space:nowrap;
+  font-size:12px;white-space:nowrap;text-decoration:none;box-sizing:border-box;
 }
 .app .dsm-xdpool-topnav-item:hover{color:var(--text)}
 .app .dsm-xdpool-topnav-item[aria-current="page"]{
@@ -369,7 +369,7 @@ export const RESPONSIVE_CSS = `
 .app .dsm-xdpool-drawer-item{
   display:flex;align-items:center;gap:10px;width:100%;min-height:42px;
   padding:0 10px;border:0;border-radius:8px;background:transparent;
-  color:var(--muted);font-size:13px;text-align:left;
+  color:var(--muted);font-size:13px;text-align:left;text-decoration:none;box-sizing:border-box;
 }
 .app .dsm-xdpool-drawer-item:hover{background:var(--surface-2);color:var(--text)}
 .app .dsm-xdpool-drawer-item[aria-current="page"]{

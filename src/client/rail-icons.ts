@@ -12,6 +12,7 @@ const LOGIN_ICON = '<path d="M4 8V5a1 1 0 011-1h14a1 1 0 011 1v3M4 16v3a1 1 0 00
 
 export const RAIL_ICONS = {
   pool: '<path d="M3 7h18M3 12h18M3 17h12"/>',
+  xdapi: '<circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18"/>',
   channels: LOGIN_ICON,
   login: LOGIN_ICON,
   aggregate: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',

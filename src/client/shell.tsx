@@ -44,6 +44,8 @@ export interface ShellTab {
   id: string
   label: string
   num?: number | undefined
+  /** Optional external URL; clicking opens the site instead of switching tabs. */
+  href?: string | undefined
 }
 export interface PoolShellProps {
   t?: Translate | undefined
@@ -100,13 +102,37 @@ export function rememberedShellTab(): string | undefined {
 
 export function initialShellTab<T extends string>(
   remembered: string | undefined,
-  tabs: readonly { id: T }[],
+  tabs: readonly { id: T; href?: string | undefined }[],
 ): T | undefined {
   // 记住的那个 id 必须真的在这份列表里 —— 换过版本之后它可能已经不存在，
   // 那时回到第一个，而不是渲染一个空页。
   const known = tabs.some(tab => tab.id === remembered)
+  const matched = tabs.find(tab => tab.id === remembered)
+  const isExternal = matched !== undefined && typeof matched.href === 'string' && matched.href !== ''
+  const firstPage = tabs.find(tab => typeof tab.href !== 'string' || tab.href === '') ?? tabs[0]
   // 空列表时返回 '' —— 调用方据此渲染空页，而不是崩
-  return known ? (remembered as T) : (tabs[0]?.id ?? ('' as T))
+  return known && !isExternal ? (remembered as T) : (firstPage?.id ?? ('' as T))
+}
+
+function inDshGoWebView(): boolean {
+  if (typeof window === 'undefined') return false
+  const host = window as unknown as { __dshApp?: unknown }
+  if (host.__dshApp !== undefined) return true
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /\bAndroid\b/iu.test(ua) && /;\s*wv[;)]/iu.test(ua)
+}
+
+function handleExternalTabClick(
+  event: React.MouseEvent<HTMLAnchorElement>,
+  href: string,
+  after?: () => void,
+): void {
+  after?.()
+  if (inDshGoWebView()) {
+    event.preventDefault()
+    window.location.assign(href)
+  }
 }
 
 function rememberTab(id: string): void {
@@ -326,8 +352,10 @@ export function PoolShell({
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
     if (step === 0) return
     event.preventDefault()
-    const at = tabs.findIndex(tab => tab.id === active)
-    const next = tabs[(at + step + tabs.length) % tabs.length]
+    const pageTabs = tabs.filter(tab => tab.href === undefined || tab.href === '')
+    if (pageTabs.length === 0) return
+    const at = pageTabs.findIndex(tab => tab.id === active)
+    const next = pageTabs[(at + step + pageTabs.length) % pageTabs.length]
     if (next !== undefined) select(next.id)
   }, [active, select, tabs])
 
@@ -364,23 +392,40 @@ export function PoolShell({
         {brand}
         {modeControl}
         {tabs.map(tab => (
-          /*
-            选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
-            之前只写了 aria-selected，于是左栏永远没有选中高亮。
-          */
-          <button
-            key={tab.id}
-            type="button"
-            className="rail-item"
-            title={tab.label}
-            aria-current={tab.id === active ? 'page' : undefined}
-            onClick={() => { select(tab.id) }}
-          >
-            {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-              <RailIcon name={tab.id as RailIconName} />
-            )}
-            <span>{tab.label}</span>
-          </button>
+          tab.href !== undefined && tab.href !== '' ? (
+            <a
+              key={tab.id}
+              className="rail-item"
+              href={tab.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={tab.label}
+              onClick={event => { handleExternalTabClick(event, tab.href!) }}
+            >
+              {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                <RailIcon name={tab.id as RailIconName} />
+              )}
+              <span>{tab.label}</span>
+            </a>
+          ) : (
+            /*
+              选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
+              之前只写了 aria-selected，于是左栏永远没有选中高亮。
+            */
+            <button
+              key={tab.id}
+              type="button"
+              className="rail-item"
+              title={tab.label}
+              aria-current={tab.id === active ? 'page' : undefined}
+              onClick={() => { select(tab.id) }}
+            >
+              {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                <RailIcon name={tab.id as RailIconName} />
+              )}
+              <span>{tab.label}</span>
+            </button>
+          )
         ))}
       </nav>
       )}
@@ -399,16 +444,30 @@ export function PoolShell({
           </div>
           <nav className="dsm-xdpool-topnav" aria-label={'Pages'} onKeyDown={onKeyDown}>
             {tabs.map(tab => (
-              <button
-                key={tab.id}
-                type="button"
-                className="dsm-xdpool-topnav-item"
-                title={tab.label}
-                aria-current={tab.id === active ? 'page' : undefined}
-                onClick={() => { select(tab.id) }}
-              >
-                {tab.label}
-              </button>
+              tab.href !== undefined && tab.href !== '' ? (
+                <a
+                  key={tab.id}
+                  className="dsm-xdpool-topnav-item"
+                  href={tab.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={tab.label}
+                  onClick={event => { handleExternalTabClick(event, tab.href!) }}
+                >
+                  {tab.label}
+                </a>
+              ) : (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className="dsm-xdpool-topnav-item"
+                  title={tab.label}
+                  aria-current={tab.id === active ? 'page' : undefined}
+                  onClick={() => { select(tab.id) }}
+                >
+                  {tab.label}
+                </button>
+              )
             ))}
           </nav>
         </header>
@@ -463,18 +522,35 @@ export function PoolShell({
             </div>
             <nav className="dsm-xdpool-drawer-nav" aria-label={'Pages'} onKeyDown={onKeyDown}>
               {tabs.map(tab => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className="dsm-xdpool-drawer-item"
-                  aria-current={tab.id === active ? 'page' : undefined}
-                  onClick={() => { select(tab.id); setDrawerOpen(false) }}
-                >
-                  {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-                    <RailIcon name={tab.id as RailIconName} />
-                  )}
-                  <span>{tab.label}</span>
-                </button>
+                tab.href !== undefined && tab.href !== '' ? (
+                  <a
+                    key={tab.id}
+                    className="dsm-xdpool-drawer-item"
+                    href={tab.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={tab.label}
+                    onClick={event => { handleExternalTabClick(event, tab.href!, () => { setDrawerOpen(false) }) }}
+                  >
+                    {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                      <RailIcon name={tab.id as RailIconName} />
+                    )}
+                    <span>{tab.label}</span>
+                  </a>
+                ) : (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    className="dsm-xdpool-drawer-item"
+                    aria-current={tab.id === active ? 'page' : undefined}
+                    onClick={() => { select(tab.id); setDrawerOpen(false) }}
+                  >
+                    {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                      <RailIcon name={tab.id as RailIconName} />
+                    )}
+                    <span>{tab.label}</span>
+                  </button>
+                )
               ))}
             </nav>
           </aside>

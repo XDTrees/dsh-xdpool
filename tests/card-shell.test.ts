@@ -303,6 +303,36 @@ describe('the shared per-model component', () => {
     expect(enHas(locales, 'chan.modelsUnavailable')).toBe(true)
   })
 })
+
+describe('xd API navigation entry', () => {
+  const railIcons = readFileSync(new URL('../src/client/rail-icons.ts', import.meta.url), 'utf8')
+
+  it('places xd API directly below Account pool with the expected URL', () => {
+    expect(card).toContain("const XD_API_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'")
+    const poolIdx = card.indexOf("{ id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' }")
+    const xdApiIdx = card.indexOf("{ id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API', href: XD_API_URL }")
+    const magpieIdx = card.indexOf("{ id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' }")
+    expect(poolIdx).toBeGreaterThan(-1)
+    expect(xdApiIdx).toBeGreaterThan(poolIdx)
+    expect(magpieIdx).toBeGreaterThan(xdApiIdx)
+  })
+
+  it('provides locales, icon, external anchor rendering, and never remembers external tabs as active page', () => {
+    expect(enHas(locales, 'shell.tabXdApi')).toBe(true)
+    expect(zhHas(locales, 'shell.tabXdApi')).toBe(true)
+    expect(locales).toContain("'shell.tabXdApi': 'xd API'")
+    expect(railIcons).toContain('xdapi:')
+    expect(shell).toContain('target="_blank"')
+    expect(shell).toContain('rel="noopener noreferrer"')
+    const tabsWithExternal = [
+      { id: 'pool', label: 'Account pool' },
+      { id: 'xdapi', label: 'xd API', href: 'https://apixd.top/sign-up?aff=W33LN796F2P9' },
+      { id: 'aggregate', label: 'Providers' },
+    ] as const
+    expect(initialShellTab('xdapi', tabsWithExternal)).toBe('pool')
+    expect(initialShellTab('aggregate', tabsWithExternal)).toBe('aggregate')
+  })
+})
 /**
  * Whether the zh table declares a key.
  *

@@ -566,8 +566,10 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * page and then swaps to another one, which on a slow paint is a visible
    * flash of the wrong page's content.
    */
+  const XD_API_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
+    { id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API', href: XD_API_URL },
     { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
