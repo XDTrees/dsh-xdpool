@@ -44,10 +44,6 @@ export interface ShellTab {
   id: string
   label: string
   num?: number | undefined
-  /** Optional external URL; clicking opens the site instead of switching tabs. */
-  href?: string | undefined
-  /** Optional callback invoked when an external-link tab is opened. */
-  onOpen?: (() => void) | undefined
 }
 export interface PoolShellProps {
   t?: Translate | undefined
@@ -104,74 +100,13 @@ export function rememberedShellTab(): string | undefined {
 
 export function initialShellTab<T extends string>(
   remembered: string | undefined,
-  tabs: readonly { id: T; href?: string | undefined }[],
+  tabs: readonly { id: T }[],
 ): T | undefined {
   // 记住的那个 id 必须真的在这份列表里 —— 换过版本之后它可能已经不存在，
   // 那时回到第一个，而不是渲染一个空页。
   const known = tabs.some(tab => tab.id === remembered)
-  const matched = tabs.find(tab => tab.id === remembered)
-  const isExternal = matched !== undefined && typeof matched.href === 'string' && matched.href !== ''
-  const firstPage = tabs.find(tab => typeof tab.href !== 'string' || tab.href === '') ?? tabs[0]
   // 空列表时返回 '' —— 调用方据此渲染空页，而不是崩
-  return known && !isExternal ? (remembered as T) : (firstPage?.id ?? ('' as T))
-}
-
-/** First-visit referral sign-up link for xd API; redirects to /dashboard once signed in. */
-export const XD_API_SIGNUP_URL = 'https://apixd.top/sign-up?aff=W33LN796F2P9'
-/** Direct xd API dashboard URL used on every subsequent visit. */
-export const XD_API_HOME_URL = 'https://apixd.top/dashboard'
-/** localStorage key recording that xd API has been opened at least once. */
-export const XD_API_VISITED_KEY = 'xdpool.xdapi.visited'
-
-export function readXdApiVisited(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    return window.localStorage.getItem(XD_API_VISITED_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function markXdApiVisited(): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(XD_API_VISITED_KEY, '1')
-  } catch {
-    // Blocked storage still degrades cleanly to in-memory state for this session.
-  }
-}
-
-export function xdApiTargetUrl(visited: boolean): string {
-  return visited ? XD_API_HOME_URL : XD_API_SIGNUP_URL
-}
-
-function inDshGoWebView(): boolean {
-  if (typeof window === 'undefined') return false
-  const host = window as unknown as { __dshApp?: unknown }
-  if (host.__dshApp !== undefined) return true
-  if (typeof navigator === 'undefined') return false
-  const ua = navigator.userAgent
-  return /\bAndroid\b/iu.test(ua) && /;\s*wv[;)]/iu.test(ua)
-}
-
-function handleExternalTabClick(
-  event: React.MouseEvent<HTMLAnchorElement>,
-  href: string,
-  onOpen?: () => void,
-  after?: () => void,
-): void {
-  after?.()
-  if (inDshGoWebView()) {
-    event.preventDefault()
-    onOpen?.()
-    window.location.assign(href)
-    return
-  }
-  if (onOpen !== undefined) {
-    // Defer state transition until after the browser initiates navigation for the
-    // current href so the first click still opens the initial sign-up URL.
-    window.setTimeout(onOpen, 0)
-  }
+  return known ? (remembered as T) : (tabs[0]?.id ?? ('' as T))
 }
 
 function rememberTab(id: string): void {
@@ -391,10 +326,8 @@ export function PoolShell({
     const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
     if (step === 0) return
     event.preventDefault()
-    const pageTabs = tabs.filter(tab => tab.href === undefined || tab.href === '')
-    if (pageTabs.length === 0) return
-    const at = pageTabs.findIndex(tab => tab.id === active)
-    const next = pageTabs[(at + step + pageTabs.length) % pageTabs.length]
+    const at = tabs.findIndex(tab => tab.id === active)
+    const next = tabs[(at + step + tabs.length) % tabs.length]
     if (next !== undefined) select(next.id)
   }, [active, select, tabs])
 
@@ -431,40 +364,23 @@ export function PoolShell({
         {brand}
         {modeControl}
         {tabs.map(tab => (
-          tab.href !== undefined && tab.href !== '' ? (
-            <a
-              key={tab.id}
-              className="rail-item"
-              href={tab.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={tab.label}
-              onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen) }}
-            >
-              {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-                <RailIcon name={tab.id as RailIconName} />
-              )}
-              <span>{tab.label}</span>
-            </a>
-          ) : (
-            /*
-              选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
-              之前只写了 aria-selected，于是左栏永远没有选中高亮。
-            */
-            <button
-              key={tab.id}
-              type="button"
-              className="rail-item"
-              title={tab.label}
-              aria-current={tab.id === active ? 'page' : undefined}
-              onClick={() => { select(tab.id) }}
-            >
-              {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-                <RailIcon name={tab.id as RailIconName} />
-              )}
-              <span>{tab.label}</span>
-            </button>
-          )
+          /*
+            选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
+            之前只写了 aria-selected，于是左栏永远没有选中高亮。
+          */
+          <button
+            key={tab.id}
+            type="button"
+            className="rail-item"
+            title={tab.label}
+            aria-current={tab.id === active ? 'page' : undefined}
+            onClick={() => { select(tab.id) }}
+          >
+            {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+              <RailIcon name={tab.id as RailIconName} />
+            )}
+            <span>{tab.label}</span>
+          </button>
         ))}
       </nav>
       )}
@@ -483,30 +399,16 @@ export function PoolShell({
           </div>
           <nav className="dsm-xdpool-topnav" aria-label={'Pages'} onKeyDown={onKeyDown}>
             {tabs.map(tab => (
-              tab.href !== undefined && tab.href !== '' ? (
-                <a
-                  key={tab.id}
-                  className="dsm-xdpool-topnav-item"
-                  href={tab.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={tab.label}
-                  onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen) }}
-                >
-                  {tab.label}
-                </a>
-              ) : (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className="dsm-xdpool-topnav-item"
-                  title={tab.label}
-                  aria-current={tab.id === active ? 'page' : undefined}
-                  onClick={() => { select(tab.id) }}
-                >
-                  {tab.label}
-                </button>
-              )
+              <button
+                key={tab.id}
+                type="button"
+                className="dsm-xdpool-topnav-item"
+                title={tab.label}
+                aria-current={tab.id === active ? 'page' : undefined}
+                onClick={() => { select(tab.id) }}
+              >
+                {tab.label}
+              </button>
             ))}
           </nav>
         </header>
@@ -561,35 +463,18 @@ export function PoolShell({
             </div>
             <nav className="dsm-xdpool-drawer-nav" aria-label={'Pages'} onKeyDown={onKeyDown}>
               {tabs.map(tab => (
-                tab.href !== undefined && tab.href !== '' ? (
-                  <a
-                    key={tab.id}
-                    className="dsm-xdpool-drawer-item"
-                    href={tab.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={tab.label}
-                    onClick={event => { handleExternalTabClick(event, tab.href!, tab.onOpen, () => { setDrawerOpen(false) }) }}
-                  >
-                    {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-                      <RailIcon name={tab.id as RailIconName} />
-                    )}
-                    <span>{tab.label}</span>
-                  </a>
-                ) : (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    className="dsm-xdpool-drawer-item"
-                    aria-current={tab.id === active ? 'page' : undefined}
-                    onClick={() => { select(tab.id); setDrawerOpen(false) }}
-                  >
-                    {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
-                      <RailIcon name={tab.id as RailIconName} />
-                    )}
-                    <span>{tab.label}</span>
-                  </button>
-                )
+                <button
+                  key={tab.id}
+                  type="button"
+                  className="dsm-xdpool-drawer-item"
+                  aria-current={tab.id === active ? 'page' : undefined}
+                  onClick={() => { select(tab.id); setDrawerOpen(false) }}
+                >
+                  {RAIL_ICONS[tab.id as RailIconName] === undefined ? null : (
+                    <RailIcon name={tab.id as RailIconName} />
+                  )}
+                  <span>{tab.label}</span>
+                </button>
               ))}
             </nav>
           </aside>

@@ -13,12 +13,13 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { POOL_VERSION } from '../src/version.ts'
+import { initialShellTab } from '../src/client/shell.tsx'
 import {
   XD_API_HOME_URL,
   XD_API_SIGNUP_URL,
-  initialShellTab,
+  isXdApiAuthenticatedUrl,
   xdApiTargetUrl,
-} from '../src/client/shell.tsx'
+} from '../src/client/XdApiPage.tsx'
 /** The tab list the card actually renders, as ids. */
 const TABS = [
   { id: 'pool', label: 'Account pool' },
@@ -309,38 +310,48 @@ describe('the shared per-model component', () => {
   })
 })
 
-describe('xd API navigation entry', () => {
+describe('xd API embedded page', () => {
   const railIcons = readFileSync(new URL('../src/client/rail-icons.ts', import.meta.url), 'utf8')
+  const xdApiPage = readFileSync(new URL('../src/client/XdApiPage.tsx', import.meta.url), 'utf8')
+  const responsiveCss = readFileSync(new URL('../src/client/responsive-css.ts', import.meta.url), 'utf8')
 
-  it('places xd API directly below Account pool and switches to dashboard after first open', () => {
+  it('places xd API directly below Account pool as an in-app tab and keeps XdApiPage mounted', () => {
     expect(XD_API_SIGNUP_URL).toBe('https://apixd.top/sign-up?aff=W33LN796F2P9')
     expect(XD_API_HOME_URL).toBe('https://apixd.top/dashboard')
     expect(xdApiTargetUrl(false)).toBe('https://apixd.top/sign-up?aff=W33LN796F2P9')
     expect(xdApiTargetUrl(true)).toBe('https://apixd.top/dashboard')
     const poolIdx = card.indexOf("{ id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' }")
-    const xdApiIdx = card.indexOf("id: 'xdapi'")
+    const xdApiIdx = card.indexOf("{ id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API' }")
     const magpieIdx = card.indexOf("{ id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' }")
     expect(poolIdx).toBeGreaterThan(-1)
     expect(xdApiIdx).toBeGreaterThan(poolIdx)
     expect(magpieIdx).toBeGreaterThan(xdApiIdx)
-    expect(card).toContain('href: xdApiTargetUrl(xdApiVisited)')
-    expect(card).toContain('markXdApiVisited()')
+    expect(card).toContain("<XdApiPage active={page === 'xdapi'} />")
   })
 
-  it('provides locales, icon, external anchor rendering, and never remembers external tabs as active page', () => {
+  it('distinguishes auth pages from logged-in pages so post-login visits open dashboard directly', () => {
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/sign-up?aff=W33LN796F2P9')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/sign-in')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/login')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/register')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://example.com/dashboard')).toBe(false)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/dashboard')).toBe(true)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/keys')).toBe(true)
+    expect(isXdApiAuthenticatedUrl('https://apixd.top/rewards')).toBe(true)
+  })
+
+  it('provides locales, icon, sanctioned desktop webview bridge, and scoped stage styles', () => {
     expect(enHas(locales, 'shell.tabXdApi')).toBe(true)
     expect(zhHas(locales, 'shell.tabXdApi')).toBe(true)
     expect(locales).toContain("'shell.tabXdApi': 'xd API'")
     expect(railIcons).toContain('xdapi:')
-    expect(shell).toContain('target="_blank"')
-    expect(shell).toContain('rel="noopener noreferrer"')
-    const tabsWithExternal = [
-      { id: 'pool', label: 'Account pool' },
-      { id: 'xdapi', label: 'xd API', href: 'https://apixd.top/sign-up?aff=W33LN796F2P9' },
-      { id: 'aggregate', label: 'Providers' },
-    ] as const
-    expect(initialShellTab('xdapi', tabsWithExternal)).toBe('pool')
-    expect(initialShellTab('aggregate', tabsWithExternal)).toBe('aggregate')
+    expect(xdApiPage).toContain('bridge.acquire(XD_API_WORKSPACE_KEY)')
+    expect(xdApiPage).toContain('bridge.release(')
+    expect(xdApiPage).toContain('sidebarBrowserFrame')
+    expect(xdApiPage).toContain('markXdApiVisited()')
+    expect(responsiveCss).toContain('.app .xdapi-stage')
+    expect(responsiveCss).toContain('.app .xdapi-webview')
   })
 })
 /**

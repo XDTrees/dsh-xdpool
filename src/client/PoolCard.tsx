@@ -53,11 +53,9 @@ import {
   PoolShell,
   PageHero,
   initialShellTab,
-  markXdApiVisited,
-  readXdApiVisited,
   rememberedShellTab,
-  xdApiTargetUrl,
 } from './shell.tsx'
+import { XdApiPage } from './XdApiPage.tsx'
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
 import { MagpieFusionPage } from './MagpieFusionPage.tsx'
@@ -574,19 +572,9 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * page and then swaps to another one, which on a slow paint is a visible
    * flash of the wrong page's content.
    */
-  const [xdApiVisited, setXdApiVisited] = useState<boolean>(() => readXdApiVisited())
-  const handleOpenXdApi = useCallback((): void => {
-    markXdApiVisited()
-    setXdApiVisited(true)
-  }, [])
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
-    {
-      id: 'xdapi',
-      label: t?.('shell.tabXdApi') ?? 'xd API',
-      href: xdApiTargetUrl(xdApiVisited),
-      onOpen: xdApiVisited ? undefined : handleOpenXdApi,
-    },
+    { id: 'xdapi', label: t?.('shell.tabXdApi') ?? 'xd API' },
     { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
@@ -599,6 +587,10 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   const [page, setPage] = useState<string>(
     () => initialShellTab(rememberedShellTab(), shellTabs) ?? 'pool',
   )
+  const [xdApiOpened, setXdApiOpened] = useState<boolean>(() => page === 'xdapi')
+  useEffect(() => {
+    if (page === 'xdapi' && !xdApiOpened) setXdApiOpened(true)
+  }, [page, xdApiOpened])
   /**
    * Which side an in-flight action belongs to.
    *
@@ -1642,7 +1634,9 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       wide={page !== 'pool'}
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */
     >
-      {page === 'aggregate' ? <AggregatePage t={t} />
+      {xdApiOpened ? <XdApiPage active={page === 'xdapi'} /> : null}
+      {page === 'xdapi' ? null
+        : page === 'aggregate' ? <AggregatePage t={t} />
         : page === 'magpie' ? <MagpieFusionPage t={t} />
         : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
