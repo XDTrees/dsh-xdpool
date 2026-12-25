@@ -267,7 +267,7 @@ export const RESPONSIVE_CSS = `
   display:inline-flex;align-items:center;justify-content:center;
   padding:0 10px;border:0;border-radius:6px 6px 0 0;
   background:transparent;color:var(--muted);
-  font-size:12px;white-space:nowrap;
+  font-size:12px;white-space:nowrap;text-decoration:none;box-sizing:border-box;
 }
 .app .dsm-xdpool-topnav-item:hover{color:var(--text)}
 .app .dsm-xdpool-topnav-item[aria-current="page"]{
@@ -369,7 +369,7 @@ export const RESPONSIVE_CSS = `
 .app .dsm-xdpool-drawer-item{
   display:flex;align-items:center;gap:10px;width:100%;min-height:42px;
   padding:0 10px;border:0;border-radius:8px;background:transparent;
-  color:var(--muted);font-size:13px;text-align:left;
+  color:var(--muted);font-size:13px;text-align:left;text-decoration:none;box-sizing:border-box;
 }
 .app .dsm-xdpool-drawer-item:hover{background:var(--surface-2);color:var(--text)}
 .app .dsm-xdpool-drawer-item[aria-current="page"]{
@@ -479,4 +479,60 @@ export const RESPONSIVE_CSS = `
   .app[data-w="mid"] .dock,.app[data-w="narrow"] .dock,
   .app[data-w="phone"] .dock,.app[data-w="wide"] .dock{display:none}
 }
+
+/* ============================================================
+   9. 内嵌 xd API 浏览器页（填充右侧主内容区）
+   ============================================================ */
+.app .xdapi-stage{overflow:hidden;height:100%;background:var(--bg)}
+.app .xdapi-stage[data-hidden="true"]{display:none}
+.app .xdapi-bar{
+  display:flex;align-items:center;gap:6px;height:38px;padding:0 10px;
+  flex:0 0 auto;border-bottom:1px solid var(--line);background:var(--bg);
+}
+.app .xdapi-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  height:26px;min-width:26px;padding:0 8px;border:1px solid transparent;
+  border-radius:var(--r-sm);background:transparent;color:var(--muted);
+  font-size:var(--fs-xs);text-decoration:none;cursor:pointer;white-space:nowrap;
+  transition:background var(--t-fast) var(--ease),color var(--t-fast) var(--ease);
+}
+.app .xdapi-btn:hover:not(:disabled){background:var(--surface);color:var(--text)}
+.app .xdapi-btn:disabled{opacity:.35;cursor:default}
+.app .xdapi-ext{border-color:var(--line)}
+.app .xdapi-url{
+  flex:1 1 auto;min-width:0;height:26px;padding:0 10px;display:flex;
+  align-items:center;gap:6px;border-radius:var(--r-sm);border:1px solid var(--line);
+  background:var(--surface);color:var(--muted);font-size:var(--fs-xs);
+  font-family:var(--mono);overflow:hidden;
+}
+.app .xdapi-url-text{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.app .xdapi-dot{
+  width:6px;height:6px;border-radius:50%;flex:none;background:var(--accent);
+  animation:xdapi-pulse 1s ease-in-out infinite;
+}
+@keyframes xdapi-pulse{0%,100%{opacity:.35}50%{opacity:1}}
+.app .xdapi-error{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:6px 12px;flex:0 0 auto;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb, var(--danger) 12%, transparent);
+  color:var(--text);font-size:var(--fs-xs);
+}
+.app .xdapi-viewport-wrap{
+  position:relative;flex:1 1 auto;display:flex;min-width:0;min-height:0;
+  width:100%;height:100%;overflow:hidden;
+}
+.app .xdapi-viewport{display:flex;flex:1 1 auto;min-width:0;min-height:0;width:100%;height:100%}
+.app .xdapi-webview{
+  display:flex;flex:1 1 auto;min-width:0;min-height:0;
+  width:100%;height:100%;border:0;-webkit-app-region:no-drag;
+}
+html:has([data-dockkit-pointer]) .app .xdapi-webview{pointer-events:none}
+.app .xdapi-overlay,.app .xdapi-fallback{
+  position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:12px;padding:24px;
+  text-align:center;background:var(--bg);color:var(--text);
+}
+.app .xdapi-fallback{position:static;flex:1 1 auto}
+.app .xdapi-fallback-title{margin:0;font-size:var(--fs-lg);font-weight:600}
+.app .xdapi-fallback-desc{margin:0;max-width:440px;color:var(--muted);font-size:var(--fs-sm);line-height:1.6}
 `
