@@ -1,6 +1,28 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.5.9](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.8...dsh-xdpool-v3.5.9) (2026-12-25)
+
+
+### Bug Fixes
+
+* **accounts:** 渠道包外部续期账号过期不再写死标记，等待渠道包续期后由 scan 恢复 ([#354](https://github.com/XDTrees/dsh-xdpool/issues/354)) ([32a2337](https://github.com/XDTrees/dsh-xdpool/commit/32a233750e028524ef6eb0584e78fd229cea11ce))
+* **channel-pack:** 续期应答留空字段时保留旧 token，空 access_token 抛错 ([7fbf085](https://github.com/XDTrees/dsh-xdpool/commit/7fbf085e11673ec89d459c77e7cbe374cc625806))
+* **channel-pack:** 账号续期归渠道包，不再伪造成功时间 ([c5fe692](https://github.com/XDTrees/dsh-xdpool/commit/c5fe692b572bcd54e000e6ce42b3596232792fd3))
+* **status:** 失效登录态按真实状态展示，重登指引统一到账号池卡片 ([4f2e49f](https://github.com/XDTrees/dsh-xdpool/commit/4f2e49f1fe8f23cb31ac11f7f9f454ca754d7f02))
+* **status:** deferred 显示「正在续期」而非「请重新登录」，冷却期账号不再撞 401 ([8cbc00a](https://github.com/XDTrees/dsh-xdpool/commit/8cbc00af18a5aa614cc0ac5a83223b563353ede0))
+* **status:** 收窄状态缓存并按代次仲裁探测 ([f3cd88a](https://github.com/XDTrees/dsh-xdpool/commit/f3cd88ab32317ea27684dcb8f2aa0884dad1639a))
+* **status:** 续期先于探测，失效时丢弃陈旧在途复用 ([e8d4de2](https://github.com/XDTrees/dsh-xdpool/commit/e8d4de246797fa346a8d25d8d5f49cd46035591b))
+* **ui:** 窄布局渠道条改换行而非隐藏溢出 ([#334](https://github.com/XDTrees/dsh-xdpool/issues/334)) ([2620bb4](https://github.com/XDTrees/dsh-xdpool/commit/2620bb462baeef2f75be185fae02456b138b9aa3))
+
+### Performance Improvements
+
+* **status:** 缓存账号池状态文档，隐藏标签页停止轮询 ([8c2bc21](https://github.com/XDTrees/dsh-xdpool/commit/8c2bc21bc7983f29cae17870edaeb7a6f15609da))
+
+### Tests
+
+* **channel-pack:** 为 CodeArts / Qoder 通道增加只读 Web 探针 ([de27d8b](https://github.com/XDTrees/dsh-xdpool/commit/de27d8b055699c6fd350468e08522daf7fd654f1))
+
 ## [3.5.8](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.7...dsh-xdpool-v3.5.8) (2026-12-23)
 
 
