@@ -1209,7 +1209,7 @@ describe('Task → subagent 受控映射', () => {
           prompt: { type: 'string' },
           tags: { type: 'array', items: { type: 'string' } },
           box: { type: 'object', properties: { a: { type: 'string' } }, required: ['a'] },
-          loose: { type: 'object', additionalProperties: { type: 'string' } },
+          loose: { type: 'object', additionalProperties: { type: 'string' }, required: [] },
         },
       },
     }
@@ -1229,6 +1229,39 @@ describe('Task → subagent 受控映射', () => {
       const { chunks } = await drain(agentEvents(taskTurn(entry.args), tools))
       expect(toolBlocks(chunks), entry.label).toHaveLength(0)
     }
+  })
+
+  it('schema 本身缺少 required 时拒绝（顶层与嵌套都覆盖）', async () => {
+    // 参数齐备也拒绝：判据是「schema 没声明 required」，不是「参数缺字段」。
+    const topNoRequired = [{
+      name: 'subagent',
+      parameters: { type: 'object', properties: { prompt: { type: 'string' } } },
+    }]
+    const filled = await drain(agentEvents(taskTurn('{"prompt":"参数是齐的"}'), topNoRequired))
+    expect(toolBlocks(filled.chunks)).toHaveLength(0)
+
+    const empty = await drain(agentEvents(taskTurn('{}'), topNoRequired))
+    expect(toolBlocks(empty.chunks)).toHaveLength(0)
+
+    // 嵌套对象同样要求显式 required。
+    const nestedNoRequired = [{
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['box'],
+        properties: { box: { type: 'object', properties: { inner: { type: 'string' } } } },
+      },
+    }]
+    const nested = await drain(agentEvents(taskTurn('{"box":{"inner":"x"}}'), nestedNoRequired))
+    expect(toolBlocks(nested.chunks)).toHaveLength(0)
+
+    // required: [] 属于「已声明且没有必填字段」，应当放行。
+    const declaredEmpty = [{
+      name: 'subagent',
+      parameters: { type: 'object', required: [], properties: { note: { type: 'string' } } },
+    }]
+    const allowed = await drain(agentEvents(taskTurn('{"note":"x"}'), declaredEmpty))
+    expect(toolBlocks(allowed.chunks).map(block => block.name)).toEqual(['subagent'])
   })
 
   it('required 属性缺失时拒绝（独立用例：顶层 / 嵌套 / 只缺必填）', async () => {
@@ -1265,14 +1298,14 @@ describe('Task → subagent 受控映射', () => {
     }]
 
     const exactlyOne = await drain(agentEvents(taskTurn('{"v":{"k":1}}'), wrap([
-      { type: 'object', additionalProperties: true },
+      { type: 'object', additionalProperties: true, required: [] },
       { type: 'string' },
     ])))
     expect(toolBlocks(exactlyOne.chunks).map(block => block.name)).toEqual(['subagent'])
 
     const twoHits = await drain(agentEvents(taskTurn('{"v":{"k":1}}'), wrap([
-      { type: 'object', additionalProperties: true },
-      { type: 'object', additionalProperties: true },
+      { type: 'object', additionalProperties: true, required: [] },
+      { type: 'object', additionalProperties: true, required: [] },
     ])))
     expect(toolBlocks(twoHits.chunks)).toHaveLength(0)
 

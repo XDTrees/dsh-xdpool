@@ -2066,6 +2066,24 @@ function traeAgentV3ValueFits(schema, value) {
   'function traeAgentV3RequiredFits(schema, value) {',
 )
 
+// 22. 代码审查第四轮：对象类 schema 必须显式声明 `required`。缺这个键时无法判断
+//     哪些字段是必填的，按项目既定的 fail-closed 策略直接拒绝（`required: []` 表示
+//     「没有必填字段」，属于已声明）。顶层与嵌套对象共用 `traeAgentV3ObjectFits`。
+replaceOnce(
+  String.raw`  let required = [];
+  if (traeAgentV3Has(schema, "required")) {
+    if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+    required = schema.required;
+  }`,
+  String.raw`  // fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。
+  // 缺这个键就无从判断哪些字段必填，一律拒绝，而不是当成「全都可选」放行。
+  if (!traeAgentV3Has(schema, "required")) return false;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  const required = schema.required;`,
+  'trae agent v3 require declared required',
+  '// fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。',
+)
+
 if (!changed) {
   console.log('already patched — nothing to do')
   process.exit(0)

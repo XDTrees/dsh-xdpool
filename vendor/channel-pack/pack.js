@@ -42043,11 +42043,11 @@ function traeAgentV3TypesOf(schema) {
 }
 function traeAgentV3ObjectFits(schema, value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  let required = [];
-  if (traeAgentV3Has(schema, "required")) {
-    if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
-    required = schema.required;
-  }
+  // fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。
+  // 缺这个键就无从判断哪些字段必填，一律拒绝，而不是当成「全都可选」放行。
+  if (!traeAgentV3Has(schema, "required")) return false;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  const required = schema.required;
   for (const key of required) {
     if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
     if (value[key] === void 0) return false;
