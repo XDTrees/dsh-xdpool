@@ -46,6 +46,7 @@ import type { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool } from './accounts.ts'
+import { purgeAccountLocally } from './account-purge.ts'
 import { WorkBuddyCatalog, legacyModelSelection, normalizeModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
@@ -284,6 +285,7 @@ import {
   ignoreAccount,
   ignoredIdsPath,
   pluginDataDir,
+  purgeIgnoredAccount,
   readIgnoredAccountsSync,
   unignoreAccount,
 } from './ignored.ts'
@@ -2547,6 +2549,33 @@ function canonicalJson(value: unknown): string {
        * empty and the pool empty too. The card must not call that a success.
        */
       return { restored: core.pool.list().some(account => account.id === accountId) }
+    },
+    /**
+     * 「彻底删除」：清本地凭据 + 留墓碑。
+     *
+     * 与 `setAccountIgnored` 的分工是这条链的核心：ignore 只把账号挡在读侧之外，
+     * 凭据仍在 `accounts.json`（明文 token）、上一代 `.bak` 和插件的快照副本里；purge
+     * 把这三处一并抹掉，并在忽略清单里写 `purgedAt` —— 没有墓碑，下一次扫描会从桌面端
+     * 的 `.info` 把账号原样读回来，删除就等于没做。
+     *
+     * 顺序：
+     *   1. 先清**扫描源**（插件自己的 `*.info` 副本）与现有的每一个 store 世代；
+     *   2. 再让池子摘掉内存引用并重写正本；
+     *   3. 因为第 2 步会把上一代整份推进 `.bak`，所以再抹一次 —— 否则刚清掉的
+     *      token 又活在 `.bak` 里；
+     *   4. 最后写墓碑。前三步任何一步抛错都不会留下墓碑，用户还能重试。
+     *
+     * 上游登录态不碰：仓库里没有经过验证的登出端点，界面会明说去官方客户端退出。
+     */
+    purgeAccount: async (accountId) => {
+      const ignoredRow = ignoredAccounts.find(entry => entry.id === accountId)
+      const outcome = await purgeAccountLocally(core.pool, accountId, {
+        ignoredPath,
+        ...ignoredRow === undefined ? {} : { label: ignoredRow.label },
+        ...ignoredRow?.region === undefined ? {} : { region: ignoredRow.region },
+      })
+      refreshIgnored()
+      return outcome
     },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.

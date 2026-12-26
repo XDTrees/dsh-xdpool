@@ -1396,6 +1396,15 @@ export declare class WorkBuddyAccountPool {
    */
   private ignoredIds;
   /**
+   * 已「彻底删除」的账号 id（墓碑）。
+   *
+   * 与 `ignoredIds` 分开记：删除之后凭据已经不在本机，但**身份**必须一直拦住 ——
+   * 桌面端再写一次 `.info`、或者另一个进程带着内存里的旧行回来，都不该让它复活。
+   * 与忽略清单里的 `purgedAt` 双重保险：清单是跨进程的事实，这个集合是本进程的
+   * 即时状态（用户刚点完 purge、下一次 `applyIgnored` 之前）。
+   */
+  private purgedIds;
+  /**
    * Per-account credit floor, keyed by account id. 0 (or absent) means "spend
    * it all".
    *
@@ -1567,6 +1576,28 @@ export declare class WorkBuddyAccountPool {
    * would keep showing up there.
    */
   applyIgnored(ids: Iterable<string>): void;
+  /**
+   * True when this id must never (re-)enter the pool: ignored or purged.
+   *
+   * One predicate instead of two checks at every gate, because a gate that
+   * forgot the purge half is exactly how a deleted account comes back.
+   */
+  private blockedId;
+  /**
+   * 彻底删除一个账号的本地记录（「已移出」的第二段）。
+   *
+   * 与 `applyIgnored` 的区别是**不可逆**：忽略只是读侧过滤，凭据还在；这里把
+   * 内存里的每一份引用和 `accounts.json` 里那一行一起摘掉，并把 id 记进
+   * `purgedIds`，使之后任何一次扫描都无法把它读回来。
+   *
+   * 只改 store 里这一行、不重写整份 `accountsToPersist()`：后者会让"只在磁盘上
+   * 存在"的账号被内存的残缺视图覆盖（#117 那次丢号的成因）。
+   *
+   * 返回值只说明"本进程见过这个账号"；磁盘清理由调用方（`account-purge`）负责。
+   */
+  purgeAccount(accountId: string): Promise<{
+    removed: boolean;
+  }>;
   /**
    * What the durable store must contain right now: the live rows plus any
    * ignored row the store still holds.
@@ -2982,6 +3013,18 @@ interface PoolWebIgnoredAccount {
    * that was deliberately stopped.
    */
   region?: 'cn' | 'global';
+  /**
+   * ISO time this account was PURGED (彻底删除), not merely ignored.
+   *
+   * A purge is a tombstone, not a deletion of the record: the row has to stay in
+   * the ignore list or the next scan reads the account straight back out of the
+   * desktop app's credential file. What changes is (a) the credential record in
+   * `accounts.json` and the plugin's own snapshot copies are gone, and (b) the
+   * card stops listing it — see `ignoredRowsForRegion`. Clearing this flag is a
+   * deliberate, separate action (`unpurge`), so nobody gets silently blacklisted
+   * forever.
+   */
+  purgedAt?: string;
 }
 interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
@@ -5250,8 +5293,14 @@ export declare function ignoreAccount(account: {
   label?: string;
   region?: 'cn' | 'global';
 }, path?: string): Promise<IgnoredAccount[]>;
-/** Drop one account from the ignore list. Returns the resulting list. */
-export declare function unignoreAccount(accountId: string, path?: string): Promise<IgnoredAccount[]>;
+/**
+ * Drop one account from the ignore list. Returns the resulting list.
+ *
+ * `allowPurged` 是一次显式授权：只有「先 unpurge 再 unignore」这条链才该传它。
+ */
+export declare function unignoreAccount(accountId: string, path?: string, options?: {
+  allowPurged?: boolean;
+}): Promise<IgnoredAccount[]>;
 //#endregion
 //#region src/preferred.d.ts
 /** Absolute path of the preferred-account file. */
@@ -5364,6 +5413,30 @@ interface PoolStatusRouteOptions {
   } | void> | {
     restored?: boolean;
   } | void;
+  /**
+   * 彻底删除一个已移出的账号：清本地凭据并留下墓碑。
+   *
+   * 与 {@link setAccountIgnored} 分开，因为它不可逆：ignore 只是读侧过滤，purge 会
+   * 把 `accounts.json`（含 `.bak` / `.corrupt-*` 世代）与插件自己的快照副本里属于这个
+   * 账号的内容抹掉，并在忽略清单里写一条 `purgedAt` 墓碑阻断回扫。
+   *
+   * Absent when the host did not wire it: the route then answers 503 rather than
+   * claiming a deletion that did not happen.
+   */
+  purgeAccount?: (accountId: string) => Promise<{
+    removed: boolean;
+    /** 被重写或删掉的本地文件，供界面如实报告。 */
+    rewritten?: readonly string[];
+    /** 被删掉的插件自有快照副本。 */
+    deleted?: readonly string[];
+    /** 没能确认归属、因此没有动过的文件。 */
+    unresolved?: readonly string[];
+  }> | {
+    removed: boolean;
+    rewritten?: readonly string[];
+    deleted?: readonly string[];
+    unresolved?: readonly string[];
+  };
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -5736,6 +5809,12 @@ export interface Config {
    * `0` (default) disables soft-cap switching; e.g. `4000000` switches after 4M tokens per account.
    */
   marvisSoftCapTokens?: number;
+  /**
+   * Marvis 模型黑名单（与 `doubaoDisabledModels` 同义）。
+   *
+   * `listModels()` 过滤、`stream()` 拒绝；卡片上的「编辑模型」写的就是这一份。
+   */
+  marvisDisabledModels?: string[];
   /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and

@@ -13,7 +13,7 @@
  */
 import type { ReactElement, ReactNode } from 'react'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -21,11 +21,22 @@ import {
   IgnoredAccountsPanel,
   ignoredAgeText,
   ignoredRowsForRegion,
+  purgeIgnoredAccountRequest,
   restoreIgnoredAccount,
 } from '../src/client/ignored-accounts.tsx'
 import { readLaneAccounts } from '../src/client/lane-helpers.ts'
-import { POOL_ACCOUNT_IGNORE_PATH } from '../src/status-paths.ts'
-import { readIgnoredAccounts, writeIgnoredAccounts } from '../src/ignored.ts'
+import { POOL_ACCOUNT_IGNORE_PATH, POOL_ACCOUNT_PURGE_PATH } from '../src/status-paths.ts'
+import {
+  ignoreAccount,
+  ignoredIdsPath,
+  PurgedAccountError,
+  purgeIgnoredAccount,
+  readIgnoredAccounts,
+  unignoreAccount,
+  unpurgeAccount,
+  writeIgnoredAccounts,
+} from '../src/ignored.ts'
+import { purgeAccountLocally } from '../src/account-purge.ts'
 import { WorkBuddyAccountPool, workbuddyAccountId } from '../src/accounts.ts'
 import { accountStorePath, snapshotDirPath } from '../src/account-store.ts'
 
@@ -370,5 +381,223 @@ describe('#287 an ignored record survives the next scan', () => {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+})
+
+/** 桌面端写出的凭据文档（平铺形态，`parseWorkBuddyAuth` 认）。 */
+function desktopCredential(name: string): string {
+  return JSON.stringify({
+    auth: {
+      accessToken: `token-${name}`,
+      refreshToken: `refresh-${name}`,
+      expiresAt: Date.now() + 3_600_000,
+      refreshExpiresAt: Date.now() + 86_400_000,
+      domain: 'www.workbuddy.cn',
+    },
+    account: { uid: `uid-${name}`, uin: `uin-${name}`, nickname: name },
+  })
+}
+
+describe('#purge the tombstone survives every write', () => {
+  it('keeps purgedAt through normalize() and every read-modify-write', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xdpool-purge-flag-'))
+    const path = join(dir, 'ignored.json')
+    try {
+      const row = {
+        id: 'gone-1',
+        label: '已删',
+        ignoredAt: '2026-12-20T10:00:00.000Z',
+        region: 'cn' as const,
+        purgedAt: '2026-12-21T10:00:00.000Z',
+      }
+      await writeIgnoredAccounts([row], path)
+      expect(await readIgnoredAccounts(path)).toEqual([row])
+
+      /*
+        The decisive case: a later write that has nothing to do with this account.
+        If `normalize()` dropped `purgedAt`, this would silently un-blacklist the
+        account — and nobody would notice until it reappeared in the pool.
+      */
+      await ignoreAccount({ id: 'other-1', label: '另一个' }, path)
+      expect((await readIgnoredAccounts(path)).find(entry => entry.id === 'gone-1'))
+        .toEqual(row)
+    } finally {
+      // 仓库政策禁止永久删除（含测试清理），临时目录留给系统。
+    }
+  })
+})
+
+describe('#purge clears the machine, not just the pool', () => {
+  it('erases the store generations and the plugin snapshot, and blocks the next scan', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'xdpool-purge-home-'))
+    vi.stubEnv('DSH_HOME', home)
+    try {
+      const stateDir = join(home, '.xdpool')
+      await mkdir(stateDir, { recursive: true })
+      const snapshot = join(stateDir, 'workbuddy-desktop.purge.info')
+      await writeFile(snapshot, desktopCredential('purge'), 'utf8')
+      const authDir = join(home, 'empty-auth')
+      await mkdir(authDir, { recursive: true })
+      const pool = new WorkBuddyAccountPool({
+        authDirs: [authDir],
+        persistent: true,
+        logger: { warn() {} },
+      })
+
+      const scanned = await pool.scan()
+      expect(scanned).toHaveLength(1)
+      const id = scanned[0]!.id
+      expect(id).toBe(workbuddyAccountId({ uin: 'uin-purge', nickname: 'purge' }))
+
+      // 第一步「移出」；第二步「彻底删除」。
+      pool.applyIgnored([id])
+      expect((await pool.scan()).map(account => account.id)).not.toContain(id)
+      const ignoredPath = ignoredIdsPath()
+      await purgeIgnoredAccount({ id, label: 'purge' }, ignoredPath)
+
+      const result = await purgeAccountLocally(pool, id, { label: 'purge' })
+      expect(result.removed).toBe(true)
+      expect(result.deleted).toContain(snapshot)
+      expect(existsSync(snapshot)).toBe(false)
+      expect(result.unresolved).toEqual([])
+      expect(pool.list().map(account => account.id)).not.toContain(id)
+
+      // 墓碑还在，而且带着时间戳。
+      expect((await readIgnoredAccounts(ignoredPath)).find(entry => entry.id === id)?.purgedAt)
+        .toBeTruthy()
+
+      // 正本与上一代都不再有这一行（凭据是明文 token，只清正本等于没清）。
+      const store = JSON.parse(await readFile(accountStorePath(), 'utf8')) as { accounts: { id: string }[] }
+      expect(store.accounts.map(account => account.id)).not.toContain(id)
+      if (existsSync(`${accountStorePath()}.bak`)) {
+        const backup = JSON.parse(await readFile(`${accountStorePath()}.bak`, 'utf8')) as { accounts: { id: string }[] }
+        expect(backup.accounts.map(account => account.id)).not.toContain(id)
+      }
+
+      /*
+        桌面端那边重新登录一次，.info 又出现了：墓碑必须挡住它，否则「彻底删除」
+        只是把账号从这一屏藏起来，下一次扫描又回来 —— 这正是用户报的那个现象。
+      */
+      await writeFile(snapshot, desktopCredential('purge'), 'utf8')
+      const revived = new WorkBuddyAccountPool({
+        authDirs: [authDir],
+        persistent: true,
+        logger: { warn() {} },
+      })
+      revived.applyIgnored((await readIgnoredAccounts(ignoredPath)).map(entry => entry.id))
+      expect((await revived.scan()).map(account => account.id)).not.toContain(id)
+
+      // 普通「恢复」不能顺手解除墓碑，也不能悄悄把账号带回来。
+      await expect(unignoreAccount(id, ignoredPath)).rejects.toBeInstanceOf(PurgedAccountError)
+      expect((await readIgnoredAccounts(ignoredPath)).some(entry => entry.id === id)).toBe(true)
+
+      // 显式解除墓碑之后，恢复这条路才通（凭据已不在，实际使用要重新登录）。
+      await unpurgeAccount(id, ignoredPath)
+      expect((await readIgnoredAccounts(ignoredPath)).find(entry => entry.id === id)?.purgedAt)
+        .toBeUndefined()
+      await unignoreAccount(id, ignoredPath)
+      expect((await readIgnoredAccounts(ignoredPath)).some(entry => entry.id === id)).toBe(false)
+      // 真链路里 `setAccountIgnored` 写完清单会 `refreshIgnored()` 再 `scan()`。
+      revived.applyIgnored([])
+      expect((await revived.scan()).map(account => account.id)).toContain(id)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+})
+
+describe('#purge the route answers honestly', () => {
+  it('POSTs the id and reports the files it deliberately left alone', async () => {
+    const calls: { url: string; init?: RequestInit }[] = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init })
+      return jsonResponse({
+        ok: true,
+        purged: true,
+        note: '已从本地彻底移除；如需撤销服务端登录态，请在官方 WorkBuddy 客户端退出登录。',
+        unresolved: ['C:/left/behind.info', 7],
+      })
+    }) as unknown as typeof fetch
+    const result = await purgeIgnoredAccountRequest('pool-cn-1', fetchImpl)
+    expect(result).toEqual({
+      ok: true,
+      note: '已从本地彻底移除；如需撤销服务端登录态，请在官方 WorkBuddy 客户端退出登录。',
+      unresolved: ['C:/left/behind.info'],
+    })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe(POOL_ACCOUNT_PURGE_PATH)
+    expect(calls[0]!.init?.method).toBe('POST')
+    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ accountId: 'pool-cn-1' })
+  })
+
+  it('refuses to call a 200 a deletion when the route did not say purged', async () => {
+    const attempt = (body: unknown, status = 200) => purgeIgnoredAccountRequest(
+      'pool-cn-1',
+      (async () => jsonResponse(body, status)) as unknown as typeof fetch,
+    )
+    await expect(attempt({ ok: true })).resolves.toEqual({ ok: false, message: 'HTTP 200' })
+    await expect(attempt({ ok: false, error: 'unknown account' }, 404)).resolves.toEqual({
+      ok: false,
+      message: 'unknown account',
+    })
+    const failing = (async () => { throw new Error('network down') }) as unknown as typeof fetch
+    await expect(purgeIgnoredAccountRequest('pool-cn-1', failing)).resolves.toEqual({
+      ok: false,
+      message: 'network down',
+    })
+  })
+
+  it('refuses a blank id before any request', async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch
+    await expect(purgeIgnoredAccountRequest('   ', fetchImpl)).resolves.toEqual({
+      ok: false,
+      message: '账号身份缺失，已拒绝删除',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+})
+
+describe('#purge the panel offers a two-step delete and hides tombstones', () => {
+  const withPurge = (props: {
+    rows: readonly { id: string; label: string; ignoredAt: string }[]
+    armedId?: string
+  }): ReactElement | null => IgnoredAccountsPanel({
+    rows: props.rows,
+    onRestore: () => {},
+    onPurge: () => {},
+    ...props.armedId === undefined ? {} : { armedId: props.armedId },
+  })
+
+  it('hides purged rows without forgetting them', () => {
+    const rows = [
+      ...ROWS,
+      {
+        id: 'gone-1',
+        label: '已彻底删除',
+        ignoredAt: '2026-12-20T10:00:00.000Z',
+        purgedAt: '2026-12-21T10:00:00.000Z',
+      },
+    ]
+    expect(ignoredRowsForRegion(rows, 'cn').map(row => row.id)).not.toContain('gone-1')
+    expect(ignoredRowsForRegion(rows, undefined).map(row => row.id)).not.toContain('gone-1')
+  })
+
+  it('draws restore and delete side by side, in the existing vocabulary', () => {
+    const tree = withPurge({ rows: ROWS })
+    const buttons = findAll(tree, element => element.type === 'button')
+    expect(buttons).toHaveLength(6)
+    expect(buttons.every(button => button.props.className === 'tiny')).toBe(true)
+    expect(textOf(tree)).toContain('彻底删除')
+    expect(textOf(tree)).toContain('不影响官方客户端的登录态')
+    for (const element of findAll(tree, () => true)) {
+      expect(String(element.props.className ?? '')).not.toMatch(/xdp-/u)
+    }
+  })
+
+  it('arms one row at a time instead of deleting on the first click', () => {
+    const tree = withPurge({ rows: ROWS, armedId: 'pool-cn-1' })
+    expect(textOf(tree)).toContain('确认删除')
+    const armed = findAll(tree, element => element.props['data-armed'] === 'true')
+    expect(armed).toHaveLength(1)
   })
 })

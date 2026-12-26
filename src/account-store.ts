@@ -13,10 +13,10 @@
  * @module dsh-xdpool/account-store
  */
 
-import { open, readFile, rename, unlink } from 'node:fs/promises'
+import { open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { WorkBuddyAccount, WorkBuddyCredential } from './accounts.ts'
 import { ensureSecretDir, writeSecretFile } from './file-perms.ts'
 import { PLUGIN_DATA_DIR_NAME, dshHome } from './ignored.ts'
@@ -426,4 +426,75 @@ export async function saveStoredAccounts(path: string, accounts: readonly Persis
       + 'the list was rebuilt from the last good backup',
     )
   }
+}
+
+/**
+ * 抹掉一个账号在**每一个**存储世代里的记录（彻底删除的第二半）。
+ *
+ * 只删一行是不够的：`saveStoredAccounts` 每次都会把上一代整份写进 `.bak`，而
+ * 隔离过的坏世代留在 `.corrupt-*`。凭据是明文 `accessToken` / `refreshToken`，
+ * 所以"从池子里删掉"和"从磁盘上不存在"是两件事 —— 后者要求把这些副本一起重写。
+ *
+ * 就地重写而不是删除文件：`.bak` 是最后一代可救援的数据，删掉它等于让下一次损坏
+ * 无处可退；这里只把它变成"不含这个账号"的一代。
+ *
+ * 读不懂的世代**不动**、只如实报告（`unresolved`）：宁可告诉用户"这个文件我没能
+ * 清理"，也不要把一份可能还带着凭据的文件当成已处理。
+ */
+export async function scrubStoredAccount(
+  path: string,
+  accountId: string,
+): Promise<{ rewritten: string[]; unresolved: string[] }> {
+  const rewritten: string[] = []
+  const unresolved: string[] = []
+  if (accountId === '') return { rewritten, unresolved }
+  const dir = dirname(path)
+  const file = basename(path)
+  let names: string[]
+  try {
+    names = await readdir(dir)
+  } catch {
+    // 目录还不存在 = 这份存储从来没写过，也就没有凭据可清。
+    return { rewritten, unresolved }
+  }
+  /*
+    只认这个 store 自己的三个世代：正本、`.bak`、`.corrupt-*`。
+    前缀必须带分隔点，避免把 `accounts.json.corrupt` 之外的邻居（例如
+    `accounts-other.json`）误当成自己的。
+  */
+  const targets = names.filter(name =>
+    name === file || name === `${file}.bak` || name.startsWith(`${file}.corrupt-`))
+  for (const name of targets) {
+    const target = join(dir, name)
+    let text: string
+    try {
+      text = await readFile(target, 'utf8')
+    } catch {
+      unresolved.push(target)
+      continue
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      unresolved.push(target)
+      continue
+    }
+    const accounts = (parsed as { accounts?: unknown }).accounts
+    if (!Array.isArray(accounts)) {
+      unresolved.push(target)
+      continue
+    }
+    const kept = accounts.filter(entry => (entry as { id?: unknown }).id !== accountId)
+    if (kept.length === accounts.length) continue
+    try {
+      // Same shape `saveStoredAccounts` writes, so a later read cannot tell the
+      // difference between a scrubbed generation and an original one.
+      await replaceSecret(target, `${JSON.stringify({ ...(parsed as Record<string, unknown>), accounts: kept }, null, 2)}\n`)
+      rewritten.push(target)
+    } catch {
+      unresolved.push(target)
+    }
+  }
+  return { rewritten, unresolved }
 }

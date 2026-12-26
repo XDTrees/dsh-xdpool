@@ -88,7 +88,12 @@ import { ARMED_DELETE_TIMEOUT_MS, toggleArmedDelete } from './armed-delete.ts'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { formatResetDuration } from './quota-indicator.ts'
 import { laneRegionOf, readLaneAccounts, readLaneModels, readLaneStatus, saveLaneModels, skippedFileReasonKey, POOL_LANE_NONE_ID, type LaneReadOptions } from './lane-helpers.ts'
-import { IgnoredAccountsPanel, ignoredRowsForRegion, restoreIgnoredAccount } from './ignored-accounts.tsx'
+import {
+  IgnoredAccountsPanel,
+  ignoredRowsForRegion,
+  purgeIgnoredAccountRequest,
+  restoreIgnoredAccount,
+} from './ignored-accounts.tsx'
 import {
   POOL_ASTUDIO_WALLET_PATH,
   POOL_ACCIO_QUOTA_PATH,
@@ -2390,6 +2395,17 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const [restoringIgnoredId, setRestoringIgnoredId] = useState<string | undefined>(undefined)
   /** 同一时间只跑一条恢复；状态更新到下一帧前，连点也不能发第二个请求。 */
   const restoreRunning = useRef(false)
+  /**
+   * 「彻底删除」的两段式状态（与账号卡的删除同一套约定）。
+   *
+   * `armedPurgeId` 是当前上膛的那一条：第一下只上膛，第二下才真的删；4 秒后、
+   * 或点了另一条，就复位。状态放在这里而不是 `IgnoredAccountsPanel` 里，是因为
+   * 那个组件被当作纯函数调用（`tests/lane-ignored-restore-287`），不能持有 hook。
+   */
+  const [armedPurgeId, setArmedPurgeId] = useState<string | null>(null)
+  const [purgingIgnoredId, setPurgingIgnoredId] = useState<string | undefined>(undefined)
+  const armedPurgeTimer = useRef<number | undefined>(undefined)
+  const purgeRunning = useRef(false)
   const [accountMenuAlign, setAccountMenuAlign] = useState<'left' | 'right'>('right')
   const [addOpen, setAddOpen] = useState(false)
   const [addQuery, setAddQuery] = useState('')
@@ -3935,6 +3951,60 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       restoreRunning.current = false
       if (mountedRef.current) setRestoringIgnoredId(undefined)
     }
+  }
+
+  /**
+   * 彻底删除一条「已移出」记录。
+   *
+   * 这不再是"移出"：后端会把本机保存的凭据（`accounts.json`、`.bak`、导入副本）一起
+   * 清掉，并留下墓碑阻断回扫。所以调用前必须过两段式确认（见 `handlePurgeClick`），
+   * 而且不要把 `removed === false` 当成失败 —— 一个只剩忽略记录的账号同样会被清干净。
+   *
+   * 后端给的 `note` 原样展示：它已经写明"服务端登录态没被撤销、要退出请去官方客户端"，
+   * 这里再改写一遍只会两处漂移。
+   */
+  const purgeIgnored = async (accountId: string): Promise<void> => {
+    if (purgeRunning.current) return
+    purgeRunning.current = true
+    setPurgingIgnoredId(accountId)
+    try {
+      const result = await purgeIgnoredAccountRequest(accountId)
+      if (!mountedRef.current) return
+      if (!result.ok) {
+        setNotice(`没能彻底删除：${result.message}`)
+        invalidatePoolSnapshot()
+        await load()
+        return
+      }
+      invalidatePoolSnapshot()
+      await load()
+      if (!mountedRef.current) return
+      setNotice(result.unresolved.length === 0
+        ? result.note
+        : `${result.note}（另有 ${String(result.unresolved.length)} 个文件没能确认归属，未做改动）`)
+    } finally {
+      purgeRunning.current = false
+      if (mountedRef.current) setPurgingIgnoredId(undefined)
+    }
+  }
+
+  /** 两段式「彻底删除」：第一下只上膛，第二下才发请求；4 秒后或点另一条就复位。 */
+  const handlePurgeClick = (accountId: string): void => {
+    if (purgingIgnoredId === accountId) return
+    if (armedPurgeTimer.current !== undefined) {
+      window.clearTimeout(armedPurgeTimer.current)
+      armedPurgeTimer.current = undefined
+    }
+    if (armedPurgeId !== accountId) {
+      setArmedPurgeId(accountId)
+      armedPurgeTimer.current = window.setTimeout(() => {
+        armedPurgeTimer.current = undefined
+        setArmedPurgeId(null)
+      }, ARMED_DELETE_TIMEOUT_MS)
+      return
+    }
+    setArmedPurgeId(null)
+    void purgeIgnored(accountId)
   }
 
   const accountAction = async (
@@ -5891,7 +5961,10 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         <IgnoredAccountsPanel
           rows={ignoredRowsForRegion(chosenEntry.ignored, laneRegionOf(channel.id))}
           busyId={restoringIgnoredId}
+          armedId={armedPurgeId ?? undefined}
+          purgingId={purgingIgnoredId}
           onRestore={(accountId) => { void restoreIgnored(channel.id, accountId) }}
+          onPurge={handlePurgeClick}
           t={t}
         />
 

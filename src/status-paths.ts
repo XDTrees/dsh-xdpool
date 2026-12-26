@@ -80,6 +80,14 @@ export const POOL_ACCOUNT_REFRESH_PATH = '/dsh-xdpool/accounts/refresh'
  * rotation preference the account survives, ignoring survives the account.
  */
 export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
+/**
+ * 彻底删除一个已移出的账号：清掉本地凭据并留下墓碑。
+ *
+ * 与 ignore 分开是因为它不可逆：ignore 只是读侧过滤，凭据还在；purge 会把
+ * `accounts.json` 里那一行和插件自己的快照副本一起清掉，同时在忽略清单里留一条
+ * `purgedAt` 墓碑 —— 没有墓碑，下一次扫描就会把账号从桌面端的 `.info` 重新读回来。
+ */
+export const POOL_ACCOUNT_PURGE_PATH = '/dsh-xdpool/accounts/purge'
 /** Run one automation job immediately, so the card can verify it on demand. */
 export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
 /**
@@ -1459,6 +1467,18 @@ export interface PoolWebIgnoredAccount {
    * that was deliberately stopped.
    */
   region?: 'cn' | 'global'
+  /**
+   * ISO time this account was PURGED (彻底删除), not merely ignored.
+   *
+   * A purge is a tombstone, not a deletion of the record: the row has to stay in
+   * the ignore list or the next scan reads the account straight back out of the
+   * desktop app's credential file. What changes is (a) the credential record in
+   * `accounts.json` and the plugin's own snapshot copies are gone, and (b) the
+   * card stops listing it — see `ignoredRowsForRegion`. Clearing this flag is a
+   * deliberate, separate action (`unpurge`), so nobody gets silently blacklisted
+   * forever.
+   */
+  purgedAt?: string
 }
 export interface PoolWebModelSelection {
   /** Absent = every model is enabled. */

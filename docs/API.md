@@ -44,6 +44,7 @@
 | POST | `/models/save` | `{enabledModelIds?, imageModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
 | POST | `/accounts/disabled` | `{accountId, disabled:boolean}` | `{ok:true,accountId,disabled}`；影响轮换 | web-status.ts:1276-1296 |
 | POST | `/accounts/ignored` | `{accountId, ignored:boolean}` | `{ok:true,accountId,ignored}`；永久忽略（保留凭据文件） | web-status.ts:1310-1335 |
+| POST | `/accounts/purge` | `{accountId}` | `{ok:true,accountId,purged:true,note,rewritten?,deleted?,unresolved?}`；彻底删除：清本机凭据（`accounts.json` 各世代 + 插件快照副本）并留 `purgedAt` 墓碑阻断回扫；不动桌面端 live 凭据、不撤销上游登录态 | web-status.ts |
 | POST | `/accounts/refresh` | `{accountId}` | `{ok:true,accountId,refreshed:boolean}`；强制刷新单个账号登录态 | web-status.ts |
 | POST | `/accounts/preferred` | `{accountId:string|null}`；`null` 清 pin（不校验），空串 400 | `{ok:true,accountId}`；立即对 pool 生效 | web-status.ts:1336-1360 |
 | POST | `/accounts/credit-reserve` | `{accountId, reserve:number≥0}`（floor） | `{ok:true,accountId,reserve}`；0 = 清除 | web-status.ts:1398-1418 |

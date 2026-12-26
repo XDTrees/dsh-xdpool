@@ -26,7 +26,8 @@ import {
 import { WORKBUDDY_APP_EXECUTABLE_ENV, workbuddyAppExecutableCandidates } from './at-rest.ts'
 import { createCore } from './index.ts'
 import { ACCOUNTS_FILE_NAME } from './account-store.ts'
-import { ignoreAccount, readIgnoredAccounts, unignoreAccount } from './ignored.ts'
+import { ignoreAccount, readIgnoredAccounts, unignoreAccount, unpurgeAccount } from './ignored.ts'
+import { purgeAccountLocally } from './account-purge.ts'
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
 import { POOL_VERSION } from './version.ts'
@@ -83,6 +84,8 @@ function usage(): string {
     '  remove <key>        Delete one imported snapshot',
     '  ignore <acct>       Drop an account from the pool for good (id or label)',
     '  unignore <acct>     Put an ignored account back into the pool',
+    '  purge <acct>        Delete an ignored account LOCAL credentials + leave a tombstone',
+    '  unpurge <acct>      Clear that tombstone (the account stays removed until `unignore`)',
     '  ignored             List the accounts dropped from the pool (add --json)',
     '  prefer <acct>       Try one account first (id or label); `none` clears it',
     '  preferred           Show which account is preferred, if any',
@@ -552,6 +555,92 @@ async function commandIgnore(args: string[], ignored: boolean): Promise<number> 
   return 0
 }
 
+/**
+ * 彻底删除一个「已移出」账号的本地凭据。
+ *
+ * 与 `ignore` 的分界线是**可逆性**：ignore 只是读侧过滤，凭据仍在 `accounts.json`
+ * （明文 token）、上一代 `.bak` 和插件的快照副本里；purge 把这三处一起清掉。
+ *
+ * 它默认只作用于已经 ignore 过的账号 —— purge 是"移出"的第二段，不是绕过它的捷径。
+ * 一条也没匹配到时如实报错，不猜。
+ */
+async function commandPurge(args: string[]): Promise<number> {
+  const target = args.filter(arg => !arg.startsWith('--'))[0]
+  if (target === undefined) {
+    console.error('usage: dsh-xdpool purge <account-id|label>')
+    return 2
+  }
+  const core = await cliCore()
+  const accounts = await core.pool.scan()
+  const ignoredList = await readIgnoredAccounts()
+  const matches = [
+    ...ignoredList.filter(entry => entry.id === target
+      || entry.label === target
+      || entry.id.startsWith(target)),
+    ...accounts.filter(account => account.id === target
+      || account.label === target
+      || account.id.startsWith(target)),
+  ]
+  const match = matches[0]
+  if (match === undefined) {
+    console.error(`No account matches "${target}". Run \`accounts\` / \`ignored\` to list them.`)
+    return 1
+  }
+  if (matches.length > 1 && matches.some(entry => entry.id !== match.id)) {
+    console.error(`"${target}" matches ${String(matches.length)} accounts; use the full id:\n`
+      + matches.map(entry => `  ${entry.id}  ${entry.label}`).join('\n'))
+    return 1
+  }
+  const result = await purgeAccountLocally(core.pool, match.id, { label: match.label })
+  const lines = [
+    `Purged ${match.label} (${match.id}).`,
+    `  store generations rewritten: ${result.rewritten.length === 0 ? 'none (nothing left to scrub)' : result.rewritten.join(', ')}`,
+    `  snapshot copies deleted:     ${result.deleted.length === 0 ? 'none' : result.deleted.join(', ')}`,
+  ]
+  if (result.unresolved.length > 0) {
+    lines.push(`  NOT touched (could not identify as this account): ${result.unresolved.join(', ')}`)
+  }
+  lines.push(
+    '  A tombstone stays in ignored.json so the next scan cannot read it back.',
+    `  Undo: \`unpurge ${match.id}\`, then \`unignore ${match.id}\` — the credential is gone, so sign in again.`,
+    '  The server-side sign-in was NOT revoked. Sign out in the official WorkBuddy client if you need that.',
+  )
+  console.log(lines.join('\n'))
+  return 0
+}
+
+/**
+ * 解除墓碑：仍算「已移出」，但允许再被 `unignore` 放回池子。
+ *
+ * 这一步与 `unignore` 分开，是为了不让人在"恢复"时顺手把一次不可逆删除也撤销掉。
+ */
+async function commandUnpurge(args: string[]): Promise<number> {
+  const target = args.filter(arg => !arg.startsWith('--'))[0]
+  if (target === undefined) {
+    console.error('usage: dsh-xdpool unpurge <account-id|label>')
+    return 2
+  }
+  const ignoredList = await readIgnoredAccounts()
+  const match = ignoredList.find(entry => entry.id === target
+    || entry.label === target
+    || entry.id.startsWith(target))
+  if (match === undefined) {
+    console.error(`No ignored account matches "${target}". Run \`ignored\` to list them.`)
+    return 1
+  }
+  if (match.purgedAt === undefined) {
+    console.log(`${match.label} (${match.id}) is not purged; nothing to clear.`)
+    return 0
+  }
+  await unpurgeAccount(match.id)
+  console.log(
+    `Cleared the purge tombstone for ${match.label} (${match.id}).\n`
+    + '  It is still ignored, and its credential is gone: sign in again, then '
+    + `\`unignore ${match.id}\` to put it back in the pool.`,
+  )
+  return 0
+}
+
 /** List the accounts currently thrown out of the pool. */
 async function commandIgnored(args: string[]): Promise<number> {
   const asJson = args.includes('--json')
@@ -564,7 +653,9 @@ async function commandIgnored(args: string[]): Promise<number> {
     console.log('No accounts are ignored. Use `ignore <account-id|label>` to drop one.')
     return 0
   }
-  console.log(ignored.map(entry => `⛔ ${entry.label}  (${entry.id})`).join('\n'))
+  console.log(ignored.map(entry => entry.purgedAt === undefined
+    ? `⛔ ${entry.label}  (${entry.id})`
+    : `🗑  ${entry.label}  (${entry.id})  purged ${entry.purgedAt}`).join('\n'))
   return 0
 }
 
@@ -865,6 +956,10 @@ export async function main(argv: string[]): Promise<number> {
       return commandIgnore(rest, true)
     case 'unignore':
       return commandIgnore(rest, false)
+    case 'purge':
+      return commandPurge(rest)
+    case 'unpurge':
+      return commandUnpurge(rest)
     case 'ignored':
       return commandIgnored(rest)
     case 'prefer':
