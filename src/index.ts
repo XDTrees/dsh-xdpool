@@ -566,6 +566,12 @@ export interface Config {
    */
   marvisSoftCapTokens?: number
   /**
+   * Marvis 模型黑名单（与 `doubaoDisabledModels` 同义）。
+   *
+   * `listModels()` 过滤、`stream()` 拒绝；卡片上的「编辑模型」写的就是这一份。
+   */
+  marvisDisabledModels?: string[]
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -828,6 +834,17 @@ export const Config: z<Config> = z.object({
   marvisSoftCapTokens: asVolatile(
     z.number().min(0).default(0)
       .description('Marvis per-account daily token soft cap before rotating to the next account (0 disables soft-cap switching; e.g. 4000000 rotates every 4M tokens).'),
+  ),
+  /**
+   * Marvis 模型黑名单，与 `doubaoDisabledModels` 同义。
+   *
+   * 卡片上取消勾选的模型 id 落在这里，适配器每次 `listModels()` 现读 —— 所以改完
+   * 不必重启宿主，选择器立刻少一行；`stream()` 也按它拒绝，避免旧对话里残留的
+   * 选择绕过卡片直接打到上游。
+   */
+  marvisDisabledModels: asVolatile(
+    z.array(z.string()).default([])
+      .description('Marvis model ids switched off in the picker (mirrored from the Marvis card; empty shows the whole roster)'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
@@ -2226,12 +2243,16 @@ function canonicalJson(value: unknown): string {
         text: current().marvisFirstLineText ?? '',
         uskeyMode: current().marvisUskeyMode ?? 'auto',
         softCapTokens: current().marvisSoftCapTokens ?? 0,
+        disabledModels: current().marvisDisabledModels ?? [],
       }),
       saveOptions: async (patch) => {
         if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
         if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
         if (patch.uskeyMode !== undefined) await setSetting('marvisUskeyMode', patch.uskeyMode, patch.uskeyMode)
         if (patch.softCapTokens !== undefined) await setSetting('marvisSoftCapTokens', patch.softCapTokens, patch.softCapTokens)
+        if (patch.disabledModels !== undefined) {
+          await setSetting('marvisDisabledModels', [...patch.disabledModels], [...patch.disabledModels])
+        }
       },
       trustedHosts,
     })
@@ -3180,6 +3201,11 @@ function canonicalJson(value: unknown): string {
               }),
               /** 每次请求现读；改设置立刻生效。 */
               uskeyMode: () => current().marvisUskeyMode ?? 'auto',
+              /**
+               * 卡片上取消勾选的模型：`listModels()` 过滤、`stream()` 拒绝。
+               * 以 getter 传入的理由同 `uskeyMode` —— 卡片改完不必重启宿主。
+               */
+              disabled: () => current().marvisDisabledModels ?? [],
               /** 原生签名失败的诊断日志。 */
               log: (message: string) => { ctx.logger.warn(`dsh-xdpool: ${message}`) },
               /**

@@ -184,7 +184,13 @@ describe('the adapter refuses to hammer a cooled-down device', () => {
     const error = await drain(adapter).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(Error)
     expect((error as Error).message).toContain('冷却')
-    expect((error as Error).message).toContain('换号重试')
+    /*
+      文案是「整机等待」，不是「换个号再试」：冷却键是设备 guid，同一台机器上所有
+      Marvis 账号共用它。这一条断言防的是文案退回去把用户推去做无用功。
+    */
+    expect((error as Error).message).toContain('整机等待')
+    expect((error as Error).message).toContain('换号也没有用')
+    expect((error as Error).message).not.toContain('换号重试')
     expect(fetchCount()).toBe(1)
     expect(marvisDeviceRiskStreak(marvisDeviceKey({ guid: GUID }))).toBe(1)
   })

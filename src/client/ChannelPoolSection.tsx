@@ -924,6 +924,14 @@ interface MarvisFirstLineSettings {
   uskey?: MarvisUskeyState
   /** 单号软上限切换阈值（0 = 关闭；如 4000000 表示用满 400 万切下个号）。 */
   softCapTokens: number
+  /**
+   * 卡片上关掉的模型 id。
+   *
+   * 存在宿主设置里（`marvisDisabledModels`），不是 localStorage：选择器由宿主进程
+   * 按这份清单收窄，`stream()` 也按它拒绝，所以它必须是唯一真相 —— 浏览器里另存
+   * 一份就会出现「卡片显示关、选择器还有」那种两套账。
+   */
+  disabledModels: readonly string[]
 }
 
 function marvisUskeyModeOf(raw: unknown): MarvisUskeyModeValue {
@@ -955,12 +963,16 @@ function marvisFirstLineOf(body: Record<string, unknown>): MarvisFirstLineSettin
   const uskey = marvisUskeyStateOf(body)
   const rawCap = Number(body['softCapTokens'] ?? 0)
   const softCapTokens = Number.isFinite(rawCap) && rawCap > 0 ? Math.min(10_000_000, Math.floor(rawCap)) : 0
+  const disabledModels = Array.isArray(body['disabledModels'])
+    ? (body['disabledModels'] as unknown[]).filter((id): id is string => typeof id === 'string' && id !== '')
+    : []
   return {
     mode: mode === 'always' || mode === 'off' || mode === 'blocked' ? mode : 'blocked',
     text: typeof body['text'] === 'string' ? body['text'] : '',
     effective: typeof body['effective'] === 'string' ? body['effective'] : '',
     uskeyMode: marvisUskeyModeOf(body['uskeyMode']),
     softCapTokens,
+    disabledModels,
     ...(uskey === undefined ? {} : { uskey }),
   }
 }
@@ -983,6 +995,7 @@ async function saveMarvisFirstLine(
     text?: string
     uskeyMode?: MarvisUskeyModeValue
     softCapTokens?: number
+    disabledModelIds?: readonly string[]
   },
 ): Promise<MarvisFirstLineSettings | undefined> {
   try {
@@ -3112,6 +3125,20 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         return new Set(models.filter(model => !saved.has(model.id)).map(model => model.id))
       }
     }
+    /**
+     * Marvis remembers its own selection too — in the HOST, not here.
+     *
+     * 选择器（宿主进程）与 `stream()` 都按 `marvisDisabledModels` 收窄/拒绝，所以这份
+     * 设置是唯一真相；卡片只负责显示它。之前 marvis 是硬编码只读，`enabledFor` 只会
+     * 落在默认的「全部启用」上，于是卡片永远 `8/8`。
+     *
+     * 设置还没读回来（`marvisFirstLine === undefined`）时按「一个都没关」处理：一个
+     * 尚未配置的渠道不该看起来像已经被关掉一半。
+     */
+    if (provider === 'marvis') {
+      const disabled = new Set(marvisFirstLine?.disabledModels ?? [])
+      return new Set(models.filter(model => !disabled.has(model.id)).map(model => model.id))
+    }
     return new Set(models.filter(model => model.disabled !== true).map(model => model.id))
   }
 
@@ -3189,6 +3216,28 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           // The localStorage write is only half the save: the host needs the list
           // or the picker keeps publishing the whole roster (issue #196).
           await mirrorDoubaoDisabled()
+        } else if (provider === 'marvis') {
+          /**
+           * Marvis 的选择写在插件设置里，不走 pack。
+           *
+           * `model.setDisabled` 是 pack 自己的模型记录上的 RPC，而 Marvis 的编目是
+           * 插件里的常量（`marvis-models.ts`）—— 调用它只会答 "unknown provider"，
+           * 然后被下面的 catch 回滚，重新打开面板又是全开。豆包当年就是这个坑
+           * （#196）。这里把「关掉的那几个」写成 `marvisDisabledModels`，宿主的
+           * `listModels()` 与 `stream()` 都读同一份。
+           */
+          const disabled = entry.models.map(model => model.id).filter(id => !next.has(id))
+          const saved = await saveMarvisFirstLine({ disabledModelIds: disabled })
+          if (saved === undefined) throw new Error('后端没有接受这次模型选择')
+          if (mountedRef.current) {
+            setMarvisFirstLine(saved)
+            // 设置文档已经是权威来源了：撤掉乐观覆盖，避免两份账各自漂移。
+            setEnabled(previous => {
+              const cleared = new Map(previous)
+              cleared.delete(provider)
+              return cleared
+            })
+          }
         } else {
           const envelope = await callPack('model.setDisabled', { provider, modelId, disabled: !on })
           if (!envelope.ok) {
@@ -3298,6 +3347,23 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
            * here means the picker stops offering the models even then.
            */
           await mirrorDoubaoDisabled()
+        } else if (provider === 'marvis') {
+          /*
+            同单个开关：`model.setAllDisabled` 对 Marvis 也只会答「unknown provider」，
+            因为 pack 里没有它的模型记录。全关 = 把当前编目整份写进禁用清单，
+            全开 = 写空表（空表就是「一个都没关」，新槽位自动可见）。
+          */
+          const disabled = on ? [] : entry.models.map(model => model.id)
+          const saved = await saveMarvisFirstLine({ disabledModelIds: disabled })
+          if (saved === undefined) throw new Error('后端没有接受这次模型选择')
+          if (mountedRef.current) {
+            setMarvisFirstLine(saved)
+            setEnabled(previous => {
+              const cleared = new Map(previous)
+              cleared.delete(provider)
+              return cleared
+            })
+          }
         } else {
           await callPack('model.setAllDisabled', { provider, disabled: !on })
         }
@@ -5834,14 +5900,20 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           <div className="sec-head">
             <span className="sec-title">{t?.('channelpool.modelsTitle') ?? '模型'}</span>
             <span className="sec-n num">{`${String(modelsEnabled)}/${String(models.length)}`}</span>
-            {isMarvis ? null : (
-              <span className="sec-actions">
-                <button type="button" className="ic-btn" aria-expanded={modelsEditing}
-                  onClick={() => { setModelsEditing(editing => !editing) }}>
-                  {modelsEditing ? '完成' : '编辑模型'}
-                </button>
-              </span>
-            )}
+            {/*
+              Marvis 也走同一颗「编辑模型」。
+
+              它的编目是插件自己的常量、选择存在插件设置里（`marvisDisabledModels`），
+              所以 `toggleModel` / `setAllModels` 对它有自己的分支 —— 不需要在这里
+              再维护一套只读视图。之前这里是 `isMarvis ? null : ...`，按钮被整颗摘掉，
+              用户没有任何入口去关掉一个模型。
+            */}
+            <span className="sec-actions">
+              <button type="button" className="ic-btn" aria-expanded={modelsEditing}
+                onClick={() => { setModelsEditing(editing => !editing) }}>
+                {modelsEditing ? '完成' : '编辑模型'}
+              </button>
+            </span>
           </div>
           {chosenEntry.missingSelectedIds?.length ? (
             <p className="hint" role="status">
@@ -5858,15 +5930,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 : (t?.('channelpool.modelError', { message: chosenEntry.modelError })
                   ?? `Could not list models: ${chosenEntry.modelError}`)}
             </p>
-          ) : !modelsEditing || isMarvis ? (
+          ) : !modelsEditing ? (
             modelsEnabled === 0 ? (
-              isMarvis
-                ? <p className="hint">这个渠道还没有启用模型。</p>
-                : (
-                  <button type="button" className="ic-models-empty" onClick={() => { setModelsEditing(true) }}>
-                    暂未启用模型 · 点击选择
-                  </button>
-                )
+              <button type="button" className="ic-models-empty" onClick={() => { setModelsEditing(true) }}>
+                暂未启用模型 · 点击选择
+              </button>
             ) : (
               <div className="ic-model-chips">
                 {models.filter(model => enabledIds.has(model.id)).map(model => {
@@ -5990,7 +6058,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 ?? `All ${status.modelsTotal} models are switched off.`}
             </p>
           )}
-          {isMarvis || !modelsEditing ? null : (
+          {!modelsEditing ? null : isMarvis ? (
+            /*
+              Marvis 的模型是「槽位」，没有倍率可讲；这里要说的是取消勾选到底做了什么 ——
+              它同时收窄选择器并拒绝直接调用，否则用户会以为只是个显示开关。
+            */
+            <div className="hint">
+              <b>提示</b>
+              <span>取消勾选后，这个模型不会再出现在选择器里，旧对话里残留的选择也会被拒绝（不会消耗额度）。</span>
+            </div>
+          ) : (
             <div className="hint"><b>提示</b><span>只勾选要用的模型即可。倍率是相对积分消耗，越小越省。</span></div>
           )}
         </section>

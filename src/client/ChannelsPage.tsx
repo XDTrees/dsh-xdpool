@@ -1348,6 +1348,19 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                   </button>
                 </div>
               )}
+              {/*
+                系统浏览器登录会复用**浏览器自己**的 QQ / 微信登录态。
+
+                Android / DSH-Go 上没有可驱动的独立窗口（`marvis-login.ts` 的
+                `manualLoginResult` 只准备授权页），于是每次点「登录」都拿到同一个
+                账号 —— 用户看到的是「只能登录一个账号」。这句提示给的是唯一可行的
+                动作：先在浏览器里退出那个账号。
+              */}
+              {channel.id === 'marvis' && activeUi.via === 'paste' && (
+                <p className="hint" role="note">
+                  若每次都登录成同一个账号：系统浏览器复用的是它自己的 QQ / 微信登录态，请先在浏览器里退出那个账号，再打开上面的授权页。
+                </p>
+              )}
               <input
                 className="search"
                 type={channel.id === 'marvis' ? 'text' : 'password'}

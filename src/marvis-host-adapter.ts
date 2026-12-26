@@ -104,6 +104,13 @@ export interface MarvisHostAdapterOptions {
    * `local` 是旧设置里的已移除模式，仍允许透传，进入请求前会被归一为 auto。
    */
   uskeyMode?: () => MarvisUskeyMode | 'local'
+  /**
+   * 卡片上取消勾选的模型 id（同 `doubaoDisabledModels` 的语义）。
+   *
+   * 以 getter 传入：卡片改完立刻生效。`listModels()` 据此收窄选择器；
+   * `stream()` 也据此拒绝 —— 旧对话里残留的选择绕过了卡片，但它不能被放行。
+   */
+  disabled?: () => readonly string[]
   /** 诊断日志：原生签名失败时调用，由宿主接到自己的 logger。 */
   log?: (message: string) => void
 }
@@ -250,12 +257,17 @@ export function resetMarvisSchedulingStateForTest(): void {
  *
  * 与上游那句「风控拦截」分开写：这一条是**本地**拒绝 —— 请求根本没出网，用户等窗口过去就好，
  * 换账号也没用（上游按设备判）。
+ *
+ * 文案刻意说「整机」而不是「换号」：冷却键是设备 guid（`marvisDeviceKey`），同一台机器上
+ * 所有 Marvis 账号共用它。写成「换个号再试」会把人推去做一件既没有用、又会把风控窗口
+ * 拖长的事（`marvis-cooldown.ts` 里 0.2.61 的实测结论）。
  */
 function marvisDeviceCooldownFailure(remainingMs: number, cause?: MarvisError): LlmError {
   const minutes = Math.max(1, Math.ceil(remainingMs / 60_000))
   const prefix = cause === undefined ? 'Marvis 这台设备刚被上游风控拦截。' : `${cause.message}\n`
   return new LlmError(
-    `${prefix}已按设备冷却，约 ${String(minutes)} 分钟后可重试；冷却期内不会换号重试。`,
+    `${prefix}已按设备冷却：这台机器上的所有 Marvis 账号共用一个设备标识，`
+      + `请整机等待，约 ${String(minutes)} 分钟后重试；冷却期内换号也没有用。`,
     'PERMISSION',
     cause === undefined ? {} : { status: cause.status, cause },
   )
@@ -416,10 +428,27 @@ export class MarvisHostAdapter extends LlmAdapter {
     return single !== undefined && single.accessToken !== '' ? [single] : []
   }
 
+  /**
+   * 卡片上关掉的模型 id。
+   *
+   * 每次现读：设置是 volatile 的，卡片改完宿主不必重启 —— 与账号读取同一个理由。
+   * 未接 getter（老装配、测试）时是空集，即「一个都没关」，也就是这个功能出现之前的行为。
+   */
+  private disabledIds(): ReadonlySet<string> {
+    if (this.options.disabled === undefined) return new Set<string>()
+    try {
+      return new Set(this.options.disabled().filter(id => typeof id === 'string' && id !== ''))
+    } catch {
+      // 读设置抛错不该把整个选择器打空：当作「没有关任何模型」继续。
+      return new Set<string>()
+    }
+  }
+
   override async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const accounts = await this.loadAccounts()
     if (accounts.length === 0) return []
-    return MARVIS_MODELS.map(model => this.describe(model))
+    const disabled = this.disabledIds()
+    return MARVIS_MODELS.filter(model => !disabled.has(model.id)).map(model => this.describe(model))
   }
 
   override async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
@@ -444,6 +473,20 @@ export class MarvisHostAdapter extends LlmAdapter {
     }
     const modelId = typeof options['model'] === 'string' ? options['model'] : ''
     if (modelId === '') throw new LlmError('这条请求没有指定模型', 'invalid')
+    /**
+     * 卡片上关掉的模型在这里也要拒。
+     *
+     * 选择器被 `listModels()` 收窄之后，旧对话里存着的那个模型 id 仍然能发过来
+     * （会话记录、外部的模型固定、宿主缓存都会带旧值）。只靠选择器隐藏等于把
+     * 「我关了它」当成一句界面上的建议 —— 用户按下的是开关，这里就该拒绝，
+     * 而且要在出网前拒绝：这条请求不该花掉任何额度。
+     */
+    if (this.disabledIds().has(modelId)) {
+      throw new LlmError(
+        `模型「${modelId}」已在 Marvis 卡片上被关闭。要使用它，请在卡片的「编辑模型」里重新勾选。`,
+        'INVALID_REQUEST',
+      )
+    }
 
     const messages = Array.isArray(options['messages']) ? options['messages'] as unknown[] : []
     const system = typeof options['system'] === 'string' ? options['system'] : ''
