@@ -1143,6 +1143,94 @@ describe('Task → subagent 受控映射', () => {
     expect(toolBlocks(bare.chunks).map(block => block.name)).toEqual(['subagent'])
   })
 
+  it('required 缺失或形状不对时一律拒绝', async () => {
+    const cases: Array<{ label: string, args: string, parameters: unknown }> = [
+      {
+        label: 'required 写成字符串',
+        args: '{"prompt":"x"}',
+        parameters: { type: 'object', required: 'prompt', properties: { prompt: { type: 'string' } } },
+      },
+      {
+        label: 'required 含非字符串',
+        args: '{"prompt":"x"}',
+        parameters: { type: 'object', required: ['prompt', 1], properties: { prompt: { type: 'string' } } },
+      },
+      {
+        label: 'required 写成对象',
+        args: '{"prompt":"x"}',
+        parameters: { type: 'object', required: { prompt: true }, properties: { prompt: { type: 'string' } } },
+      },
+      {
+        label: '嵌套对象的 required 缺失',
+        args: '{"box":{}}',
+        parameters: {
+          type: 'object',
+          required: ['box'],
+          properties: { box: { type: 'object', required: ['a'], properties: { a: { type: 'string' } } } },
+        },
+      },
+    ]
+    for (const entry of cases) {
+      const { chunks } = await drain(agentEvents(taskTurn(entry.args), [{ name: 'subagent', parameters: entry.parameters }]))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+      expect(JSON.stringify(chunks), entry.label).not.toContain('subagent')
+    }
+  })
+
+  it('未识别的 schema 类型与约束不放行（哪怕参数值本身合规）', async () => {
+    const cases: Array<{ label: string, args: string, parameters: unknown }> = [
+      { label: 'type 名拼错', args: '{"prompt":"x"}', parameters: { type: 'object', properties: { prompt: { type: 'strng' } } } },
+      { label: '顶层 type 未知', args: '{"prompt":"x"}', parameters: { type: 'tuple', properties: { prompt: { type: 'string' } } } },
+      { label: 'type 不是字符串', args: '{"prompt":"x"}', parameters: { type: 3 } },
+      { label: 'pattern 未实现', args: '{"prompt":"x"}', parameters: { type: 'object', properties: { prompt: { type: 'string', pattern: '^x' } } } },
+      { label: 'format 未实现', args: '{"prompt":"x"}', parameters: { type: 'object', properties: { prompt: { type: 'string', format: 'date' } } } },
+      { label: '$ref 未实现', args: '{"prompt":"x"}', parameters: { type: 'object', properties: { prompt: { $ref: '#/$defs/prompt' } } } },
+      { label: 'minimum 未实现', args: '{"n":5}', parameters: { type: 'object', properties: { n: { type: 'integer', minimum: 1 } } } },
+      { label: 'additionalProperties 取值非法', args: '{"prompt":"x"}', parameters: { type: 'object', properties: { prompt: { type: 'string' } }, additionalProperties: 'nope' } },
+      { label: 'properties 不是对象', args: '{"prompt":"x"}', parameters: { type: 'object', properties: [] } },
+      { label: 'enum 不是数组', args: '{"mode":"fast"}', parameters: { type: 'object', properties: { mode: { enum: 'fast' } } } },
+      { label: 'enum 是空数组', args: '{"mode":"fast"}', parameters: { type: 'object', properties: { mode: { type: 'string', enum: [] } } } },
+      { label: 'items 与 type 冲突', args: '{"prompt":"x"}', parameters: { type: 'object', items: { type: 'string' } } },
+      { label: '空 schema（无 type 无约束）', args: '{}', parameters: {} },
+    ]
+    for (const entry of cases) {
+      const { chunks } = await drain(agentEvents(taskTurn(entry.args), [{ name: 'subagent', parameters: entry.parameters }]))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
+  it('递归结构（items / 嵌套对象 / additionalProperties）按声明校验', async () => {
+    const nested = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['prompt'],
+        properties: {
+          prompt: { type: 'string' },
+          tags: { type: 'array', items: { type: 'string' } },
+          box: { type: 'object', properties: { a: { type: 'string' } }, required: ['a'] },
+          loose: { type: 'object', additionalProperties: { type: 'string' } },
+        },
+      },
+    }
+    const ok = await drain(agentEvents(taskTurn('{"prompt":"x","tags":["a"],"box":{"a":"y"},"loose":{"k":"v"}}'), [nested]))
+    expect(toolBlocks(ok.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    const bad: Array<{ label: string, args: string }> = [
+      { label: 'items 元素类型不符', args: '{"prompt":"x","tags":[1]}' },
+      { label: '嵌套对象缺 required', args: '{"prompt":"x","box":{}}' },
+      { label: '数组缺 items 且非空', args: '{"prompt":"x","tags":["a"]}' },
+      { label: 'additionalProperties schema 不符', args: '{"prompt":"x","loose":{"k":1}}' },
+    ]
+    for (const entry of bad) {
+      const tools = entry.label === '数组缺 items 且非空'
+        ? [{ name: 'subagent', parameters: { type: 'object', properties: { prompt: { type: 'string' }, tags: { type: 'array' } } } }]
+        : [nested]
+      const { chunks } = await drain(agentEvents(taskTurn(entry.args), tools))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
   it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
     for (const name of ['Task', 'task']) {
       const { chunks } = await drain(agentEvents(toolTurn([

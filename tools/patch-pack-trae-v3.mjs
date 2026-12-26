@@ -74,6 +74,10 @@
  *      `sessionToken` / `apiKey` / `clientSecret` / `authorization` / `cookie` …），值
  *      一律抹成 `<redacted>`；上游回显的 `Authorization` 值与裸 JWT 一并抹掉。失败
  *      摘要、`whyOf`、错误消息三条出口共用同一个 scrubber。
+ *  16. 2026-12-26 代码审查第二轮（第 20 步）：把第 18 步的 fail-closed 校验再收紧
+ *      —— `required` 缺失或形状不对、`type` 名未识别、出现未实现的约束关键字
+ *      （`pattern` / `format` / `minimum` / `$ref` …）都直接判为不兼容，不再有任何
+ *      「默认放行」分支；对象 / 数组按 `properties` / `items` 递归校验。
  *
  * Idempotent: 每处替换先看目标文本是否已存在；全部已应用时不改文件。
  *
@@ -1717,6 +1721,7 @@ function traeAgentV3ArgsFit(schema, args) {
   return true;
 }`,
   'trae agent v3 task args fail-closed',
+  'function traeAgentV3TypeFits(type, value) {',
 )
 
 // 19. 代码审查返工（脱敏）：凭据字段按大小写不敏感的 camelCase / snake_case /
@@ -1763,6 +1768,198 @@ replaceOnce(
   '  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : why.message.slice(0, 300)}`;',
   '  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}`;',
   'trae agent v3 error scrub',
+)
+
+// 20. 代码审查第二轮：第 18 步仍留着「默认放行」的缺口 —— `traeAgentV3TypeFits` 的
+//     `default` 返回 true、`traeAgentV3ValueFits` 在既无 type 也无 enum 时返回 true、
+//     `required` 形状不对时被当成空数组。这里整块换成严格版：未识别的 type 名、
+//     未实现的约束关键字（pattern / format / $ref / minimum …）一律判为不兼容，
+//     对象按 properties / required / additionalProperties、数组按 items 递归校验，
+//     不再忽略任何判不了的约束。锚点是第 18 步的产物，回跑由 marker 判已应用。
+replaceOnce(
+  String.raw`// [xdpool-local] 2026-12-26 代码审查：Task → subagent 的参数校验改为 fail-closed。
+// 缺 schema、schema 形状不认识、缺 required、未知字段、类型不符一律判为不兼容 ——
+// 宁可拦截上游的 Task 形状，也不把没校验过的参数塞给宿主的 subagent。
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "array": return Array.isArray(value);
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null": return value === null;
+    default: return true;
+  }
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (Array.isArray(schema.enum)) return schema.enum.some((allowed) => allowed === value);
+  const branches = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : null;
+  if (branches !== null) return branches.some((branch) => traeAgentV3ValueFits(branch, value));
+  if (typeof schema.type === "string") return traeAgentV3TypeFits(schema.type, value);
+  if (Array.isArray(schema.type)) return schema.type.some((type) => traeAgentV3TypeFits(type, value));
+  return true;
+}
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) return false;
+    if (args[key] === void 0) return false;
+  }
+  const properties = schema.properties;
+  const hasProperties = properties !== null && typeof properties === "object" && !Array.isArray(properties);
+  const keys = Object.keys(args);
+  if (keys.length > 0 && !hasProperties) return false;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
+    if (!traeAgentV3ValueFits(properties[key], args[key])) return false;
+  }
+  return true;
+}`,
+  String.raw`// [xdpool-local] 2026-12-26 代码审查（第二轮）：Task → subagent 的参数校验严格
+// fail-closed。缺 schema、schema 形状不认识、required 缺失或形状不对、未知字段、
+// 未识别的 type 名、未实现的约束关键字、约束与类型不匹配 —— 一律判为不兼容。
+// 这里没有「默认放行」的分支：判不出来就拦截。
+var TRAE_AGENT_V3_SCHEMA_TYPES = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+var TRAE_AGENT_V3_SCHEMA_ANNOTATIONS = /* @__PURE__ */ new Set(["description", "title", "default", "examples", "example", "deprecated", "$comment", "$schema", "readOnly", "writeOnly"]);
+var TRAE_AGENT_V3_SCHEMA_KEYWORDS = /* @__PURE__ */ new Set(["type", "enum", "const", "allOf", "anyOf", "oneOf", "nullable", "properties", "required", "additionalProperties", "items"]);
+function traeAgentV3Has(schema, key) {
+  return Object.prototype.hasOwnProperty.call(schema, key);
+}
+// 只认注解与已实现的约束。出现 pattern / format / $ref / minimum … 说明这条约束我们
+// 判不了，按不兼容处理，而不是忽略它放行。
+function traeAgentV3SchemaKnown(schema) {
+  for (const key of Object.keys(schema)) {
+    if (TRAE_AGENT_V3_SCHEMA_ANNOTATIONS.has(key)) continue;
+    if (TRAE_AGENT_V3_SCHEMA_KEYWORDS.has(key)) continue;
+    return false;
+  }
+  return true;
+}
+function traeAgentV3SameValue(left, right) {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && traeAgentV3SameValue(left[key], right[key]));
+}
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "array": return Array.isArray(value);
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null": return value === null;
+    default: return false;
+  }
+}
+function traeAgentV3TypesOf(schema) {
+  if (!traeAgentV3Has(schema, "type")) {
+    if (traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) return ["object"];
+    if (traeAgentV3Has(schema, "items")) return ["array"];
+    return [];
+  }
+  const declared = schema.type;
+  if (typeof declared === "string") return [declared];
+  if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => typeof entry === "string")) return declared;
+  return null;
+}
+function traeAgentV3ObjectFits(schema, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  let required = [];
+  if (traeAgentV3Has(schema, "required")) {
+    if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+    required = schema.required;
+  }
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  let properties = null;
+  if (traeAgentV3Has(schema, "properties")) {
+    if (schema.properties === null || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return false;
+    properties = schema.properties;
+  }
+  let extra = null;
+  if (traeAgentV3Has(schema, "additionalProperties")) {
+    const declared = schema.additionalProperties;
+    if (declared === true) extra = true;
+    else if (declared !== null && typeof declared === "object" && !Array.isArray(declared)) extra = declared;
+    else if (declared !== false) return false;
+  }
+  for (const key of Object.keys(value)) {
+    const isDeclared = properties !== null && Object.prototype.hasOwnProperty.call(properties, key);
+    if (isDeclared) {
+      if (!traeAgentV3ValueFits(properties[key], value[key])) return false;
+      continue;
+    }
+    if (extra === true) continue;
+    if (extra === null) return false;
+    if (!traeAgentV3ValueFits(extra, value[key])) return false;
+  }
+  return true;
+}
+function traeAgentV3ArrayFits(schema, value) {
+  if (!Array.isArray(value)) return false;
+  if (!traeAgentV3Has(schema, "items")) return value.length === 0;
+  const items = schema.items;
+  if (items === null || typeof items !== "object" || Array.isArray(items)) return false;
+  return value.every((entry) => traeAgentV3ValueFits(items, entry));
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (value === void 0) return false;
+  if (!traeAgentV3SchemaKnown(schema)) return false;
+  let constrained = false;
+  if (traeAgentV3Has(schema, "const")) {
+    constrained = true;
+    if (!traeAgentV3SameValue(schema.const, value)) return false;
+  }
+  if (traeAgentV3Has(schema, "enum")) {
+    constrained = true;
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) return false;
+    if (!schema.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
+  }
+  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+    if (!traeAgentV3Has(schema, keyword)) continue;
+    constrained = true;
+    const branches = schema[keyword];
+    if (!Array.isArray(branches) || branches.length === 0) return false;
+    const fits = branches.map((branch) => traeAgentV3ValueFits(branch, value));
+    if (keyword === "allOf" ? !fits.every(Boolean) : !fits.some(Boolean)) return false;
+  }
+  if (value === null && schema.nullable === true) return true;
+  const types = traeAgentV3TypesOf(schema);
+  if (types === null) return false;
+  if (types.length === 0) return constrained;
+  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
+  if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
+  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
+  if (matched.length === 0) return false;
+  const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
+  if (constrained && !structural) return true;
+  for (const entry of matched) {
+    if (entry === "object" && !traeAgentV3ObjectFits(schema, value)) return false;
+    if (entry === "array" && !traeAgentV3ArrayFits(schema, value)) return false;
+  }
+  return true;
+}
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  return traeAgentV3ValueFits(schema, args);
+}`,
+  'trae agent v3 task args strict fail-closed',
+  'function traeAgentV3SchemaKnown(schema) {',
 )
 
 if (!changed) {

@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3143654 | `c57760c8c603f00715e3e434723268336f5152a421124934225dafa02d460723` |
+| `pack.js` | 3148571 | `fbc25922ffd870770158708bf053c7d8f798c669ac43476d316bf6f0b346ca57` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -137,16 +137,21 @@
 
 ### TRAE Agent V3 代码审查返工（2 处新增 `[xdpool-local]` 标记）
 
-同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 步追加（仍是幂等 + 锚点唯一，
+同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 步追加（仍是幂等 + 锚点唯一，
 回跑输出 `already applied`；`pack.js` 字节与摘要随该轮重算）：
 
-- **`Task` 参数校验改为 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给 schema」
-  时直接 `return true`（放行），等于把没校验过的上游参数塞给宿主的 `subagent`。现在
-  缺 schema、`schema` 不是对象、`required` 缺失或值为 `undefined`、带未知字段、
-  `properties` 缺失却带参数、类型 / `enum` / `anyOf` / `oneOf` 不符，**一律判为不
-  兼容**；该调用在 emit 阶段被丢弃（`name` 为空），宿主收不到未校验的 tool-call，
-  也不会留下悬挂块。为此新增 `traeAgentV3TypeFits` / `traeAgentV3ValueFits` 两个纯
-  判定函数。上一节「参数与 schema 兼容」的判据按此节为准。
+- **`Task` 参数校验改为严格 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给
+  schema」时直接 `return true`（放行），等于把没校验过的上游参数塞给宿主的
+  `subagent`。第 18 步先补上「缺 schema / 未知字段 / 缺 `required` / 类型不符」，
+  第 20 步（第二轮审查）把剩下的默认放行也去掉：`required` 缺失**或形状不对**（不是
+  字符串数组）、`type` 名未识别（含 `type` 不是字符串）、出现**未实现的约束关键字**
+  （`pattern` / `format` / `$ref` / `minimum` …）、`enum` 不是非空数组、
+  `properties` 不是对象、`additionalProperties` 取值非法、`items` 与 `type` 冲突，
+  以及「既无 `type` 也无 `enum`/`const`/`anyOf`/`allOf`」的空 schema，**全部判为不
+  兼容**。对象按 `properties` / `required` / `additionalProperties`、数组按 `items`
+  递归校验；`{type:"object"}` 这类没声明 `properties` 的 schema 带任何字段都拒绝。
+  该调用在 emit 阶段被丢弃（`name` 为空），宿主收不到未校验的 tool-call，也不会留下
+  悬挂块。上一节「参数与 schema 兼容」的判据按此节为准。
 - **凭据脱敏统一到 `traeAgentV3Scrub`**：字段名大小写不敏感，`camelCase` /
   `snake_case` / `kebab-case` 都算（`accessToken` / `refreshToken` / `idToken` /
   `sessionToken` / `apiKey` / `clientSecret` / `password` / `cookie` /
@@ -158,7 +163,9 @@
   `accessToken=...` 就再也扫不到。
 
 回归新增于 `tests/trae-agent-v3.test.ts`：目标工具缺 schema 拦截、参数类型 / 未知字段 /
-缺 `required` / 无 `properties` 拦截、合法参数（含 `enum` 与可选字段省略）放行，以及
+缺 `required` / `required` 形状不对 / 无 `properties` 拦截、未识别的 `type` 名与未实现
+的约束关键字拦截、递归结构（`items` / 嵌套对象 / `additionalProperties`）按声明校验、
+合法参数（含 `enum` 与可选字段省略）放行，以及
 camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与错误消息里均被抹掉、
 诊断字段（endpoint / 状态 / 槽位数 / 两个准入头）不受影响。
 
