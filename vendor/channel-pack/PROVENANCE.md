@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3115157 | `aca77a5d490997ada44368ec93ce963a129d6bcdfa583652edc7a52db160a31c` |
+| `pack.js` | 3150641 | `c9cec6b4c34a7918a88bd6242e6e7b495da7e0feb984010668d09340deeac0cf` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,9 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 86 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 101 处（当前文件实测）= 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处（`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处）+ 2026-12-26 `access_rejected [U002]` 由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）+ Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处 + 2026-12-26 代码审查返工由 `patch-pack-trae-v3.mjs` 追加的 2 处（`Task` 参数 fail-closed、凭据脱敏 scrubber）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。TRAE 专项与 Qoder 专项改的是互不重叠的区域，两支合流后按各自脚本重跑都不会互相覆盖（各自仍有唯一锚点断言）。按用途分组：
+
+> 2026-12-26 补充：`tools/patch-pack-*.mjs` 曾被 `730095d`（清理临时与历史过程文件）一并删除，而 `tests/patch-pack-scripts.test.ts`、`tests/trae-agent-v3.test.ts`、`tests/pack-refresh-token-guard-359.test.ts` 仍直接复跑它们 —— 那一版有 9 条用例因此失败。本次按测试引用的清单从 `730095d^` 原样恢复这 4 个脚本（`trae-v3` / `buddy-refresh` / `store-selection` / `buddy-refresh-token-guard`），未改动其既有逻辑，只在 `trae-v3` 末尾追加本轮补丁。其余被删的 `patch-pack-*` 仍按「不可重建」处理，见文末。
 
 **应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序**不可恢复**。
 
@@ -42,6 +44,29 @@
 | WorkBuddy 定时 `refreshAll` 抑制（仅 WB，其它渠道与手动刷新保留） | `patch-pack-buddy-refresh.mjs` |
 | Buddy 续期空值保护（`refreshToken` / 过期字段缺失或空白时保留旧值） | `patch-pack-buddy-refresh-token-guard.mjs` |
 | 账号状态后端选择：单一权威后端、不迁移、不双写（#336 / #344） | `patch-pack-store-selection.mjs` |
+| Qoder 传输层失败分类（429 / 5xx / 非额度 401/403 换号与冷却）、10605 排队退避、等待响应头超时、错误文案脱敏 | `patch-pack-qoder-transport-errors.mjs` |
+
+### Qoder 传输层失败分类（3.5.9 隔离分支 `fix/qoder-agent-v359`）
+
+由 `tools/patch-pack-qoder-transport-errors.mjs` 写入（幂等、带锚点唯一性断言、只改
+`QoderAdapter` 区域；ZCode 适配器里同名方法的同形代码不受影响）：
+
+- 新增 `classifyQoderFailure()` / `shouldRotateQoderFailure()` / `recordsQoderRateLimit()` /
+  `qoderCooldownUntilMs()` / `parseQoderRetryAfterMs()` / `redactQoderSecret()`，按
+  「quota / rate / auth / upstream / other」分类决定是否换号与写多长冷却（与
+  `dsh-providers-hub` 的语义表逐格对齐）；
+- `switchAccountOnQuota()` 增加类别与 `Retry-After` 入参：额度写「UTC+8 当日 24:00」，
+  限流写 1h（`Retry-After` 可抬高，上限 6h），`auth` / `upstream` / `transport` 一律不写；
+  记账失败用 `try/catch` 隔离且 `tried` 无条件记录；
+- HTTP 401/403 在续期一次后仍失败时换号（此前直接抛 `AUTH`）；429 / 5xx 走分类换号
+  （此前直接抛，池内第二个账号从未被尝试）；
+- `QUEUE_MAX_DELAY_MS` 10s → 300s、排队总预算默认 30min → 5min（`10605` 的
+  `retryAfterSeconds` 实测 30/60，10s 上限会把一次等待切成 6 轮重发）；
+- `sendEncrypted()` 增加头阶段超时（复用 `DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS`，
+  默认 120s），超时归为 `TIMEOUT` 且**不**换号；计时器在 `finally` 清除，避免掐断长回复。
+
+回归由 `tests/qoder-359-transport-errors.test.ts` 执行 bundle 内的真实
+`QoderAdapter`（假 fetch + 假账号池）与分类函数守护。
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
 
@@ -94,6 +119,78 @@
 - 只要 task 已经向调用方交出块（正文 / 思考 / 工具调用），之后任何错误都原样抛出（错误上带 `agentV3Emitted`），三处回退点据此停止换号与回退 chat —— 与 chat SSE 的 `emittedAnyOutput` 保护等价，避免已输出的半截内容与新账号的输出以同一块索引拼在一起。未输出任何内容时仍按账号级分类轮换。
 
 回归由 `tests/trae-agent-v3.test.ts` 执行 bundle 中的真实封包、准入、工具拆包、SSE 解析与 `TraeAdapter.stream()` 状态机（`fetch` 与 chat `send` 为 mock）守护；另有脚本幂等性用例直接复跑两次并校验 `pack.js` 字节不变。
+
+### TRAE Agent V3 2026-12-26 准入加严（`access_rejected [U002]`）
+
+同一轮由 `tools/patch-pack-trae-v3.mjs` 追加（脚本仍是幂等 + 锚点唯一），对应上游三个变化：
+
+- **准入头**：`create_agent_task` 的请求头必须**同时**带非空的 `X-Helios` 与 `X-Medusa`，缺一个或空串都是 `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`。取值形状 `1:<trace>:<span>` / `m<trace 前缀>` 来自 `magpie-community/plugins#2998`，与 `X-Custom-Trace-Id` **同源**生成（参考 `dsh-providers-hub` 的 `buildAgentTaskHeaders`）。`App-Version` / `X-Ide-Version` 仍为 `3.4.38`，`DSH_TRAE_ROTATE_MACHINE_ID` 默认关闭这两条都未改动。
+- **`available_tool_list`**：少于 16 项会被上游拒绝。真实宿主工具以 `client_<name>`（与 `mcp_tool_list` 的 `full_label` 一致）原样保留，不足的槽位用唯一占位名 `__trae_client_tool_slot_<i>` 补满（做法参考 `dsh-connect-trae@4.20.2` 的 `availableToolListForUpstream`）。占位名**不**进入 `mcp_tool_list` / `mcp_tool_name`，响应侧也一律拦截。
+- **回包工具白名单**：`agentV3Events` 维护 `declared_host_tools`（来自 `options.tools`），只转发真实声明过的工具名 —— `run_mcp` 仅允许 `server_name === "client"` 且还原后的工具名在名单内；裸工具名同样必须在名单内。`ToolSearch` / `DeferExecuteTool` / `Agent` / `SendMessage` / `new_context`、带 `parent_agent_run_id` 的子代理事件与 `require_local_execution: false` 的远端执行调用全部过滤。`Task` / `task` 只在白名单里**恰好**有一个 `subagent`、且参数与它的 schema 兼容（`required` 齐备、无未知字段）时映射为 `subagent`，否则直接拦截。工具调用在还原出真实宿主工具名之前不向宿主 emit（`block-start` / `tool-call-delta` / `block-end` 一起在收尾时发），因此宿主永远不会看到 `run_mcp` / `Task` / 占位名，也不会留下没有 `block-end` 的悬挂块；纯工具分片后出错时宿主尚未收到任何块，仍可安全换号。
+- **端点级拒绝分类**：`classifyTraeError` 新增 `access-rejected`（判据同时要求 `403` + JSON 正文 + `access_rejected`，裸 `4011` 子串不算），`shouldRotateTraeAccount` / `recordsTraeRateLimit` 都排除它 —— 不换号、不写冷却、不刷新 token（`stream()` 的 403 刷新分支只看正文决定**跳过**刷新，不再就地抛错），错误映射为 `INVALID_REQUEST` + `status 422`（参考 `dsh-providers-hub` PR #293）。上游**真的**给了 `Retry-After` 才解析并写进错误（`error.retryAfterMs`），没有就留空，不拿本地 1 小时兜底冷却冒充上游解禁时间。agent task 端点的 403 同样按请求级拒绝处理（保留粘性、不冷却）。
+- **回退顺序（补丁执行顺序 bug）**：`llm_utils_chat` 返回 `403 / 4011 / access_rejected [U002]` 时**不**再当场判终态 —— chat 与 task 是两条各自校验请求头与 `available_tool_list` 的路径，前者被拒不代表后者也被拒。现在的顺序是：先发一次 `create_agent_task`（准入头与 16 槽已补齐）；task 200 即整体成功；task 也拒绝（`agentV3RequestRefused`）时保留粘性并抛出该拒绝；准入不满足（非 CN / 企业 console host / 带图 / `DSH_TRAE_AGENT_V3=0`）或回退本身失败，才收口为 `access-rejected`。两条路径都不刷新 token、不换号、不写冷却。
+- **脱敏诊断**：`traeAgentV3LastFailure` 只在内存留最近一条失败摘要 —— endpoint、HTTP 状态、正文摘要、`available_tool_list.length`、`X-Helios` / `X-Medusa` 是否存在；token / cookie / Authorization / pin / 封包体一律不入内，不落盘。
+
+- **排查开关**：`DSH_TRAE_AGENT_V3=0` 只跳过 Agent V3 回退（默认开启 —— `llm_utils_chat` 现在存在端点级拒绝，默认关掉会让这些账号彻底不可用）。
+
+回归新增于 `tests/trae-agent-v3.test.ts`：准入头、16 槽补位（0 / 3 / 20 个工具）、占位名与内部工具过滤、`run_mcp` 白名单、`Task → subagent` 映射与拦截、403 `access_rejected` 分类与「不刷新、不换号、不冷却」，以及回退顺序（chat 403 U002 必先发一次 task；task 200 → 成功；task 也 403 → 才收口；回退关闭 → 直接收口并遵守 `Retry-After`）。
+
+### TRAE Agent V3 代码审查返工（2 处新增 `[xdpool-local]` 标记）
+
+同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 / 21 / 22 / 23 步追加（仍是幂等 + 锚点唯一，
+回跑输出 `already applied`；`pack.js` 字节与摘要随该轮重算）：
+
+- **`Task` 参数校验改为严格 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给
+  schema」时直接 `return true`（放行），等于把没校验过的上游参数塞给宿主的
+  `subagent`。第 18 步先补上「缺 schema / 未知字段 / 缺 `required` / 类型不符」，
+  第 20 步（第二轮审查）把剩下的默认放行也去掉：`required` 缺失**或形状不对**（不是
+  字符串数组）、`type` 名未识别（含 `type` 不是字符串）、出现**未实现的约束关键字**
+  （`pattern` / `format` / `$ref` / `minimum` …）、`enum` 不是非空数组、
+  `properties` 不是对象、`additionalProperties` 取值非法、`items` 与 `type` 冲突，
+  以及「既无 `type` 也无 `enum`/`const`/`anyOf`/`allOf`」的空 schema，**全部判为不
+  兼容**。对象按 `properties` / `required` / `additionalProperties`、数组按 `items`
+  递归校验；`{type:"object"}` 这类没声明 `properties` 的 schema 带任何字段都拒绝。
+  该调用在 emit 阶段被丢弃（`name` 为空），宿主收不到未校验的 tool-call，也不会留下
+  悬挂块。上一节「参数与 schema 兼容」的判据按此节为准。
+- **第 21 步（第三轮审查）的三处语义修正**：
+  - `required` 由独立 `traeAgentV3RequiredFits` 在类型分支**之前**判定，不再依赖
+    「值恰好被判成 object」；顶层与嵌套对象的必填缺失都会在这里拦下；
+  - `oneOf` 改成**恰好一个**分支通过（原先用 `some()`，两个分支都命中的情况会被放过），
+    `allOf` 仍要求全部分支通过、`anyOf` 仍要求至少一个；
+  - `nullable` 挪到「`type` 名白名单 + 约束 / 类型一致性」之后才放宽 `null` —— 未识别的
+    `type` 名、`properties` 与 `type` 冲突这类声明错误，不会再因为带 `nullable` 而被
+    放行；`enum` / `const` 对 `null` 仍然生效。
+- **第 22 步（第四轮审查）**：对象类 schema **必须显式声明 `required`**。缺这个键时
+  无从判断哪些字段必填，按 fail-closed 直接拒绝，而不是当成「全都可选」放行；
+  `required: []` 表示「确实没有必填字段」，属于已声明，照常放行。顶层与嵌套对象共用
+  `traeAgentV3ObjectFits`，因此两层都要求显式声明。
+- **第 23 步（第五轮审查）**：`traeAgentV3ValueFits` 里 `nullable` 的 `null` 快速返回
+  原先排在「对象类 schema 必须显式声明合法 `required`」之前，导致
+  `{type:["object","null"], nullable:true, properties:{…}}` 缺 `required` 时传 `null`
+  会直接放行。现在这道**只看 schema 本身**的检查（`traeAgentV3IsObjectSchema` +
+  `traeAgentV3RequiredDeclared`）提前到 `nullable` 之前：口径与 `traeAgentV3ObjectFits`
+  一致（`type` 含 `object`，或带 `properties` / `additionalProperties`），不因
+  `value === null` 而跳过；`required: []` 仍视为已声明放行。
+- **凭据脱敏统一到 `traeAgentV3Scrub`**：字段名大小写不敏感，`camelCase` /
+  `snake_case` / `kebab-case` 都算（`accessToken` / `refreshToken` / `idToken` /
+  `sessionToken` / `apiKey` / `clientSecret` / `password` / `cookie` /
+  `authorization` / `x-request-pin` / `pin` / `token` / `signature` / `credential` …），
+  值一律 `<redacted>`；上游正文里回显的 `Authorization: Bearer <value>` 与裸 JWT 同样
+  抹掉。失败摘要、`traeAgentV3WhyOf`、`traeAgentV3Error` 三条出口共用同一个 scrubber
+  （`whyOf` 与错误消息仍保留业务码与 300 字上限）。键本身直接写进正则，而不是「先抓
+  任意键再判断」—— 否则外层 `message` 字段会把整段引号值吞掉，嵌在正文里的
+  `accessToken=...` 就再也扫不到。
+
+回归新增于 `tests/trae-agent-v3.test.ts`：目标工具缺 schema 拦截、参数类型 / 未知字段 /
+缺 `required` / `required` 形状不对 / 无 `properties` 拦截、未识别的 `type` 名与未实现
+的约束关键字拦截、递归结构（`items` / 嵌套对象 / `additionalProperties`）按声明校验、
+`required` 缺失的独立用例（顶层 / 嵌套 / 只给可选字段）、`oneOf` 恰好一个分支、
+`schema` 本身缺 `required`（顶层与嵌套，参数齐备也拒绝；`required: []` 放行）、
+`nullable` + `type:["object","null"]` 缺 `required` 时传 `null` 也不得放行（顶层与嵌套 +
+事件级）、
+`nullable` 不绕过类型与结构检查（含 `enum`），以及合法参数（含 `enum` 与可选字段省略）放行、
+camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与错误消息里均被抹掉、
+诊断字段（endpoint / 状态 / 槽位数 / 两个准入头）不受影响。
 
 ### Issue #336 / #344 账号状态后端选择（1 处新增 `[xdpool-local]` 标记）
 

@@ -229,7 +229,12 @@ describe('换号全部失败时的诊断信息', () => {
     const suffixes = adapter.match(/qoderRotateFailureSuffix\(accountFailures\)/gu) ?? []
     expect(suffixes.length).toBeGreaterThanOrEqual(2)
     // HTTP 层与 SSE 层都在同一个换号出口 switchAccountOnQuota 上收敛。
-    expect(adapter).toContain('switchAccountOnQuota(options, triedAccounts, activeAccountId)')
+    //
+    // 3.5.9 Qoder 专项给这个出口加了「失败类别 + Retry-After」两个入参
+    // （`tests/qoder-359-transport-errors.test.ts`），故这里不再断言逐字的三参调用，
+    // 只断言所有调用点都收敛到同一个方法名 —— 断言的目的（唯一出口）不变。
+    const calls = adapter.match(/switchAccountOnQuota\(options, triedAccounts, activeAccountId[,)]/gu) ?? []
+    expect(calls.length).toBeGreaterThanOrEqual(2)
   })
 
   it('HTTP 层判定同时认 110（billing）与 112（无订阅）', () => {

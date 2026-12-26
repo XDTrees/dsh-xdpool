@@ -31770,7 +31770,10 @@ function qoderRotateFailureSuffix(notes) {
   if (notes.length === 0) return "";
   return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
 }
-var QUEUE_MAX_DELAY_MS = 1e4;
+// [xdpool-local] qoder-queue-backoff：上游 `10605` 的 `retryAfterSeconds` 实测是
+// 30 / 60。旧上限 10s 会把一次「等 60s」切成 6 轮重发，每轮都可能重新排到队尾 ——
+// 这就是「无限排队」的形态。单次等待上限抬到 5 分钟（仍受总预算约束）。
+var QUEUE_MAX_DELAY_MS = 3e5;
 var QUEUE_MAX_ATTEMPTS = 180;
 function readFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
@@ -39750,6 +39753,81 @@ async function* consumeOpenAiSse(response, options, config) {
 }
 
 // vendor/channel-pack/src/qoder-adapter.ts
+// [xdpool-local] qoder-failure-classes — see tools/patch-pack-qoder-transport-errors.mjs
+//
+// 加密通道的 HTTP 层恒为 200，真实结果在 SSE 信封里（已由 qoder-envelope 处理）；但
+// 401/403/429/5xx 是**明文**响应，旧实现把它们一律折成 provider_error：不换号、不认
+// `Retry-After`、池里第二个健康账号永远拿不到机会。这里补回 dsh-providers-hub 的
+// 「类别 → 动作」表，并给出冷却时长。
+var QODER_RATE_LIMIT_COOLDOWN_MS = 36e5;
+var QODER_MAX_RATE_COOLDOWN_MS = 6 * 36e5;
+var QODER_UPSTREAM_FAILURE_RE = /gateway time-?out|bad gateway|service unavailable|(?:first token|upstream) timeout/i;
+function looksLikeUpstreamProviderError(text) {
+  return typeof text === "string" && QODER_UPSTREAM_FAILURE_RE.test(text);
+}
+/**
+ * 把一次失败归类：`quota` / `rate` / `auth` / `upstream` / `other`。
+ *
+ * 码值优先、文案兜底（顺序是语义性的）。`upstream` 只认 `SERVER`：否则 400 参数错的
+ * 文案里出现 "upstream" 也会被当成可换号，白烧整池。
+ */
+function classifyQoderFailure(code, text) {
+  if (code === "QUOTA_EXCEEDED" || code === "QUOTA") return "quota";
+  if (code === "RATE_LIMIT") return "rate";
+  if (code === "AUTH") return "auth";
+  if (isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code) || looksLikeBillingError(text)) return "quota";
+  if (code === "SERVER" && looksLikeUpstreamProviderError(text)) return "upstream";
+  return "other";
+}
+/** `other` 换号只会白烧账号：400 参数错、风控页、空响应都不是账号问题。 */
+function shouldRotateQoderFailure(cls) {
+  return cls !== "other";
+}
+/** 只有额度与限流写冷却；auth / upstream / transport 绝不写。 */
+function recordsQoderRateLimit(cls) {
+  return cls === "quota" || cls === "rate";
+}
+/**
+ * 该写到的冷却时间点。
+ *
+ * 额度按**自然日**结算（UTC+8 当日 24:00）；限流是秒级/分钟级背压，按自然日写会把
+ * 一次瞬时限流封到明天。`Retry-After` 只会把限流冷却**抬高**（上限 6h），不会被忽略。
+ */
+function qoderCooldownUntilMs(cls, retryAfterMs) {
+  if (cls === "quota") return nextUtc8DayStartMs();
+  const hinted = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : 0;
+  return Date.now() + Math.min(Math.max(QODER_RATE_LIMIT_COOLDOWN_MS, hinted), QODER_MAX_RATE_COOLDOWN_MS);
+}
+/** `Retry-After` 既可能是秒数也可能是 HTTP 日期；解析不出就是 undefined。 */
+function parseQoderRetryAfterMs(headers) {
+  let raw;
+  try {
+    raw = typeof headers?.get === "function" ? headers.get("retry-after") : void 0;
+  } catch {
+    return void 0;
+  }
+  if (typeof raw !== "string" || raw.trim().length === 0) return void 0;
+  const seconds = Number(raw.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.trunc(seconds * 1e3);
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : void 0;
+}
+/**
+ * 错误文案脱敏。
+ *
+ * 上游的错误正文可能原样回显请求头或凭据片段（实测有网关把 `authorization` 抄进 body）。
+ * 这些字符串会进 DSH 的会话与日志，故只在本适配器产出的文案上做一次替换 —— 不改变
+ * 判据（分类读的是原文），只改变**给用户看的那一句**。
+ */
+function redactQoderSecret(text) {
+  if (typeof text !== "string" || text.length === 0) return "";
+  return text
+    // `Bearer <x>` 先处理：授权头是最常见的一种，且它没有 `key: value` 形状。
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
+    // `token: x` / `token=x` / `authorization: Bearer x`（scheme 可选）。
+    .replace(/(access_token|security_oauth_token|refresh_token|token|authorization|cookie)(["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"'&,}]+/gi, "$1$2***")
+    .replace(/([?&](?:token|access_token)=)[^&\s"']+/gi, "$1***");
+}
 var parseQoderQueueError = parseQueueError;
 var qoderQueueDelayMs = queueDelayMs;
 function isQuotaExceededError2(error) {
@@ -39777,9 +39855,11 @@ function qoderEffortsFor(model) {
 }
 function resolveQueueTimeoutMs() {
   const raw = process.env.DSH_QODER_QUEUE_TIMEOUT_MS;
-  if (raw === void 0 || raw.length === 0) return 30 * 6e4;
+  // [xdpool-local] qoder-queue-backoff：300s ≈ 5~10 个完整的上游建议周期。
+  // 30 分钟会把「一直在排队」变成用户眼里的死等；`0` 仍是合法配置（不等，立即超时）。
+  if (raw === void 0 || raw.length === 0) return 3e5;
   const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30 * 6e4;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3e5;
 }
 function isAborted(signal) {
   return signal?.aborted === true;
@@ -40104,7 +40184,28 @@ var QoderAdapter = class extends LlmAdapter4 {
       accountFailures.push(`${activeAccountId}: ${reason}`);
     };
     for (; ; ) {
-      response = await this.sendEncrypted(await buildRequest(credential), options);
+      // [xdpool-local] qoder-failure-classes：建连失败（`fetch failed` / ECONNRESET /
+      // socket hang up）通常是出口问题，换一个账号往往就过；但**不写冷却** —— 把一个
+      // 可能完全健康的账号封到次日 24 点，正是「换了号还是超时、第二天才好」的来源。
+      //
+      // ⚠️ `TIMEOUT`（等待响应头超时）**不换号**：那是上游把请求挂进队列的特征形态
+      // （dsh-providers-hub issue #191），换号既救不回来又会烧掉整池，只会把「排队」
+      // 伪装成「账号坏了」。
+      try {
+        response = await this.sendEncrypted(await buildRequest(credential), options);
+      } catch (transportError) {
+        if (transportError instanceof LlmError7 && transportError.code === "TRANSPORT") {
+          noteQoderFailure(transportError.message);
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "transport");
+          if (switched !== void 0) {
+            credential = switched.credential;
+            activeAccountId = switched.accountId;
+            authRefreshed = false;
+            continue;
+          }
+        }
+        throw transportError;
+      }
       if (!response.ok && (response.status === 401 || response.status === 403)) {
         const errorText = await response.text().catch(() => "");
         const queueInfo = parseQoderQueueError(errorText);
@@ -40115,8 +40216,8 @@ var QoderAdapter = class extends LlmAdapter4 {
         // [xdpool-local] issue #271: HTTP 层也认业务码 —— 明文 403 + code=112
         //（无订阅）此前落到下面的 authRefreshed 分支或直接抛错，不换号。
         if (isBillingBusinessCode(response.status) || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(errorText)) || looksLikeBillingError(errorText)) {
-          noteQoderFailure(errorDetail4(errorText) || `HTTP_${response.status}`);
-          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
+          noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota", parseQoderRetryAfterMs(response.headers));
           if (switched !== void 0) {
             credential = switched.credential;
             activeAccountId = switched.accountId;
@@ -40139,7 +40240,18 @@ var QoderAdapter = class extends LlmAdapter4 {
           credential = await this.ensureUid(refreshed);
           continue;
         }
-        throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+        // [xdpool-local] qoder-failure-classes：续期只做一次；仍失败说明这个账号用不了
+        // 该模型（token 作废 / 被限制 / 无权限）⇒ 换下一个账号，但**绝不**写冷却 ——
+        // 冷却会把一个只是 token 坏了的账号藏到第二天。
+        noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+        const authSwitch = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "auth");
+        if (authSwitch !== void 0) {
+          credential = authSwitch.credential;
+          activeAccountId = authSwitch.accountId;
+          authRefreshed = false;
+          continue;
+        }
+        throw new LlmError7(`qoder: ${redactQoderSecret(errorDetail4(errorText))}`, "AUTH", { status: response.status });
       }
       if (!response.ok && response.status === 409 && !duplicateRetried) {
         duplicateRetried = true;
@@ -40147,7 +40259,26 @@ var QoderAdapter = class extends LlmAdapter4 {
       }
       if (!response.ok) {
         const errorText = await response.text().catch(() => "");
-        throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+        // [xdpool-local] qoder-failure-classes：429 / 5xx 是**账号或上游的瞬时状态**，
+        // 旧实现一律直接抛 ⇒ 池里第二个账号从未被尝试，`Retry-After` 也被丢掉。
+        const statusClass = classifyQoderFailure(httpErrorCode4(response.status), errorText);
+        const retryAfterMs = parseQoderRetryAfterMs(response.headers);
+        noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+        if (shouldRotateQoderFailure(statusClass)) {
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, statusClass, retryAfterMs);
+          if (switched !== void 0) {
+            credential = switched.credential;
+            activeAccountId = switched.accountId;
+            authRefreshed = false;
+            continue;
+          }
+        }
+        const retryHint = retryAfterMs === void 0 ? "" : `（上游 Retry-After: ${Math.ceil(retryAfterMs / 1e3)}s）`;
+        throw new LlmError7(
+          `qoder: ${redactQoderSecret(errorDetail4(errorText))}${retryHint}${qoderRotateFailureSuffix(accountFailures)}`,
+          statusClass === "quota" ? "QUOTA_EXCEEDED" : httpErrorCode4(response.status),
+          { status: response.status, ...retryAfterMs === void 0 ? {} : { retryAfterMs } }
+        );
       }
       const inner = consumeOpenAiSse(
         unwrapQoderEnvelopeStream(response, "qoder"),
@@ -40178,7 +40309,7 @@ var QoderAdapter = class extends LlmAdapter4 {
           }
           if (isQuotaExceededError2(error)) {
             noteQoderFailure(error.message);
-            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
+            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota");
             if (switched !== void 0) {
               credential = switched.credential;
               activeAccountId = switched.accountId;
@@ -40221,11 +40352,21 @@ var QoderAdapter = class extends LlmAdapter4 {
    * @param activeAccountId - **当前正在使用的**账号 id（见下）。
    * @returns 新凭据；无可用账号时 `undefined`（调用方如实抛出原错误）。
    */
-  async switchAccountOnQuota(options, tried, activeAccountId) {
+  async switchAccountOnQuota(options, tried, activeAccountId, cls = "quota", retryAfterMs = void 0) {
     const pool = this.options.accountPool;
     if (pool === void 0) return void 0;
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
-      await pool.updateModelRateLimit(activeAccountId, options.model, nextUtc8DayStartMs());
+      // [xdpool-local] qoder-failure-classes：只有额度 / 限流写冷却。记账失败也不能
+      // 中断换号（磁盘满或权限问题会让「一次写盘失败」退化成零换号），故 try/catch
+      // 隔离；而 `tried` 必须无条件记 —— 池的限流过滤器不会排除未记账账号，否则会把
+      // 刚失败的同号取回来，换号形同虚设。
+      if (recordsQoderRateLimit(cls)) {
+        try {
+          await pool.updateModelRateLimit(activeAccountId, options.model, qoderCooldownUntilMs(cls, retryAfterMs));
+        } catch (error) {
+          console.warn(`qoder: 写入模型限流标记失败（账号 ${activeAccountId} / 模型 ${options.model}）：${String(error)}`);
+        }
+      }
       tried.add(activeAccountId);
     }
     const next = await pool.getAvailableAccount(this.product.id, options.model, tried);
@@ -40278,14 +40419,36 @@ var QoderAdapter = class extends LlmAdapter4 {
   async sendEncrypted(request2, options) {
     const headers = new Headers(request2.headers);
     headers.set("Accept", "text/event-stream");
+    // [xdpool-local] qoder-header-timeout：等**响应头**也要有预算。
+    //
+    // 上游把请求挂进等待队列时连接一直开着但零字节返回；没有这一步，整个回合会挂到
+    // 宿主自己超时，用户只看到「深度求索中…」。用独立 controller 而**不**用
+    // `AbortSignal.timeout()`：undici 把请求 signal 也绑到了响应体上，长期挂着会在长
+    // 回复中途把流掐断。拿到响应头后 `finally` 立刻 clearTimeout，该 controller 再也
+    // 不会 abort ⇒ 不影响读流。
+    const headerBudgetMs = resolveFirstTokenTimeoutMs4();
+    const headerController = new AbortController();
+    const headerTimer = setTimeout(() => {
+      headerController.abort();
+    }, headerBudgetMs);
+    headerTimer.unref?.();
+    const headerSignal = options.signal === void 0 ? headerController.signal : AbortSignal.any([options.signal, headerController.signal]);
     try {
       return await this.fetchImpl(request2.url, {
         method: "POST",
         headers,
         body: request2.body,
-        signal: options.signal
+        signal: headerSignal
       });
     } catch (error) {
+      if (headerController.signal.aborted && options.signal?.aborted !== true) {
+        throw new LlmError7(
+          `qoder: 等待响应头超时（${Math.round(headerBudgetMs / 1e3)}s 内未收到任何响应头）—— 上游可能把请求挂进了排队队列`
+          + `（可用 DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS 调整）`,
+          "TIMEOUT",
+          { cause: error }
+        );
+      }
       if (options.signal?.aborted) throw error;
       if (isTransportError4(error)) {
         throw new LlmError7(
@@ -40295,6 +40458,10 @@ var QoderAdapter = class extends LlmAdapter4 {
         );
       }
       throw error;
+    } finally {
+      // 必须走 `finally`：所有 return / throw 路径都要停掉头阶段计时器，否则预算到点时
+      // `headerController.abort()` 会把正在读取的响应体掐断（流到一半报 aborted）。
+      clearTimeout(headerTimer);
     }
   }
 };
@@ -41246,7 +41413,58 @@ function isTrae4011(raw) {
     return /(?:^|[^\w-])4011(?:$|[^\w-])/.test(text);
   }
 }
+// [xdpool-local] 2026-12-26 U002：HTTP 403 + JSON 正文 message 含 `access_rejected`
+// 是**端点级**请求形状拒绝（本次是 create_agent_task 的 SDK 请求头校验），不是限流，
+// 也不是登录态失效。三条腿必须同时成立：只看裸 `4011` 子串会误伤普通限流 ——
+// U002 报文恰好也带 `code:4011`；非 403 上的同名文案尚未取证，不擅自扩大。
+function isTraeAccessRejected(status, body) {
+  if (Number(status) !== 403) return false;
+  const text = typeof body === "string" ? body.trim() : "";
+  if (text.length === 0) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const nested = parsed.error !== null && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? parsed.error.message : void 0;
+  return [parsed.message, parsed.msg, nested].some((value) => typeof value === "string" && value.toLowerCase().includes("access_rejected"));
+}
+// 上游**真的**给了 Retry-After 才解析（秒数或 HTTP-date）；没有就返回 undefined。
+// 本地那套 1 小时兜底冷却不是上游解禁时间，不能伪装成它。
+function traeRetryAfterMs(headers) {
+  const raw = typeof headers?.get === "function" ? headers.get("retry-after") : null;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (text.length === 0) return void 0;
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1e3 : void 0;
+  }
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) return void 0;
+  return Math.max(0, at - Date.now());
+}
+// 端点级拒绝的统一错误：不换号、不写冷却、不刷新 token。码不能用 AUTH（宿主 UI
+// 会替换成「请登录」），也不能用 RATE_LIMIT / QUOTA_EXCEEDED（会触发自动续跑与
+// 限额徽章）：INVALID_REQUEST + status 422 不在宿主默认重试表内。
+function traeAccessRejectedError(model, body, headers) {
+  const retryAfterMs = traeRetryAfterMs(headers);
+  const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;
+  const error = new LlmError8(
+    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——这是上游网关的请求形状校验，不是凭证失效，刷新或重新登录不会恢复${retryAfter}。若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,
+    "INVALID_REQUEST",
+    { status: 422 }
+  );
+  error.retryAfterMs = retryAfterMs;
+  error.traeAccessRejected = true;
+  return error;
+}
+
 function classifyTraeError(status, body) {
+  // 端点级拒绝优先于一切关键词：报文里同时带 4011，落进 soft-rate 会写 1 小时
+  // 冷却、刷新 token、连续换号，把一个端点形状问题放大成「全池不可用」。
+  if (isTraeAccessRejected(status, body)) return "access-rejected";
   const lower = body.toLowerCase();
   for (const marker of PLAN_LIMIT_MARKERS) {
     if (body.includes(marker) && (body.includes("plan") || lower.includes("plan"))) {
@@ -41272,7 +41490,9 @@ function classifyTraeError(status, body) {
   return "none";
 }
 function shouldRotateTraeAccount(kind) {
-  return kind !== "none";
+  // access-rejected 是端点级拒绝而非账号级限流：换号只会把请求放大到全池，
+  // 最终错误还会变成误导性的「所有账号均不可用」。
+  return kind !== "none" && kind !== "access-rejected";
 }
 function recordsTraeRateLimit(kind) {
   return kind === "hard-plan" || kind === "soft-rate" || kind === "not-found" || kind === "quota-exceeded";
@@ -41352,6 +41572,59 @@ var TRAE_AGENT_V3_QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"];
 var TRAE_AGENT_V3_REFUSED = [4011, "4011"];
 var TRAE_AGENT_V3_STICKY_MS = 36e5;
 var TRAE_AGENT_V3_STICKY_LIMIT = 256;
+
+// [xdpool-local] 2026-12-26 上游 create_agent_task 新增的准入校验：
+//   * 请求头必须**同时**带非空的 X-Helios / X-Medusa —— 缺一个或空串都是
+//     `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`，在进入模型
+//     之前就被拒（不是凭证失效，刷新 / 重登都不会恢复）；
+//   * available_tool_list 少于 16 项同样被拒。
+// 真实宿主工具名通常没有 16 个，所以不足的槽位用唯一占位名补齐：占位名只用于
+// 过闸，既不会注册成 MCP 工具（mcp_tool_list / mcp_tool_name 只放真实工具），
+// 也不会转发回宿主（响应侧一律拦截）。
+var TRAE_AGENT_V3_TOOL_SLOTS = 16;
+var TRAE_AGENT_V3_TOOL_SLOT = "__trae_client_tool_slot_";
+// Trae 自己的内部工具：它们不在宿主声明的工具集里，原样 emit 只会在宿主侧变成
+// 「未知工具」。Task / task 走 traeAgentV3UnwrapCall 的受控别名映射。
+var TRAE_AGENT_V3_INTERNAL_TOOLS = /* @__PURE__ */ new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "parent_agent_run_id"]);
+var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
+
+// 最近一次 agent task 失败的**脱敏**摘要，只在内存里留一条，供排查用：
+// endpoint / HTTP 状态 / 正文摘要 / available_tool_list 长度 / 两个准入头是否带上。
+// token、cookie、Authorization、pin、封包体一律不入内。
+var traeAgentV3LastFailure = null;
+// [xdpool-local] 2026-12-26 代码审查：凭据字段大小写不敏感（camelCase /
+// snake_case / kebab-case 都算），值一律 <redacted>；上游回显的 Authorization 值
+// 与裸 JWT 同样抹掉。失败摘要 / whyOf / 错误消息共用这一个 scrubber。
+// 键本身直接写进正则（而不是「先抓任意键再 test」）：那样外层 message 的整段引号值
+// 会被吞掉，嵌在正文里的 accessToken=... 就再也扫不到了。
+var TRAE_AGENT_V3_SECRET_PAIR = /(["']?(?:authorization|proxy-authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|api[-_]?key|client[-_]?secret|secret|password|passwd|cookie|x-request-pin|pin|token|signature|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,;}\]\s]+)/gi;
+function traeAgentV3Scrub(value) {
+  let text = typeof value === "string" ? value : "";
+  if (text.length === 0) return "";
+  text = text.replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, "$1 <redacted>");
+  text = text.replace(/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/g, "<redacted>");
+  text = text.replace(TRAE_AGENT_V3_SECRET_PAIR, '$1"<redacted>"');
+  return text;
+}
+function traeAgentV3BodySummary(text) {
+  const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+  if (raw.length === 0) return "";
+  return traeAgentV3Scrub(raw).slice(0, 300);
+}
+function traeAgentV3RememberFailure(status, text, task, headers) {
+  traeAgentV3LastFailure = {
+    at: Date.now(),
+    endpoint: TRAE_AGENT_V3_PATH,
+    status: Number(status) || 0,
+    body: traeAgentV3BodySummary(text),
+    availableToolCount: Array.isArray(task?.available_tool_list) ? task.available_tool_list.length : 0,
+    hasHelios: typeof headers?.["X-Helios"] === "string" && headers["X-Helios"].length > 0,
+    hasMedusa: typeof headers?.["X-Medusa"] === "string" && headers["X-Medusa"].length > 0,
+  };
+}
+function traeAgentV3FailureDigest() {
+  return traeAgentV3LastFailure === null ? null : { ...traeAgentV3LastFailure };
+}
 var TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i;
 var TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i;
 
@@ -41480,6 +41753,8 @@ function traeAgentV3Headers(credential, product, device, sealed) {
     "X-Bridge-Transport": "aha",
     "X-Agent-Host-Type": "0",
     "X-Lgw-Req-Sdk-Type": "3",
+    "X-Helios": `1:${trace}:${span}`,
+    "X-Medusa": "m" + trace.slice(0, 16),
     "X-Custom-Trace-Id": trace,
     Traceparent: `00-${trace}-${span}-01`,
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
@@ -41588,8 +41863,20 @@ function traeAgentV3Flatten(messages) {
 }
 
 // tools 是单个 client MCP server；mcp_tool_name 必须是 map（列表是 400）。
+function traeAgentV3Available(names) {
+  const unique = [];
+  for (const name of names) {
+    const trimmed = String(name ?? "").trim();
+    if (trimmed.length === 0 || unique.includes(trimmed)) continue;
+    unique.push(trimmed);
+  }
+  const length = Math.max(TRAE_AGENT_V3_TOOL_SLOTS, unique.length);
+  const slots = [];
+  for (let index = 0; index < length; index++) slots.push(unique[index] ?? TRAE_AGENT_V3_TOOL_SLOT + index);
+  return slots;
+}
 function traeAgentV3Tools(tools, toolChoice) {
-  if (toolChoice === "none" || !Array.isArray(tools)) return { list: [], names: {}, declared: [] };
+  if (toolChoice === "none" || !Array.isArray(tools)) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
   const only = typeof toolChoice === "object" && toolChoice !== null ? String(toolChoice.function?.name ?? toolChoice.name ?? "") : typeof toolChoice === "string" && !["auto", "required", "any", ""].includes(toolChoice) ? toolChoice : "";
   const out = [];
   const seen = new Set();
@@ -41600,8 +41887,8 @@ function traeAgentV3Tools(tools, toolChoice) {
     const schema = typeof tool.parameters === "string" ? tool.parameters : JSON.stringify(tool.parameters ?? { type: "object", properties: {} });
     out.push({ name, full_label: "client_" + name, description: String(tool.description ?? ""), input_schema: schema });
   }
-  if (out.length === 0) return { list: [], names: {}, declared: [] };
-  return { list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }], names: { client: out.map((tool) => tool.name) }, declared: out.map((tool) => tool.name) };
+  if (out.length === 0) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
+  return { list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }], names: { client: out.map((tool) => tool.name) }, declared: out.map((tool) => tool.name), available: traeAgentV3Available(out.map((tool) => "client_" + tool.name)) };
 }
 
 function traeAgentV3DayOf(now) {
@@ -41668,20 +41955,256 @@ function traeAgentV3MergeArgs(pieces) {
   }
   return out;
 }
-function traeAgentV3UnwrapCall(name, args, declared) {
-  if (name !== "run_mcp" || args === null || typeof args !== "object") return { name, args: args !== null && typeof args === "object" ? args : {} };
-  let inner = String(args.tool_name ?? args.name ?? "").trim();
-  if (inner.length === 0) return { name, args };
-  if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7);
-  let callArgs = args.args ?? args.arguments;
-  if (typeof callArgs === "string") {
-    try {
-      callArgs = JSON.parse(callArgs);
-    } catch {
-      callArgs = { arguments: callArgs };
-    }
+// 宿主工具白名单：只转发 options.tools 里真实声明过的工具名。上游会把自己的内置
+// 工具（Task / ToolSearch / DeferExecuteTool / Agent / SendMessage …）也作为
+// tool_call 发回来，原样 emit 给 DSH 只会得到「未知工具」。
+function traeAgentV3DeclaredSet(declared) {
+  if (declared instanceof Set) return declared;
+  return new Set(Array.isArray(declared) ? declared.map((name) => String(name ?? "").trim()).filter((name) => name.length > 0) : []);
+}
+function traeAgentV3PlaceholderName(name) {
+  return String(name ?? "").trim().startsWith(TRAE_AGENT_V3_TOOL_SLOT);
+}
+function traeAgentV3InternalName(name) {
+  const raw = String(name ?? "").trim();
+  return raw.length > 0 && TRAE_AGENT_V3_INTERNAL_TOOLS.has(raw);
+}
+// 裸工具名（或 client_<name>）只有在白名单里才放行；否则返回空串 = 拦截。
+function traeAgentV3HostToolName(name, declared) {
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return "";
+  if (declared.has(raw)) return raw;
+  if (raw.startsWith("client_") && declared.has(raw.slice(7))) return raw.slice(7);
+  return "";
+}
+// Task → subagent 的唯一别名目标：白名单里必须**恰好**有一个 subagent。
+function traeAgentV3SubagentName(declared) {
+  let found = "";
+  let count = 0;
+  for (const name of declared) {
+    if (String(name).toLowerCase() !== "subagent") continue;
+    count += 1;
+    found = String(name);
   }
-  return { name: inner, args: callArgs !== null && typeof callArgs === "object" && !Array.isArray(callArgs) ? callArgs : {} };
+  return count === 1 ? found : "";
+}
+// [xdpool-local] 2026-12-26 代码审查（第二轮）：Task → subagent 的参数校验严格
+// fail-closed。缺 schema、schema 形状不认识、required 缺失或形状不对、未知字段、
+// 未识别的 type 名、未实现的约束关键字、约束与类型不匹配 —— 一律判为不兼容。
+// 这里没有「默认放行」的分支：判不出来就拦截。
+var TRAE_AGENT_V3_SCHEMA_TYPES = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+var TRAE_AGENT_V3_SCHEMA_ANNOTATIONS = /* @__PURE__ */ new Set(["description", "title", "default", "examples", "example", "deprecated", "$comment", "$schema", "readOnly", "writeOnly"]);
+var TRAE_AGENT_V3_SCHEMA_KEYWORDS = /* @__PURE__ */ new Set(["type", "enum", "const", "allOf", "anyOf", "oneOf", "nullable", "properties", "required", "additionalProperties", "items"]);
+function traeAgentV3Has(schema, key) {
+  return Object.prototype.hasOwnProperty.call(schema, key);
+}
+// 只认注解与已实现的约束。出现 pattern / format / $ref / minimum … 说明这条约束我们
+// 判不了，按不兼容处理，而不是忽略它放行。
+function traeAgentV3SchemaKnown(schema) {
+  for (const key of Object.keys(schema)) {
+    if (TRAE_AGENT_V3_SCHEMA_ANNOTATIONS.has(key)) continue;
+    if (TRAE_AGENT_V3_SCHEMA_KEYWORDS.has(key)) continue;
+    return false;
+  }
+  return true;
+}
+function traeAgentV3SameValue(left, right) {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && traeAgentV3SameValue(left[key], right[key]));
+}
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "array": return Array.isArray(value);
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null": return value === null;
+    default: return false;
+  }
+}
+function traeAgentV3TypesOf(schema) {
+  if (!traeAgentV3Has(schema, "type")) {
+    if (traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) return ["object"];
+    if (traeAgentV3Has(schema, "items")) return ["array"];
+    return [];
+  }
+  const declared = schema.type;
+  if (typeof declared === "string") return [declared];
+  if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => typeof entry === "string")) return declared;
+  return null;
+}
+function traeAgentV3ObjectFits(schema, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  // fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。
+  // 缺这个键就无从判断哪些字段必填，一律拒绝，而不是当成「全都可选」放行。
+  if (!traeAgentV3Has(schema, "required")) return false;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  const required = schema.required;
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  let properties = null;
+  if (traeAgentV3Has(schema, "properties")) {
+    if (schema.properties === null || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return false;
+    properties = schema.properties;
+  }
+  let extra = null;
+  if (traeAgentV3Has(schema, "additionalProperties")) {
+    const declared = schema.additionalProperties;
+    if (declared === true) extra = true;
+    else if (declared !== null && typeof declared === "object" && !Array.isArray(declared)) extra = declared;
+    else if (declared !== false) return false;
+  }
+  for (const key of Object.keys(value)) {
+    const isDeclared = properties !== null && Object.prototype.hasOwnProperty.call(properties, key);
+    if (isDeclared) {
+      if (!traeAgentV3ValueFits(properties[key], value[key])) return false;
+      continue;
+    }
+    if (extra === true) continue;
+    if (extra === null) return false;
+    if (!traeAgentV3ValueFits(extra, value[key])) return false;
+  }
+  return true;
+}
+function traeAgentV3ArrayFits(schema, value) {
+  if (!Array.isArray(value)) return false;
+  if (!traeAgentV3Has(schema, "items")) return value.length === 0;
+  const items = schema.items;
+  if (items === null || typeof items !== "object" || Array.isArray(items)) return false;
+  return value.every((entry) => traeAgentV3ValueFits(items, entry));
+}
+// required 是否齐备：单独一个判定，先于类型分支执行。值不是对象时由类型检查兜住
+// （这里只负责「形状合法的 required 列表 + 对象值必须齐备」）。
+// 对象类 schema 的口径与 traeAgentV3ObjectFits 一致：type 含 object，或带对象结构字段。
+function traeAgentV3IsObjectSchema(schema, types) {
+  if (types.includes("object")) return true;
+  return traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "additionalProperties");
+}
+// 只看 schema：是否显式声明了合法的 required（空数组也算已声明）。
+function traeAgentV3RequiredDeclared(schema) {
+  if (!traeAgentV3Has(schema, "required")) return false;
+  return Array.isArray(schema.required) && schema.required.every((key) => typeof key === "string" && key.length > 0);
+}
+function traeAgentV3RequiredFits(schema, value) {
+  if (!traeAgentV3Has(schema, "required")) return true;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+  for (const key of schema.required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  return true;
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (value === void 0) return false;
+  if (!traeAgentV3SchemaKnown(schema)) return false;
+  let constrained = false;
+  if (traeAgentV3Has(schema, "const")) {
+    constrained = true;
+    if (!traeAgentV3SameValue(schema.const, value)) return false;
+  }
+  if (traeAgentV3Has(schema, "enum")) {
+    constrained = true;
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) return false;
+    if (!schema.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
+  }
+  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+    if (!traeAgentV3Has(schema, keyword)) continue;
+    constrained = true;
+    const branches = schema[keyword];
+    if (!Array.isArray(branches) || branches.length === 0) return false;
+    const hits = branches.filter((branch) => traeAgentV3ValueFits(branch, value)).length;
+    if (keyword === "allOf" && hits !== branches.length) return false;
+    if (keyword === "anyOf" && hits === 0) return false;
+    if (keyword === "oneOf" && hits !== 1) return false;
+  }
+  if (!traeAgentV3RequiredFits(schema, value)) return false;
+  const types = traeAgentV3TypesOf(schema);
+  if (types === null) return false;
+  if (types.length === 0) return constrained;
+  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
+  if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
+  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  // 对象类 schema 的 required 声明检查必须在 nullable 之前：它只看 schema 本身，
+  // 不因 value 是 null 而跳过，否则 {type:["object","null"], nullable:true} 缺 required
+  // 时会绕过 fail-closed。顶层与嵌套都经过这里。
+  if (traeAgentV3IsObjectSchema(schema, types) && !traeAgentV3RequiredDeclared(schema)) return false;
+  if (value === null && schema.nullable === true) return true;
+  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
+  if (matched.length === 0) return false;
+  const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
+  if (constrained && !structural) return true;
+  for (const entry of matched) {
+    if (entry === "object" && !traeAgentV3ObjectFits(schema, value)) return false;
+    if (entry === "array" && !traeAgentV3ArrayFits(schema, value)) return false;
+  }
+  return true;
+}
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  return traeAgentV3ValueFits(schema, args);
+}
+function traeAgentV3SchemaOf(schemas, name) {
+  if (schemas instanceof Map) return schemas.get(name);
+  if (schemas !== null && typeof schemas === "object") return schemas[name];
+  return void 0;
+}
+function traeAgentV3Record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+// 名字级预判：blocked 的调用连块都不发（发了 block-start 就会留下没有 block-end
+// 的悬挂块）。run_mcp / Task 要等参数聚合完才知道真实宿主工具名，这里不拦。
+function traeAgentV3CallBlocked(name, declared) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0) return false;
+  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true;
+  if (raw === "run_mcp") return false;
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0;
+  return traeAgentV3HostToolName(raw, whitelist).length === 0;
+}
+function traeAgentV3UnwrapCall(name, args, declared, schemas) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const record = traeAgentV3Record(args);
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: "", args: {} };
+  if (raw === "run_mcp") {
+    // server_name 只允许 client：显式给了别的 server 一律拦截。缺省按单一 client
+    // server 处理（工具名仍必须在白名单里，等价于「这个工具只可能来自 client」）。
+    const server = record.server_name;
+    if (server !== void 0 && server !== null && String(server).trim() !== "client") return { name: "", args: {} };
+    const target = traeAgentV3HostToolName(record.tool_name ?? record.name, whitelist);
+    let callArgs = record.args ?? record.arguments;
+    if (typeof callArgs === "string") {
+      try {
+        callArgs = JSON.parse(callArgs);
+      } catch {
+        callArgs = { arguments: callArgs };
+      }
+    }
+    if (target.length === 0) return { name: "", args: {} };
+    return { name: target, args: traeAgentV3Record(callArgs) };
+  }
+  const direct = traeAgentV3HostToolName(raw, whitelist);
+  if (direct.length > 0) return { name: direct, args: record };
+  // 受控别名：只有宿主确实声明了唯一的 subagent 且参数兼容时才映射，否则拦截。
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
+    const alias = traeAgentV3SubagentName(whitelist);
+    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record };
+  }
+  return { name: "", args: {} };
 }
 
 // 0.2.85 taskRefusedRequest：task 拒绝的是本次请求而不是账号。
@@ -41705,7 +42228,17 @@ function traeAgentV3WhyOf(status, text) {
       message = raw;
     }
   }
-  return { status: Number(status) || 0, code, message: message.length > 0 ? message : raw.slice(0, 300) };
+  return { status: Number(status) || 0, code, message: traeAgentV3Scrub(message.length > 0 ? message : raw).slice(0, 300) };
+}
+// agent task 端点级拒绝：与 chat 的 access_rejected 同一类，标记为请求级拒绝，
+// 调用方据此保留粘性、不换号、不冷却。
+function traeAgentV3EndpointRejected(status, why) {
+  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
+  const said = why.message === "" ? "no message" : why.message.slice(0, 300);
+  const error = new LlmError8(`trae: 上游拒绝了 agent task 端点（HTTP ${status}${detail}: ${said}）——这是请求形状校验（请求头 / available_tool_list），不是凭证失效，刷新或重新登录不会恢复。`, "INVALID_REQUEST", { status: 422 });
+  error.agentV3Why = why;
+  error.agentV3RequestRefused = true;
+  return error;
 }
 function traeAgentV3FailureCode(why) {
   if (TRAE_AGENT_V3_REFUSED.includes(why.code) || TRAE_AGENT_V3_QUOTA.includes(why.code)) return "QUOTA_EXCEEDED";
@@ -41716,7 +42249,7 @@ function traeAgentV3FailureCode(why) {
 // 错误里只带 Trae 自己的 code / message：body、pin、token 都不进日志。
 function traeAgentV3Error(why) {
   const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
-  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : why.message.slice(0, 300)}`;
+  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}`;
   const error = new LlmError8(message, traeAgentV3FailureCode(why), why.status > 0 ? { status: why.status } : void 0);
   error.agentV3Why = why;
   error.agentV3RequestRefused = traeAgentV3RefusedRequest(why);
@@ -42273,7 +42806,11 @@ var TraeAdapter = class extends LlmAdapter5 {
       }
     }
     let response = await this.send(credential, body, options);
-    if (!response.ok && (response.status === 401 || response.status === 403)) {
+    // [xdpool-local] 2026-12-26 U002：403 正文若是 access_rejected，刷新 token 不会让
+    // 它恢复（缺的是请求头形状，不是新凭据），只会多打一次上游。
+    const chatRefusal = !response.ok && response.status === 403 ? await response.clone().text().catch(() => "") : "";
+    const chatEndpointRejected = isTraeAccessRejected(response.status, chatRefusal);
+    if (!response.ok && !chatEndpointRejected && (response.status === 401 || response.status === 403)) {
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
@@ -42307,6 +42844,33 @@ var TraeAdapter = class extends LlmAdapter5 {
         lastErrorText = await response.text().catch(() => "");
         lastStatus = response.status;
         lastKind = classifyTraeError(response.status, lastErrorText);
+        // [xdpool-local] 2026-12-26 U002：端点级请求形状拒绝。换号只会把同一个
+        // 请求放大到全池，刷新 token 无效，本地 1 小时冷却也不代表上游解禁时间。
+        // 但 chat 被拒不代表 agent task 也被拒：准入满足时先问一次 task，它也拒绝
+        // 才判定为端点拒绝（与下面 4011 分支共用同一套「请求级拒绝」分流）。
+        if (lastKind === "access-rejected") {
+          if (this.agentV3Eligible(credential, options)) {
+            const agentV3KeyRejected = traeAgentV3StickyKey(credential, currentAccountId);
+            try {
+              yield* this.agentV3Turn(credential, options, agentV3KeyRejected);
+              return;
+            } catch (error) {
+              if (options.signal?.aborted) throw error;
+              if (!(error instanceof LlmError8)) throw error;
+              if (error.agentV3Why !== void 0) {
+                // 请求级拒绝：保留粘性，后续请求直接拿 task 的诊断，不再先白撞 chat。
+                if (error.agentV3RequestRefused === true) {
+                  traeAgentV3Hold(agentV3KeyRejected);
+                  throw error;
+                }
+                // 已经输出过内容：原错误抛出，不再回退、不再换号。
+                if (error.agentV3Emitted === true) throw error;
+                traeAgentV3Release(agentV3KeyRejected);
+              }
+            }
+          }
+          throw traeAccessRejectedError(options.model, lastErrorText, response.headers);
+        }
         // [xdpool-local] traeAgentV3: chat 以业务码 4011 拒绝这个账号时，先问一次
         // agent task 再判定账号 —— 否则账号会在 task 还能答的时候被写进 4011 冷却。
         if (lastKind === "soft-rate" && isTrae4011(lastErrorText) && this.agentV3Eligible(credential, options)) {
@@ -42438,6 +43002,9 @@ var TraeAdapter = class extends LlmAdapter5 {
    * enterprise_id、没有 host 的账号照常走。
    */
   agentV3Eligible(credential, options) {
+    // [xdpool-local] 2026-12-26：只做排查用的关闭开关。默认开启 —— llm_utils_chat
+    // 现在存在端点级拒绝，默认关掉回退会让这些账号彻底不可用。
+    if (process.env.DSH_TRAE_AGENT_V3 === "0") return false;
     if (this.product.agentHost !== TRAE_AGENT_HOST) return false;
     if (traeAgentV3Enterprise(credential)) return false;
     return this.agentV3Task(credential, options) !== null;
@@ -42471,7 +43038,7 @@ var TraeAdapter = class extends LlmAdapter5 {
       extra: { auth_token: credential.access_token, user_scope: "marscode" },
       query,
       user_input: { id: randomBytesTrae(12).toString("hex"), messages: [{ type: "text", text_content: flat.prompt }], query },
-      history_id_list: [], missing_history: null, available_tool_list: [],
+      history_id_list: [], missing_history: null, available_tool_list: tools.available,
       mcp_tool_list: tools.list, mcp_tool_name: tools.names,
       render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, new Date())), references: {} },
       request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
@@ -42497,11 +43064,12 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (task === null) throw new LlmError8("trae: agent task cannot carry this request", "UNSUPPORTED_CONTENT");
     const sealed = traeAgentV3Seal(JSON.stringify(task));
     const device = traeAgentV3Device(credential);
+    const headers = traeAgentV3Headers(credential, this.product, device, sealed);
     let response;
     try {
       response = await this.fetchImpl(`${TRAE_AGENT_V3_HOST}${TRAE_AGENT_V3_PATH}`, {
         method: "POST",
-        headers: traeAgentV3Headers(credential, this.product, device, sealed),
+        headers,
         body: sealed.body,
         signal: options.signal
       });
@@ -42511,11 +43079,15 @@ var TraeAdapter = class extends LlmAdapter5 {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
+      traeAgentV3RememberFailure(response.status, text, task, headers);
+      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
       throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
     }
     const contentType = response.headers.get("content-type") ?? "";
     if (!/event-stream/i.test(contentType)) {
       const text = await response.text().catch(() => "");
+      traeAgentV3RememberFailure(response.status, text, task, headers);
+      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
       throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
     }
     // 一旦有块交给调用方，之后的错误就不能再换号 / 回退：宿主已经收到 index 0 的
@@ -42544,7 +43116,22 @@ var TraeAdapter = class extends LlmAdapter5 {
     const blocks = [];
     const calls = new Map();
     const toolOrder = [];
-    const declared = new Set((Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "")).filter((name) => name.length > 0));
+    const declared = new Set((Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "").trim()).filter((name) => name.length > 0));
+    // 宿主声明的工具参数 schema：Task→subagent 的参数兼容判定要用它。
+    const declaredSchemas = new Map();
+    for (const tool of Array.isArray(options.tools) ? options.tools : []) {
+      const toolName = String(tool?.name ?? "").trim();
+      if (toolName.length === 0) continue;
+      let parameters = tool?.parameters;
+      if (typeof parameters === "string") {
+        try {
+          parameters = JSON.parse(parameters);
+        } catch {
+          parameters = void 0;
+        }
+      }
+      if (parameters !== null && typeof parameters === "object" && !Array.isArray(parameters)) declaredSchemas.set(toolName, parameters);
+    }
     let buffer = "";
     let currentEvent = "";
     let currentData = "";
@@ -42592,24 +43179,31 @@ var TraeAdapter = class extends LlmAdapter5 {
         const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim();
         const name = String(d.tool_name ?? d.name ?? "").trim();
         if (id.length === 0 && name.length === 0) return out;
+        // 子代理 / 远端执行的内层事件不属于本次对话：`parent_agent_run_id` 是子代理
+        // 的调用链，`require_local_execution: false` 表示这次调用由上游远端执行。
+        if (d.parent_agent_run_id !== void 0 && d.parent_agent_run_id !== null && String(d.parent_agent_run_id).length > 0) return out;
+        if (d.require_local_execution === false) return out;
         const key = id.length > 0 ? id : "name:" + name;
         let call = calls.get(key);
         if (call === void 0) {
-          call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false };
+          // 占位名 / Trae 内部工具 / 未声明的裸工具名连槽位都不建：发了 block-start
+          // 就会在宿主侧留下一个永远等不到 block-end 的悬挂块。
+          if (name.length > 0 && traeAgentV3CallBlocked(name, declared)) return out;
+          call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false, blocked: false };
           calls.set(key, call);
         }
         if (name.length > 0) call.name = name;
+        if (!call.announced && call.name.length > 0) {
+          call.announced = true;
+          call.blocked = traeAgentV3CallBlocked(call.name, declared);
+          if (!call.blocked) toolOrder.push(call.index);
+        }
+        if (call.blocked) return out;
         const args = d.arguments ?? d.args;
         const fragment = args === null || args === void 0 ? "" : typeof args === "string" ? args : JSON.stringify(args);
         if (fragment.length > 0) call.pieces.push(args);
-        if (!call.announced && call.name.length > 0) {
-          call.announced = true;
-          toolOrder.push(call.index);
-          out.push({ type: "block-start", index: call.index, blockType: "tool-call" });
-          out.push({ type: "tool-call-delta", index: call.index, id: ToolCallId5(call.id), name: call.name, argumentsDelta: fragment });
-        } else if (call.announced) {
-          out.push({ type: "tool-call-delta", index: call.index, id: ToolCallId5(call.id), argumentsDelta: fragment });
-        }
+        // 真实宿主工具名要等 run_mcp / Task 的参数聚合完才确定，所以这里只聚合，
+        // 不提前把 run_mcp / Task 这些上游名字交给宿主。
         return out;
       }
       if (event === "token_usage") {
@@ -42666,12 +43260,16 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (!sawEvent) throw new LlmError8("trae: agent task returned no events", "TRANSPORT");
     if (!done) throw new LlmError8("trae: agent task ended before its turn did", "SERVER");
     let blockCount = 0;
+    let emittedCalls = 0;
     for (const index of toolOrder) {
       const call = [...calls.values()].find((candidate) => candidate.index === index);
       if (call === void 0) continue;
-      const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared);
+      const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared, declaredSchemas);
       if (merged.name.length === 0) continue;
       blockCount += 1;
+      emittedCalls += 1;
+      yield { type: "block-start", index, blockType: "tool-call" };
+      yield { type: "tool-call-delta", index, id: ToolCallId5(call.id), name: merged.name, argumentsDelta: JSON.stringify(merged.args) };
       yield { type: "block-end", index, block: { type: "tool-call", id: ToolCallId5(call.id), name: merged.name, arguments: JSON.stringify(merged.args) } };
     }
     const text = blocks.find((candidate) => candidate.kind === "text");
@@ -42687,7 +43285,7 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (usage !== void 0) yield { type: "usage", usage };
     // 到这里 turn_completion 已到且有输出：该账号进入 1 小时粘性。
     traeAgentV3Hold(stickyKey);
-    const reason = toolOrder.length > 0 || finishReason === "tool_calls" ? { kind: "tool-calls" } : finishReason === "length" ? { kind: "max-tokens" } : { kind: "stop" };
+    const reason = emittedCalls > 0 ? { kind: "tool-calls" } : finishReason === "length" ? { kind: "max-tokens" } : { kind: "stop" };
     yield { type: "finish", reason: resolveEmptyResponseReason(reason, blockCount) };
   }
   async send(credential, body, options) {
