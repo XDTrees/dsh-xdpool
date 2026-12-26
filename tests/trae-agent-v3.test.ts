@@ -1231,6 +1231,83 @@ describe('Task → subagent 受控映射', () => {
     }
   })
 
+  it('required 属性缺失时拒绝（独立用例：顶层 / 嵌套 / 只缺必填）', async () => {
+    const top = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['prompt'],
+        properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+      },
+    }
+    const onlyOptional = await drain(agentEvents(taskTurn('{"description":"只有可选字段"}'), [top]))
+    expect(toolBlocks(onlyOptional.chunks)).toHaveLength(0)
+
+    const nested = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['box'],
+        properties: { box: { type: 'object', required: ['inner'], properties: { inner: { type: 'string' } } } },
+      },
+    }
+    const nestedMissing = await drain(agentEvents(taskTurn('{"box":{}}'), [nested]))
+    expect(toolBlocks(nestedMissing.chunks)).toHaveLength(0)
+
+    const complete = await drain(agentEvents(taskTurn('{"prompt":"x","description":"可选也给了"}'), [top]))
+    expect(toolBlocks(complete.chunks).map(block => block.name)).toEqual(['subagent'])
+  })
+
+  it('oneOf 必须恰好一个分支通过', async () => {
+    const wrap = (branch: unknown[]) => [{
+      name: 'subagent',
+      parameters: { type: 'object', required: ['v'], properties: { v: { oneOf: branch } } },
+    }]
+
+    const exactlyOne = await drain(agentEvents(taskTurn('{"v":{"k":1}}'), wrap([
+      { type: 'object', additionalProperties: true },
+      { type: 'string' },
+    ])))
+    expect(toolBlocks(exactlyOne.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    const twoHits = await drain(agentEvents(taskTurn('{"v":{"k":1}}'), wrap([
+      { type: 'object', additionalProperties: true },
+      { type: 'object', additionalProperties: true },
+    ])))
+    expect(toolBlocks(twoHits.chunks)).toHaveLength(0)
+
+    const zeroHits = await drain(agentEvents(taskTurn('{"v":true}'), wrap([
+      { type: 'string' },
+      { type: 'number' },
+    ])))
+    expect(toolBlocks(zeroHits.chunks)).toHaveLength(0)
+  })
+
+  it('nullable 只放宽 null，不绕过类型与结构检查', async () => {
+    const build = (note: unknown) => [{
+      name: 'subagent',
+      parameters: { type: 'object', required: ['note'], properties: { note } },
+    }]
+
+    const okNull = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'string', nullable: true })))
+    expect(toolBlocks(okNull.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    const noNullable = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'string' })))
+    expect(toolBlocks(noNullable.chunks)).toHaveLength(0)
+
+    // nullable 不能把未识别的 type 名放行
+    const unknownType = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'nope', nullable: true })))
+    expect(toolBlocks(unknownType.chunks)).toHaveLength(0)
+
+    // nullable 不能把「结构声明与 type 冲突」放行
+    const conflict = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'array', properties: { a: { type: 'string' } }, nullable: true })))
+    expect(toolBlocks(conflict.chunks)).toHaveLength(0)
+
+    // nullable 也不能跳过 enum
+    const enumNull = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'string', enum: ['a'], nullable: true })))
+    expect(toolBlocks(enumNull.chunks)).toHaveLength(0)
+  })
+
   it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
     for (const name of ['Task', 'task']) {
       const { chunks } = await drain(agentEvents(toolTurn([

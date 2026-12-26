@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3148571 | `fbc25922ffd870770158708bf053c7d8f798c669ac43476d316bf6f0b346ca57` |
+| `pack.js` | 3149446 | `d1862aa4c83a95912383e78920cd5c76a8eb3b31c56c20617f51ac236ce96669` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -137,7 +137,7 @@
 
 ### TRAE Agent V3 代码审查返工（2 处新增 `[xdpool-local]` 标记）
 
-同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 步追加（仍是幂等 + 锚点唯一，
+同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 / 21 步追加（仍是幂等 + 锚点唯一，
 回跑输出 `already applied`；`pack.js` 字节与摘要随该轮重算）：
 
 - **`Task` 参数校验改为严格 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给
@@ -152,6 +152,14 @@
   递归校验；`{type:"object"}` 这类没声明 `properties` 的 schema 带任何字段都拒绝。
   该调用在 emit 阶段被丢弃（`name` 为空），宿主收不到未校验的 tool-call，也不会留下
   悬挂块。上一节「参数与 schema 兼容」的判据按此节为准。
+- **第 21 步（第三轮审查）的三处语义修正**：
+  - `required` 由独立 `traeAgentV3RequiredFits` 在类型分支**之前**判定，不再依赖
+    「值恰好被判成 object」；顶层与嵌套对象的必填缺失都会在这里拦下；
+  - `oneOf` 改成**恰好一个**分支通过（原先用 `some()`，两个分支都命中的情况会被放过），
+    `allOf` 仍要求全部分支通过、`anyOf` 仍要求至少一个；
+  - `nullable` 挪到「`type` 名白名单 + 约束 / 类型一致性」之后才放宽 `null` —— 未识别的
+    `type` 名、`properties` 与 `type` 冲突这类声明错误，不会再因为带 `nullable` 而被
+    放行；`enum` / `const` 对 `null` 仍然生效。
 - **凭据脱敏统一到 `traeAgentV3Scrub`**：字段名大小写不敏感，`camelCase` /
   `snake_case` / `kebab-case` 都算（`accessToken` / `refreshToken` / `idToken` /
   `sessionToken` / `apiKey` / `clientSecret` / `password` / `cookie` /
@@ -165,7 +173,8 @@
 回归新增于 `tests/trae-agent-v3.test.ts`：目标工具缺 schema 拦截、参数类型 / 未知字段 /
 缺 `required` / `required` 形状不对 / 无 `properties` 拦截、未识别的 `type` 名与未实现
 的约束关键字拦截、递归结构（`items` / 嵌套对象 / `additionalProperties`）按声明校验、
-合法参数（含 `enum` 与可选字段省略）放行，以及
+`required` 缺失的独立用例（顶层 / 嵌套 / 只给可选字段）、`oneOf` 恰好一个分支、
+`nullable` 不绕过类型与结构检查（含 `enum`），以及合法参数（含 `enum` 与可选字段省略）放行、
 camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与错误消息里均被抹掉、
 诊断字段（endpoint / 状态 / 槽位数 / 两个准入头）不受影响。
 

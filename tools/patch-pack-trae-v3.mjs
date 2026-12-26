@@ -1962,6 +1962,110 @@ function traeAgentV3ArgsFit(schema, args) {
   'function traeAgentV3SchemaKnown(schema) {',
 )
 
+// 21. 代码审查第三轮：三处语义修正 ——
+//     (a) `required` 提到类型分支之前单独判定（独立 helper），不再依赖「值恰好被判成
+//         object」才检查；
+//     (b) `oneOf` 改成「恰好一个分支通过」，`some()` 会把两个都命中的情况放过；
+//     (c) `nullable` 只在类型名白名单与「约束 / 类型一致性」都判过之后才放宽 null，
+//         不再拿它绕过未识别的 type 名或结构声明冲突。
+replaceOnce(
+  String.raw`function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (value === void 0) return false;
+  if (!traeAgentV3SchemaKnown(schema)) return false;
+  let constrained = false;
+  if (traeAgentV3Has(schema, "const")) {
+    constrained = true;
+    if (!traeAgentV3SameValue(schema.const, value)) return false;
+  }
+  if (traeAgentV3Has(schema, "enum")) {
+    constrained = true;
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) return false;
+    if (!schema.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
+  }
+  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+    if (!traeAgentV3Has(schema, keyword)) continue;
+    constrained = true;
+    const branches = schema[keyword];
+    if (!Array.isArray(branches) || branches.length === 0) return false;
+    const fits = branches.map((branch) => traeAgentV3ValueFits(branch, value));
+    if (keyword === "allOf" ? !fits.every(Boolean) : !fits.some(Boolean)) return false;
+  }
+  if (value === null && schema.nullable === true) return true;
+  const types = traeAgentV3TypesOf(schema);
+  if (types === null) return false;
+  if (types.length === 0) return constrained;
+  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
+  if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
+  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
+  if (matched.length === 0) return false;
+  const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
+  if (constrained && !structural) return true;
+  for (const entry of matched) {
+    if (entry === "object" && !traeAgentV3ObjectFits(schema, value)) return false;
+    if (entry === "array" && !traeAgentV3ArrayFits(schema, value)) return false;
+  }
+  return true;
+}`,
+  String.raw`// required 是否齐备：单独一个判定，先于类型分支执行。值不是对象时由类型检查兜住
+// （这里只负责「形状合法的 required 列表 + 对象值必须齐备」）。
+function traeAgentV3RequiredFits(schema, value) {
+  if (!traeAgentV3Has(schema, "required")) return true;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+  for (const key of schema.required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  return true;
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (value === void 0) return false;
+  if (!traeAgentV3SchemaKnown(schema)) return false;
+  let constrained = false;
+  if (traeAgentV3Has(schema, "const")) {
+    constrained = true;
+    if (!traeAgentV3SameValue(schema.const, value)) return false;
+  }
+  if (traeAgentV3Has(schema, "enum")) {
+    constrained = true;
+    if (!Array.isArray(schema.enum) || schema.enum.length === 0) return false;
+    if (!schema.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
+  }
+  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+    if (!traeAgentV3Has(schema, keyword)) continue;
+    constrained = true;
+    const branches = schema[keyword];
+    if (!Array.isArray(branches) || branches.length === 0) return false;
+    const hits = branches.filter((branch) => traeAgentV3ValueFits(branch, value)).length;
+    if (keyword === "allOf" && hits !== branches.length) return false;
+    if (keyword === "anyOf" && hits === 0) return false;
+    if (keyword === "oneOf" && hits !== 1) return false;
+  }
+  if (!traeAgentV3RequiredFits(schema, value)) return false;
+  const types = traeAgentV3TypesOf(schema);
+  if (types === null) return false;
+  if (types.length === 0) return constrained;
+  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
+  if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
+  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  if (value === null && schema.nullable === true) return true;
+  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
+  if (matched.length === 0) return false;
+  const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
+  if (constrained && !structural) return true;
+  for (const entry of matched) {
+    if (entry === "object" && !traeAgentV3ObjectFits(schema, value)) return false;
+    if (entry === "array" && !traeAgentV3ArrayFits(schema, value)) return false;
+  }
+  return true;
+}`,
+  'trae agent v3 required oneOf nullable fix',
+  'function traeAgentV3RequiredFits(schema, value) {',
+)
+
 if (!changed) {
   console.log('already patched — nothing to do')
   process.exit(0)

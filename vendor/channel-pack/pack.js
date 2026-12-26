@@ -42083,6 +42083,18 @@ function traeAgentV3ArrayFits(schema, value) {
   if (items === null || typeof items !== "object" || Array.isArray(items)) return false;
   return value.every((entry) => traeAgentV3ValueFits(items, entry));
 }
+// required 是否齐备：单独一个判定，先于类型分支执行。值不是对象时由类型检查兜住
+// （这里只负责「形状合法的 required 列表 + 对象值必须齐备」）。
+function traeAgentV3RequiredFits(schema, value) {
+  if (!traeAgentV3Has(schema, "required")) return true;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+  for (const key of schema.required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  return true;
+}
 function traeAgentV3ValueFits(schema, value) {
   if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
   if (value === void 0) return false;
@@ -42102,16 +42114,19 @@ function traeAgentV3ValueFits(schema, value) {
     constrained = true;
     const branches = schema[keyword];
     if (!Array.isArray(branches) || branches.length === 0) return false;
-    const fits = branches.map((branch) => traeAgentV3ValueFits(branch, value));
-    if (keyword === "allOf" ? !fits.every(Boolean) : !fits.some(Boolean)) return false;
+    const hits = branches.filter((branch) => traeAgentV3ValueFits(branch, value)).length;
+    if (keyword === "allOf" && hits !== branches.length) return false;
+    if (keyword === "anyOf" && hits === 0) return false;
+    if (keyword === "oneOf" && hits !== 1) return false;
   }
-  if (value === null && schema.nullable === true) return true;
+  if (!traeAgentV3RequiredFits(schema, value)) return false;
   const types = traeAgentV3TypesOf(schema);
   if (types === null) return false;
   if (types.length === 0) return constrained;
   if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
   if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
   if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  if (value === null && schema.nullable === true) return true;
   const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
   if (matched.length === 0) return false;
   const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
