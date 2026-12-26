@@ -41592,11 +41592,24 @@ var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
 // endpoint / HTTP 状态 / 正文摘要 / available_tool_list 长度 / 两个准入头是否带上。
 // token、cookie、Authorization、pin、封包体一律不入内。
 var traeAgentV3LastFailure = null;
+// [xdpool-local] 2026-12-26 代码审查：凭据字段大小写不敏感（camelCase /
+// snake_case / kebab-case 都算），值一律 <redacted>；上游回显的 Authorization 值
+// 与裸 JWT 同样抹掉。失败摘要 / whyOf / 错误消息共用这一个 scrubber。
+// 键本身直接写进正则（而不是「先抓任意键再 test」）：那样外层 message 的整段引号值
+// 会被吞掉，嵌在正文里的 accessToken=... 就再也扫不到了。
+var TRAE_AGENT_V3_SECRET_PAIR = /(["']?(?:authorization|proxy-authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|api[-_]?key|client[-_]?secret|secret|password|passwd|cookie|x-request-pin|pin|token|signature|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,;}\]\s]+)/gi;
+function traeAgentV3Scrub(value) {
+  let text = typeof value === "string" ? value : "";
+  if (text.length === 0) return "";
+  text = text.replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, "$1 <redacted>");
+  text = text.replace(/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/g, "<redacted>");
+  text = text.replace(TRAE_AGENT_V3_SECRET_PAIR, '$1"<redacted>"');
+  return text;
+}
 function traeAgentV3BodySummary(text) {
   const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
   if (raw.length === 0) return "";
-  const scrubbed = raw.replace(/("?(?:authorization|proxy-authorization|access_token|refresh_token|token|cookie|x-request-pin|pin)"?\s*[:=]\s*"?)[^",;}\s]+/gi, "$1<redacted>");
-  return scrubbed.slice(0, 300);
+  return traeAgentV3Scrub(raw).slice(0, 300);
 }
 function traeAgentV3RememberFailure(status, text, task, headers) {
   traeAgentV3LastFailure = {
@@ -41975,20 +41988,45 @@ function traeAgentV3SubagentName(declared) {
   }
   return count === 1 ? found : "";
 }
-// 参数兼容：给了声明 schema 就按 required / properties 判，未知字段一律视为不兼容
-// —— 宁可拦截上游的 Task 形状，也不把猜出来的参数塞给宿主的 subagent。
+// [xdpool-local] 2026-12-26 代码审查：Task → subagent 的参数校验改为 fail-closed。
+// 缺 schema、schema 形状不认识、缺 required、未知字段、类型不符一律判为不兼容 ——
+// 宁可拦截上游的 Task 形状，也不把没校验过的参数塞给宿主的 subagent。
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "array": return Array.isArray(value);
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null": return value === null;
+    default: return true;
+  }
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (Array.isArray(schema.enum)) return schema.enum.some((allowed) => allowed === value);
+  const branches = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : null;
+  if (branches !== null) return branches.some((branch) => traeAgentV3ValueFits(branch, value));
+  if (typeof schema.type === "string") return traeAgentV3TypeFits(schema.type, value);
+  if (Array.isArray(schema.type)) return schema.type.some((type) => traeAgentV3TypeFits(type, value));
+  return true;
+}
 function traeAgentV3ArgsFit(schema, args) {
   if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return true;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
   const required = Array.isArray(schema.required) ? schema.required : [];
   for (const key of required) {
     if (!Object.prototype.hasOwnProperty.call(args, key)) return false;
+    if (args[key] === void 0) return false;
   }
   const properties = schema.properties;
-  if (properties !== null && typeof properties === "object" && !Array.isArray(properties)) {
-    for (const key of Object.keys(args)) {
-      if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
-    }
+  const hasProperties = properties !== null && typeof properties === "object" && !Array.isArray(properties);
+  const keys = Object.keys(args);
+  if (keys.length > 0 && !hasProperties) return false;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
+    if (!traeAgentV3ValueFits(properties[key], args[key])) return false;
   }
   return true;
 }
@@ -42064,7 +42102,7 @@ function traeAgentV3WhyOf(status, text) {
       message = raw;
     }
   }
-  return { status: Number(status) || 0, code, message: message.length > 0 ? message : raw.slice(0, 300) };
+  return { status: Number(status) || 0, code, message: traeAgentV3Scrub(message.length > 0 ? message : raw).slice(0, 300) };
 }
 // agent task 端点级拒绝：与 chat 的 access_rejected 同一类，标记为请求级拒绝，
 // 调用方据此保留粘性、不换号、不冷却。
@@ -42085,7 +42123,7 @@ function traeAgentV3FailureCode(why) {
 // 错误里只带 Trae 自己的 code / message：body、pin、token 都不进日志。
 function traeAgentV3Error(why) {
   const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
-  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : why.message.slice(0, 300)}`;
+  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}`;
   const error = new LlmError8(message, traeAgentV3FailureCode(why), why.status > 0 ? { status: why.status } : void 0);
   error.agentV3Why = why;
   error.agentV3RequestRefused = traeAgentV3RefusedRequest(why);

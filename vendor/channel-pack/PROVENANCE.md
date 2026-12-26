@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3141091 | `2b2f283b8856aeccae34400c96169d9cfc1e434489ba7463907d08f5517bc88e` |
+| `pack.js` | 3143654 | `c57760c8c603f00715e3e434723268336f5152a421124934225dafa02d460723` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 99 处（当前文件实测）= 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处（`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处）+ 2026-12-26 `access_rejected [U002]` 由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）+ Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。TRAE 专项与 Qoder 专项改的是互不重叠的区域，两支合流后按各自脚本重跑都不会互相覆盖（各自仍有唯一锚点断言）。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 101 处（当前文件实测）= 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处（`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处）+ 2026-12-26 `access_rejected [U002]` 由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）+ Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处 + 2026-12-26 代码审查返工由 `patch-pack-trae-v3.mjs` 追加的 2 处（`Task` 参数 fail-closed、凭据脱敏 scrubber）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。TRAE 专项与 Qoder 专项改的是互不重叠的区域，两支合流后按各自脚本重跑都不会互相覆盖（各自仍有唯一锚点断言）。按用途分组：
 
 > 2026-12-26 补充：`tools/patch-pack-*.mjs` 曾被 `730095d`（清理临时与历史过程文件）一并删除，而 `tests/patch-pack-scripts.test.ts`、`tests/trae-agent-v3.test.ts`、`tests/pack-refresh-token-guard-359.test.ts` 仍直接复跑它们 —— 那一版有 9 条用例因此失败。本次按测试引用的清单从 `730095d^` 原样恢复这 4 个脚本（`trae-v3` / `buddy-refresh` / `store-selection` / `buddy-refresh-token-guard`），未改动其既有逻辑，只在 `trae-v3` 末尾追加本轮补丁。其余被删的 `patch-pack-*` 仍按「不可重建」处理，见文末。
 
@@ -134,6 +134,33 @@
 - **排查开关**：`DSH_TRAE_AGENT_V3=0` 只跳过 Agent V3 回退（默认开启 —— `llm_utils_chat` 现在存在端点级拒绝，默认关掉会让这些账号彻底不可用）。
 
 回归新增于 `tests/trae-agent-v3.test.ts`：准入头、16 槽补位（0 / 3 / 20 个工具）、占位名与内部工具过滤、`run_mcp` 白名单、`Task → subagent` 映射与拦截、403 `access_rejected` 分类与「不刷新、不换号、不冷却」，以及回退顺序（chat 403 U002 必先发一次 task；task 200 → 成功；task 也 403 → 才收口；回退关闭 → 直接收口并遵守 `Retry-After`）。
+
+### TRAE Agent V3 代码审查返工（2 处新增 `[xdpool-local]` 标记）
+
+同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 步追加（仍是幂等 + 锚点唯一，
+回跑输出 `already applied`；`pack.js` 字节与摘要随该轮重算）：
+
+- **`Task` 参数校验改为 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给 schema」
+  时直接 `return true`（放行），等于把没校验过的上游参数塞给宿主的 `subagent`。现在
+  缺 schema、`schema` 不是对象、`required` 缺失或值为 `undefined`、带未知字段、
+  `properties` 缺失却带参数、类型 / `enum` / `anyOf` / `oneOf` 不符，**一律判为不
+  兼容**；该调用在 emit 阶段被丢弃（`name` 为空），宿主收不到未校验的 tool-call，
+  也不会留下悬挂块。为此新增 `traeAgentV3TypeFits` / `traeAgentV3ValueFits` 两个纯
+  判定函数。上一节「参数与 schema 兼容」的判据按此节为准。
+- **凭据脱敏统一到 `traeAgentV3Scrub`**：字段名大小写不敏感，`camelCase` /
+  `snake_case` / `kebab-case` 都算（`accessToken` / `refreshToken` / `idToken` /
+  `sessionToken` / `apiKey` / `clientSecret` / `password` / `cookie` /
+  `authorization` / `x-request-pin` / `pin` / `token` / `signature` / `credential` …），
+  值一律 `<redacted>`；上游正文里回显的 `Authorization: Bearer <value>` 与裸 JWT 同样
+  抹掉。失败摘要、`traeAgentV3WhyOf`、`traeAgentV3Error` 三条出口共用同一个 scrubber
+  （`whyOf` 与错误消息仍保留业务码与 300 字上限）。键本身直接写进正则，而不是「先抓
+  任意键再判断」—— 否则外层 `message` 字段会把整段引号值吞掉，嵌在正文里的
+  `accessToken=...` 就再也扫不到。
+
+回归新增于 `tests/trae-agent-v3.test.ts`：目标工具缺 schema 拦截、参数类型 / 未知字段 /
+缺 `required` / 无 `properties` 拦截、合法参数（含 `enum` 与可选字段省略）放行，以及
+camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与错误消息里均被抹掉、
+诊断字段（endpoint / 状态 / 槽位数 / 两个准入头）不受影响。
 
 ### Issue #336 / #344 账号状态后端选择（1 处新增 `[xdpool-local]` 标记）
 

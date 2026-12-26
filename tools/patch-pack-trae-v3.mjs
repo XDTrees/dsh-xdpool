@@ -66,6 +66,14 @@
  *  12. 内存里留一条**脱敏**的失败摘要（endpoint / 状态 / 正文摘要 / 槽位数 / 两个
  *      准入头是否存在），token / cookie / pin / 封包体一律不入内；
  *  13. `DSH_TRAE_AGENT_V3=0` 可跳过回退（默认开启）。
+ *  14. 2026-12-26 代码审查（第 18 步）：`Task → subagent` 的参数校验改为 fail-closed
+ *      —— 缺 schema / schema 形状不认识 / 缺 required / 未知字段 / 类型不符一律判为
+ *      不兼容，该调用直接丢弃，不再「没有 schema 就放行」；
+ *  15. 2026-12-26 代码审查（第 19 步）：凭据字段按大小写不敏感的 camelCase /
+ *      snake_case / kebab-case 识别（`accessToken` / `refreshToken` / `idToken` /
+ *      `sessionToken` / `apiKey` / `clientSecret` / `authorization` / `cookie` …），值
+ *      一律抹成 `<redacted>`；上游回显的 `Authorization` 值与裸 JWT 一并抹掉。失败
+ *      摘要、`whyOf`、错误消息三条出口共用同一个 scrubber。
  *
  * Idempotent: 每处替换先看目标文本是否已存在；全部已应用时不改文件。
  *
@@ -89,8 +97,23 @@ let changed = false
  *
  * 同一个锚点在 CRLF 与 LF 两种写法下各找一次；两种写法都存在说明文件本身
  * 不一致，视为锚点不唯一并报错，而不是猜一个改。
+ *
+ * `appliedMarker` 给那些「后续步骤会再改这段产物」的补丁用：只存在于替换文本里、
+ * 且后续步骤不会碰的一小段文本。回跑时看到它就判定已应用，不必要求整段替换文本
+ * 还在原位（否则第 8 步的产物被第 18 步局部改写后，回跑会误报锚点丢失）。
  */
-function replaceOnce(from, to, label) {
+function replaceOnce(from, to, label, appliedMarker = '') {
+  if (appliedMarker.length > 0) {
+    const markerCount = text.split(appliedMarker).length - 1
+    if (markerCount > 1) throw new Error(`${label}: applied marker is not unique (${String(markerCount)} matches)`)
+    if (markerCount === 1) {
+      if (text.split(from).length - 1 > 0 || text.split(from.replaceAll('\n', '\r\n')).length - 1 > 0) {
+        throw new Error(`${label}: applied marker and its source anchor are both present`)
+      }
+      console.log(`already applied ${label}`)
+      return
+    }
+  }
   const variants = [...new Map([
     [from.replaceAll('\n', '\r\n'), to.replaceAll('\n', '\r\n')],
     [from, to],
@@ -1243,6 +1266,7 @@ replaceOnce(
     '}',
   ].join('\n'),
   'trae agent v3 declared tool whitelist',
+  'function traeAgentV3CallBlocked(name, declared) {',
 )
 
 // 9. 请求体：available_tool_list 走补位后的列表。
@@ -1624,6 +1648,121 @@ replaceOnce(
     '    if (this.product.agentHost !== TRAE_AGENT_HOST) return false;',
   ].join('\n'),
   'trae agent v3 kill switch',
+)
+
+// 18. 代码审查返工（fail-closed）：`Task → subagent` 的参数校验不能因为「没有 schema」
+//     就放行。缺 schema / schema 形状不认识 / 缺 required / 未知字段 / 类型不符一律判
+//     为不兼容 —— 该调用在 emit 阶段被丢弃（name 为空），宿主既收不到未校验的
+//     tool-call，也不会留下悬挂块（block-start 同样只在 emit 阶段发）。
+replaceOnce(
+  [
+    '// 参数兼容：给了声明 schema 就按 required / properties 判，未知字段一律视为不兼容',
+    '// —— 宁可拦截上游的 Task 形状，也不把猜出来的参数塞给宿主的 subagent。',
+    'function traeAgentV3ArgsFit(schema, args) {',
+    '  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;',
+    '  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return true;',
+    '  const required = Array.isArray(schema.required) ? schema.required : [];',
+    '  for (const key of required) {',
+    '    if (!Object.prototype.hasOwnProperty.call(args, key)) return false;',
+    '  }',
+    '  const properties = schema.properties;',
+    '  if (properties !== null && typeof properties === "object" && !Array.isArray(properties)) {',
+    '    for (const key of Object.keys(args)) {',
+    '      if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;',
+    '    }',
+    '  }',
+    '  return true;',
+    '}',
+  ].join('\n'),
+  String.raw`// [xdpool-local] 2026-12-26 代码审查：Task → subagent 的参数校验改为 fail-closed。
+// 缺 schema、schema 形状不认识、缺 required、未知字段、类型不符一律判为不兼容 ——
+// 宁可拦截上游的 Task 形状，也不把没校验过的参数塞给宿主的 subagent。
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string": return typeof value === "string";
+    case "number": return typeof value === "number" && Number.isFinite(value);
+    case "integer": return typeof value === "number" && Number.isInteger(value);
+    case "boolean": return typeof value === "boolean";
+    case "array": return Array.isArray(value);
+    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null": return value === null;
+    default: return true;
+  }
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (Array.isArray(schema.enum)) return schema.enum.some((allowed) => allowed === value);
+  const branches = Array.isArray(schema.anyOf) ? schema.anyOf : Array.isArray(schema.oneOf) ? schema.oneOf : null;
+  if (branches !== null) return branches.some((branch) => traeAgentV3ValueFits(branch, value));
+  if (typeof schema.type === "string") return traeAgentV3TypeFits(schema.type, value);
+  if (Array.isArray(schema.type)) return schema.type.some((type) => traeAgentV3TypeFits(type, value));
+  return true;
+}
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) return false;
+    if (args[key] === void 0) return false;
+  }
+  const properties = schema.properties;
+  const hasProperties = properties !== null && typeof properties === "object" && !Array.isArray(properties);
+  const keys = Object.keys(args);
+  if (keys.length > 0 && !hasProperties) return false;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
+    if (!traeAgentV3ValueFits(properties[key], args[key])) return false;
+  }
+  return true;
+}`,
+  'trae agent v3 task args fail-closed',
+)
+
+// 19. 代码审查返工（脱敏）：凭据字段按大小写不敏感的 camelCase / snake_case /
+//     kebab-case 识别，值一律抹成 <redacted>；上游正文里回显的 Authorization 值、
+//     裸 JWT 也抹掉。顺序上先抹 header 形状再走 key:value —— `Bearer <token>` 的值
+//     里没有分隔符，先走 key:value 只会把 `Bearer` 换成 <redacted> 而把 token 留下。
+//     失败摘要 / whyOf / 错误消息三条出口共用这一个 scrubber。
+replaceOnce(
+  String.raw`function traeAgentV3BodySummary(text) {
+  const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+  if (raw.length === 0) return "";
+  const scrubbed = raw.replace(/("?(?:authorization|proxy-authorization|access_token|refresh_token|token|cookie|x-request-pin|pin)"?\s*[:=]\s*"?)[^",;}\s]+/gi, "$1<redacted>");
+  return scrubbed.slice(0, 300);
+}`,
+  String.raw`// [xdpool-local] 2026-12-26 代码审查：凭据字段大小写不敏感（camelCase /
+// snake_case / kebab-case 都算），值一律 <redacted>；上游回显的 Authorization 值
+// 与裸 JWT 同样抹掉。失败摘要 / whyOf / 错误消息共用这一个 scrubber。
+// 键本身直接写进正则（而不是「先抓任意键再 test」）：那样外层 message 的整段引号值
+// 会被吞掉，嵌在正文里的 accessToken=... 就再也扫不到了。
+var TRAE_AGENT_V3_SECRET_PAIR = /(["']?(?:authorization|proxy-authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|api[-_]?key|client[-_]?secret|secret|password|passwd|cookie|x-request-pin|pin|token|signature|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,;}\]\s]+)/gi;
+function traeAgentV3Scrub(value) {
+  let text = typeof value === "string" ? value : "";
+  if (text.length === 0) return "";
+  text = text.replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, "$1 <redacted>");
+  text = text.replace(/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/g, "<redacted>");
+  text = text.replace(TRAE_AGENT_V3_SECRET_PAIR, '$1"<redacted>"');
+  return text;
+}
+function traeAgentV3BodySummary(text) {
+  const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+  if (raw.length === 0) return "";
+  return traeAgentV3Scrub(raw).slice(0, 300);
+}`,
+  'trae agent v3 credential scrub',
+)
+
+replaceOnce(
+  '  return { status: Number(status) || 0, code, message: message.length > 0 ? message : raw.slice(0, 300) };',
+  '  return { status: Number(status) || 0, code, message: traeAgentV3Scrub(message.length > 0 ? message : raw).slice(0, 300) };',
+  'trae agent v3 why scrub',
+)
+
+replaceOnce(
+  '  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : why.message.slice(0, 300)}`;',
+  '  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}`;',
+  'trae agent v3 error scrub',
 )
 
 if (!changed) {

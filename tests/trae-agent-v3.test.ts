@@ -145,6 +145,7 @@ function v3Module() {
        traeAgentV3Headers, traeAgentV3Available, traeAgentV3CallBlocked,
        traeAgentV3FailureDigest, classifyTraeError, isTrae4011, isTraeAccessRejected,
        shouldRotateTraeAccount, recordsTraeRateLimit, traeRetryAfterMs,
+       traeAgentV3Scrub, traeAgentV3BodySummary, traeAgentV3RememberFailure, traeAgentV3Error,
      };`,
   )(env) as {
     traeAgentV3Seal: (plain: string) => { body: string, pin: string, at: string }
@@ -171,6 +172,10 @@ function v3Module() {
     traeAgentV3Hold: (key: string) => void
     traeAgentV3Release: (key: string) => void
     traeAgentV3WhyOf: (status: number, text: string) => { status: number, code: unknown, message: string }
+    traeAgentV3Scrub: (value: unknown) => string
+    traeAgentV3BodySummary: (text: unknown) => string
+    traeAgentV3RememberFailure: (status: number, text: string, task?: unknown, headers?: Record<string, string>) => void
+    traeAgentV3Error: (why: { status: number, code: unknown, message: string }) => TestLlmError
   }
 }
 
@@ -1097,6 +1102,47 @@ describe('Task → subagent 受控映射', () => {
     expect(JSON.stringify(chunks)).not.toContain('"Task"')
   })
 
+  it('目标工具没有 schema 时不放行（fail-closed，不再「没 schema 就当兼容」）', async () => {
+    for (const tool of [{ name: 'subagent' }, { name: 'subagent', parameters: null }]) {
+      const { chunks } = await drain(agentEvents(taskTurn('{"prompt":"x"}'), [tool]))
+      expect(toolBlocks(chunks), JSON.stringify(tool)).toHaveLength(0)
+      expect(JSON.stringify(chunks), JSON.stringify(tool)).not.toContain('subagent')
+    }
+  })
+
+  it('参数不符合 schema（类型 / 未知字段 / 缺 required / 无 properties）时不放行', async () => {
+    const cases: Array<{ label: string, args: string, tools?: unknown[] }> = [
+      { label: 'prompt 类型不符', args: '{"prompt":123}' },
+      { label: 'prompt 是 null', args: '{"prompt":null}' },
+      { label: '未知字段', args: '{"prompt":"x","unknown_key":1}' },
+      { label: '缺 required', args: '{"description":"没有 prompt"}' },
+      { label: 'properties 缺失却带参数', args: '{"prompt":"x"}', tools: [{ name: 'subagent', parameters: { type: 'object' } }] },
+    ]
+    for (const entry of cases) {
+      const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools ?? [subagent]))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
+  it('合法参数（含 enum / 可选字段省略）仍然放行', async () => {
+    const withEnum = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['prompt', 'mode'],
+        properties: { prompt: { type: 'string' }, mode: { type: 'string', enum: ['fast', 'deep'] } },
+      },
+    }
+    const ok = await drain(agentEvents(taskTurn('{"prompt":"查一下","mode":"deep"}'), [withEnum]))
+    expect(toolBlocks(ok.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    const badEnum = await drain(agentEvents(taskTurn('{"prompt":"x","mode":"other"}'), [withEnum]))
+    expect(toolBlocks(badEnum.chunks)).toHaveLength(0)
+
+    const bare = await drain(agentEvents(taskTurn('{"prompt":"只给必填"}'), [subagent]))
+    expect(toolBlocks(bare.chunks).map(block => block.name)).toEqual(['subagent'])
+  })
+
   it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
     for (const name of ['Task', 'task']) {
       const { chunks } = await drain(agentEvents(toolTurn([
@@ -1118,6 +1164,71 @@ describe('Task → subagent 受控映射', () => {
       const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
       expect(toolBlocks(chunks), entry.label).toHaveLength(0)
     }
+  })
+})
+
+describe('诊断与错误输出的凭据脱敏', () => {
+  /** 一条上游回显：camelCase / snake_case / kebab-case 凭据字段 + Authorization + cookie。 */
+  const leaky = JSON.stringify({
+    code: 4011,
+    message: 'access_rejected [U002] accessToken=at-1a2b3c apiKey=ak-7g8h9i',
+    accessToken: 'at-1a2b3c',
+    refreshToken: 'rt-4d5e6f',
+    apiKey: 'ak-7g8h9i',
+    idToken: 'id-0j1k2l',
+    clientSecret: 'cs-3m4n5o',
+    sessionToken: 'st-6p7q8r',
+    Authorization: 'Bearer sk-9s0t1u2v',
+    cookie: 'sid=u2v3w4x5',
+    safe: 'keep-me',
+  })
+  const secrets = ['at-1a2b3c', 'rt-4d5e6f', 'ak-7g8h9i', 'id-0j1k2l', 'cs-3m4n5o', 'st-6p7q8r', 'sk-9s0t1u2v', 'u2v3w4x5']
+
+  it('camelCase 凭据字段在失败摘要里被抹掉，非敏感字段保留', () => {
+    const v3 = v3Module()
+    const summary = v3.traeAgentV3BodySummary(leaky)
+    for (const secret of secrets) expect(summary, secret).not.toContain(secret)
+    expect(summary).toContain('<redacted>')
+    // 摘要有 300 字上限，非敏感字段用未截断的 scrubber 结果断言。
+    expect(v3.traeAgentV3Scrub(leaky)).toContain('keep-me')
+  })
+
+  it('snake_case 凭据与上游正文里的 Authorization 值、裸 JWT 也被抹掉', () => {
+    const v3 = v3Module()
+    const snake = v3.traeAgentV3Scrub('access_token=at-1a2b3c refresh_token=rt-4d5e6f x-request-pin=pin-2x3y4z')
+    for (const secret of ['at-1a2b3c', 'rt-4d5e6f', 'pin-2x3y4z']) expect(snake, secret).not.toContain(secret)
+
+    const header = v3.traeAgentV3Scrub('GET /x Authorization: Bearer sk-9s0t1u2v')
+    expect(header).not.toContain('sk-9s0t1u2v')
+
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXNpZ25hdHVyZQ'
+    expect(v3.traeAgentV3Scrub(`echo: ${jwt}`)).not.toContain(jwt)
+  })
+
+  it('whyOf 与错误消息沿用同一套脱敏，业务码与拒绝原因仍然可读', () => {
+    const v3 = v3Module()
+    const why = v3.traeAgentV3WhyOf(403, leaky)
+    expect(why.code).toBe(4011)
+    expect(why.message).toContain('access_rejected [U002]')
+    for (const secret of secrets) expect(why.message, secret).not.toContain(secret)
+
+    const error = v3.traeAgentV3Error(why)
+    expect(error.message).toContain('agent task refused (code 4011)')
+    expect(error.message).toContain('access_rejected [U002]')
+    for (const secret of secrets) expect(error.message, secret).not.toContain(secret)
+  })
+
+  it('失败摘要只留 300 字，且诊断字段不受脱敏影响', () => {
+    const v3 = v3Module()
+    v3.traeAgentV3RememberFailure(403, `{"accessToken":"at-1a2b3c","message":"${'x'.repeat(400)}"}`, { available_tool_list: [] }, { 'X-Helios': 'h', 'X-Medusa': '' })
+    const digest = v3.traeAgentV3FailureDigest()
+    expect(digest).not.toBeNull()
+    const body = String(digest!.body)
+    expect(body).not.toContain('at-1a2b3c')
+    expect(body.length).toBeLessThanOrEqual(300)
+    expect(digest!.availableToolCount).toBe(0)
+    expect(digest!.hasHelios).toBe(true)
+    expect(digest!.hasMedusa).toBe(false)
   })
 })
 
