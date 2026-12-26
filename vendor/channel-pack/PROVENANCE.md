@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3115157 | `aca77a5d490997ada44368ec93ce963a129d6bcdfa583652edc7a52db160a31c` |
+| `pack.js` | 3125272 | `ac9657c6d8f505aecd3180ee9b96b57f3332075c4cc7a51206cd16444c577ab1` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 86 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 94 处（当前文件实测）= 既有 86 处 + Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处。86 处 = 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
 
 **应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序**不可恢复**。
 
@@ -42,6 +42,29 @@
 | WorkBuddy 定时 `refreshAll` 抑制（仅 WB，其它渠道与手动刷新保留） | `patch-pack-buddy-refresh.mjs` |
 | Buddy 续期空值保护（`refreshToken` / 过期字段缺失或空白时保留旧值） | `patch-pack-buddy-refresh-token-guard.mjs` |
 | 账号状态后端选择：单一权威后端、不迁移、不双写（#336 / #344） | `patch-pack-store-selection.mjs` |
+| Qoder 传输层失败分类（429 / 5xx / 非额度 401/403 换号与冷却）、10605 排队退避、等待响应头超时、错误文案脱敏 | `patch-pack-qoder-transport-errors.mjs` |
+
+### Qoder 传输层失败分类（3.5.9 隔离分支 `fix/qoder-agent-v359`）
+
+由 `tools/patch-pack-qoder-transport-errors.mjs` 写入（幂等、带锚点唯一性断言、只改
+`QoderAdapter` 区域；ZCode 适配器里同名方法的同形代码不受影响）：
+
+- 新增 `classifyQoderFailure()` / `shouldRotateQoderFailure()` / `recordsQoderRateLimit()` /
+  `qoderCooldownUntilMs()` / `parseQoderRetryAfterMs()` / `redactQoderSecret()`，按
+  「quota / rate / auth / upstream / other」分类决定是否换号与写多长冷却（与
+  `dsh-providers-hub` 的语义表逐格对齐）；
+- `switchAccountOnQuota()` 增加类别与 `Retry-After` 入参：额度写「UTC+8 当日 24:00」，
+  限流写 1h（`Retry-After` 可抬高，上限 6h），`auth` / `upstream` / `transport` 一律不写；
+  记账失败用 `try/catch` 隔离且 `tried` 无条件记录；
+- HTTP 401/403 在续期一次后仍失败时换号（此前直接抛 `AUTH`）；429 / 5xx 走分类换号
+  （此前直接抛，池内第二个账号从未被尝试）；
+- `QUEUE_MAX_DELAY_MS` 10s → 300s、排队总预算默认 30min → 5min（`10605` 的
+  `retryAfterSeconds` 实测 30/60，10s 上限会把一次等待切成 6 轮重发）；
+- `sendEncrypted()` 增加头阶段超时（复用 `DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS`，
+  默认 120s），超时归为 `TIMEOUT` 且**不**换号；计时器在 `finally` 清除，避免掐断长回复。
+
+回归由 `tests/qoder-359-transport-errors.test.ts` 执行 bundle 内的真实
+`QoderAdapter`（假 fetch + 假账号池）与分类函数守护。
 
 每份脚本都是按文本锚点直接改写打包后的 `pack.js`，依赖各自当时的内容位置；上游版本变化后锚点可能不再唯一，**升级渠道包时必须逐个核对，不能盲目重跑**。
 

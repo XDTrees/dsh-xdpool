@@ -31770,7 +31770,10 @@ function qoderRotateFailureSuffix(notes) {
   if (notes.length === 0) return "";
   return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
 }
-var QUEUE_MAX_DELAY_MS = 1e4;
+// [xdpool-local] qoder-queue-backoff：上游 `10605` 的 `retryAfterSeconds` 实测是
+// 30 / 60。旧上限 10s 会把一次「等 60s」切成 6 轮重发，每轮都可能重新排到队尾 ——
+// 这就是「无限排队」的形态。单次等待上限抬到 5 分钟（仍受总预算约束）。
+var QUEUE_MAX_DELAY_MS = 3e5;
 var QUEUE_MAX_ATTEMPTS = 180;
 function readFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
@@ -39750,6 +39753,81 @@ async function* consumeOpenAiSse(response, options, config) {
 }
 
 // vendor/channel-pack/src/qoder-adapter.ts
+// [xdpool-local] qoder-failure-classes — see tools/patch-pack-qoder-transport-errors.mjs
+//
+// 加密通道的 HTTP 层恒为 200，真实结果在 SSE 信封里（已由 qoder-envelope 处理）；但
+// 401/403/429/5xx 是**明文**响应，旧实现把它们一律折成 provider_error：不换号、不认
+// `Retry-After`、池里第二个健康账号永远拿不到机会。这里补回 dsh-providers-hub 的
+// 「类别 → 动作」表，并给出冷却时长。
+var QODER_RATE_LIMIT_COOLDOWN_MS = 36e5;
+var QODER_MAX_RATE_COOLDOWN_MS = 6 * 36e5;
+var QODER_UPSTREAM_FAILURE_RE = /gateway time-?out|bad gateway|service unavailable|(?:first token|upstream) timeout/i;
+function looksLikeUpstreamProviderError(text) {
+  return typeof text === "string" && QODER_UPSTREAM_FAILURE_RE.test(text);
+}
+/**
+ * 把一次失败归类：`quota` / `rate` / `auth` / `upstream` / `other`。
+ *
+ * 码值优先、文案兜底（顺序是语义性的）。`upstream` 只认 `SERVER`：否则 400 参数错的
+ * 文案里出现 "upstream" 也会被当成可换号，白烧整池。
+ */
+function classifyQoderFailure(code, text) {
+  if (code === "QUOTA_EXCEEDED" || code === "QUOTA") return "quota";
+  if (code === "RATE_LIMIT") return "rate";
+  if (code === "AUTH") return "auth";
+  if (isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code) || looksLikeBillingError(text)) return "quota";
+  if (code === "SERVER" && looksLikeUpstreamProviderError(text)) return "upstream";
+  return "other";
+}
+/** `other` 换号只会白烧账号：400 参数错、风控页、空响应都不是账号问题。 */
+function shouldRotateQoderFailure(cls) {
+  return cls !== "other";
+}
+/** 只有额度与限流写冷却；auth / upstream / transport 绝不写。 */
+function recordsQoderRateLimit(cls) {
+  return cls === "quota" || cls === "rate";
+}
+/**
+ * 该写到的冷却时间点。
+ *
+ * 额度按**自然日**结算（UTC+8 当日 24:00）；限流是秒级/分钟级背压，按自然日写会把
+ * 一次瞬时限流封到明天。`Retry-After` 只会把限流冷却**抬高**（上限 6h），不会被忽略。
+ */
+function qoderCooldownUntilMs(cls, retryAfterMs) {
+  if (cls === "quota") return nextUtc8DayStartMs();
+  const hinted = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : 0;
+  return Date.now() + Math.min(Math.max(QODER_RATE_LIMIT_COOLDOWN_MS, hinted), QODER_MAX_RATE_COOLDOWN_MS);
+}
+/** `Retry-After` 既可能是秒数也可能是 HTTP 日期；解析不出就是 undefined。 */
+function parseQoderRetryAfterMs(headers) {
+  let raw;
+  try {
+    raw = typeof headers?.get === "function" ? headers.get("retry-after") : void 0;
+  } catch {
+    return void 0;
+  }
+  if (typeof raw !== "string" || raw.trim().length === 0) return void 0;
+  const seconds = Number(raw.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.trunc(seconds * 1e3);
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : void 0;
+}
+/**
+ * 错误文案脱敏。
+ *
+ * 上游的错误正文可能原样回显请求头或凭据片段（实测有网关把 `authorization` 抄进 body）。
+ * 这些字符串会进 DSH 的会话与日志，故只在本适配器产出的文案上做一次替换 —— 不改变
+ * 判据（分类读的是原文），只改变**给用户看的那一句**。
+ */
+function redactQoderSecret(text) {
+  if (typeof text !== "string" || text.length === 0) return "";
+  return text
+    // `Bearer <x>` 先处理：授权头是最常见的一种，且它没有 `key: value` 形状。
+    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
+    // `token: x` / `token=x` / `authorization: Bearer x`（scheme 可选）。
+    .replace(/(access_token|security_oauth_token|refresh_token|token|authorization|cookie)(["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"'&,}]+/gi, "$1$2***")
+    .replace(/([?&](?:token|access_token)=)[^&\s"']+/gi, "$1***");
+}
 var parseQoderQueueError = parseQueueError;
 var qoderQueueDelayMs = queueDelayMs;
 function isQuotaExceededError2(error) {
@@ -39777,9 +39855,11 @@ function qoderEffortsFor(model) {
 }
 function resolveQueueTimeoutMs() {
   const raw = process.env.DSH_QODER_QUEUE_TIMEOUT_MS;
-  if (raw === void 0 || raw.length === 0) return 30 * 6e4;
+  // [xdpool-local] qoder-queue-backoff：300s ≈ 5~10 个完整的上游建议周期。
+  // 30 分钟会把「一直在排队」变成用户眼里的死等；`0` 仍是合法配置（不等，立即超时）。
+  if (raw === void 0 || raw.length === 0) return 3e5;
   const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30 * 6e4;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3e5;
 }
 function isAborted(signal) {
   return signal?.aborted === true;
@@ -40104,7 +40184,28 @@ var QoderAdapter = class extends LlmAdapter4 {
       accountFailures.push(`${activeAccountId}: ${reason}`);
     };
     for (; ; ) {
-      response = await this.sendEncrypted(await buildRequest(credential), options);
+      // [xdpool-local] qoder-failure-classes：建连失败（`fetch failed` / ECONNRESET /
+      // socket hang up）通常是出口问题，换一个账号往往就过；但**不写冷却** —— 把一个
+      // 可能完全健康的账号封到次日 24 点，正是「换了号还是超时、第二天才好」的来源。
+      //
+      // ⚠️ `TIMEOUT`（等待响应头超时）**不换号**：那是上游把请求挂进队列的特征形态
+      // （dsh-providers-hub issue #191），换号既救不回来又会烧掉整池，只会把「排队」
+      // 伪装成「账号坏了」。
+      try {
+        response = await this.sendEncrypted(await buildRequest(credential), options);
+      } catch (transportError) {
+        if (transportError instanceof LlmError7 && transportError.code === "TRANSPORT") {
+          noteQoderFailure(transportError.message);
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "transport");
+          if (switched !== void 0) {
+            credential = switched.credential;
+            activeAccountId = switched.accountId;
+            authRefreshed = false;
+            continue;
+          }
+        }
+        throw transportError;
+      }
       if (!response.ok && (response.status === 401 || response.status === 403)) {
         const errorText = await response.text().catch(() => "");
         const queueInfo = parseQoderQueueError(errorText);
@@ -40115,8 +40216,8 @@ var QoderAdapter = class extends LlmAdapter4 {
         // [xdpool-local] issue #271: HTTP 层也认业务码 —— 明文 403 + code=112
         //（无订阅）此前落到下面的 authRefreshed 分支或直接抛错，不换号。
         if (isBillingBusinessCode(response.status) || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(errorText)) || looksLikeBillingError(errorText)) {
-          noteQoderFailure(errorDetail4(errorText) || `HTTP_${response.status}`);
-          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
+          noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota", parseQoderRetryAfterMs(response.headers));
           if (switched !== void 0) {
             credential = switched.credential;
             activeAccountId = switched.accountId;
@@ -40139,7 +40240,18 @@ var QoderAdapter = class extends LlmAdapter4 {
           credential = await this.ensureUid(refreshed);
           continue;
         }
-        throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+        // [xdpool-local] qoder-failure-classes：续期只做一次；仍失败说明这个账号用不了
+        // 该模型（token 作废 / 被限制 / 无权限）⇒ 换下一个账号，但**绝不**写冷却 ——
+        // 冷却会把一个只是 token 坏了的账号藏到第二天。
+        noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+        const authSwitch = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "auth");
+        if (authSwitch !== void 0) {
+          credential = authSwitch.credential;
+          activeAccountId = authSwitch.accountId;
+          authRefreshed = false;
+          continue;
+        }
+        throw new LlmError7(`qoder: ${redactQoderSecret(errorDetail4(errorText))}`, "AUTH", { status: response.status });
       }
       if (!response.ok && response.status === 409 && !duplicateRetried) {
         duplicateRetried = true;
@@ -40147,7 +40259,26 @@ var QoderAdapter = class extends LlmAdapter4 {
       }
       if (!response.ok) {
         const errorText = await response.text().catch(() => "");
-        throw new LlmError7(`qoder: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+        // [xdpool-local] qoder-failure-classes：429 / 5xx 是**账号或上游的瞬时状态**，
+        // 旧实现一律直接抛 ⇒ 池里第二个账号从未被尝试，`Retry-After` 也被丢掉。
+        const statusClass = classifyQoderFailure(httpErrorCode4(response.status), errorText);
+        const retryAfterMs = parseQoderRetryAfterMs(response.headers);
+        noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
+        if (shouldRotateQoderFailure(statusClass)) {
+          const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, statusClass, retryAfterMs);
+          if (switched !== void 0) {
+            credential = switched.credential;
+            activeAccountId = switched.accountId;
+            authRefreshed = false;
+            continue;
+          }
+        }
+        const retryHint = retryAfterMs === void 0 ? "" : `（上游 Retry-After: ${Math.ceil(retryAfterMs / 1e3)}s）`;
+        throw new LlmError7(
+          `qoder: ${redactQoderSecret(errorDetail4(errorText))}${retryHint}${qoderRotateFailureSuffix(accountFailures)}`,
+          statusClass === "quota" ? "QUOTA_EXCEEDED" : httpErrorCode4(response.status),
+          { status: response.status, ...retryAfterMs === void 0 ? {} : { retryAfterMs } }
+        );
       }
       const inner = consumeOpenAiSse(
         unwrapQoderEnvelopeStream(response, "qoder"),
@@ -40178,7 +40309,7 @@ var QoderAdapter = class extends LlmAdapter4 {
           }
           if (isQuotaExceededError2(error)) {
             noteQoderFailure(error.message);
-            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
+            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota");
             if (switched !== void 0) {
               credential = switched.credential;
               activeAccountId = switched.accountId;
@@ -40221,11 +40352,21 @@ var QoderAdapter = class extends LlmAdapter4 {
    * @param activeAccountId - **当前正在使用的**账号 id（见下）。
    * @returns 新凭据；无可用账号时 `undefined`（调用方如实抛出原错误）。
    */
-  async switchAccountOnQuota(options, tried, activeAccountId) {
+  async switchAccountOnQuota(options, tried, activeAccountId, cls = "quota", retryAfterMs = void 0) {
     const pool = this.options.accountPool;
     if (pool === void 0) return void 0;
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
-      await pool.updateModelRateLimit(activeAccountId, options.model, nextUtc8DayStartMs());
+      // [xdpool-local] qoder-failure-classes：只有额度 / 限流写冷却。记账失败也不能
+      // 中断换号（磁盘满或权限问题会让「一次写盘失败」退化成零换号），故 try/catch
+      // 隔离；而 `tried` 必须无条件记 —— 池的限流过滤器不会排除未记账账号，否则会把
+      // 刚失败的同号取回来，换号形同虚设。
+      if (recordsQoderRateLimit(cls)) {
+        try {
+          await pool.updateModelRateLimit(activeAccountId, options.model, qoderCooldownUntilMs(cls, retryAfterMs));
+        } catch (error) {
+          console.warn(`qoder: 写入模型限流标记失败（账号 ${activeAccountId} / 模型 ${options.model}）：${String(error)}`);
+        }
+      }
       tried.add(activeAccountId);
     }
     const next = await pool.getAvailableAccount(this.product.id, options.model, tried);
@@ -40278,14 +40419,36 @@ var QoderAdapter = class extends LlmAdapter4 {
   async sendEncrypted(request2, options) {
     const headers = new Headers(request2.headers);
     headers.set("Accept", "text/event-stream");
+    // [xdpool-local] qoder-header-timeout：等**响应头**也要有预算。
+    //
+    // 上游把请求挂进等待队列时连接一直开着但零字节返回；没有这一步，整个回合会挂到
+    // 宿主自己超时，用户只看到「深度求索中…」。用独立 controller 而**不**用
+    // `AbortSignal.timeout()`：undici 把请求 signal 也绑到了响应体上，长期挂着会在长
+    // 回复中途把流掐断。拿到响应头后 `finally` 立刻 clearTimeout，该 controller 再也
+    // 不会 abort ⇒ 不影响读流。
+    const headerBudgetMs = resolveFirstTokenTimeoutMs4();
+    const headerController = new AbortController();
+    const headerTimer = setTimeout(() => {
+      headerController.abort();
+    }, headerBudgetMs);
+    headerTimer.unref?.();
+    const headerSignal = options.signal === void 0 ? headerController.signal : AbortSignal.any([options.signal, headerController.signal]);
     try {
       return await this.fetchImpl(request2.url, {
         method: "POST",
         headers,
         body: request2.body,
-        signal: options.signal
+        signal: headerSignal
       });
     } catch (error) {
+      if (headerController.signal.aborted && options.signal?.aborted !== true) {
+        throw new LlmError7(
+          `qoder: 等待响应头超时（${Math.round(headerBudgetMs / 1e3)}s 内未收到任何响应头）—— 上游可能把请求挂进了排队队列`
+          + `（可用 DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS 调整）`,
+          "TIMEOUT",
+          { cause: error }
+        );
+      }
       if (options.signal?.aborted) throw error;
       if (isTransportError4(error)) {
         throw new LlmError7(
@@ -40295,6 +40458,10 @@ var QoderAdapter = class extends LlmAdapter4 {
         );
       }
       throw error;
+    } finally {
+      // 必须走 `finally`：所有 return / throw 路径都要停掉头阶段计时器，否则预算到点时
+      // `headerController.abort()` 会把正在读取的响应体掐断（流到一半报 aborted）。
+      clearTimeout(headerTimer);
     }
   }
 };
