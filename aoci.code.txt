@@ -3,36 +3,14 @@
 ===/<repository>/===
 .gitattributes[FC5T]: F:限定 AOCI 正式文件、发行文本与外部渠道包的检出换行 | R:code:tools/aoci/VERSION | A:- | S:程序按二进制处理，产品源码仍沿用原有检出设置。vendor/channel-pack/** 声明为 -text：渠道包是对外构建产物，PROVENANCE.md 记录的 SHA-256 针对原始字节，若被 core.autocrlf 规范化则本地工作区与 CI 全新检出的哈希不同
 .gitignore[FC6T]: F:定义本机依赖、日志、发布中间件、备份和私有宿主配置的 Git 边界 | R:code:package.json,code:tools/aoci/README.md | A:- | S:lib 刻意受版本管理以支持免构建安装。.tmp/ 整目录忽略。AOCI 程序本体（31 MB 二进制）不入库：按 tools/aoci/VERSION 的 binary_sha256 从发行页下载，避免永久占用 Git 历史
-.release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml,code:.github/workflows/release.yml | A:. | S:当前根包基线为 3.5.6；须与 package.json、src/version.ts 同步，合并 main 后取已发布版本，不得回退。发布提交只改源码与清单，仓库内受版本管理的 lib 可能仍内嵌上一版；tag 触发的 Release 工作流会先重新构建再发布 npm
+.release-please-manifest.json[FV5T]: F:保存根包已发布的版本基线 | R:code:release-please-config.json,code:package.json,code:.github/workflows/release-please.yml,code:.github/workflows/release.yml | A:. | S:当前根包基线为 3.5.9；须与 package.json、src/version.ts 同步，合并 main 后取已发布版本，不得回退。发布提交只改源码与清单，仓库内受版本管理的 lib 可能仍内嵌上一版；tag 触发的 Release 工作流会先重新构建再发布 npm
 AGENTS.md[SG9S]: F:明确设计稿复用、页面层次、双宽度渲染验收与 AOCI 认知维护纪律 | R:code:src/client/design-css.ts,code:src/client/shell.tsx,code:tools/aoci/README.md | A:仓库界面规则,AOCI 仓库认知 | S:不得手改提取样式或用脚本拼接 JSX。当前检出缺少指定设计稿目录，改 UI 须先恢复同版来源。已有手工规则与 AOCI 托管块独立维护
-BASELINE_TEST_REPORT.md[SQ4T]: F:记录 3.0.7 原始基线的依赖安装、类型检查、构建和 1753 项用例执行证据 | R:code:INTEGRATION_TEST_REPORT.md | A:- | S:结果限于 81cb4e0，不能用作当前分支验收
-CHANGELOG.md[SV6L]: F:按版本追踪账号池、渠道、兼容性与 UI 演进并供发布流程取材 | R:code:.github/workflows/release.yml,code:tools/create-release.mjs,code:package.json,code:release-please-config.json | A:版本章节 | S:当前最新章节为 3.5.6（2026-12-21，带 v3.5.5→v3.5.6 比较链接），记录目录 TTL、单账号签到、CreditDot 作用域与可选适配器重复注册修复；新章节使用方括号版本与比较链接，旧章节含破折号副标题，两种形式并存，发布流程据此取材
-CORE_BIG_REPAIR_REPORT.md[SR6S]: F:汇总 integration 历史修复的存储安全、图片传输、流式响应、金额显示证据和遗留项 | R:code:DEFERRED_AND_FORKED.md,code:INTEGRATION_TEST_REPORT.md,code:src/non-streaming.ts | A:- | S:部分条目仅核对现状，不能将暂缓的车道与动效工作算作完成
-DEFERRED_AND_FORKED.md[SR6S]: F:按议题保留兼容决策、未决语义与后续需要的证据 | R:code:CORE_BIG_REPAIR_REPORT.md,code:src/non-streaming.ts,code:src/scheduler.ts | A:- | S:历史暂缓表含后续补记，时效须以当前代码核实。缺省 stream 保持 SSE 是既有宿主约束
-INTEGRATION_TEST_REPORT.md[SQ4T]: F:比较两轮集成验证与旧基线，拆分测试类型、构建产物及未覆盖场景 | R:code:BASELINE_TEST_REPORT.md,code:CORE_BIG_REPAIR_REPORT.md | A:- | S:3bdb0aa 和 24ad6d2 属不同验收点
+CHANGELOG.md[SV6L]: F:按版本追踪账号池、渠道、兼容性与 UI 演进并供发布流程取材 | R:code:.github/workflows/release.yml,code:tools/create-release.mjs,code:package.json,code:release-please-config.json | A:版本章节 | S:当前最新章节为 3.5.9（2026-12-25，带 v3.5.8→v3.5.9 比较链接），记录渠道包外部续期账号过期不再写死标记、续期应答留空字段保留旧 token、状态缓存收窄与按代次仲裁探测等修复；新章节使用方括号版本与比较链接，旧章节含破折号副标题，两种形式并存，发布流程据此取材
 LICENSE[SG6T]: F:声明 XDTrees 项目代码的 MIT 使用、分发和免责声明 | R:code:package.json,code:tools/aoci/LICENSE,code:vendor/channel-pack/LICENSE | A:MIT | S:复制实质部分须保留声明，随库工具与渠道包还各有独立许可
-LOCAL_REPAIR_HANDOFF.md[SR6L]: F:串联本地社区修复的提交链、根因、覆盖边界和拆分建议 | R:code:REPAIR_BRANCH_REPORT.md,code:USER_ACCEPTANCE_CHECKLIST.md,code:INTEGRATION_TEST_REPORT.md | A:- | S:末尾勘误更新了验收点与提交数，前文较早的数字不能直接沿用
-PR_INTEGRATION_PLAN.md[SW5S]: F:从社区补丁中区分可移植逻辑、重做范围及行为验收门槛 | R:code:WORKLOG.md,code:CORE_BIG_REPAIR_REPORT.md | A:- | S:此表以旧基线为准，不能据此判断远程 PR 仍开放或现行实现缺失
 README.en.md[SG5M]: F:向英文用户介绍多账号自动切换、积分任务、安装方式和命令行操作 | R:code:README.md,code:package.json,code:src/bin.ts | A:- | S:文中兼容的早期宿主版本与包声明有差异，安装须核对 engines
 README.md[SG8M]: F:说明 XD Pool 的区域账号、分配策略、额度、渠道、积分自动化、安装迁移和 CLI 入口 | R:code:README.en.md,code:package.json,code:src/bin.ts,code:src/index.ts,code:src/client/index.tsx | A:安装,从旧版升级,功能 | S:旧插件名下的本机数据与默认模型引用要分别核实。DSH 0.2 的设置页入口与旧菜单不同，实际宿主版本约束看包清单
-RECOVERY_STATE.md[SR4S]: F:复原一次中断的修复工程，列出当时可核实的分支、缺失材料和待验证宿主行为 | R:code:WORKLOG.md,code:LOCAL_REPAIR_HANDOFF.md | A:- | S:当时图片预算依赖特定宿主版本，后续记录可能更新结论
-REPAIR_BRANCH_REPORT.md[SV4T]: F:梳理旧 integration 的三十一个提交及必须成组保留的修复 | R:code:LOCAL_REPAIR_HANDOFF.md,code:INTEGRATION_TEST_REPORT.md | A:- | S:证据分支单列，部分修补提交只存在于当时的集成链
-USER_ACCEPTANCE_CHECKLIST.md[SQ6M]: F:区分真实宿主验收、自动化断言和待核实的账号恢复、图片、流式及额度场景 | R:code:CORE_BIG_REPAIR_REPORT.md,code:INTEGRATION_TEST_REPORT.md | A:场景清单,实测结果 | S:损坏恢复的空主池与已有账号分支结果不同，历史实测限特定档案，不能直接在用户数据上复跑
-WORKLOG.md[SG6L]: F:按阶段记录社区修复、宿主兼容调查、账本恢复及路由迁移的依据 | R:code:RECOVERY_STATE.md,code:PR_INTEGRATION_PLAN.md,code:src/status-paths.ts | A:- | S:宿主占用了旧插件路由前缀，注册成功也可能收到 404，应从文末修订与当前路径常量核对
-_clean-all.mjs[XU3S]: F:历史迁移中对白名单组件的 className 按映射批量改写 | R:code:AGENTS.md | A:- | S:写死旧客户端目录，会原地改源码
-_extract-app.mjs[XU3T]: F:从旧安装包提取应用壳片段并打印层次和类名供对比 | R:code:src/client/shell.tsx | A:extractApp | S:输入与输出定位到历史机器目录
-_group-pop.txt[SU2T]: F:保留交流群双二维码与关闭按钮的内联对话框 JSX 草稿 | R:- | A:- | S:文本片段不构成可挂载组件
-_map-design.mjs[XU3M]: F:为旧详情页样式文件注入带标记的类名映射段 | R:code:AGENTS.md | A:- | S:依赖文件末尾模板字符串位置，不是设计稿提取入口
-_quick-check.cmd[XV4T]: F:在旧机器目录检查客户端类型、串行测试并构建，满足条件后复制到桌面安装目录 | R:code:tsconfig.client.json,code:vitest.config.ts,code:tsdown.config.ts | A:- | S:复制门槛仅检查测试和构建退出码，执行会改安装副本
-_redo-shell.mjs[XU3S]: F:旧版迁移按标记重写应用壳返回结构和品牌区域 | R:code:src/client/shell.tsx,code:AGENTS.md | A:- | S:依赖旧 JSX 锚点，当前规则禁止拼接改结构
-_remap-final.mjs[XU3T]: F:对比生成样式中的选择器后替换客户端静态类名 | R:code:src/client/design-css.ts,code:AGENTS.md | A:- | S:历史批量写入脚本不解析完整 JSX
-_remap-pool.mjs[XU3T]: F:按两轮映射迁移旧 PoolCard 的类名并统计残留 | R:code:src/client/PoolCard.tsx | A:- | S:目标路径为旧环境固定值，脚本会改写文件
-_remap.mjs[XU4S]: F:在指定旧组件内逐词替换静态 className 并对结果去重 | R:code:AGENTS.md | A:rewrite | S:发生变化时脚本会逐文件暂存并用固定身份提交，不能作为日常 UI 工具运行
-_restore-shell.mjs[XU3S]: F:读取旧产物片段，定位 PoolShell 返回块并用内嵌结构重写 | R:code:_extract-app.mjs,code:src/client/shell.tsx | A:- | S:依赖旧目录与源码末尾闭合位置
-_rewrite-detail.mjs[XU3S]: F:历史详情页迁移中依次改写头部、策略区域和账号网格 | R:code:src/client/ChannelDetailPage.tsx,code:AGENTS.md | A:- | S:闭合标签依赖字符串锚点，不能用来更新现有组件
-_rewrite-shell.mjs[XU3S]: F:用旧外框类及末尾花括号定位替换页面壳 | R:code:src/client/shell.tsx | A:- | S:目标为固定路径，缺失锚点会退出
-cordis.patch.yml[FE8T]: F:向 Cordis 插入 XD Pool 插件实例 | R:code:package.json,code:src/index.ts | A:llm-xdpool,dsh-xdpool | S:实例 ID 与包名不同。不要恢复旧压缩器行，已安装同名服务的宿主会重复注册失败
-package.json[FV9S]: F:定义插件、客户端和 CLI 的加载入口、宿主兼容区间、打包白名单与开发命令 | R:code:cordis.patch.yml,code:tsdown.config.ts,code:src/index.ts,code:src/client/index.tsx,code:src/bin.ts,code:src/version.ts,code:.release-please-manifest.json | A:dsh-xdpool,./client,./vendor/channel-pack/pack.js,./cordis.patch.yml,./package.json | S:宿主 peer 设为可选；lib 和 vendor 随包发布，研发工具留在 tools，vendor/channel-pack/PROVENANCE.md 显式排除。当前版本 3.5.6；release-please 只更新版本字段，tag 触发的 Release 工作流先执行 tsdown 重建再上传 npm，因此 npm 3.5.6 包内三份 JS 产物内嵌 3.5.6，而仓库内受版本管理的 lib 仍可停留在上一版 3.5.5
+cordis.patch.yml[FE8T]: F:以 bundle patch 形式把 XD Pool 宿主插件插入 Cordis 配置树 | R:code:package.json,code:src/index.ts | A:llm-xdpool,dsh-xdpool | S:行内 id 是 llm-xdpool 而 name 必须写包名 dsh-xdpool，两者不同不能对齐；此文件被 package.json 的 dsh.bundle.patch 引用，缺失会让 dsh 安装校验读 overlay 时 ENOENT 并整体回滚已装插件；不要再加入 billion-context 行，宿主已装同名服务时重复注册会直接失败
+package.json[FV9S]: F:定义插件、客户端和 CLI 的加载入口、宿主兼容区间、打包白名单与开发命令 | R:code:tsdown.config.ts,code:src/index.ts,code:src/client/index.tsx,code:src/bin.ts,code:src/version.ts,code:.release-please-manifest.json | A:dsh-xdpool,./client,./vendor/channel-pack/pack.js,./package.json | S:宿主 peer 设为可选；lib 和 vendor 随包发布，研发工具留在 tools，vendor/channel-pack/PROVENANCE.md 显式排除。当前版本 3.5.9；release-please 只更新版本字段，tag 触发的 Release 工作流先执行 tsdown 重建再上传 npm，因此 npm 3.5.9 包内三份 JS 产物内嵌 3.5.9，而仓库内受版本管理的 lib 仍可停留在上一版。files 白名单、exports 与 cordis patch 配置仍声明 cordis.patch.yml，但该文件已移出仓库，发布前须确认引用是否需清理
 pi-ai-generation.ts[IE5S]: F:从插件和宿主各自路径解析 pi-ai 并按主次版本比较代际 | R:code:package.json | A:generationOf,piAiGenerationFrom,checkPiAiGeneration,piAiMismatchMessage | S:任一侧无法解析返回 unknown，只有代际不符才警告
 pnpm-workspace.yaml[FV5T]: F:限定根包工作区并禁用 @google/genai 和 protobufjs 安装构建 | R:code:package.json | A:- | S:-
 release-please-config.json[FV7T]: F:配置根包 Node 发布、起算提交、自动合并标签与日志分类 | R:code:package.json,code:src/version.ts,code:CHANGELOG.md | A:- | S:版本同时写入 src/version.ts，重构和文档提交从发行日志隐藏
@@ -69,7 +47,6 @@ aoci-integration-decision.md[SC6T]: F:对比项目级直连和 Magpie 分发的�
 architecture-audit.md[SG8M]: F:对照三入口的运行装配、状态归属、调用链与静态依赖，按风险列出二十四项证据和验证条件 | R:code:docs/architecture/audit-evidence.md,code:docs/architecture/refactoring-roadmap.md,code:src/index.ts,code:src/store.ts,code:src/shim.ts,code:src/aggregate.ts,code:src/backend/mode-controller.ts,code:src/client/ChannelPoolSection.tsx | A:运行架构地图,依赖关系与耦合,风险与技术债 | S:审计基线为 3.4.2，发现项不代表已修复。两组静态循环均涉及类型边，三入口值图不能判定动态装配与实际卸载
 audit-evidence.md[SQ7S]: F:记录隔离构建、选测范围、依赖图口径及配置写入、账号选择、目录更新和挂卸等行为实验 | R:code:docs/architecture/architecture-audit.md,code:src/store.ts,code:src/data-guard.ts,code:src/shim.ts,code:src/aggregate.ts,code:src/web-status.ts,code:src/scheduler.ts,code:src/channel-lane.ts | A:E01–E08 | S:观察脚本通过只表示采集完成。并发保存的双成功回执仍有不可解析样本。首次临时原始记录已不可得，晚间四组复核单列，未覆盖真实宿主及线上计费
 git-pr-audit.md[SV5T]: F:记录交接时的分支拓扑、全部开放 PR 和保留当前工作副本的依据 | R:code:CHANGELOG.md,code:src/version.ts | A:- | S:第 291 号 PR 合入后的整树等价，后续主线有版本差异。分支状态是时点快照
-marvis-final-status.md[SE7T]: F:记录 Marvis 渠道 Windows 优先的最终技术状态、平台边界与失败闭合约束 | R:code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts,code:src/marvis-login.ts,code:src/marvis-protocol.ts,code:src/marvis-routes.ts | A:- | S:仅 Windows 官方 Beacon 支持独立模型出票；旧 local 配置读取为 auto 且不再生成随机票，原生不可用或返回空票时在发请求前失败闭合。登录占位票只用于登录页，Android 可登录和查额度但独立模型调用暂不支持
 refactoring-roadmap.md[SW8S]: F:将架构问题分配到渐进式实施单元，界定首个聚合存储事务修复及各项依赖、回归、回滚和验收 | R:code:docs/architecture/architecture-audit.md,code:docs/architecture/audit-evidence.md,code:docs/architecture/git-pr-audit.md,code:src/store.ts,code:src/store-lock.ts,code:src/file-perms.ts | A:首个候选 R1a,共同验收与停点 | S:路线须经维护者审核才实施。首项只覆盖同进程读改写，原文救援与跨进程互斥独立验收。既有业务接口、重要配置和数据结构不得随重构改变
 
 ===/<repository>/scripts/===
@@ -86,7 +63,7 @@ accio-routes.ts[EN7M]: F:注册 Accio 登录、退出、额度与 OAuth 路由�
 accio-store.ts[PD7S]: F:解析并串行更新 Accio 独立账号文件，按区域和凭据去重 | R:code:src/accio-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readAccioCredentials,saveAccioCredential,removeAccioCredential,defaultAccioCredential | S:保存、单删、清空共用同一路径锁：单删与 removeAll 此前在锁外读改写或 unlink，与保存交错会丢失刚写入的账号。写前经坏档保护，损坏先救援，读失败或救援失败拒绝写入
 accio-upstream.ts[IN7M]: F:查询 Accio 目录和配额，转换对话并解析流帧中的正文、推理与用量 | R:code:src/accio-protocol.ts | A:accioCatalog,accioQuota,accioChat,AccioDelta,AccioResult | S:逐块解码时保留未结束的帧，调用方可传取消信号
 account-store.ts[PD9M]: F:提供账号快照识别、主备读取与原子换档，以进程内队列和文件锁保护读改写 | R:code:src/accounts.ts,code:src/store-lock.ts,code:src/file-perms.ts,code:src/ignored.ts | A:ACCOUNTS_FILE_NAME,NON_SNAPSHOT_FILES,withAccountStoreTransaction,loadStoredAccounts,saveStoredAccounts,isStateFile | S:锁覆盖整个扫描读写事务；只有锁记录主机为当前主机且 PID 可证已死时才回收一次残留锁，其他情况失败闭合。坏主档只保留不覆盖，仅在备份有效且非空时隔离坏档并从备份重建；主备均损坏必须人工恢复
-accounts.ts[DB9L]: F:合并本地快照、外部账号与持久化记录，按区域、保留额和冷却筛选并执行五种调度与单账号刷新，区分密钥轮换、探测不完整与桌面端不可用 | R:code:src/account-store.ts,code:src/at-rest.ts,code:src/upstream.ts | A:WorkBuddyAccountPool,workbuddyAccountId,encryptedTokenFailure,scan,acquire,noteCredits | S:来源新鲜度按本次对象判定，显式首选也只能命中 ready；无已知余额不拦截，余额低于保留额仅在能证明本次零价时豁免。同一 uid 的桌面与扫码记录合并并保留已有 id；到期读数分 unread/none/at，none 永久有效，at 超时才标 stale。被忽略账号不进入 live 池，但其 accounts.json 记录必须在扫描与冷却写入时保留；un-ignore 后由真实重扫决定能否恢复。加密凭据仅在一次以上探测成功、目标 keyId 不在已加载集合且所有候选构建均应答时判 key-rotated；空集合仍为 encrypted，任何失败或超时为 key-probe-incomplete
+accounts.ts[DB9L]: F:合并本地快照、外部账号与持久化记录，按区域、保留额和冷却筛选并执行五种调度与单账号刷新，区分密钥轮换、探测不完整与桌面端不可用 | R:code:src/account-store.ts,code:src/at-rest.ts,code:src/upstream.ts,code:src/status-paths.ts,code:src/web-status.ts,code:src/scheduler.ts | A:WorkBuddyAccountPool,scan,acquire,credentialOutcome,warmExpiryReadingFor,noteCredits | S:来源新鲜度按本次对象判定，显式首选也只能命中 ready；无已知余额不拦截，余额低于保留额仅在能证明本次零价时豁免。同一 uid 的桌面与扫码记录合并并保留已有 id；到期读数分 unread/none/at，none 永久有效，at 超时才标 stale。被忽略账号不进入 live 池，但其 accounts.json 记录必须在扫描与冷却写入时保留；un-ignore 后由真实重扫决定能否恢复。加密凭据仅在一次以上探测成功、目标 keyId 不在已加载集合且所有候选构建均应答时判 key-rotated；空集合仍为 encrypted，任何失败或超时为 key-probe-incomplete。渠道包来源账号由包负责续期、本池不拥有续期权：凭据过期或临期时 credentialOutcome 返回 externally-managed，探测与死标记写入均跳过，warmExpiryReadingFor 同步跳过，等待包续期后由 scan 导入新凭据；过期未知（expiresAtMs<=0）仍按原样探测
 adapter-registration.ts[IE8T]: F:隔离可选渠道适配器的明确重复注册冲突，并仅释放插件自有句柄 | R:code:src/index.ts,code:src/adapter.ts | A:isDuplicateAdapterError,registerOptionalAdapter,releaseAdapterHandles | S:仅当 error.code 或 failure.code 为 DUPLICATE_ADAPTER 时跳过可选注册并保留在位者；其他异常原样抛出交由调用方回滚。跳过项不返回句柄，因此清理只释放己方资源
 adapter.ts[IE9L]: F:把区域、聚合、组合与额外通道目录投影为宿主 pi-ai 模型，接入回环服务和附件 | R:code:src/aggregate.ts,code:src/combos.ts | A:createWorkBuddyAdapter,requestImageMaxBytes,POOL_PROVIDER_BY_REGION | S:无账号隐藏目录，勾选只控制展示，失效必须同时更换 profiles 容器、配置项和 provider 身份
 aggregate.ts[AN9L]: F:解析聚合供应商配置、发现模型，拼装组合及路由组目录并转发三种协议的流 | R:code:src/providers.ts,code:src/combos.ts | A:AggregateCatalog,resolveAggregateProvider,buildAggregateCatalog,forwardAggregateStreamed,readSseHead,synthesisedFrames | S:按响应内容区分 SSE 与 JSON，后者合成协议帧。刷新比较与发布同一份含路由组的行集合；带递增序号，晚到的旧刷新不覆盖新快照，较新刷新失败时旧结果也丢弃；游标清理只保留仍存在的组合与路由组
@@ -123,7 +100,7 @@ channels.ts[IE9L]: F:动态挂载随附渠道包，提供登录渠道名录与�
 combos.ts[DB9L]: F:兼容分平台和扁平成员，用 grouped 区分已存分组与展示期派生分组，校验整表提交，解析池、聚合与宿主模型，构建编辑器视图并决定每轮成员顺序 | R:code:src/aggregate.ts,code:src/catalog.ts,code:src/providers.ts | A:normalizeCombos,validateComboSubmission,comboStatusRows,resolveComboMember,buildComboCatalog,comboChain | S:禁止直接嵌套组合，能力取成员交集，轮询按链维护游标，peek 不推进。编辑器状态返回已存 models/platforms 供整表回写，另用 live 表示当前可服务成员；grouped 只表示 platforms 是否真的来自存储，旧扁平链必须为 false。跨平台交错链不能由 splitPlatforms 结果回写，否则 hy3→openai/gpt-4→hy4 会被静默改序。成员为空或 id 重复在写前整表拒绝，不能交由 normalize 静默丢弃
 compat-migrate.ts[PD8S]: F:把豆包旧单账号记录增量补入多账号文件并报告兼容迁移结果 | R:code:src/doubao-store.ts,code:src/file-perms.ts | A:migrateDoubaoLegacySession,runCompatMigrations | S:新文件不可读时拒绝改写，按 ID 只追加缺项，保留原文件
 context-budget.ts[KA8M]: F:估算消息令牌，预算不足时裁剪早期对话，可选摘要再检查长度 | R:- | A:estimateMessagesTokens,compactMessages,hardTruncate,compactWithSummary | S:保留 system 和 developer 以及近轮，摘要只取裁掉的前缀，摘要失败仍返回普通裁剪结果
-credential-errors.ts[CN6T]: F:把身份失效、拒绝和限流响应翻译为渠道提示并限长附加上游信息 | R:- | A:credentialMessage,explainFailure | S:未知状态保留 HTTP 码
+credential-errors.ts[CN6T]: F:把身份失效、拒绝和限流响应翻译为渠道提示并限长附加上游信息 | R:- | A:credentialMessage,explainFailure,upstreamFailureKind,shortFailureText | S:401、403、429 翻译为可照做的中文并限长附加上游正文，未知状态保留 HTTP 码。upstreamFailureKind 区分网关整页拒绝（gateway_401_html 等）与业务 http_401/403/429、网络与其它，界面文案与日志分类都从该稳定标签派生
 credential-keepalive.ts[AW7S]: F:按到期和重试时间规划续期，逐项执行并为失败账号安排退避 | R:- | A:CredentialKeepalive,planRenewals,isDue,backoffMs | S:外部驱动 tick，maxPerHour 实际限制单次计划条数
 credit-report.ts[AD8M]: F:从按日账本聚合渠道消耗和计价结果，并可将当天池记录回填到用量记录器 | R:code:src/credits.ts,code:src/stats.ts | A:readCreditSpend,backfillUsageFromLedger | S:缓存读取与新输入单独计价，合成时间为本地零点而非真实调用时间。回填不清空内存：读取期间到达的实时样本保留，同一渠道与模型已有实时样本时跳过该账本行，重复回填不翻倍
 credit-reserve.ts[DC6T]: F:合并单账号积分保留额且保留其他条目 | R:- | A:creditReservesWith | S:显式零用于覆盖旧下限，不可直接删键
@@ -156,7 +133,7 @@ free-messages.ts[IN8L]: F:在 Chat、Responses 与 Messages 间转换文本、�
 free-upstream.ts[IN8L]: F:封装免费通道远端请求，读取 SSE 或 JSON 并归一为增量、用量和结束原因 | R:code:src/free-messages.ts,code:src/aggregate.ts | A:postFreeStreamed,FreeTurnResult,FreeTurnHooks | S:仅有可交付的工具调用才以 tool_calls 结束，长度截断单独传递
 group-catalog.ts[DB8T]: F:把启用可见的有效路由组转换为组合链虚拟模型并计算成员能力交集 | R:code:src/group-routing.ts,code:src/combos.ts,code:src/aggregate.ts | A:buildGroupRow,buildGroupCatalog,isGroupId | S:仅展开一层嵌套成员，只有轮询映射成 round-robin，其余转 fallback。展开嵌套组前必须再判一次 nested.enabled/hidden：保存校验会拦新提交，但磁盘旧数据或直接写文件仍可能绕过，停用的子组不能把成员带进父组
 group-routing.ts[DB8M]: F:定义路由组格式、成员解析、引用环检查、保存前整表校验及五种候选排序策略 | R:code:src/group-catalog.ts | A:normalizeGroups,validateGroup,validateGroupSubmission,applyGroupStrategy,groupModelId | S:无成员或全部关闭拒绝，排序异常或结果并非完整排列时保持原序。保存校验拒绝循环或自引用、缺失引用、嵌套超过一层、引用停用或隐藏的组，非法提交不覆盖原表
-ignored.ts[PD8M]: F:统一定位插件数据目录，提供双数据根路径表并持久化带可选区域标记的账号忽略清单 | R:code:src/file-perms.ts,code:src/accounts.ts,code:src/store.ts,code:src/pre-update-backup.ts | A:dshHome,pluginDataDir,dataRoots,readIgnoredAccounts,ignoreAccount,unignoreAccount | S:优先非空 DSH_HOME，空串或纯空白视为未设置。dataRoots 是查找、写回、备份三张表的唯一来源：未设置时账号池在 ~/.dsh/.xdpool 而聚合配置在 ~/.xdpool，历史分叉保留不合并；忽略按 ID 去重，region 可选，旧记录缺字段时两条 lane 都显示
+ignored.ts[PD8M]: F:统一定位插件数据目录，提供双数据根路径表并持久化带可选区域标记的账号忽略清单 | R:code:src/file-perms.ts,code:src/accounts.ts,code:src/store.ts,code:src/pre-update-backup.ts | A:dshHome,pluginDataDir,dataRoots,readIgnoredAccounts,ignoreAccount,unignoreAccount | S:优先非空 DSH_HOME，空串或纯空白视为未设置。dataRoots 是查找、写回、备份三张表的唯一来源：未设置时账号池在 ~/.dsh/.xdpool 而聚合配置在 ~/.xdpool，历史分叉保留不合并；忽略按 ID 去重，region 可选，旧记录缺字段时两条 lane 都显示。写回用每写者独立临时文件再 rename，忽略在凭据解密前跳过
 index.ts[AE9L]: F:插件装配入口，切换运行模式并接线配置、账号池、调度、分区回环、外部网关、渠道、编辑器状态与管理路由，并在 unignore 后报告账号是否真正回池 | R:code:src/backend/mode-controller.ts,code:src/backend/magpie-mode.ts,code:src/accounts.ts,code:src/scheduler.ts,code:src/shim.ts,code:src/relay.ts,code:src/adapter.ts,code:src/status-paths.ts | A:apply,createCore,applyLocalLane,Config,currentApi,automationOptions | S:先展开动态配置再选模式，模式接口在父级，子级负责通道，两区共享账号池与会话路由。核心适配器严格注册，可选渠道冲突仅跳过明确 DUPLICATE_ADAPTER，其他异常回滚并只释放己方句柄。组合状态同时提供已存成员和 live；忽略账号记录凭据区域。忽略操作立即移出 live 池且无需重扫；unignore 必须重新 scan，并仅以目标 id 是否出现在池中返回 restored，不能把删除忽略项当作恢复成功
 login-preferences.ts[PC5T]: F:按路径缓存登录时自动开窗偏好，原子保存后更新缓存 | R:- | A:autoOpenBrowser,setAutoOpenBrowser,parseAutoOpen | S:仅显式 false 关闭，加载失败默认开启
 magicrew-browser.ts[II5S]: F:管理超级麦吉指定站点的浏览器交互登录与结果生命周期 | R:code:src/magicrew-protocol.ts,code:src/browser-login.ts | A:magicrewBrowserSignIn | S:无有效结果返回空值，结束清理专用浏览器
@@ -166,16 +143,18 @@ magicrew-store.ts[PD7S]: F:分站保存和更新超级麦吉账号，在路径�
 magicrew-upstream.ts[IN7M]: F:对接超级麦吉余额包、模型目录、签到与账号续期，归一业务结果 | R:code:src/magicrew-protocol.ts | A:magicrewBalance,magicrewCatalog,magicrewCheckin | S:永久积分单列，已领取视为成功且提示已领
 magpie-fusion.ts[AE8L]: F:在本地模式桥接 Magpie CLI 与网关，管理配置、融合状态、交互登录、插件动作与隔离路由 | R:code:src/status-paths.ts,code:src/safe-fetch.ts,code:src/origin-trust.ts,code:src/ignored.ts,code:src/index.ts | A:registerMagpieFusionRoutes,normalizeMagpieFusionConfig,buildUnifiedAccounts,magpieDedupKey,extractMagpieAuthUrl,findMagpieCli | S:仅挂载 /dsh-xdpool/magpie-fusion/*，与官方 /magpie/* 隔离；配置在插件数据目录且权限0600，默认网关回环、隐藏账号列表去重。动作与回调需通过来源校验，回调仅允许本地回环 URL；图标只读管理目录且拒绝路径穿越；卸载取消登录并释放全部路由
 manual-callback.ts[DI7S]: F:校验用户手动回填的本地回调，解释拒绝原因并提供单次认领状态 | R:code:src/client/ChannelsPage.tsx | A:checkManualCallback,callbackReasonText,CallbackClaim | S:同轮回调只能成功认领一次，供自动与手动入口竞争
+marvis-cooldown.ts[KR7S]: F:设备级 4100404 风控冷却状态机，按设备指数退避并保留冷却后轮次 | R:code:src/marvis-host-adapter.ts | A:marvisDeviceKey,marvisDeviceBackoffMs,marvisDeviceCooldownRemaining,noteMarvisDeviceCooldown,clearMarvisDeviceCooldown,marvisDeviceCooldownEpoch | S:4100404 按设备而非账号判定，冷却期内所有共用设备账号不出网；首次 10 分钟、每次翻倍上限 2 小时，到期后 2 小时内再撞继续翻倍而非重置回 10 分钟。成功清零只认请求发出前采集的 epoch，冷却触发前在途的旧请求晚到成功不会误清新冷却。状态仅存进程内内存，宿主重启清零、多进程不共享
 marvis-device.ts[II5T]: F:为 Marvis 适配层提供稳定的本机设备标识并在进程内缓存 | R:- | A:deviceGuid,resetDeviceCache | S:系统值不可用时采用确定性回退
-marvis-host-adapter.ts[IE8L]: F:为宿主列出 Marvis 模型，在多账号间轮换与软上限切换，并把流式输出转换为宿主内容块与错误码 | R:code:src/marvis-models.ts,code:src/marvis-upstream.ts,code:src/marvis-protocol.ts,code:src/marvis-refresh.ts,code:src/marvis-store.ts | A:MarvisHostAdapter,selectOrderedMarvisAccounts,marvisLlmFailure,effectiveMarvisUsage,resolveMarvisSoftCapTokens,recordMarvisTurnUsage | S:未存账号时 listModels 返回空，避免删除后残留分组；请求按风险冷却、致命认证与日额度状态筛选，软上限大于0时先填满当前号再轮转，不大于0时保持存储顺序故障转移。失败按 auth/quota/rate_limit/risk 等映射稳定错误码；工具槽分别累积参数，名称到达才开始块，内容块切换先关闭前项
+marvis-host-adapter.ts[IE8L]: F:为宿主列出 Marvis 模型，在多账号间轮换与软上限切换，并把流式输出转换为宿主内容块与错误码 | R:code:src/marvis-models.ts,code:src/marvis-upstream.ts,code:src/marvis-protocol.ts,code:src/marvis-refresh.ts,code:src/marvis-store.ts,code:src/marvis-cooldown.ts | A:MarvisHostAdapter,selectOrderedMarvisAccounts,marvisLlmFailure,effectiveMarvisUsage,resolveMarvisSoftCapTokens,recordMarvisTurnUsage | S:未存账号时 listModels 返回空，避免删除后残留分组；请求按风险冷却、致命认证与日额度状态筛选，软上限大于0时先填满当前号再轮转，不大于0时保持存储顺序故障转移。失败按 auth/quota/rate_limit/risk 等映射稳定错误码；工具槽分别累积参数，名称到达才开始块，内容块切换先关闭前项。设备级 4100404 冷却由 marvis-cooldown 接管，账号级 401 跳过与软上限轮换仍在此
+marvis-local-uskey.ts[KN8M]: F:纯 JS 本地现签 Marvis 504 字符 uskey，不依赖原生 DLL | R:code:src/marvis-protocol.ts | A:mintMarvisLocalUskey,isMarvisQimei36,MarvisLocalUskeyOptions,MARVIS_LOCAL_USKEY_LENGTH | S:上游自 2026-12-18 起不再接受官方 Beacon SDK 现签的 524 字符票，本地 504 字符票可恢复；算法移植自 magpie-marvis 0.2.61（MiraiHub MIT），测试对拍 SHA-256。票绑定 qimei36 与本次 busInfo，每请求现签不可缓存或跨请求复用；qimei36 必须是 36 个 hex 字符，取不到即拒签，不得用随机串顶替
 marvis-login.ts[II8L]: F:协调 QQ 与微信两类用户交互授权，管理桌面隔离浏览器、系统浏览器回填、等待超时及浏览器资源 | R:code:src/default-browser.ts,code:src/marvis-protocol.ts,code:src/marvis-device.ts,code:src/marvis-routes.ts | A:browserLogin,MarvisLoginResult,prepareManualLogin,manualCallbackOf,claimManualLogin | S:桌面优先隔离 Chromium 并经 CDP 拦截回调；Android/DSH-Go 无可驱动浏览器时改用系统浏览器，每轮 loginId 保存 state/guid 30分钟且最多20项，只兑换一次，回调必须匹配腾讯地址与 state。退出清理监听、待处理请求、临时 profile 与子进程
 marvis-models.ts[FC6S]: F:维护 Marvis 模型槽位、显示名、窗口、推理和多模态能力 | R:code:src/marvis-host-adapter.ts | A:MARVIS_MODELS,MARVIS_DEFAULT_MODEL,findMarvisModel | S:请求使用槽位 ID，视觉型号的窗口不能照搬文本型号
-marvis-protocol.ts[IN8L]: F:定义 Marvis 双主机协议、账号与请求签名上下文，管理 Windows 原生出票组件的发现、校验和状态报告 | R:code:src/marvis-routes.ts,code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts | A:MarvisAccount,marvisNativeStatus,ensureMarvisNative,resetMarvisNative,marvisContext,uskeyForChat | S:原生出票仅 Windows 且只认缓存目录或 MARVIS_NATIVE_DIR，不直接加载官方安装目录；旧 local 映射 auto，原生不可用或空票在发请求前失败闭合，不把4100404重试成其他签名方式。业务 /v3 签名与模型网关头不可混用
+marvis-protocol.ts[IN8L]: F:定义 Marvis 双主机协议、账号与请求签名上下文，管理 Windows 原生出票组件的发现、校验和状态报告 | R:code:src/marvis-routes.ts,code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts,code:src/marvis-local-uskey.ts | A:MarvisAccount,marvisNativeStatus,ensureMarvisNative,resetMarvisNative,marvisContext,uskeyForChat | S:原生出票仅 Windows 且只认缓存目录或 MARVIS_NATIVE_DIR，不直接加载官方安装目录；旧 local 映射 auto，原生不可用或空票在发请求前失败闭合，不把4100404重试成其他签名方式。uskey 后端在 auto 下优先原生、不可用退回本地纯 JS 现签。业务 /v3 签名与模型网关头不可混用
 marvis-refresh.ts[II7T]: F:集中处理 Marvis 账号续期并区分登录过期与一般失败 | R:code:src/marvis-protocol.ts | A:refreshMarvisAccount,MarvisRefreshExpiredError | S:按账号与登录类型共用在途请求，结束后解除占用
 marvis-routes.ts[EN7L]: F:装配 Marvis 多账号登录、会话、钱包、选项与原生组件状态接口，支持浏览器驱动或手动回调 | R:code:src/marvis-login.ts,code:src/marvis-session.ts,code:src/marvis-store.ts,code:src/marvis-upstream.ts,code:src/status-paths.ts | A:registerMarvisRoutes | S:删除可指定 openid 或整站清空，设置写后回读；登录支持桌面驱动与系统浏览器手动回调单次兑换，原生检测失败不阻断登录。所有路由需来源校验并随插件 effect 释放
 marvis-session.ts[II7M]: F:规范 Marvis 授权回调与登录响应，检查账号续期所需字段 | R:code:src/marvis-protocol.ts,code:src/marvis-routes.ts | A:safeDecode,exchangeCode,extractCode | S:无法支持后续续期的响应不能保存为完整登录
 marvis-store.ts[PD7S]: F:持久化 Marvis 账号列表，按 openid 原位替换、删除或清空 | R:code:src/ignored.ts,code:src/marvis-protocol.ts,code:src/store-lock.ts,code:src/data-guard.ts | A:readMarvisAccounts,saveMarvisAccount,removeMarvisAccount,removeAllMarvisAccounts,defaultMarvisAccount | S:按 openid 原位替换，新账号才追加到末尾，默认取首项。保存、删除与清空共用同一路径锁，清空在锁内 unlink；写前经坏档保护，文件以0600临时文件原子换档，读失败或救援失败拒绝写入
-marvis-upstream.ts[IN8L]: F:序列化 Marvis 消息、图像、工具与首行改写，解析流事件、业务错误和钱包用量并处理续期 | R:code:src/marvis-protocol.ts,code:src/tool-schema.ts,code:src/error-body.ts,code:src/marvis-refresh.ts,code:src/marvis-store.ts | A:serializeMarvisMessages,normalizeMarvisTools,marvisChat,marvisWallet,nextBeijingMidnight,normalizeFirstLineMode | S:工具增量携带独立序号，流内错误单独抛出，默认日界按北京时间；uskey 每次请求现签，首行改写命中条件且尚未输出增量时才可重发一次，已输出、签名失败或风控不重试。钱包读取结果可通知观察者实时更新用量
+marvis-upstream.ts[IN8L]: F:序列化 Marvis 消息、图像、工具与首行改写，解析流事件、业务错误和钱包用量并处理续期 | R:code:src/marvis-protocol.ts,code:src/tool-schema.ts,code:src/error-body.ts,code:src/marvis-refresh.ts,code:src/marvis-store.ts | A:serializeMarvisMessages,normalizeMarvisTools,marvisChat,marvisWallet,nextBeijingMidnight,normalizeFirstLineMode | S:工具增量携带独立序号，流内错误单独抛出，默认日界按北京时间；uskey 每次请求现签，首行改写命中条件且尚未输出增量时才可重发一次，已输出、签名失败或风控不重试。钱包读取结果可通知观察者实时更新用量，uskey 在 Ual-Access-MarvisExt 内仅对两次请求有效故每请求新签
 migrate.ts[PD8S]: F:接纳重命名前的旧版数据目录并说明供应商 ID 变化 | R:- | A:adoptLegacyDataDir,describeProviderIdRename | S:仅复制目标缺少的普通文件，保留源目录，部分失败报告已完成项
 model-probe.ts[IQ7S]: F:通过宿主流发起短消息连通测试，报告首帧耗时、字符数及失败原因 | R:code:src/diagnostics.ts | A:probeModelConnectivity | S:消息内容必须是块数组，空输出不算成功，首批文本后限时退出不验证完整长流
 model-switch-bridge.ts[IE8S]: F:把两个区域的模型选择映射到对应渠道并镜像到渠道包读取的进程全局 | R:code:src/index.ts,code:src/catalog.ts | A:currentLaneSelection,applyLaneSelection,laneSelectionFrom,laneForRegion | S:桥接保留未设置和显式空数组的差别，不能套用主目录的空表归一规则
@@ -198,7 +177,7 @@ providers.ts[DC8M]: F:冻结并索引供应商表，定义聚合设置及复合�
 relay.ts[EN9L]: F:管理外部 OpenAI 兼容监听，转发模型列表与聊天请求到内部回环并统计结果 | R:code:src/shim.ts,code:src/index.ts | A:createPoolRelay,relayDocumentOf,RELAY_FORWARDED_PATHS,PoolRelay | S:默认回环，聊天省略 stream 才补 false，客户端提前关闭应终止上游，端口零重复同步不重绑
 routing-trace.ts[RO6T]: F:用递增序号记录最近路由决策摘要并按新到旧查询 | R:- | A:recordDecision,recentDecisions,latestDecisionSeq | S:进程内最多 24 项，默认返回 8 项
 safe-fetch.ts[IR8L]: F:提供基于 node:http/https 的 Fetch 与原生请求/下载助手，绕开 Electron 下 Undici 解析崩溃并保持离线可测 | R:code:src/index.ts,code:src/magpie-fusion.ts | A:safeFetch,installSafeFetch,cancelResponseBody,nativeHttpRequest,nativeDownloadToFile | S:仅在 Electron 或 DSH_XDPOOL_SAFE_FETCH=1 时替换全局 fetch，Vitest 默认保留测试 mock；非 Electron 下若全局 fetch 已被替换则透传。跨源重定向剥离 authorization/cookie/host，SSE 用 identity 编码，原生下载失败清理目标文件
-scheduler.ts[AW9L]: F:驱动六类 WorkBuddy 自动化，筛选账号、执行计划与手动任务、记录结果和每日收益 | R:code:src/accounts.ts,code:src/status-paths.ts,code:src/index.ts | A:WorkBuddyScheduler,startRun,runNow,runAll,applyConfig,flushEarnings | S:按上海时区补跑当天错过的计划，已消费计划槽和本小时限次分开记录。手动全部执行与单项防重语义不同。手动入口与定时任务共用准入：手动在途或定时进行中都不再启动，重叠时最多只有一个工作函数
+scheduler.ts[AW9L]: F:驱动六类 WorkBuddy 自动化，筛选账号、执行计划与手动任务、记录结果和每日收益 | R:code:src/accounts.ts,code:src/status-paths.ts,code:src/index.ts | A:WorkBuddyScheduler,startRun,runNow,runAll,applyConfig,flushEarnings | S:按上海时区补跑当天错过的计划，已消费计划槽和本小时限次分开记录。签到、任务、活动上报等任务各跑各的小时表，串行且失败隔离：单个账号抛错跳过该账号继续下一个，单个任务抛错不阻断后续。手动全部执行与单项防重语义不同。手动入口与定时任务共用准入：手动在途或定时进行中都不再启动，重叠时最多只有一个工作函数
 session-route-handler.ts[EN8S]: F:按会话读取最近实际路由并用独立写接口固定或取消固定账号 | R:code:src/session-route.ts,code:src/status-paths.ts,code:src/origin-trust.ts | A:registerSessionRoute | S:未调用也可已有固定选择，null 取消。无记录簿时查询返回未知，写入返回 503。注释里的路由前缀与真实注册一致：/dsh-xdpool/session，没有 /plugins 段
 session-route.ts[DD8M]: F:规范会话标识，在有界内存表中分别记录最近服务路由和用户固定账号 | R:code:src/session-route-handler.ts,code:src/shim.ts | A:normalizeSessionId,sessionIdFromHeaders,SessionRouteBook,record,pin,unpin | S:写入刷新各自淘汰顺序，固定意图和实际命中互不覆盖
 shim.ts[AN9L]: F:提供内部回环目录及聊天，分派组合、聚合、额外通道、宿主渠道与区域池，协调重试、压缩、流输出和记账 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/aggregate.ts,code:src/combos.ts,code:src/channel-lane.ts,code:src/session-route.ts,code:src/non-streaming.ts,code:src/context-budget.ts | A:createWorkBuddyShim,chatCompletions,acquireForRequest,serveComboCompletion,serveSuccessfulStream,recoverFromContextOverrun | S:失效组合不落入普通池，会话记录实际服务者。固定账号也须过积分保留额：停在保留额之下时，只用它自己的凭据当次确认零价才放行，否则回退普通选号且不清除固定意图；普通路径的豁免同样只认对应账号的实时零价
@@ -216,8 +195,8 @@ tool-schema.ts[CN7M]: F:识别工具参数定义中的直接与相互递归，�
 update-check.ts[IV6M]: F:顺序查询 npm 源，比较当前与最新版本并提取发布提示 | R:code:src/version.ts | A:checkForUpdate,compareVersions,extractNotes,resetUpdateCache | S:非强制检查复用十分钟缓存，全部失败时返回错误
 update-install.ts[OV8M]: F:下载版本包，先备份再更新宿主配置并同步依赖，报告是否需要重启 | R:code:src/pre-update-backup.ts,code:src/update-check.ts,code:src/version.ts | A:installVersion,updateToLatest | S:备份失败取消，依赖同步返回失败时恢复原清单，不能由此断言依赖树一起还原
 upstream.ts[IN9L]: F:实现 WorkBuddy 分区请求适配、聊天流、目录重试、账号刷新、计量账单与积分活动接口 | R:code:src/accounts.ts,code:src/shim.ts,code:src/scheduler.ts,code:src/spend-report.ts | A:WorkBuddyUpstreamClient,prepareChatBodyFor,chatStream,fetchModels,fetchCredits,fetchUsageEntries | S:国际聊天补前导系统消息，两区均不发送 off 推理档。目录遇取消不重试，计量限流与空记录区分
-version.ts[FV7T]: F:为浏览器卡片和更新检查提供正在运行的插件版本常量 | R:code:package.json,code:release-please-config.json,code:tests/card-shell.test.ts,code:src/update-check.ts,code:tools/check-build-baseline.mjs | A:POOL_VERSION | S:保留 release-please 标记，当前为 3.5.6，卡片测试直接断言它与 package.json 相等。release-please 只更新源码常量；当前仓库内 lib/bin.js、lib/client.js、lib/index.js 仍内嵌 3.5.5，tag 触发的 Release 工作流经 tsdown 重建后，npm 3.5.6 包内三份 JS 产物内嵌 3.5.6
-web-status.ts[EN9L]: F:装配本地管理接口，生成分区状态并校验账号、模型、自动化、聚合、组合链、路由、网关与更新操作，并在恢复忽略账号后报告是否真正回池 | R:code:src/status-paths.ts,code:src/index.ts,code:src/accounts.ts,code:src/origin-trust.ts,code:src/scheduler.ts,code:src/combos.ts | A:registerPoolStatusRoute,poolWebStatus,aggregateStatusOf,mapWithConcurrency,parseAutomationSwitch | S:跨账号限并发且回填余额，自动化写后核实生效。32条注册经本地 register 记账，任一条中途抛错时逆序释放已注册部分再抛出。签到必须显式 accountId，provider/region 可限定 lane，重复匹配或范围不符拒绝；组合保存先整表校验，空成员或重复 id 返回 400 且不覆盖原表。恢复忽略账号后必须按真实扫描结果返回 restored；未回池时返回 409，不能以 200 伪装成功
+version.ts[FV7T]: F:为浏览器卡片和更新检查提供正在运行的插件版本常量 | R:code:package.json,code:release-please-config.json,code:tests/card-shell.test.ts,code:src/update-check.ts,code:tools/check-build-baseline.mjs | A:POOL_VERSION | S:保留 release-please 标记，当前为 3.5.9，卡片测试直接断言它与 package.json 相等。release-please 只更新源码常量；tag 触发的 Release 工作流经 tsdown 重建后，npm 包内 JS 产物内嵌同一版本
+web-status.ts[EN9L]: F:装配本地管理接口，生成分区状态并校验账号、模型、自动化、聚合、组合链、路由、网关与更新操作，并在恢复忽略账号后报告是否真正回池 | R:code:src/status-paths.ts,code:src/index.ts,code:src/accounts.ts,code:src/origin-trust.ts,code:src/scheduler.ts,code:src/combos.ts | A:registerPoolStatusRoute,poolWebStatus,aggregateStatusOf,mapWithConcurrency,parseAutomationSwitch | S:跨账号限并发且回填余额，自动化写后核实生效。状态缓存 90 秒，按代次仲裁探测，失效响应与在途复用一起丢弃。32条注册经本地 register 记账，任一条中途抛错时逆序释放已注册部分再抛出。签到必须显式 accountId，provider/region 可限定 lane，重复匹配或范围不符拒绝；组合保存先整表校验，空成员或重复 id 返回 400 且不覆盖原表。恢复忽略账号后必须按真实扫描结果返回 restored；未回池时返回 409，不能以 200 伪装成功
 
 ===/<repository>/src/backend/===
 backend.ts[IB7S]: F:用统一查询接口封装本地快照与 Magpie 控制面并按模式选择后端 | R:code:src/backend/magpie-client.ts,code:src/backend/protocol.ts | A:PoolBackend,LocalBackend,MagpieBackend,BackendRegistry | S:选择 Magpie 却没提供实例会抛错，禁止静默回落到本地
@@ -236,17 +215,17 @@ AggregatePage.tsx[EU8L]: F:独立加载聚合设置，管理供应商编辑、�
 BackupPanel.tsx[EU8L]: F:协调渠道包备份导出、浏览器加解密、历史选择和恢复确认 | R:code:src/client/channel-rpc.ts,code:src/client/backup-crypto.ts,code:src/client/backup-history.ts,code:src/client/UpdatePanel.tsx | A:BackupPanel | S:兼容旧明文文件，导入是整体替换，确认前先读取当前账号数
 BalancePanel.tsx[EU5M]: F:从状态接口按账号域名分区汇总可读积分及明细包 | R:code:src/status-paths.ts | A:channelsFromStatus,BalancePanel | S:未读到余额不计作零，无可用数据时隐藏面板
 ChannelDetailPage.tsx[EU6L]: F:以传入数据与回调展示渠道统计、账号卡、明细浮层及模型设置 | R:code:src/client/locales.ts | A:ChannelDetailPage,AccountCard,AccountWindow,contextTiers | S:账号卡放在详情区块的 accts 容器内，首选、移除按回调可用性提供
-ChannelPoolSection.tsx[AU9L]: F:汇聚渠道包和自有渠道的账号、模型、额度与自动化，协调快照、登录、单账号签到、跳过文件解释和已移出账号恢复，并按渠道代次丢弃乱序刷新 | R:code:src/client/ChannelsPage.tsx,code:src/status-paths.ts,code:src/client/channel-rpc.ts,code:src/client/lane-helpers.ts,code:src/client/ignored-accounts.tsx,code:src/client/pool-health.ts | A:ChannelPoolSection,createRefreshSequencer,accountListedIn,requestLaneStatusRefresh,applyLaneStatusRefresh,runSingleAccountCheckin | S:lane 单账号签到须在所属渠道唯一匹配，缺失或歧义即拒绝且不可改走整渠道领取；成功后改用插件 status 文档刷新，禁止调用 pack credits 以免不同 id 覆盖签到和余额。全量加载使该渠道全部刷新代次失效；任何账号变更先失效对应渠道；旧响应不能回退余额或复活已移出账号，不同渠道代次互不影响，busy 收尾不依赖代次。空刷新不清空已显示账号。恢复只认真实扫描结果，200 或 restored:false 都不算成功，重载后必须在该 lane 真正看到账号。凭据跳过原因分 encrypted、key-probe-incomplete 与 key-rotated
+ChannelPoolSection.tsx[AU9L]: F:汇聚渠道包和自有渠道的账号、模型、额度与自动化，协调快照、登录、单账号签到、跳过文件解释和已移出账号恢复，并按渠道代次丢弃乱序刷新 | R:code:src/client/ChannelsPage.tsx,code:src/status-paths.ts,code:src/client/channel-rpc.ts,code:src/client/lane-helpers.ts,code:src/client/ignored-accounts.tsx,code:src/client/pool-health.ts | A:ChannelPoolSection,createRefreshSequencer,accountListedIn,requestLaneStatusRefresh,applyLaneStatusRefresh,runSingleAccountCheckin | S:lane 单账号签到须在所属渠道唯一匹配，缺失或歧义即拒绝且不可改走整渠道领取；成功后改用插件 status 文档刷新，禁止调用 pack credits 以免不同 id 覆盖签到和余额。全量加载使该渠道全部刷新代次失效；任何账号变更先失效对应渠道；旧响应不能回退余额或复活已移出账号，不同渠道代次互不影响。恢复只认真实扫描结果，200 或 restored:false 都不算成功。卡片只依赖自身读到的余额结果画状态，网关整页拒绝判死，业务 401、非 JSON、网络异常与冷却期跳过探测都不判死，失效原因区分 revoked、expired 与 gateway_rejected
 ChannelUsagePane.tsx[EU5S]: F:读取渠道使用策略，展示自身或继承的选择并回写 | R:code:src/status-paths.ts,code:src/client/distribution.ts | A:ChannelUsagePane,strategyOf | S:触发按钮与展开面板同级，避免面板被挤入按钮列。写失败时保留旧值并显示原因。该组件目前在客户端没有任何引用，属未接线代码
-ChannelsPage.tsx[AU8L]: F:合并渠道包与插件池账号计数，管理包轮询、自有开窗或粘贴登录及内嵌引导的启动、取消、回填与结果通知 | R:code:src/client/channel-rpc.ts,code:src/client/login-routes.ts,code:src/client/channel-order.ts,code:src/manual-callback.ts,code:src/status-paths.ts,code:src/client/lane-helpers.ts | A:ChannelsPage,ChannelsPageProps,ChannelCard,watch,signIn,submitPaste | S:按渠道区分尝试代次和定时器，取消、卸载或切走立即停止轮询；渠道包被其他插件接管时仍区分自有登录路径。WorkBuddy 两 lane 计数只取插件池状态，不混入 pack 的重复或幽灵账号行
-CreditDot.tsx[AU8L]: F:在聊天框按当前模型选择与会话路由汇合区域余额和渠道用量，展示当前渠道与账号并支持切换 | R:code:src/status-paths.ts,code:src/client/channel-rpc.ts,code:src/client/credit-dot-match.ts,code:src/client/pool-health.ts,code:src/client/quota-indicator.ts | A:CreditDot,channelsOf,publishesExact,pickLane,readSelectedProvider,switchChannelAccount | S:当前模型归属优先读取所属 composer seat 内的 data-provider-id 与精确模型 id；池内有会话时固定该会话，无会话才写全池首选，渠道包账号切换走全量重排并在持久化成功后才更新显示
+ChannelsPage.tsx[AU8L]: F:合并渠道包与插件池账号计数，管理包轮询、自有开窗或粘贴登录及内嵌引导的启动、取消、回填与结果通知 | R:code:src/client/channel-rpc.ts,code:src/client/login-routes.ts,code:src/client/channel-order.ts,code:src/manual-callback.ts,code:src/status-paths.ts,code:src/client/lane-helpers.ts | A:ChannelsPage,ChannelsPageProps,ChannelCard,watch,signIn,submitPaste | S:按渠道区分尝试代次和定时器，取消、卸载或切走立即停止轮询；渠道包被其他插件接管时仍区分自有登录路径。WorkBuddy 两 lane 计数只取插件池状态，不混入 pack 的重复或幽灵账号行。登录页自管轮询，间隔 2 秒、超时 10 分钟，登录方式按渠道分 pack 轮询、插件开窗、粘贴凭据三类，登录后触发重扫
+CreditDot.tsx[AU8L]: F:在聊天框按当前模型选择与会话路由汇合区域余额和渠道用量，展示当前渠道与账号并支持切换 | R:code:src/status-paths.ts,code:src/client/channel-rpc.ts,code:src/client/credit-dot-match.ts,code:src/client/pool-health.ts,code:src/client/quota-indicator.ts | A:CreditDot,channelsOf,publishesExact,pickLane,readSelectedProvider,switchChannelAccount | S:当前模型归属优先读取所属 composer seat 内的 data-provider-id 与精确模型 id；池内有会话时固定该会话，无会话才写全池首选，渠道包账号切换走全量重排并在持久化成功后才更新显示。轮询 45 秒，恢复提示 30 秒内不重复弹出
 DoubaoAutomationPane.tsx[EU5S]: F:读写豆包自动化开关，支持手动运行并显示上次执行时间 | R:code:src/status-paths.ts | A:DoubaoAutomationPane | S:以响应更新状态，请求异常保留旧值
 GatewayPage.tsx[EU8L]: F:轮询外部网关状态，管理监听、模型共享与访问设置 | R:code:src/status-paths.ts | A:GatewayPage,modeOf | S:旧状态无 modelsMode 时按 shared 是否存在区分全池和自定义，保存以服务端回包为准
 LedgerPage.tsx[EU7L]: F:规范用量汇总，按时间、渠道、模型与失败轮次筛选，支持清空重读 | R:code:src/status-paths.ts | A:LedgerPage,normalizeSummary,cacheHitRate | S:有父级数据时停自身轮询，缓存率以总输入为分母，无输入显示未知
 MagpieAwareCard.tsx[AU9L]: F:探测运行模式并切换本地卡片与 Magpie 面板，编排配对、目录、管理动作、迁移预览与额度中心 | R:code:src/client/PoolCard.tsx,code:src/client/mode-switch.ts,code:src/client/useQuotaCenter.ts,code:src/client/QuotaCenter.tsx,code:src/status-paths.ts,code:src/client/magpie-status-probe.ts | A:MagpieAwareCard,MagpieModePanel,resolveMagpieManageUrl | S:通过 mode→Magpie 状态探测区分未探测、本地和已配对；未探测、无模式响应和已有模式下网关离线分开处理，面板显示不代表后端切换已完成。切换成功但偏好未保存时，提示沿用既有消息区显示，不改成失败
 MagpieAwareCreditDot.tsx[EU7M]: F:先按运行模式探测选择本地聊天图标或 Magpie 额度浮层，并呈现 dock 摘要、悬停预览与额度中心 | R:code:src/client/CreditDot.tsx,code:src/client/MagpieAwareCard.tsx,code:src/client/mode-switch.ts,code:src/client/useQuotaCenter.ts,code:src/client/QuotaCenter.tsx,code:src/client/magpie-status-probe.ts,code:src/client/quota-aggregate.ts | A:MagpieAwareCreditDot,MagpieCreditDot,pickDockChannel | S:初始模式未明不渲染；响应为本地或探测失败回退 CreditDot，仅 Magpie 模式才读取 Magpie 状态。有效在线配对才启用额度中心查询，隐藏页面跳过定时刷新；悬停预览离开后延迟180ms收起，点击打开额度中心弹窗
 MagpieFusionPage.tsx[AU8L]: F:管理本地 Magpie 融合页，展示网关与账号去重状态，发起订阅或插件登录并隐藏或恢复账号 | R:code:src/status-paths.ts,code:src/magpie-fusion.ts,code:src/client/PoolCard.tsx,code:src/client/ChannelsPage.tsx | A:MagpieFusionPage,MagpieFusionPageProps,FusionStatusDoc | S:页面仅调用 /dsh-xdpool/magpie-fusion/* 状态、配置与动作路由；等待授权时每2.5秒轮询，卸载即清理。网关地址必须为 http/https；回调只接受本地 127.0.0.1 或 localhost OAuth 链接。仅在检测到本机 Magpie CLI 时才允许启动、登录与账号操作
-PoolCard.tsx[AU9L]: F:组织本地设置页，轮询分区和账本状态，处理账号、模型、保留额、自动化与 Magpie 融合入口 | R:code:src/client/shell.tsx,code:src/client/ChannelPoolSection.tsx,code:src/client/AggregatePage.tsx,code:src/client/LedgerPage.tsx,code:src/client/RoutingPage.tsx,code:src/client/GatewayPage.tsx,code:src/client/BackupPanel.tsx,code:src/status-paths.ts | A:PoolCard,PoolCardProps,AUTOMATION_JOBS | S:区域卡经 regionCards 放入所选渠道详情，签到与活跃账号共用状态来源。自动化任务列表与调度器枚举一致，空时段保存按默认；手动执行需验证调度器回执，宿主设置写返回拒绝或旧宿主无返回都不可当作成功
+PoolCard.tsx[AU9L]: F:组织本地设置页，轮询分区和账本状态，处理账号、模型、保留额、自动化与 Magpie 融合入口 | R:code:src/client/shell.tsx,code:src/client/ChannelPoolSection.tsx,code:src/client/AggregatePage.tsx,code:src/client/LedgerPage.tsx,code:src/client/RoutingPage.tsx,code:src/client/GatewayPage.tsx,code:src/client/BackupPanel.tsx,code:src/status-paths.ts | A:PoolCard,PoolCardProps,AUTOMATION_JOBS | S:区域卡经 regionCards 放入所选渠道详情，签到与活跃账号共用状态来源。自动化任务列表与调度器枚举一致，空时段保存按默认；手动执行需验证调度器回执，宿主设置写返回拒绝或旧宿主无返回都不可当作成功。状态轮询 30 秒，自动化轮询 2 秒最多 90 次
 QuotaCenter.tsx[EU8L]: F:复用额度视图模型渲染渠道、到期队列、账号和用量，承接隐私显示与切回本地 | R:code:src/client/useQuotaCenter.ts,code:src/client/quota-aggregate.ts,code:src/client/mode-switch.ts | A:QuotaCenter,QuotaCenterModel | S:主面板与浮层按 variant 和 section 区分，额度按单位筛选。切回本地成功但偏好未保存时，提示沿用模式错误消息区显示
 RoutingPage.tsx[AU8L]: F:加载组合链、路由组和候选模型，编辑策略与成员顺序后整表保存组合，并保持旧扁平链原始顺序且显示服务端拒绝原因 | R:code:src/status-paths.ts,code:src/combos.ts | A:RoutingPage,flattenDraft,draftOf,memberIdOf | S:草稿只初始化一次，预览不影响下一轮选择。models 是唯一保存的走序；旧扁平链的 platforms 仅供展示，grouped=false 时不得回传；只有磁盘上本来就分组或用户实际编辑平台结构后才可发送 platforms 并置 grouped=true。已含渠道前缀的标识不可再拼接归属，新 ID 取自回包。无成员链禁用保存；失败优先显示服务端 error，而不是只报 HTTP 状态
 UpdatePanel.tsx[EU6M]: F:呈现插件版本、检查结果和用户发起的升级进度 | R:code:src/status-paths.ts | A:UpdatePanel,UpdateStatus | S:打开时 GET 读缓存，强制检查与安装走各自 POST
@@ -260,7 +239,7 @@ channel-events.ts[CM5T]: F:用窗口事件向其他面板通知新接入的渠�
 channel-icons.ts[CU5S]: F:按渠道 ID 和别名解析内置图标、设计稿变量与缩写 | R:code:src/client/brand-tile.tsx | A:channelIcon,channelInitials | S:无匹配变量必须返回空值，允许供应商图标兜底
 channel-order.ts[DU5S]: F:合并账号创建和近期接入时间，按渠道最近时间降序排列 | R:code:src/client/ChannelsPage.tsx | A:rememberChannelAddedAt,channelRecency,orderChannelsByRecency | S:同时间或无时间维持名录原顺序
 channel-rpc.ts[IN9L]: F:连接宿主渠道 RPC 或 HTTP 接口，解析登录、账号、模型、额度、签到和供应商状态 | R:code:src/channels.ts,code:src/status-paths.ts,code:src/badges.ts | A:installPackRpc,callPack,accountsFrom,modelsFrom,balancesFrom,claimOutcomeFrom | S:连接服务可能晚于初始化，桥未就绪时每次重查。读者依赖完整 ok 与 value 封套，不可重复解包
-claim-all.ts[DB6T]: F:筛选已登录的可签到渠道并汇总领取、已领和失败明细 | R:code:src/client/ChannelPoolSection.tsx | A:claimTargetsOf,summarizeClaimRun | S:豆包和自有接口优先于渠道包能力标记
+claim-all.ts[DB6T]: F:筛选已登录的可签到渠道并汇总领取、已领和失败明细 | R:code:src/client/ChannelPoolSection.tsx | A:claimTargetsOf,summarizeClaimRun | S:无账号的渠道不尝试；lane 渠道永不发往 pack，豆包与自有接口优先于渠道包能力标记；skipped（活动未开或无裁决）与 alreadyClaimed 分开计数，整轮全跳过不得报成「无可领」
 clipboard.ts[IU4T]: F:尝试浏览器剪贴板复制，失败后用临时文本区兼容旧环境 | R:- | A:copyText | S:空串或无可用接口返回 false
 community-qr.ts[FU3T]: F:以内嵌图片提供微信和 QQ 两个入群入口 | R:code:src/client/BackupPanel.tsx | A:COMMUNITY_QR_WECHAT,COMMUNITY_QR_QQ | S:注释里的路由前缀与真实注册一致（/dsh-xdpool/*，无 /plugins 段）
 credit-dot-css.ts[FU6M]: F:定义聊天框额度图标、会话路由及账号切换浮层样式 | R:code:src/client/CreditDot.tsx,code:src/client/design-style.ts | A:CREDIT_DOT_CSS | S:图标处于设置页 app 之外，使用独立作用域
@@ -274,10 +253,10 @@ expiring-credits.ts[KB6S]: F:按时间窗口抽取将到期的额度包，按到
 free-recovery.ts[DB6S]: F:对比两次账号冷却快照，产生免费模型恢复通知 | R:code:src/client/CreditDot.tsx | A:freeCooldownSnapshotOf,detectFreeRecoveries | S:冷却消失且账号仍可用才通知，同一账号只报一次
 http-hint.ts[CU4T]: F:为状态码或已格式化错误文本补充本地路由未挂载提示 | R:code:src/client/locales.ts | A:isRouteNotMounted,withRouteNotMountedHint,withRouteNotMountedHintFromText | S:仅针对 HTTP 404
 icon.ts[FU3T]: F:提供插件配置卡片内嵌的水滴 SVG 标识 | R:- | A:POOL_PLUGIN_ICON | S:-
-ignored-accounts.tsx[EU7M]: F:提供账号池「已移出的账号」区块、按 lane 过滤与恢复调用，并确认接口返回的真实 restored 结果 | R:code:src/status-paths.ts,code:src/client/ChannelPoolSection.tsx,code:src/ignored.ts | A:ignoredRowsForRegion,ignoredAgeText,restoreIgnoredAccount,IgnoredAccountsPanel | S:只复用设计稿现有 .sec/.acct 类；无记录时整块不渲染，旧记录缺 region 时两条 lane 都显示；同一时刻仅一条恢复请求，成功后由账号池重读而不是本地插行。HTTP 200、ok:false 或 restored:false 不算恢复成功；旧接口缺少 restored 时仅为兼容而视为未知成功
+ignored-accounts.tsx[EU7M]: F:提供账号池「已移出的账号」区块、按 lane 过滤与恢复调用，并确认接口返回的真实 restored 结果 | R:code:src/status-paths.ts,code:src/client/ChannelPoolSection.tsx,code:src/ignored.ts | A:ignoredRowsForRegion,ignoredAgeText,restoreIgnoredAccount,IgnoredAccountsPanel | S:只复用设计稿现有 .sec/.acct 类；无记录时整块不渲染，旧记录缺 region 时两条 lane 都显示；同一时刻仅一条恢复请求，成功后由账号池重读而不是本地插行。HTTP 200、ok:false 或 restored:false 不算恢复成功；空 id 在发请求前拒绝；旧接口缺少 restored 时仅为兼容而视为未知成功
 index.tsx[EE9L]: F:装配浏览器端语言包、样式、渠道 RPC、设置页、侧栏入口及聊天额度图标 | R:code:src/client/locales.ts,code:src/client/design-style.ts,code:src/client/channel-rpc.ts,code:src/client/MagpieAwareCard.tsx,code:src/client/MagpieAwareCreditDot.tsx,code:src/client/page.tsx | A:apply,inject,installNavIcon,resolveSettingsScope | S:侧栏开关不能切断设置入口，额度图标插槽注册失败有旧宿主回退
 info-center-css.ts[FU6L]: F:定义渠道选择、信息中心详情与账号网格的专用样式 | R:code:src/client/design-style.ts,code:src/client/ChannelPoolSection.tsx | A:INFO_CENTER_CSS | S:窄屏按插件容器 data-w 切换
-lane-helpers.ts[IN7M]: F:把 buddy 和 workbuddy 映射到国内和国际池，读取状态、账号、模型、跳过原因与已移出清单并写回模型选择，区分密钥轮换、探测不完整与未取到密钥 | R:code:src/status-paths.ts,code:src/channels.ts,code:src/client/ignored-accounts.tsx | A:laneRegionOf,readLaneStatus,readLaneAccounts,saveLaneModels,skippedFileReasonKey,POOL_LANE_NONE_ID | S:全关用 POOL_LANE_NONE_ID 哨兵而非空数组，空数组表示全部启用；保存时一并回传图像设置和上下文预算。readLaneAccounts 返回 ignored/skippedFiles，旧移除记录缺 region 时两条 lane 都显示。key-probe-incomplete 单独映射文案，不得并入 key-rotated
+lane-helpers.ts[IN7M]: F:把 buddy 和 workbuddy 映射到国内和国际池，读取状态、账号、模型、跳过原因与已移出清单并写回模型选择，区分密钥轮换、探测不完整与未取到密钥 | R:code:src/status-paths.ts,code:src/channels.ts,code:src/client/ignored-accounts.tsx | A:laneRegionOf,readLaneStatus,readLaneAccounts,saveLaneModels,skippedFileReasonKey,POOL_LANE_NONE_ID | S:全关用 POOL_LANE_NONE_ID 哨兵而非空数组，空数组即全部启用；保存时回传图像设置和上下文预算。readLaneAccounts 返回 ignored/skippedFiles 并带回 credentialDead 等失效标记。key-probe-incomplete 单独映射文案，不得并入 key-rotated
 ledger-charts.tsx[EU5M]: F:聚合渠道和模型调用排行并渲染按日的用量趋势 | R:code:src/client/LedgerPage.tsx | A:DayChart,RankList,byChannel,byModel | S:模型排行按品牌与模型联合分组，输入加输出不重复计缓存
 loading.tsx[CU4S]: F:提供延迟出现且保持最短时长的忙碌状态、骨架与重试提示 | R:- | A:useDelayedBusy,DetailSkeleton,InlineSpinner,InlineError | S:-
 locales.ts[FL6L]: F:提供设置、登录、模型、账号、跳过文件与已移出恢复的中英文文案和翻译键类型，并单列密钥探测不完整提示 | R:code:src/client/index.tsx,code:src/client/ChannelPoolSection.tsx,code:src/client/ignored-accounts.tsx | A:en,zh,XdPoolSettingsKey | S:zh 以 en 的键集合约束为 Record，缺键或多余键在类型层暴露。encrypted 表示尚未取得桌面密钥，key-probe-incomplete 表示至少一版未应答且可重试，key-rotated 表示完整探测后旧密钥失效并需重新登录；三者不可合并，文案不得建议删除文件。恢复文案不得承诺无需重新登录，双语保持同键
@@ -290,7 +269,7 @@ model-facts.ts[DU6M]: F:归一模型窗口、输出、视觉及推理档位并�
 nav-icon.ts[FU3T]: F:导出共用导航路径、SVG 和遮罩地址 | R:code:src/client/panel-icon.tsx,code:src/client/index.tsx | A:POOL_NAV_ICON_PATHS,POOL_NAV_ICON_MASK_URL | S:-
 page.tsx[EE5T]: F:将模式感知设置卡包装为可滚动的宿主主面板页 | R:code:src/client/MagpieAwareCard.tsx,code:src/client/index.tsx | A:PoolPage | S:-
 panel-icon.tsx[EU3T]: F:按宿主尺寸和当前文字颜色绘制侧栏图标 | R:code:src/client/nav-icon.ts | A:PanelIcon | S:-
-pool-health.ts[DB8L]: F:计算渠道健康、签到三态、唯一首选账号及最近到期积分，合并前后两次状态 | R:code:src/client/ChannelPoolSection.tsx | A:channelHealth,checkinStateOf,singlePreferredId,mergeCreditStatuses,summarizePoolCredits | S:跨日旧读数降为未知，当天明确到账可覆盖否定读数，首选只在可用账号中确定一个
+pool-health.ts[DB8L]: F:计算渠道健康、签到三态、唯一首选账号及最近到期积分，合并前后两次状态 | R:code:src/client/ChannelPoolSection.tsx | A:channelHealth,checkinStateOf,singlePreferredId,mergeCreditStatuses,summarizePoolCredits | S:跨日旧读数降为未知，当天明确到账可覆盖否定读数，首选只在可用账号中确定一个。读不到余额画成 unknown 而非 0，账户余额显示区分 pending、unknown 与 known
 pool-rail.ts[DU5S]: F:生成渠道栏条目、提醒和默认选中项 | R:code:src/client/AccountPoolShell.tsx | A:railEntries,activeRailId | S:余额错误优先于到期提示，未指定有效选择时优先已绑定渠道
 pool-shell-styles.ts[FU4L]: F:提供旧版容器框架、圆角和减弱动效样式常量 | R:code:src/client/tokens.ts | A:POOL_SHELL_CSS,SHELL_FRAME_CSS,SHELL_CSS,MOTION_CSS | S:SHELL_CSS 为框架样式别名
 privacy-mask.ts[DS7T]: F:遮盖账号标识、联系方式及身份摘要以供界面显示 | R:- | A:maskIdentifier,displaySensitive,displayAuthSummary | S:允许展示普通标识时仍遮盖识别为秘密的值
@@ -301,7 +280,7 @@ quota-indicator.ts[DU7M]: F:读取聊天额度图标开关，根据计量状态�
 rail-icons.ts[FU4T]: F:提供与导航页标识对应的设计稿 SVG 路径 | R:code:src/client/shell.tsx,code:scripts/make-rail-icons.mjs | A:RAIL_ICONS,RailIconName | S:登录页同时保留 channels 和 login 两个键；图标均为24网格、1.8圆头描边，含主题太阳月亮与宿主显示器图标，须与设计稿同步
 recommend-use.ts[DU4T]: F:按上下文容量、图像支持与推理档位生成用途提示 | R:code:src/client/model-facts.ts | A:recommendUse | S:无已知能力时返回空值
 region-card.tsx[EU5M]: F:确定区域卡顺序与渠道映射，提供品牌标识和展开控件 | R:code:src/client/PoolCard.tsx,code:src/client/brand-tile.tsx | A:visibleRegionCards,REGION_CHANNEL_BY_REGION,RegionCardPane,RegionCardTrigger | S:两区均答复且均无账号时才同时展示空卡
-responsive-css.ts[FU7L]: F:依照插件容器宽度档位覆盖设计稿网格、导航与手机列表布局 | R:code:src/client/design-style.ts,code:src/client/shell.tsx | A:RESPONSIVE_CSS | S:手机档切换为纵向排列并隐藏常驻侧栏，选择器依赖 data-w
+responsive-css.ts[FU7L]: F:依照插件容器宽度档位覆盖设计稿网格、导航与手机列表布局 | R:code:src/client/design-style.ts,code:src/client/shell.tsx | A:RESPONSIVE_CSS | S:分档只认 .app 自身宽度（data-w）：wide≥1040 三栏、mid 820–1039、narrow 600–819、phone<600 单列抽屉；用 .app[data-w] 更高特异性压掉设计稿按浏览器窗口的 @media，所有选择器以 .app 开头不漏到宿主页面
 shell.tsx[EU8L]: F:统一设置页外壳、导航、页签记忆、抽屉与容器尺寸测量 | R:code:src/client/rail-icons.ts,code:src/client/theme.ts,code:src/client/responsive-css.ts | A:PoolShell,initialShellTab,rememberedShellTab,RailIcon,PageHero | S:宽度取应用本身，在 600、820、1040 像素切档，高度兼顾可视视口与裁切祖先。失效页签回退首项
 sidebar-row.ts[FC5T]: F:从宿主设置快照读取侧栏入口开关 | R:code:src/client/index.tsx | A:readSidebarRow,SIDEBAR_ROW_FIELD | S:仅显式 false 隐藏，异常默认开启
 styles.ts[FU4L]: F:保留旧账号卡、聚合、渠道、账本、网关与备份等界面样式常量 | R:- | A:POOL_CARD_CSS,AGGREGATE_CARD_CSS,CHANNEL_CARD_CSS,SHARED_CARD_CSS | S:不能据此推断当前设计稿注入内容
@@ -314,6 +293,7 @@ useQuotaCenter.ts[AU8M]: F:为主面板和浮层加载 Magpie 账号、额度、
 accent-contrast.test.ts[TQ5M]: F:验证强调色亮度阈值、不同主题文字对比和开关样式 | R:code:src/client/theme.ts,code:src/client/theme-css.ts | A:- | S:数值与样式断言不能代替真实渲染
 accio-oauth-callback.test.ts[TQ5T]: F:检查 Accio 失效回调及路由注册、校验函数接线 | R:code:src/accio-oauth.ts,code:src/accio-routes.ts | A:- | S:无待处理登录，非法地址用例只断言不抛异常
 accio.test.ts[TQ5S]: F:覆盖 Accio 协议、可见目录、模型限制、推理档位与输入解析 | R:code:src/accio-protocol.ts,code:src/accio-store.ts | A:- | S:-
+account-cooldown-store-335.test.ts[TQ6M]: F:验证冷却写入是叠加而非整库替换，跨实例读改写不互相覆盖账号与轮换 | R:code:src/accounts.ts,code:src/account-store.ts,code:src/store-lock.ts | A:- | S:两个池实例共享同一隔离 DSH_HOME 与真实锁文件，断言持久化前重读最新账号库、写后锁计数归零、无告警残留
 account-discovery.test.ts[TQ8M]: F:验证发现容错、忽略过滤、跨源身份去重、新鲜度及替换后恢复 | R:code:src/accounts.ts | A:- | S:同昵称不等于同账号，外部源失败要保住可用项
 account-nickname.test.ts[TQ5T]: F:按源码检查各渠道保存昵称及无昵称不编默认值 | R:code:src/marvis-session.ts,code:src/marvis-routes.ts | A:- | S:未实际执行交互登录
 account-rescan-wiring.test.ts[TQ6T]: F:静态核对重扫按钮、当前渠道账号卡接线及局部刷新文案 | R:code:src/client/PoolCard.tsx,code:src/client/ChannelPoolSection.tsx | A:- | S:-
@@ -366,8 +346,10 @@ channel-lane.test.ts[TN8L]: F:通过宿主适配桩验证渠道名解析、模�
 channel-member-id.test.ts[TB5T]: F:静态约束组合拆分与路由页展平保留渠道复合标识，排除 URL 误识别 | R:code:src/combos.ts,code:src/client/RoutingPage.tsx | A:- | S:-
 channel-multiturn-195.test.ts[TN6S]: F:验证多轮历史角色归一化及宿主所需的 assistant 来源字段 | R:code:src/channel-lane.ts | A:- | S:未知角色按 user 处理，不给普通用户消息补 source
 channel-order.test.ts[TU5M]: F:验证账号时间与浏览器记录合并、稳定排序、登录后置顶和存储异常回退 | R:code:src/client/channel-order.ts,code:src/client/channel-rpc.ts,code:src/client/ChannelsPage.tsx | A:- | S:-
+channel-pack-external-renewal-354.test.ts[TQ7M]: F:回归渠道包外部续期账号过期等待与恢复，覆盖状态、手动签到、定时签到三个入口 | R:code:src/accounts.ts,code:src/web-status.ts,code:src/scheduler.ts,code:src/upstream.ts | A:- | S:过期/临期渠道包凭据不探测、不写死标记，等待渠道包续期后由 scan 导入新 token 恢复；断言恢复后实际用新 token 查询，普通账号判死语义不回归
 channel-pack-provenance.test.ts[TV5T]: F:核对渠道包四个文件的 SHA-256 与来源清单一致 | R:code:vendor/channel-pack/PROVENANCE.md | A:- | S:渠道包任何变动都必须同步更新清单并经人工验收
 channel-pool-loading.test.ts[TU6S]: F:静态校验账号卡快照跨挂载保存、过期响应丢弃、两阶段取数与失败提示 | R:code:src/client/ChannelPoolSection.tsx,code:src/client/locales.ts | A:- | S:缓存写入应先于挂载状态检查，避免切页丢失成功响应
+channel-pool-refresh-races-335.test.ts[TQ6M]: F:验证渠道池刷新与加载竞态：失效签到不再触发余额、慢扫不回滚在途刷新、跨 lane 恢复已移出账号 | R:code:src/client/ChannelPoolSection.tsx,code:src/client/ignored-accounts.tsx | A:- | S:用合成响应驱动刷新辅助函数与真实渠道卡，不渲染浏览器、不触用户数据；旧忽略记录无 region 时两条 lane 都验证
 channel-store-clear-locks.test.ts[TR6S]: F:验证七个渠道的清空与单删和保存共用同一路径锁 | R:code:src/accio-store.ts,code:src/astudio-store.ts,code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:既用外部持锁验证「清空/单删在锁释放前不完成」，也用真实并发（删与存同时发起）断言最终集合确定；旧实现上七项全红
 channel-store-corrupt-guard.test.ts[TR6S]: F:验证讯飞、百智云、MonkeyCode、Marvis 账号文件在损坏、救援失败与读失败时的写前保护 | R:code:src/data-guard.ts,code:src/astudio-store.ts,code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:mock node:fs 的 copyFileSync 与 readFileSync 注入失败，隔离根限定在仓库 .tmp 下
 channel-store-locks.test.ts[TR5T]: F:验证百智云、MonkeyCode、Marvis 账号文件的保存与删除在同一路径锁上排队 | R:code:src/baizhi-store.ts,code:src/monkeycode-store.ts,code:src/marvis-store.ts | A:- | S:-
@@ -377,6 +359,7 @@ channel-usage-r2-runtime-317.test.ts[TW8M]: F:以真实 host 发布者、环境�
 channel-usage-route.test.ts[TN6S]: F:捕获渠道用量策略路由，验证注册、读取、覆盖清除及错误响应 | R:code:src/channel-usage-route.ts | A:- | S:空策略表示清除，非法策略不得写入；PUT 等返回405，跨站来源403，本机或无 Origin 放行，注册在 effect 上防叠加，并覆盖写入失败错误通道
 channel-usage-write-failure.test.ts[TR5T]: F:验证渠道用量策略写失败时返回错误状态并保留旧值 | R:code:src/channel-usage-route.ts | A:- | S:把临时文件名占成目录来制造写入失败
 channel-usage.test.ts[TC6S]: F:验证五种策略、逐渠道覆盖的存取、损坏降级与配置发布 | R:code:src/channel-usage.ts | A:- | S:写入后立即发布映射，未配置覆盖时移除覆盖环境项但保留池默认；损坏文件降级为空配置，非法值丢弃，写失败返回 false
+channel-web-probe-359.test.ts[TQ5S]: F:钉住上游方法接线的 Web 探针脚手架，验证随机负例、RPC 信封、只读约束与令牌脱敏 | R:code:tools/probe-channel-web.mjs | A:- | S:先搭链路不接真实上游，随机 id 带前缀只含十六进制，信封形状与卡片发送一致，令牌不外泄
 channel-wiring.test.ts[TU5S]: F:静态核对登录页与账号卡能到达签到和渠道操作，登录后替换旧适配器并让渠道目录缓存失效 | R:code:src/client/ChannelPoolSection.tsx,code:src/client/ChannelsPage.tsx,code:src/index.ts | A:- | S:按原文匹配 adopted 回调的写法，改写法时需同步更新
 channels.test.ts[TB6S]: F:验证登录渠道名录唯一性、描述、识别边界与列表和 RPC 路径分离 | R:code:src/channels.ts,code:src/status-paths.ts | A:- | S:名录数量固定断言为 24，扩展渠道需同步审查
 chat-identity-headers.test.ts[TN6M]: F:以模拟请求对照聊天与积分接口的上下文字段，并核对渠道包历史角色转换 | R:code:src/upstream.ts,code:vendor/channel-pack/pack.js | A:- | S:同一会话的上下文应稳定，每条消息的请求标识独立
@@ -410,6 +393,7 @@ credential-errors.test.ts[TO5T]: F:测试按响应状态生成渠道错误提示
 credential-keepalive.test.ts[TW6T]: F:验证临期判定、续期排序、失败退避和成功后的调度 | R:code:src/credential-keepalive.ts | A:- | S:退避最长三十分钟，成功后由调用方更新到期时间
 credential-source-current.test.ts[TI6T]: F:验证单账号失效不影响池可用性及当前登录优先于已失效或被替换的历史记录 | R:code:src/accounts.ts | A:- | S:-
 credit-dot-composer-scope-327.test.ts[TU7S]: F:验证所属 composer seat 优先于 dock，嵌套 seat 与多输入框隔离，缺失时回退仅 dock | R:code:src/client/credit-dot-match.ts,code:src/client/CreditDot.tsx | A:- | S:使用合成 DOM 与真实匹配/读取函数；断言嵌套时取最近 seat、兄弟输入互不串读，并覆盖仅 dock 宿主、模型上下文与摘要读取
+credit-dot-polling-359.test.ts[TQ5T]: F:静态断言三个轮询点共用同一份状态缓存，走开不查、回前台补一次、主动刷新强制探测 | R:code:src/client/CreditDot.tsx,code:src/client/PoolCard.tsx,code:src/client/BalancePanel.tsx,code:src/web-status.ts | A:- | S:自动轮询带 cache=1，用户主动看带 refresh=1，隐藏页面 tick 直接返回，回到前台立刻补一次
 credit-dot-provider-affinity-274.test.ts[TU7T]: F:验证 DOM data-provider-id 与精确模型 id 优先，目录打分与历史记录不被宽松前缀误归属 | R:code:src/client/credit-dot-match.ts,code:src/client/CreditDot.tsx | A:- | S:providerId 缺失不编造；精确 model id 命中优先于余额、账号数和倍率启发式；部分源码断言不能替代真实 DOM 集成
 credit-dot-r2-provider-identity-315.test.ts[TU8L]: F:以合成 DOM、MutationObserver 与模型目录验证 CreditDot 跟随宿主真实 provider identity、精确模型与跨输入框隔离 | R:code:src/client/credit-dot-match.ts,code:src/client/CreditDot.tsx,code:src/client/pool-health.ts | A:- | S:同名同 id 仅 data-provider-id 或倍率变化也触发 recompose；DOM 权威 provider 即使目录滞后不改判，缺失快照返回空壳不借别家余额；localStorage provider 须目录校验。react-dom createPortal 被桩替，不启动真实浏览器
 credit-dot.test.ts[TU6M]: F:检查积分浮点的渠道消耗、位置、账号切换、状态口径与免费模型恢复提示的触发和节流 | R:code:src/client/CreditDot.tsx,code:src/client/free-recovery.ts,code:src/client/credit-dot-css.ts,code:src/client/credit-dot-match.ts | A:- | S:切换复用既有 pin、首选或重排后端契约，账号选项直接取状态响应；绿色只在当前服务渠道确有余额，未读不当作零，状态映射须与账本区域 id 一致
@@ -438,7 +422,7 @@ encrypted-credentials.test.ts[TI6M]: F:通过合成样本验证新旧登录数�
 error-body.test.ts[TO5T]: F:验证嵌套错误、纯文本和网页响应的消息提取、截长与状态码回退 | R:code:src/error-body.ts | A:- | S:-
 expert-task-family.test.ts[TW5S]: F:测试专家任务链接解析与事件字段，并比对调度分支和构造器覆盖 | R:code:src/task-events.ts,code:src/scheduler.ts | A:- | S:-
 expiring-credits.test.ts[TU5S]: F:验证即将到期的积分包筛选、排序、剩余日数和摘要 | R:code:src/client/expiring-credits.ts | A:- | S:不同单位不能合计，缺少期限不猜测
-failover.test.ts[TR8M]: F:测试上游失败分类、账号扫描与首选、刷新去重、网关回退和适配器隔离 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/shim.ts,code:src/adapter.ts | A:- | S:积分耗尽影响整账号，最近服务记录只能归于实际应答者
+failover.test.ts[TR8L]: F:测试上游失败分类、账号扫描与首选、刷新去重、网关回退和适配器隔离 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/shim.ts,code:src/adapter.ts | A:- | S:积分耗尽影响整账号，最近服务记录只能归于实际应答者
 file-perms.test.ts[TS6S]: F:测试私有文件写入助手、已有文件权限收紧与调用覆盖 | R:code:src/file-perms.ts | A:- | S:POSIX 模式断言不能证明 Windows ACL 已受限
 free-first-sort.test.ts[TU5T]: F:测试免费模型稳定置顶、保持输入不变和目录勾选过滤 | R:code:src/badges.ts,code:src/catalog.ts | A:- | S:-
 free-lane-gate.test.ts[TB5T]: F:验证免费层拒绝、普通权限错误和限流的分类边界 | R:code:src/aggregate.ts | A:- | S:-
@@ -457,12 +441,15 @@ group-store.test.ts[TD6T]: F:测试模型组配置存取、空表删除、异常
 groups-save-validation.test.ts[TB6T]: F:验证组保存接口只接受对象格式，循环、自引用、缺失引用、超一层嵌套与引用停用或隐藏的组均拒绝 | R:code:src/web-status.ts,code:src/group-routing.ts | A:- | S:非法提交时保存函数不得被调用
 host-compat.test.ts[TE8L]: F:验证不同宿主设置注册、实时配置解包、客户端服务探测及调度持久化钩子兼容 | R:code:src/index.ts,code:src/client/index.tsx,code:src/client/PoolCard.tsx,code:src/scheduler.ts | A:- | S:按能力分选 configure 与 installSection，异步保存拒绝和同步异常均需处理
 http-404-hint.test.ts[TU5T]: F:核对各管理页面路由缺失时的双语重启提示与样式 | R:code:src/client/http-hint.ts,code:src/client/locales.ts | A:- | S:仅 404 追加重启建议
+ignored-write-concurrency.test.ts[TQ6M]: F:验证忽略清单并发写用每写者独立临时文件再 rename，rename 失败清理残骸 | R:code:src/ignored.ts | A:- | S:拦截 rename 用屏障确定性复现竞争，记录真实临时文件名；两次并发写入各占一个名字，后写不因前写残骸 ENOENT
 image-request-budget.test.ts[TE6T]: F:按宿主 0.2 计算规则验证图像总预算、计数和单张大小均可用 | R:code:src/adapter.ts | A:- | S:缺少图像计数会让宿主算出 NaN
 image-selection-semantics.test.ts[TC6T]: F:验证旧图像能力设置的规范化与分区显式关闭 | R:code:src/catalog.ts | A:- | S:旧版空图像列表表示跟随上游，不等于分区显式关闭
 info-center.test.ts[TU6L]: F:测试渠道健康、待领计数与到期分布，核对资产卡、菜单和弹层范围 | R:code:src/client/pool-health.ts,code:src/client/ChannelPoolSection.tsx,code:src/client/info-center-css.ts | A:- | S:添加渠道的浮层限定在插件容器内
+issue-334-narrow-channel-strip.test.ts[TQ5T]: F:静态回归窄布局渠道条换行而非裁剪，统计栏横排，账号区标题栏常驻添加入口 | R:code:src/client/responsive-css.ts,code:src/client/ChannelPoolSection.tsx | A:- | S:mid/narrow 的 .list 不得 overflow hidden 裁掉最右渠道与添加入口，手机档同款换行；源码字符串匹配不渲染
 key-rotation-178.test.ts[TS8M]: F:验证 WorkBuddy 加密凭据的密钥轮换、探测不完整判定、扫描标签与三种处置文案 | R:code:src/accounts.ts,code:src/at-rest.ts,code:src/client/lane-helpers.ts,code:src/client/locales.ts,code:src/client/ChannelPoolSection.tsx,code:src/account-store.ts | A:encryptedTokenFailure,probeAtRestKeys,atRestKeyProbeState,skippedFileReasonKey | S:全部使用合成信封与临时目录，不启动桌面端；扫描前把 DSH_HOME 指向唯一临时目录并断言快照路径在其下。空密钥集仍是 encrypted，非空但缺封套 keyId 且探测完整才是 key-rotated；任一构建未应答为 key-probe-incomplete，keyId 存在但密文打不开仍为 encrypted。文案不得建议删除文件，临时目录不永久删除
 lane-account-actions.test.ts[TU6T]: F:静态核对 lane 账号删除、启停、测试与刷新走插件自己的路由并提示可恢复 | R:code:src/client/ChannelPoolSection.tsx,code:src/client/lane-helpers.ts | A:- | S:lane id 是池内 id，pack 不认识；删除走 ignored 保留凭据并提示「已移出的账号」入口，toggle 发 enabled 的反值，test 重读 live status 并识别冷却，refresh 强制续期；仅源码字符串匹配，不验证真实 UI 点击
 lane-checkin-326.test.ts[TU8M]: F:模拟验证两个单账号签到入口的 lane 唯一身份、插件路由、失败重试、歧义拒绝与无 pack 回退 | R:code:src/client/ChannelPoolSection.tsx,code:src/web-status.ts,code:src/client/lane-helpers.ts | A:- | S:全部使用假 fetch、合成账号与假宿主路由，不接触真实凭据；lane 必须精确匹配 accountId/provider/region，空白、重复或错配零请求；非 lane 仍带显式 accountId 走 pack，后端重复 id 返回409
+lane-claim-all-326.test.ts[TQ6M]: F:回归一键全部领取与整渠道领取不再把 buddy 当成 pack 渠道，走插件自身路由 | R:code:src/client/ChannelPoolSection.tsx,code:src/status-paths.ts | A:- | S:模拟数据与假 fetch，不触真实账号凭据；lane 渠道不调 callPack credits.claimAll，本池 id 在 pack 账号库不存在，改走插件 checkin 路由
 lane-helpers-model-free.test.ts[TU5T]: F:验证渠道模型读取时由倍率、标签和名称识别免费项 | R:code:src/client/lane-helpers.ts,code:src/status-paths.ts | A:- | S:-
 lane-ignored-restore-287.test.ts[TU7M]: F:验证已移出账号的 lane 过滤、相对时间、恢复路由、面板结构、忽略文件区域往返与仅存 accounts.json 的恢复链路 | R:code:src/client/ignored-accounts.tsx,code:src/client/lane-helpers.ts,code:src/status-paths.ts,code:src/ignored.ts,code:src/accounts.ts,code:src/account-store.ts,code:src/client/ChannelPoolSection.tsx | A:ignoredRowsForRegion,ignoredAgeText,restoreIgnoredAccount,IgnoredAccountsPanel,WorkBuddyAccountPool,accountStorePath | S:全部使用合成账号、假 fetch 与临时文件，DSH_HOME 指向唯一临时目录并断言存储/快照路径在其下；旧记录缺 region 时两条 lane 都显示，空 id 请求前拒绝，无记录不渲染，单条恢复在途时禁用全部按钮。200 但 restored:false 或池中不可见都不得报成功；临时目录保留，组件不得新增 xdp- 布局类
 lane-refresh-326.test.ts[TU8M]: F:验证单账号签到后只按 lane 状态文档刷新、pack 路径不被调用，以及按渠道代次丢弃乱序响应 | R:code:src/client/ChannelPoolSection.tsx,code:src/status-paths.ts,code:src/client/pool-health.ts | A:requestLaneStatusRefresh,applyLaneStatusRefresh,runSingleAccountCheckin,createRefreshSequencer | S:使用假 fetch 与合成账号，不接触真实凭据；buddy/workbuddy 分别请求 cn/global 的插件 status，非 lane 不发网络。折叠读数幂等，空账号不清空卡片，缺 credits 保留旧值，缺签到行按 unknown 合并而非改判未签。刷新代次按渠道独立：旧响应不得回退余额或复活已移出账号，全量加载与账号变更必须使在途刷新失效
@@ -472,6 +459,7 @@ ledger-robustness.test.ts[TU5T]: F:检查账本缺失数字、时长、数组和
 ledger-table-align.test.ts[TU4T]: F:静态核对账本数字列的选择器优先级、表头和固定三列数据 | R:code:src/client/styles.ts,code:src/client/LedgerPage.tsx | A:- | S:-
 login-embed.test.ts[TU6T]: F:检查账号池就地复用渠道登录组件、取消入口和标签移除 | R:code:src/client/PoolCard.tsx,code:src/client/ChannelPoolSection.tsx,code:src/client/ChannelsPage.tsx | A:- | S:打开未绑定渠道选择器不应自动发起登录
 login-preferences.test.ts[TC5T]: F:测试登录时自动打开浏览器的偏好解析、写后缓存与异常回退 | R:code:src/login-preferences.ts | A:- | S:仅布尔 false 关闭
+login-rescan.test.ts[TQ7M]: F:验证登录成功后触发重扫，且两轮扫描不重叠、按到达顺序串行收尾 | R:code:src/client/ChannelsPage.tsx,code:src/client/ChannelPoolSection.tsx | A:createRescanScheduler,requestPoolRescan,rescanAfterSignIn | S:lane 账号写进凭据目录后必须重扫才出现在池中；两轮磁盘扫描不能重叠，一轮进行中到达的登录须等下一轮结束后才 refresh 与 finish，用可控 Promise 跑调度器四条不变量
 magicrew-browser-credential.test.ts[TI5T]: F:以模拟存储检查 Magicrew 新旧登录格式兼容和未完成登录时的空结果 | R:code:src/magicrew-browser.ts | A:- | S:不同格式下的账号与组织信息不能混配
 magicrew-headers.test.ts[TN5T]: F:检查 Magicrew 国内站余额、模型和签到请求的组织归属一致性 | R:code:src/magicrew-protocol.ts,code:src/magicrew-upstream.ts | A:- | S:-
 magicrew-org-code.test.ts[TN5S]: F:验证不同站点的业务请求和刷新操作遵守账号所属组织配置 | R:code:src/magicrew-upstream.ts,code:src/magicrew-protocol.ts | A:- | S:无组织时应省略字段
@@ -484,15 +472,18 @@ magpie-ui-regression.test.ts[TU7S]: F:静态核对 Magpie 控制台、运行模�
 manual-callback.test.ts[TI6T]: F:验证手工回调地址合法性、拒绝原因与并发到达的一次性处理 | R:code:src/manual-callback.ts | A:- | S:同一回调只能首次认领成功
 marvis-android-login.test.ts[TI7S]: F:验证 Android/DSH-Go 运行标记、系统浏览器授权 URL、手动回调 state 校验与单次兑换及客户端接线 | R:code:src/marvis-login.ts,code:src/marvis-routes.ts,code:src/client/ChannelsPage.tsx | A:- | S:手动登录尝试内存保存30分钟、最多20项，需完整回调 URL 且 state 匹配，claim 后不可二次兑换；Android 不探测桌面浏览器，无浏览器时回退手动流程而不再硬报错
 marvis-config-compat.test.ts[TC6T]: F:验证旧 marvisUskeyMode=local 仍可被 Config 解析且运行时归一为 auto，缺省 auto、auto/native 保持 | R:code:src/index.ts,code:src/marvis-protocol.ts | A:- | S:兼容旧 profile 不让设置解析失败，但不得继续生成随机票；运行时统一失败闭合
+marvis-cooldown.test.ts[TR7M]: F:验证设备级 4100404 冷却退避、streak 保留、epoch 清零与宿主降级不出网 | R:code:src/marvis-cooldown.ts,code:src/marvis-host-adapter.ts,code:src/marvis-protocol.ts | A:- | S:注入假 SDK 让出票成功以走到冷却分支，不加载本机真实组件；断言指数退避封顶、到期后窗口内再撞继续翻倍、在途旧请求晚到成功不清零新冷却
 marvis-exchange.test.ts[TI5T]: F:使用样本校验 Marvis 登录结果的完整性、到期时间单位与类型差异 | R:code:src/marvis-session.ts | A:- | S:-
 marvis-first-line.test.ts[TN5S]: F:核对 Marvis 首行兼容模式、多模态内容保留和错误重试范围 | R:code:src/marvis-protocol.ts,code:src/marvis-upstream.ts | A:- | S:默认关闭，不能重复发送相同内容
 marvis-fusion-stability-ui.test.ts[TG8M]: F:综合验证 safeFetch 原生传输、Marvis 并发保存与软上限轮换、Magpie 融合隔离、UI 润色与 TRAE 僵尸去重 | R:code:src/safe-fetch.ts,code:src/marvis-host-adapter.ts,code:src/marvis-store.ts,code:src/magpie-fusion.ts,code:vendor/channel-pack/pack.js,code:src/client/theme-css.ts | A:- | S:safeFetch 在 Vitest 默认惰性并支持 gzip 与重定向；并发保存保留卡片顺序，零内容写入不覆盖已有文件；默认 softCap=0 为顺序故障转移，正数填满再轮换；Magpie 融合路由命名空间隔离；UI_CSS 括号平衡且严格限定作用域
+marvis-local-uskey.test.ts[TQ5T]: F:对拍纯 JS 本地出票 504 字符 uskey 的长度与 SHA-256，校验 qimei36 输入 | R:code:src/marvis-local-uskey.ts | A:mintMarvisLocalUskey,isMarvisQimei36,MARVIS_LOCAL_USKEY_LENGTH | S:对拍基准为 magpie-marvis 0.2.61 的 local-uskey.mjs，只断言长度与哈希不写票面入仓；仅用测试向量假 qimei36，不代表真实设备
 marvis-native.test.ts[TI5S]: F:测试 Marvis Windows 安装信息解析、中文名称匹配、目录展开、版本排序与平台闸门 | R:code:src/marvis-protocol.ts | A:- | S:解析注册表卸载项需兼容中文 DisplayName，InstallLocation 优先于 InstallIcon，版本按数字段比较；非 Windows 绝不扫描文件系统；PowerShell 5.1 需移除继承的 PS7 模块路径
 marvis-platform.test.ts[TI6S]: F:验证非 Windows 平台在文件探测与网络前返回不支持，旧 local 与 auto 不生成随机票，Windows 注入 SDK 仍可签名 | R:code:src/marvis-protocol.ts,code:src/marvis-upstream.ts | A:- | S:非 Windows 不得调用 existsSync、require 或 init；native 与 auto 在发请求前失败闭合，登录占位票仅用于登录窗口；Windows 模拟 SDK 分支不探测磁盘
+marvis-qimei.test.ts[TI7M]: F:验证 qimei36 来源链（环境变量、缓存文件、原生 SDK）与拿不到即失败闭合，客户端目录扫描显式 opt-in | R:code:src/marvis-protocol.ts | A:marvisContext,marvisExt,marvisUskeyStatus,marvisUskeyTicket,resetMarvisNative | S:顺序与 0.2.61 对齐，取到后落盘；客户端数据目录扫描默认关闭，全部用假 qimei36，不触碰本机真实设备号
 marvis-refresh.test.ts[TI5T]: F:测试 Marvis 续期响应中空值兼容与需要重新登录的终态 | R:code:src/marvis-refresh.ts,code:src/marvis-protocol.ts | A:- | S:-
-marvis-signing.test.ts[TI6M]: F:以 SDK 桩验证 Marvis 签名不可用或空票时发送前中止、账号参数隔离、HTTP200 流内错误帧、首次重发、Authenticode 判定与钱包业务错误 | R:code:src/marvis-protocol.ts,code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts | A:- | S:HTTP 成功不保证流内成功，4100406 仅在未输出增量时用新签名重试一次；4100404 与4100403不重试、不换签名；钱包业务错误不得显示零余额；随机占位仅登录窗口可用
+marvis-signing.test.ts[TI6L]: F:以 SDK 桩验证 Marvis 签名不可用或空票时发送前中止、账号参数隔离、HTTP200 流内错误帧、首次重发、Authenticode 判定与钱包业务错误 | R:code:src/marvis-protocol.ts,code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts | A:- | S:HTTP 成功不保证流内成功，4100406 仅在未输出增量时用新签名重试一次；4100404 与4100403不重试、不换签名；钱包业务错误不得显示零余额；随机占位仅登录窗口可用
 marvis-uskkey-modes.test.ts[TI8M]: F:覆盖 auto/native 两模式、旧 local 归一、原生优先与失败闭合、登录占位例外、诊断及权限或风控错误归因 | R:code:src/marvis-protocol.ts,code:src/marvis-upstream.ts,code:src/marvis-host-adapter.ts,code:src/index.ts | A:- | S:仅 auto/native 为当前模式，local、缺失或未知按 auto；原生不可用或空票必须请求前失败，不退回随机票；4100404 归因风控并写明原生来源且不重试，普通 HTTP403 不算风控
-marvis.test.ts[TI5S]: F:覆盖 Marvis 设备信息一致性、请求格式、模型目录元数据、业务签名与回调解析 | R:code:src/marvis-device.ts,code:src/marvis-models.ts,code:src/marvis-protocol.ts,code:src/marvis-session.ts | A:- | S:设备 id 为32位小写 hex 且本进程稳定，uskey 为紧凑 JSON 不虚构 qimei36，聊天头不携带业务签名；目录保持8槽且展示真实模型 ASCII 名；回调解析接受完整 URL、裸 query、裸 code 或 JSON，拒绝数字失败码
+marvis.test.ts[TI5M]: F:覆盖 Marvis 设备信息一致性、请求格式、模型目录元数据、业务签名与回调解析 | R:code:src/marvis-device.ts,code:src/marvis-models.ts,code:src/marvis-protocol.ts,code:src/marvis-session.ts | A:- | S:设备 id 为32位小写 hex 且本进程稳定，uskey 为紧凑 JSON 不虚构 qimei36，聊天头不携带业务签名；目录保持8槽且展示真实模型 ASCII 名；回调解析接受完整 URL、裸 query、裸 code 或 JSON，拒绝数字失败码
 meter-payload.test.ts[TD6S]: F:验证计量资料裁剪只移除提示正文，正确处理转义、相似字段与大页 | R:code:src/upstream.ts | A:- | S:遇未闭合字符串时不强行截断
 migrate.test.ts[TD7S]: F:在临时目录测试更名前数据接收、供应商标识映射、错误报告和幂等性 | R:code:src/migrate.ts | A:- | S:只填补新目录缺少的文件，保留旧目录以便降级
 mobile-shell-css.test.ts[TU6S]: F:静态回归手机抽屉底色、模式分段控件、短标签与账号名收缩规则 | R:code:src/client/responsive-css.ts,code:src/client/magpie-console-css.ts,code:src/client/MagpieAwareCard.tsx,code:src/client/info-center-css.ts | A:- | S:599 像素切换短名，选中态前景与强调色配对
@@ -521,14 +512,18 @@ pack-codearts-403.test.ts[TN5T]: F:静态检查 CodeArts 请求约定、拒绝�
 pack-codearts-expired-heal.test.ts[TR5T]: F:检查渠道包过期状态处理的串行约束与失败说明 | R:code:vendor/channel-pack/pack.js | A:- | S:辅助恢复失败不能覆盖原始错误
 pack-codearts-refresh-reuse.test.ts[TI5T]: F:核对 CodeArts 续期终态的错误类型和影响范围 | R:code:vendor/channel-pack/pack.js | A:- | S:渠道特有错误不得扩展到共享判定
 pack-lane-allowed-polarity.test.ts[TC7S]: F:静态验证十处渠道适配器按名录计算模型禁用集及延迟取数 | R:code:vendor/channel-pack/pack.js,code:src/model-switch-bridge.ts | A:- | S:laneAllowedIds 返回禁用集合，未设置或目录不可读时保留渠道包原限制
+pack-refresh-token-guard-359.test.ts[TQ6M]: F:验证续期响应缺 refreshToken 时不把可用凭据覆盖成空，脚本幂等且 --check 只读 | R:code:vendor/channel-pack/pack.js | A:- | S:从真实 pack.js 抽出 refreshCredential 在四种响应形状下执行，缺或空白字段保留旧 token，避免单向门导致只能重登
+pack-store-selection-336.test.ts[TQ7L]: F:钉住渠道包账号库后端选择契约：唯一权威后端、不迁移、不双写、损坏文件只报告不覆盖 | R:code:vendor/channel-pack/pack.js | A:- | S:从 bundle 切出 createChannelPackStore 以桩存储执行，不再用 typeof settings.register 当宿主代次，避免注册永不持久化的名称空间读空账号
 paid-twin.test.ts[TB5S]: F:验证按展示名匹配免费模型对应的付费候选和不适用时的空结果 | R:code:src/siblings.ts | A:- | S:-
 paste-guard.test.ts[TU5T]: F:测试粘贴内容误填识别、提示及不同渠道解析器的接入 | R:code:src/paste-guard.ts,code:src/astudio-routes.ts,code:src/accio-store.ts,code:src/autoclaw-protocol.ts | A:- | S:-
+patch-pack-scripts.test.ts[TQ6M]: F:验证渠道包补丁脚本可安全重跑：同输入两次字节一致，--check 只报告不写 | R:code:vendor/channel-pack/pack.js | A:- | S:按文本锚点重写 pack.js，重复运行不追加、不误补丁，防止静默损坏 bundle 而只有 PROVENANCE 事后才发现
 pi-ai-generation.test.ts[TE7S]: F:构造模拟安装树，测试宿主与插件实际解析的 pi-ai 版本代际及不兼容提示 | R:code:pi-ai-generation.ts | A:- | S:只比较主次版本，任一边无法解析保持未知
 pool-availability.test.ts[TR7M]: F:测试池无可用账号的原因、模型与账号冷却、网关状态和付费替代建议 | R:code:src/accounts.ts,code:src/shim.ts,code:src/catalog.ts | A:- | S:限流应返回 429，不能引导用户重新登录
 pool-expiry.test.ts[TB8L]: F:验证临期优先、截止时间学习、冷启动补读、读数过期和取消请求 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/shim.ts,code:src/web-status.ts | A:- | S:月包周期不算临期，补读不能改变积分保留额或恢复已失效账号
 pool-model-cooldown.test.ts[TR6T]: F:测试单模型和账号整体冷却、清除及同模型的其他账号选择 | R:code:src/accounts.ts | A:- | S:按模型惩罚不能连带其他模型
 pool-priority.test.ts[TB7M]: F:测试优先、加权、轮转的选择和动态切换，核实当前登录与历史来源排序 | R:code:src/accounts.ts | A:- | S:已删除文件不得保留当前来源优先级，时间戳兼容秒和毫秒
 pool-routes-release.test.ts[TN6T]: F:验证本地管理路由卸载后路由表为空、能连续两轮挂载，且注册中途失败时回滚 | R:code:src/web-status.ts | A:- | S:路由表替身对重复路径直接抛错，与真实注册器一致；新增用例让第 2 条注册抛错，断言第 1 条已被释放且表为空
+pool-status-cache-359.test.ts[TQ8L]: F:钉住 /status 缓存契约：命中纯读不探测、过期重探、force 绕缓存按代次仲裁、失败标 stale | R:code:src/web-status.ts,code:src/accounts.ts,code:src/account-store.ts | A:- | S:三条轮询线共用同一缓存，假凭据目录与计数型 client 不触网；命中不写冷却，失败缓存本次状态不复用旧文档，非探测字段每次现取，两区不串数据
 pool-sticky.test.ts[TB7M]: F:验证会话亲和绑定、冷却与停用后重选、容量上限和网关接线 | R:code:src/accounts.ts,code:src/shim.ts | A:- | S:无会话键退回轮转，其他分配模式不应留下亲和状态
 pre-update-backup.test.ts[TR8L]: F:在模拟安装目录核对更新前备份、保留策略、失败中止与包版本回退 | R:code:src/pre-update-backup.ts,code:src/update-install.ts,code:src/version.ts | A:- | S:未设 DSH_HOME 时也要覆盖旧聚合目录，备份失败不得改安装声明，轮换仅针对自建备份
 preferred-account.test.ts[TB7M]: F:测试用户首选的优先级、冷却回退、跨扫描持久化与状态卡一致性 | R:code:src/preferred.ts,code:src/accounts.ts,code:src/web-status.ts | A:- | S:首选不可用时按策略选择，清除首选以文件缺失表示
@@ -544,6 +539,7 @@ quota-switch-pack.test.ts[TU6S]: F:核对额度浮层切号、失败反馈、唯
 quota-unit-isolation.test.ts[TD7M]: F:测试积分、令牌、请求数和厂商单位独立累计、排序与临期队列 | R:code:src/client/quota-aggregate.ts | A:- | S:单位先按结构化信息判定，令牌估算不得计入积分
 raccoon-headers-280.test.ts[TI8M]: F:切片执行真实 Raccoon 设备号派生与请求头构造，验证 UA、平台、版本、设备号、401 后重建、积分路径实际请求头与稳定性 | R:code:vendor/channel-pack/pack.js | A:- | S:设备号不以 nickname 为种子，按显式 device_id 优先，再 user_id 非空值、phone、access_token 派生为32位小写 hex；缺稳定字段不发明，稳定 id 续期 token 不改变；四条认证路径共用 raccoonHeaders，个人账号 X-Org-Code 为空串，缺 product 字段不发明头
 reason-status.test.ts[TN6T]: F:比对账号不可用原因全集和网关状态映射，检查组合路径一致性 | R:code:src/accounts.ts,code:src/shim.ts | A:- | S:保留额对应 402，停用对应 403，冷却对应 429
+refresh-persist-failure-358.test.ts[TQ5S]: F:验证持久化拒绝的轮换不得报成功，写失败回滚内存到存储仍持有的凭据 | R:code:src/accounts.ts,code:src/account-store.ts | A:- | S:只 mock saveStoredAccounts，读与锁保持真实以跑生产事务；写失败显式区分于未写与被其他进程赢得，避免全满盘后服务已花掉的 token
 region-body-rules.test.ts[TN6S]: F:验证分区请求首条消息、推理选项规范化、非 JSON 与未传地区的兼容行为 | R:code:src/upstream.ts | A:- | S:off 应去掉，none 保留原值
 region-card-layout.test.ts[TU5S]: F:检查数据驱动渠道详情的布局、策略位置、异常账号显示和模型搜索开关 | R:code:src/client/ChannelDetailPage.tsx,code:src/client/detail-page-styles.ts,code:src/client/ChannelPoolSection.tsx | A:- | S:-
 relay-bind-failure.test.ts[TO5T]: F:核对转发监听失败时区分端口占用、接口缺失和权限问题并保留原因 | R:code:src/relay.ts | A:- | S:-
@@ -590,9 +586,12 @@ task-events.test.ts[TW5M]: F:以固定样例检查任务事件序列的传输分
 theme-switch.test.ts[TU6M]: F:验证跟随宿主、暗色和亮色循环及设置页接线、样式注入与作用范围 | R:code:src/client/theme.ts,code:src/client/theme-css.ts,code:src/client/design-style.ts,code:src/client/BackupPanel.tsx | A:- | S:主题限定在插件容器内，不应修改文档根节点
 tool-schema-recursion.test.ts[TN6S]: F:测试工具定义的自引用、间接环与对象环识别和保留接口的裁剪 | R:code:src/tool-schema.ts | A:- | S:重复使用同一兄弟定义不算递归
 tool-schema.test.ts[TN5S]: F:验证递归工具模式清理兼容扁平与包装结构并保留普通输入 | R:code:src/tool-schema.ts | A:- | S:-
+trae-4011-339.test.ts[TQ6M]: F:回归 TRAE 三处确定性修复：回退通道表、单凭据前全池限流检查、共用 isTrae4011 业务码判定 | R:code:vendor/channel-pack/pack.js | A:- | S:切出 bundle 真实实现执行而非文本检查；通道表剔除 solo_agent/builder_v3 且显式覆盖仍生效；池为空时不拦截单凭据路径；业务码非 4011 绝不回退正则
+trae-agent-v3.test.ts[TQ8L]: F:回归 TRAE CN Agent V3 回退链路：封包、准入、模型名、工具聚合、SSE 与状态机 | R:code:vendor/channel-pack/pack.js | A:- | S:切出真实 stream 与 agentV3 实现，仅 fetch 与 send 为假；AES-256-GCM 篡改即失败，chat 全 4011 走 task 且不进冷却，账号级 4011 清粘性回轮换
 trae-checkin-visible.test.ts[TU7M]: F:回归 TRAE 单账号签到、结果解析、刷新合并及账号行与渠道计数一致性 | R:code:src/client/channel-rpc.ts,code:src/client/pool-health.ts,code:src/client/ChannelPoolSection.tsx,code:src/channel-roster.ts | A:- | S:同日确认不应被未知读数冲掉，跨日后不能延用昨天的已签或未签状态
 trae-cn-device-shape.test.ts[TI5M]: F:用渠道包片段检查 TRAE 国内站设备字段的版本兼容与补丁保留 | R:code:vendor/channel-pack/pack.js | A:- | S:-
 trae-rotation-271.test.ts[TI8M]: F:切片执行真实 TRAE 换号、预算与可换号判定，验证按 tried 穷尽九账号、重复候选停止、HTTP 与 SSE 共用轮转及全失败诊断 | R:code:vendor/channel-pack/pack.js | A:- | S:未设 DSH_TRAE_MAX_ROTATE 时不设上限，非法值也无上限；4008、1005、4011 及账号级失败可换号，其它业务码流中途不重放；每次换号记录 tried 与可选冷却；全部失败列每账号原因，请求取消不再换号
+trae-v3-sse-4011-358.test.ts[TQ5T]: F:验证 SSE 4011 分支同时识别数字与字符串两种上游业务码形状 | R:code:vendor/channel-pack/pack.js | A:- | S:从 bundle 抬起真实表达式求值；旧 === 4011 只匹配数字，字符串形式会漏判导致误入冷却，现统一 String 比较
 ui-design-source.test.ts[TU6T]: F:检查页面布局类名、内嵌样式禁令、样式生成标识和仓库设计规范 | R:code:AGENTS.md,code:src/client/design-css.ts | A:- | S:生成标识断言不能替代重新提取与实际渲染比对
 update-check.test.ts[TV5S]: F:验证数字版本与预发行顺序、中英文更新小节提取和真实 README 可解析性 | R:code:src/update-check.ts,code:README.md | A:- | S:-
 upstream-error-classification.test.ts[TR6T]: F:测试上游响应中登录失效、额度耗尽、限流与终止性错误的区分 | R:code:src/upstream.ts | A:- | S:普通拒绝与特殊受限响应的用例分开维护
@@ -601,10 +600,13 @@ usage-ledger.test.ts[TD6S]: F:核对用量窗口顺序、分区账号分组、�
 usage-panel.test.ts[TU4T]: F:检查调用与回合文案分离且账号池页不再渲染旧用量行 | R:code:src/client/PoolCard.tsx,code:src/client/locales.ts | A:- | S:-
 usage-shim.test.ts[TD7M]: F:测试网关流式用量提取与透传、重试时统计归属和未发出请求时的空账 | R:code:src/shim.ts,code:src/stats.ts,code:src/upstream.ts | A:- | S:仅剥离纯用量帧，含正文的帧必须保留，多次尝试仍算一个回合
 usage-stats.test.ts[TA6M]: F:验证用量格式解析、解码耗时、按日与回合汇总及纯用量帧识别 | R:code:src/stats.ts | A:- | S:一次失败回合切换过账号也只计一次失败
+v359-followup.test.ts[TQ6M]: F:回归 v3.5.9 三处收口：deferred 文案、判死账号不再被签到打 401、客户端刷新绕过 90 秒缓存 | R:code:src/accounts.ts,code:src/web-status.ts,code:src/scheduler.ts | A:- | S:路由用假 webServer、上游计数桩、租约真实锁文件（DSH_HOME 指向临时目录），不触网不读用户数据；只驱动真实代码路径
 vendored-pack-fixes.test.ts[TR5T]: F:静态检查渠道包保留 TRAE 目录回退、Qoder 历史裁剪与旧请求字段移除 | R:code:vendor/channel-pack/pack.js | A:- | S:历史从最早轮次裁起，保留末条消息
+wb-credential-dead-ui-336.test.ts[TQ6M]: F:验证网关拒绝的登录与余额真为 0 分开显示，判死标记与失效文案贯穿状态到卡片 | R:code:src/accounts.ts,code:src/web-status.ts,code:src/upstream.ts,code:src/credential-errors.ts,code:src/client/pool-health.ts,code:src/client/lane-helpers.ts | A:- | S:用真实 poolWebStatus 与假上游，临时 DSH_HOME；网关整页拒绝判死，业务 401/非 JSON/网络异常不判死，读不到余额画 unknown 不画 0
 web-status-concurrency.test.ts[TP6S]: F:验证状态卡账号并行探测有上限、顺序稳定和少量输入时的并发收缩 | R:code:src/web-status.ts,code:src/accounts.ts | A:- | S:非正并发值按单工作者处理以免卡住
 windows-registry-encoding.test.ts[TI6S]: F:回归 Windows 注册表输出解码与中文安装目录的候选路径识别 | R:code:src/at-rest.ts | A:- | S:夹具目录是系统临时目录下 mkdtemp 出的中文路径，不再写死盘符；仅在可写 HKCU Uninstall 时运行，否则跳过；临时产物送回收站，注册表键在 finally 中删除
 workbuddy-catalog.test.ts[TB6T]: F:核对上游模型必填项、国际区静态覆盖及 Hy4 能力与窗口 | R:code:src/upstream.ts,code:src/catalog.ts | A:- | S:缺少标识或令牌限制的条目不应进入目录
+workbuddy-reliability.test.ts[TQ8L]: F:覆盖 WorkBuddy 四类失效模式：轮换未落盘、并发刷新、过期重花、429 重置时间不可读 | R:code:src/accounts.ts,code:src/upstream.ts,code:src/account-store.ts | A:- | S:全为 mock，刷新与聊天端点用记录型 fetch，存储在临时 DSH_HOME；不触厂商，验证轮换链被撤销、并发锁、30 分钟重花与限流重置解析
 
 ===/<repository>/tools/aoci/===
 LICENSE[SV7S]: F:规定 AOCI 的 FSL-1.1-MIT 许可用途、再分发条件和未来许可 | R:code:tools/aoci/NOTICE | A:- | S:再分发应附条款或链接并保留版权，各版本公开满两周年才生效未来 MIT 许可
@@ -619,65 +621,9 @@ bump-version.mjs[OV6T]: F:校验三段式版本号，依次写入包、前端版
 check-build-baseline.mjs[XV6S]: F:核对源码与三份产物中的版本一致，并可在临时副本重建后逐文件比对产物 | R:code:package.json,code:src/version.ts,code:.release-please-manifest.json | A:checkVersions,rebuildAndCompare | S:以源码 package.json 的版本为唯一权威基线。找版本常量前先剥 JS 注释，避免注释里的示例值撞词。比对用内容哈希：先归一化 CRLF，否则 autocrlf 检出会把仅换行不同的产物误判为 DIFF。重建只在临时副本进行，不改动也不提交仓库内产物
 check-release-please-pr.mjs[XV7S]: F:判定构建基线检查是否可对 release-please 版本 PR 豁免，并分页读取 PR 全部变更文件 | R:code:.github/workflows/ci.yml,code:.github/workflows/release-please.yml,code:tools/check-build-baseline.mjs | A:releasePleaseDecision,listPullRequestFiles,RELEASE_PLEASE_BRANCH_PREFIX,RELEASE_PLEASE_MANAGED_FILES | S:豁免必须同时满足同仓库非 fork、release-please-- 分支、变更文件严格限于四个受管文件；任一读取失败或未知输入失败闭合。用 gh api --paginate 取全部文件并同时检查 previous_filename，输出到 GITHUB_OUTPUT 前清洗换行，防止伪造第二个输出
 create-release.mjs[OV7S]: F:检查标签、正文和更新日志后，以维护者身份创建 GitHub 正式发行 | R:code:CHANGELOG.md | A:- | S:实际要求标签提交等于 main 顶端，创建的是公开最新发行，不能作为只读验证执行
-doubao-activity.mjs[XO3S]: F:历史豆包活动界面交互诊断，记录页面行为 | R:- | A:- | S:会操作真实页面并写本地记录，不作离线测试
-doubao-campaign.mjs[XO3T]: F:独立查看豆包活动任务结构、分值和完成情况 | R:- | A:- | S:会把返回数据写入本地文件
-doubao-card.mjs[XO3T]: F:历史诊断脚本，比较豆包活动卡缺失与页面返回状态 | R:- | A:- | S:依赖实时页面环境
-doubao-catalog-probe.mjs[XO3T]: F:对照豆包页面与模型目录的错误响应 | R:- | A:- | S:涉及实际网络请求
-doubao-chat-probe.mjs[XO3S]: F:豆包聊天响应格式诊断，区分流式片段和普通错误正文 | R:- | A:- | S:会保存原始响应，输出不应进入仓库
-doubao-checkin.mjs[XO3T]: F:历史活动列表与签到结果检查工具 | R:- | A:- | S:可能改变线上活动状态
-doubao-checkin2.mjs[XO3T]: F:历史豆包签到拒绝与额度记录对照实验 | R:- | A:- | S:涉及真实服务，不作为单元测试
-doubao-claim-all.mjs[XW3T]: F:历史豆包活动任务批量领取实验 | R:- | A:- | S:可能改变真实账号积分与任务状态
-doubao-claim.mjs[XO3T]: F:对比豆包任务领取和签到的返回结果 | R:- | A:- | S:具有实际领取副作用
-doubao-click-signin.mjs[XO3S]: F:记录豆包客户端签到界面交互结果的历史工具 | R:- | A:- | S:会触发实际操作并保存交互数据
-doubao-client-signin.mjs[XO3T]: F:对照豆包桌面端相关活动状态和签到结果 | R:- | A:- | S:涉及真实账号，不纳入离线验证
-doubao-client-watch.mjs[XO3T]: F:历史桌面活动观察脚本，输出事件和响应摘要 | R:- | A:- | S:输出可能包含私有数据，不应纳入共享日志
-doubao-drive.mjs[XU3S]: F:历史工作页交互实验，记录操作后的页面状态 | R:- | A:- | S:会改变正在使用的页面
-doubao-dump.mjs[XO3T]: F:按字段路径列出活动文档非空内容的本地诊断工具 | R:- | A:- | S:输出包含账号相关数据，不宜共享
-doubao-explore.mjs[XO3T]: F:记录豆包活动页加载情况的历史实验 | R:- | A:- | S:会生成本地记录文件
-doubao-final-check.mjs[XO3T]: F:历史活动资格排查，对照同一账号不同任务结果 | R:- | A:- | S:有线上状态变更风险
-doubao-find-banner.mjs[XU3T]: F:检查豆包页面的签到横幅、对话框和抽屉可见状态 | R:- | A:- | S:-
-doubao-find-sign.mjs[XO2T]: F:历史页面能力调查脚本，关注客户端请求处理边界 | R:- | A:- | S:仅属实验，不能当作产品接口契约
-doubao-find-signin.mjs[XU3T]: F:检查普通会话页是否显示每日签到入口 | R:- | A:- | S:-
-doubao-ids.mjs[XO2T]: F:历史豆包活动任务标识与额度记录对照实验 | R:- | A:- | S:依赖实时账号数据
-doubao-inpage.mjs[XO3S]: F:观察工作模式对话事件和应答文本的页面实验 | R:- | A:- | S:会实际发起对话，结果可能包含私有内容
-doubao-intercept.mjs[XO2S]: F:历史交互实验，涉及对进行中聊天请求的修改 | R:- | A:- | S:会改变实际发送内容，不属于只读诊断
-doubao-page-probe.mjs[XO2T]: F:比较豆包在线页面两项调用的响应 | R:- | A:- | S:不能离线复现
-doubao-page-signin.mjs[XO3T]: F:历史豆包页面签到行为实验 | R:- | A:- | S:会尝试改变账号活动状态
-doubao-pick-model.mjs[XU3S]: F:检查选中模型与发送行为是否对应的页面实验 | R:- | A:- | S:涉及真实发送操作
-doubao-picker.mjs[XU3S]: F:历史模型选择器调查，观察目录和积分倍率的展示来源 | R:- | A:- | S:会干预页面运行环境
-doubao-picker2.mjs[XU3S]: F:工作视图下模型选择器加载过程的另一组实验 | R:- | A:- | S:会切换页面并保存本地诊断文件
-doubao-qr-probe.mjs[XI3M]: F:脱离插件的历史豆包扫码登录流程检查 | R:- | A:- | S:涉及真实登录数据，不用于无人值守回归
-doubao-qr-web.mjs[XI3M]: F:提供独立本地页面的扫码登录实验 | R:- | A:- | S:会开启本地服务并处理真实登录信息，不纳入自动测试
-doubao-record.mjs[XO2S]: F:历史豆包页面交互记录工具 | R:- | A:- | S:涉及用户活动数据，记录不应公开
-doubao-replay.mjs[XO2S]: F:历史聊天请求实验，涉及既有交互数据和在线发送 | R:- | A:- | S:可能重复产生真实请求，不作离线回归
-doubao-sign.mjs[XI2T]: F:历史客户端协议兼容实验，关注不同构建的行为差异 | R:- | A:- | S:依赖实际浏览器环境，不能视为稳定接口
-doubao-signed.mjs[XI2M]: F:历史豆包页面对话兼容实验，观察结果事件 | R:- | A:- | S:真实聊天有外部副作用
-doubao-signin.mjs[XU3T]: F:观察工作界面签到卡展示与交互的历史实验 | R:- | A:- | S:可能触发真实签到
-doubao-signin2.mjs[XU3S]: F:历史签到引导横幅定位与交互诊断 | R:- | A:- | S:依赖页面当前可见内容
-doubao-signin3.mjs[XW3T]: F:历史签到及活动任务领取结果对照 | R:- | A:- | S:可能修改活动状态并输出原始记录
-doubao-signin4.mjs[XW3T]: F:独立检查页面内签到与活动数据的一致性 | R:- | A:- | S:在线实验，不属于插件例行任务
-doubao-signin5.mjs[XW3T]: F:历史活动卡交互与签到状态联动实验 | R:- | A:- | S:涉及实际活动上报
-doubao-signout.mjs[XI3T]: F:用于人工换号流程的浏览器退出登录实验 | R:- | A:- | S:会改变用户当前登录状态
-doubao-tasks.mjs[XO3T]: F:对照活动详情、额度记录与任务领取类型的诊断脚本 | R:- | A:- | S:涉及实际账号任务数据
-doubao-think-probe.mjs[XO3T]: F:统计响应片段类型与推理展示字段的有无 | R:- | A:- | S:-
-doubao-ug-probe.mjs[XO2T]: F:历史激励活动界面数据调查，关注签到卡是否返回 | R:- | A:- | S:会读取在线活动信息
-doubao-verify-models.mjs[XQ3S]: F:历史模型可用性实测工具，用于对照选择器内的目录 | R:- | A:- | S:会产生多次真实请求，可能消耗配额
-doubao-why.mjs[XO2T]: F:历史账号初始化状态与签到结果关系调查 | R:- | A:- | S:含修改偏好的操作，不是纯查询
-doubao-work-probe.mjs[XO3M]: F:历史豆包工作模式单轮对话与运行环境实验 | R:- | A:- | S:会发送实际消息并落盘原始响应
 make-community-qr.mjs[XV5S]: F:裁剪并编码两份社区邀请图，生成客户端内嵌资源模块 | R:code:src/client/community-qr.ts | A:- | S:依赖外部图源与 Pillow，独立于正常构建
-patch-pack-codearts-403.mjs[XV5S]: F:维护渠道包内 CodeArts 拒绝响应分类补丁 | R:code:vendor/channel-pack/pack.js,code:tests/pack-codearts-403.test.ts | A:- | S:按标记跳过重复修改，直接写入打包文件
-patch-pack-codearts-detail.mjs[XO5T]: F:维护 CodeArts 状态异常保留上游错误详情的补丁 | R:code:vendor/channel-pack/pack.js,code:tests/pack-codearts-403.test.ts | A:- | S:目标抛错语句必须唯一匹配
-patch-pack-codearts-heal.mjs[XV5S]: F:维护 CodeArts 过期状态处理的本地渠道包修订 | R:code:vendor/channel-pack/pack.js,code:tests/pack-codearts-expired-heal.test.ts | A:- | S:直接修改供应商构建件，更新包时需复核
-patch-pack-codearts-refresh-reuse.mjs[XV5S]: F:维护 CodeArts 续期失败分类的渠道特有兼容改动 | R:code:vendor/channel-pack/pack.js,code:tests/pack-codearts-refresh-reuse.test.ts | A:- | S:保留现有终态错误类型
-patch-pack-codearts-rotate.mjs[XV5S]: F:维护 CodeArts 账号异常处理与请求错误正文保留的历史补丁 | R:code:vendor/channel-pack/pack.js,code:tests/pack-codearts-403.test.ts | A:- | S:与单独详情补丁涉及同一错误分支
-patch-pack-codearts-ua.mjs[XV4T]: F:渠道包中 CodeArts 客户端标识的历史兼容补丁 | R:code:vendor/channel-pack/pack.js | A:- | S:会改写分发文件
-patch-pack-codex-banner.mjs[XV4T]: F:渠道包系统提示文本的历史兼容改写工具 | R:code:vendor/channel-pack/pack.js | A:- | S:直接改写供应商产物，并保留原文件换行
-patch-pack-error-kinds.mjs[XR5S]: F:维护渠道包权益缺失与 Qoder 嵌套错误的分类和错误文案 | R:code:vendor/channel-pack/pack.js | A:- | S:依赖打包文本锚点，标记存在时跳过
-patch-pack-lane-name.mjs[XU5S]: F:局部调整渠道包内 WorkBuddy 的选择器展示名以对应插件名录 | R:code:vendor/channel-pack/pack.js,code:src/channels.ts,code:tools/patch-pack-lane-selection.mjs | A:- | S:依赖已插入的选择辅助函数，不修改上游通用产品名称
-patch-pack-lane-polarity.mjs[XC7S]: F:修复渠道选择反转，按实际名录生成禁用集合并更新各适配器调用点 | R:code:vendor/channel-pack/pack.js,code:tools/patch-pack-lane-selection.mjs,code:tests/pack-lane-allowed-polarity.test.ts | A:- | S:需要旧的选择函数已存在，使用各自的名录并处理声明先后顺序
-patch-pack-lane-selection.mjs[XC6T]: F:向渠道包接入插件发布的分区模型选择并替换多个适配器过滤入口 | R:code:vendor/channel-pack/pack.js,code:src/model-switch-bridge.ts,code:tools/patch-pack-lane-polarity.mjs | A:- | S:此旧脚本返回允许集合，消费者读取禁用集合，单独应用会反转勾选
-patch-pack-trae-device.mjs[XV5S]: F:维护渠道包 TRAE 国内站设备字段格式的历史兼容补丁 | R:code:vendor/channel-pack/pack.js,code:tests/trae-cn-device-shape.test.ts | A:- | S:逐处识别已应用的更改，升级渠道包时需核对上游实现
 probe-card-render.mjs[XQ5M]: F:临时编译外壳组件，用模拟钩子和点击检查旧社区入口是否重新渲染 | R:code:src/client/shell.tsx,code:src/client/community-qr.ts | A:- | S:会清理 .probe-shell，且不使用真实 DOM，不能代替浏览器布局检查
+probe-channel-web.mjs[TZ5S]: F:CodeArts/Qoder 渠道 Web 面的只读探针，生成随机数据驱动插件自身路由并断言信封与状态码 | R:code:src/web-status.ts,code:vendor/channel-pack/pack.js | A:randomId,rpcEnvelope,describeResult,redact,runProbe,unwrap | S:仅 GET/POST 读本地状态的路由，不写不领取不调模型；访问令牌从 XDPOOL_TOKEN 读取且绝不打印，所有输出经 redact 脱敏，等上游方法落地只换调用点
 verify-release-body.mjs[XV5T]: F:比对历史 2.5.1 发行说明中的修复主张、二维码尺寸和源码片段 | R:code:CHANGELOG.md,code:src/client/RoutingPage.tsx,code:src/client/ChannelPoolSection.tsx,code:src/client/community-qr.ts | A:- | S:检查项与版本绑定，不可充当通用发行验收
 
 ===/<repository>/vendor/channel-pack/===
@@ -689,3 +635,4 @@ PROVENANCE.md[SV6T]: F:记录渠道包的上游来源、吸收提交、四个文
 process-lock-holder.mts[TQ4T]: F:跨进程锁测试用的持有者子进程，取得锁后驻留直到被结束 | R:code:src/store-process-lock.ts | A:- | S:-
 process-lock-worker.mts[TQ4T]: F:跨进程锁实测用的子进程，在锁内对同一 JSON 计数器做一次读-改-写 | R:code:src/store-process-lock.ts | A:- | S:读到旧值后故意停留 WORK_MS 毫秒以放大竞态窗口；无互斥时多个进程会覆盖同一旧值，最终计数小于进程数
 r1c-child.mts[TQ5T]: F:跨进程写入复现用的子进程，按角色写组或组合并在首次换档前停驻 | R:code:src/store.ts | A:- | S:通过修改 node:fs/promises 的默认导出并调用 syncBuiltinESMExports 注入换档拦截
+
