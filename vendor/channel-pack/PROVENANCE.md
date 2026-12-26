@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3149650 | `fe07588460c54520546c00309b0c73f905d21f44674455051b275ab017490470` |
+| `pack.js` | 3150641 | `c9cec6b4c34a7918a88bd6242e6e7b495da7e0feb984010668d09340deeac0cf` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -137,7 +137,7 @@
 
 ### TRAE Agent V3 代码审查返工（2 处新增 `[xdpool-local]` 标记）
 
-同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 / 21 / 22 步追加（仍是幂等 + 锚点唯一，
+同一轮由 `tools/patch-pack-trae-v3.mjs` 第 18 / 19 / 20 / 21 / 22 / 23 步追加（仍是幂等 + 锚点唯一，
 回跑输出 `already applied`；`pack.js` 字节与摘要随该轮重算）：
 
 - **`Task` 参数校验改为严格 fail-closed**：`traeAgentV3ArgsFit` 原先在「宿主没给
@@ -164,6 +164,13 @@
   无从判断哪些字段必填，按 fail-closed 直接拒绝，而不是当成「全都可选」放行；
   `required: []` 表示「确实没有必填字段」，属于已声明，照常放行。顶层与嵌套对象共用
   `traeAgentV3ObjectFits`，因此两层都要求显式声明。
+- **第 23 步（第五轮审查）**：`traeAgentV3ValueFits` 里 `nullable` 的 `null` 快速返回
+  原先排在「对象类 schema 必须显式声明合法 `required`」之前，导致
+  `{type:["object","null"], nullable:true, properties:{…}}` 缺 `required` 时传 `null`
+  会直接放行。现在这道**只看 schema 本身**的检查（`traeAgentV3IsObjectSchema` +
+  `traeAgentV3RequiredDeclared`）提前到 `nullable` 之前：口径与 `traeAgentV3ObjectFits`
+  一致（`type` 含 `object`，或带 `properties` / `additionalProperties`），不因
+  `value === null` 而跳过；`required: []` 仍视为已声明放行。
 - **凭据脱敏统一到 `traeAgentV3Scrub`**：字段名大小写不敏感，`camelCase` /
   `snake_case` / `kebab-case` 都算（`accessToken` / `refreshToken` / `idToken` /
   `sessionToken` / `apiKey` / `clientSecret` / `password` / `cookie` /
@@ -179,6 +186,8 @@
 的约束关键字拦截、递归结构（`items` / 嵌套对象 / `additionalProperties`）按声明校验、
 `required` 缺失的独立用例（顶层 / 嵌套 / 只给可选字段）、`oneOf` 恰好一个分支、
 `schema` 本身缺 `required`（顶层与嵌套，参数齐备也拒绝；`required: []` 放行）、
+`nullable` + `type:["object","null"]` 缺 `required` 时传 `null` 也不得放行（顶层与嵌套 +
+事件级）、
 `nullable` 不绕过类型与结构检查（含 `enum`），以及合法参数（含 `enum` 与可选字段省略）放行、
 camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与错误消息里均被抹掉、
 诊断字段（endpoint / 状态 / 槽位数 / 两个准入头）不受影响。

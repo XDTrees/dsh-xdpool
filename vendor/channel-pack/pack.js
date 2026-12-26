@@ -42085,6 +42085,16 @@ function traeAgentV3ArrayFits(schema, value) {
 }
 // required 是否齐备：单独一个判定，先于类型分支执行。值不是对象时由类型检查兜住
 // （这里只负责「形状合法的 required 列表 + 对象值必须齐备」）。
+// 对象类 schema 的口径与 traeAgentV3ObjectFits 一致：type 含 object，或带对象结构字段。
+function traeAgentV3IsObjectSchema(schema, types) {
+  if (types.includes("object")) return true;
+  return traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "additionalProperties");
+}
+// 只看 schema：是否显式声明了合法的 required（空数组也算已声明）。
+function traeAgentV3RequiredDeclared(schema) {
+  if (!traeAgentV3Has(schema, "required")) return false;
+  return Array.isArray(schema.required) && schema.required.every((key) => typeof key === "string" && key.length > 0);
+}
 function traeAgentV3RequiredFits(schema, value) {
   if (!traeAgentV3Has(schema, "required")) return true;
   if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
@@ -42126,6 +42136,10 @@ function traeAgentV3ValueFits(schema, value) {
   if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
   if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
   if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  // 对象类 schema 的 required 声明检查必须在 nullable 之前：它只看 schema 本身，
+  // 不因 value 是 null 而跳过，否则 {type:["object","null"], nullable:true} 缺 required
+  // 时会绕过 fail-closed。顶层与嵌套都经过这里。
+  if (traeAgentV3IsObjectSchema(schema, types) && !traeAgentV3RequiredDeclared(schema)) return false;
   if (value === null && schema.nullable === true) return true;
   const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
   if (matched.length === 0) return false;

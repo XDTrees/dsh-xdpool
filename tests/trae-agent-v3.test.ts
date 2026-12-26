@@ -146,6 +146,7 @@ function v3Module() {
        traeAgentV3FailureDigest, classifyTraeError, isTrae4011, isTraeAccessRejected,
        shouldRotateTraeAccount, recordsTraeRateLimit, traeRetryAfterMs,
        traeAgentV3Scrub, traeAgentV3BodySummary, traeAgentV3RememberFailure, traeAgentV3Error,
+       traeAgentV3ValueFits,
      };`,
   )(env) as {
     traeAgentV3Seal: (plain: string) => { body: string, pin: string, at: string }
@@ -176,6 +177,7 @@ function v3Module() {
     traeAgentV3BodySummary: (text: unknown) => string
     traeAgentV3RememberFailure: (status: number, text: string, task?: unknown, headers?: Record<string, string>) => void
     traeAgentV3Error: (why: { status: number, code: unknown, message: string }) => TestLlmError
+    traeAgentV3ValueFits: (schema: unknown, value: unknown) => boolean
   }
 }
 
@@ -1339,6 +1341,42 @@ describe('Task → subagent 受控映射', () => {
     // nullable 也不能跳过 enum
     const enumNull = await drain(agentEvents(taskTurn('{"note":null}'), build({ type: 'string', enum: ['a'], nullable: true })))
     expect(toolBlocks(enumNull.chunks)).toHaveLength(0)
+  })
+
+  it('nullable + type:["object","null"] 不得绕过 required 声明检查', async () => {
+    const v3 = v3Module()
+    const objNull = (extra: Record<string, unknown> = {}) => ({
+      type: ['object', 'null'],
+      nullable: true,
+      properties: { prompt: { type: 'string' } },
+      ...extra,
+    })
+
+    // 顶层：缺 required 时，null 与普通对象都必须拒绝（结构检查只看 schema）。
+    expect(v3.traeAgentV3ValueFits(objNull(), null)).toBe(false)
+    expect(v3.traeAgentV3ValueFits(objNull(), { prompt: 'x' })).toBe(false)
+    // 顶层正向对照：required: [] 属已声明。
+    expect(v3.traeAgentV3ValueFits(objNull({ required: [] }), null)).toBe(true)
+    expect(v3.traeAgentV3ValueFits(objNull({ required: [] }), { prompt: 'x' })).toBe(true)
+
+    // 嵌套：同一份逻辑经 traeAgentV3ValueFits 递归生效。
+    const nested = (box: Record<string, unknown>) => ({ type: 'object', required: ['box'], properties: { box } })
+    expect(v3.traeAgentV3ValueFits(nested(objNull()), { box: null })).toBe(false)
+    expect(v3.traeAgentV3ValueFits(nested(objNull({ required: [] })), { box: null })).toBe(true)
+
+    // 非对象 schema 的 nullable 不受影响。
+    expect(v3.traeAgentV3ValueFits({ type: 'string', nullable: true }, null)).toBe(true)
+
+    // 事件级：嵌套对象传 null，缺 required 的调用不得 emit。
+    const wrap = (box: Record<string, unknown>) => [{
+      name: 'subagent',
+      parameters: { type: 'object', required: ['box'], properties: { box } },
+    }]
+    const blocked = await drain(agentEvents(taskTurn('{"box":null}'), wrap(objNull())))
+    expect(toolBlocks(blocked.chunks)).toHaveLength(0)
+
+    const allowed = await drain(agentEvents(taskTurn('{"box":null}'), wrap(objNull({ required: [] }))))
+    expect(toolBlocks(allowed.chunks).map(block => block.name)).toEqual(['subagent'])
   })
 
   it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {

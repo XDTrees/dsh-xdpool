@@ -2084,6 +2084,41 @@ replaceOnce(
   '// fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。',
 )
 
+// 23. 代码审查第五轮：`nullable` 的 null 快速返回原先排在「对象类 schema 必须显式
+//     声明 required」之前，`{type:["object","null"], nullable:true, properties:{…}}`
+//     缺 required 时传 null 会直接 return true，绕过 fail-closed。这里把这道**只看
+//     schema 本身**的结构检查提到 nullable 之前；顶层与嵌套都走同一条
+//     `traeAgentV3ValueFits`，不需要改 `traeAgentV3ObjectFits` 的既有判定。
+insertOnce(
+  'function traeAgentV3RequiredFits(schema, value) {',
+  String.raw`// 对象类 schema 的口径与 traeAgentV3ObjectFits 一致：type 含 object，或带对象结构字段。
+function traeAgentV3IsObjectSchema(schema, types) {
+  if (types.includes("object")) return true;
+  return traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "additionalProperties");
+}
+// 只看 schema：是否显式声明了合法的 required（空数组也算已声明）。
+function traeAgentV3RequiredDeclared(schema) {
+  if (!traeAgentV3Has(schema, "required")) return false;
+  return Array.isArray(schema.required) && schema.required.every((key) => typeof key === "string" && key.length > 0);
+}
+`,
+  'function traeAgentV3RequiredDeclared(schema) {',
+  'trae agent v3 required declared helpers',
+)
+
+replaceOnce(
+  String.raw`  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  if (value === null && schema.nullable === true) return true;`,
+  String.raw`  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
+  // 对象类 schema 的 required 声明检查必须在 nullable 之前：它只看 schema 本身，
+  // 不因 value 是 null 而跳过，否则 {type:["object","null"], nullable:true} 缺 required
+  // 时会绕过 fail-closed。顶层与嵌套都经过这里。
+  if (traeAgentV3IsObjectSchema(schema, types) && !traeAgentV3RequiredDeclared(schema)) return false;
+  if (value === null && schema.nullable === true) return true;`,
+  'trae agent v3 required declared before nullable',
+  '// 对象类 schema 的 required 声明检查必须在 nullable 之前',
+)
+
 if (!changed) {
   console.log('already patched — nothing to do')
   process.exit(0)
