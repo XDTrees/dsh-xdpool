@@ -10,12 +10,19 @@
  *      最后一轮用户消息带图片跳过，早前轮次图片替换为占位符；
  *   3. 模型名：`foo-max` 剥离 `-max`，目录里的 `qwen4-max` 保留原名；
  *   4. 工具：`mcp_tool_name` map、分片 `tool_call` 聚合、`run_mcp` 拆包剥离 `client_`；
+ *      `available_tool_list` 补足 16 槽；回包只放行宿主声明过的工具名（占位名、
+ *      Trae 内部工具、未声明的 `run_mcp` / 裸工具名一律拦截，Task 只在宿主声明了
+ *      唯一 `subagent` 且参数兼容时才映射）；
  *   5. SSE：`thought` 正文与 `reasoning_content` 分离、正常 `turn_completion`、
  *      缺 `turn_completion` / 空输出报错；
  *   6. 状态机（真实的 `stream()` + 真实的 `agentV3Turn` / `agentV3Events`，只有
  *      `fetch` 与 chat 的 `send` 是假的）：chat 全 4011 → task 200 且不进冷却、
  *      1 小时内直走 V3；task 请求级拒绝 → 保留粘性、原错误抛出、不冷却；task
  *      账号级 4011 → 清粘性并回到既有轮换。
+ *   7. 2026-12-26 准入：`X-Helios` / `X-Medusa` 必须同时非空（否则 HTTP 403
+ *      `access_rejected [U002]`），且这类端点级拒绝不换号、不写冷却、不刷新 token；
+ *      **顺序**是 chat 被拒后先试一次 agent task，task 也拒绝 / 回退不可用才收口 ——
+ *      chat 与 task 是两条各自校验请求头与工具槽的路径，前者 403 不代表后者也 403。
  *
  * 全部使用假凭据（`device_id` / `machine_id` 都是明显的测试值），不联网、不读写
  * 用户数据。
@@ -135,6 +142,9 @@ function v3Module() {
        traeAgentV3Seal, traeAgentV3Unseal, traeAgentV3Enterprise, traeAgentV3Device, traeAgentV3Flatten,
        traeAgentV3Tools, traeAgentV3MergeArgs, traeAgentV3UnwrapCall, traeAgentV3RefusedRequest,
        traeAgentV3StickyKey, traeAgentV3Held, traeAgentV3Hold, traeAgentV3Release, traeAgentV3WhyOf,
+       traeAgentV3Headers, traeAgentV3Available, traeAgentV3CallBlocked,
+       traeAgentV3FailureDigest, classifyTraeError, isTrae4011, isTraeAccessRejected,
+       shouldRotateTraeAccount, recordsTraeRateLimit, traeRetryAfterMs,
      };`,
   )(env) as {
     traeAgentV3Seal: (plain: string) => { body: string, pin: string, at: string }
@@ -142,9 +152,19 @@ function v3Module() {
     traeAgentV3Enterprise: (credential: Record<string, unknown>) => boolean
     traeAgentV3Device: (credential: Record<string, unknown>) => { deviceId: string, machineId: string }
     traeAgentV3Flatten: (messages: unknown[]) => { prompt: string, system: string } | null
-    traeAgentV3Tools: (tools: unknown[], toolChoice?: unknown) => { list: Array<Record<string, unknown>>, names: Record<string, string[]>, declared: string[] }
+    traeAgentV3Tools: (tools: unknown[], toolChoice?: unknown) => { list: Array<Record<string, unknown>>, names: Record<string, string[]>, declared: string[], available: string[] }
     traeAgentV3MergeArgs: (pieces: unknown[]) => Record<string, unknown>
-    traeAgentV3UnwrapCall: (name: string, args: Record<string, unknown>, declared: Set<string>) => { name: string, args: Record<string, unknown> }
+    traeAgentV3UnwrapCall: (name: string, args: Record<string, unknown>, declared: Set<string>, schemas?: Map<string, unknown>) => { name: string, args: Record<string, unknown> }
+    traeAgentV3Headers: (credential: Record<string, unknown>, product: Record<string, unknown>, device: { deviceId: string, machineId: string }, sealed: { body: string, pin: string, at: string }) => Record<string, string>
+    traeAgentV3Available: (names: string[]) => string[]
+    traeAgentV3CallBlocked: (name: string, declared: Set<string>) => boolean
+    traeAgentV3FailureDigest: () => Record<string, unknown> | null
+    classifyTraeError: (status: number, body: string) => string
+    isTrae4011: (raw: unknown) => boolean
+    isTraeAccessRejected: (status: number, body: string) => boolean
+    shouldRotateTraeAccount: (kind: string) => boolean
+    recordsTraeRateLimit: (kind: string) => boolean
+    traeRetryAfterMs: (headers: { get: (name: string) => string | null }) => number | undefined
     traeAgentV3RefusedRequest: (why: { status: number, code: unknown, message: string }) => boolean
     traeAgentV3StickyKey: (credential: Record<string, unknown>, accountId: string) => string
     traeAgentV3Held: (key: string) => boolean
@@ -166,12 +186,14 @@ function adapterClass() {
        constructor(host) { Object.assign(this, host); }
        ${v3MethodsSource}
        ${streamSource}
+       agentV3FailureDigest() { return traeAgentV3FailureDigest(); }
      };`,
   )(env) as new (host: Record<string, unknown>) => {
     stream: (options: Record<string, unknown>) => AsyncGenerator<Record<string, unknown>>
     agentV3Model: (model: string) => string
     agentV3Eligible: (credential: Record<string, unknown>, options: Record<string, unknown>) => boolean
     agentV3Task: (credential: Record<string, unknown>, options: Record<string, unknown>) => Record<string, unknown> | null
+    agentV3FailureDigest: () => Record<string, unknown> | null
   }
 }
 
@@ -211,6 +233,34 @@ async function drain(iterator: AsyncGenerator<Record<string, unknown>>): Promise
 afterEach(() => {
   vi.useRealTimers()
 })
+
+/** 真实 `agentV3Events` 跑一段 SSE；tools 就是宿主声明的工具清单。 */
+function agentEvents(sseText: string, tools: unknown[]) {
+  const Adapter = adapterClass()
+  const host = new Adapter({
+    product: { agentHost: 'https://trae-api-cn.mchost.guru', appId: 'app' },
+    remoteMeta: new Map(),
+    fallbackIndex: new Map(),
+    options: { model: 'glm-5.2', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], tools },
+  })
+  return (host as unknown as { agentV3Events: (r: Response, o: unknown, k: string) => AsyncGenerator<Record<string, unknown>> })
+    .agentV3Events(response(200, sseText, 'text/event-stream'), { tools }, 'sticky-key')
+}
+
+/** 一段带正文 + 若干 tool_call 的 agent task 回包。 */
+function toolTurn(events: Array<[string, unknown]>): string {
+  return sse([
+    ['thought', { thought: '我来调用工具' }],
+    ...events,
+    ['turn_completion', { finish_reason: 'tool_calls' }],
+  ])
+}
+
+function toolBlocks(chunks: Array<Record<string, unknown>>): Array<{ name: string, arguments: string }> {
+  return chunks
+    .filter(chunk => chunk.type === 'block-end' && (chunk.block as { type?: string })?.type === 'tool-call')
+    .map(chunk => chunk.block as { name: string, arguments: string })
+}
 
 describe('Agent V3 封包（AES-256-GCM + pin + AAD）', () => {
   it('seal / unseal 往返，pin 是 16 hex、at 是 Unix 秒，body 带 nonce 与 tag', () => {
@@ -259,6 +309,10 @@ describe('Agent V3 准入与设备号', () => {
     expect(legacy.deviceId).toMatch(/^\d{15}$/)
     expect(legacy.deviceId).not.toBe('1234567890123456')
     expect(legacy.machineId).toMatch(/^[0-9a-f]{64}$/)
+    // X-Device-Id 只接受纯十进制且 0 < id ≤ 4503599627370494：派生值必须落在这个区间，
+    // 不能回退成 32 位 hex，也不能越界。
+    expect(BigInt(legacy.deviceId) > 0n).toBe(true)
+    expect(BigInt(legacy.deviceId) <= 4503599627370494n).toBe(true)
     // 同一凭据派生结果稳定，不会每次请求漂移。
     expect(v3.traeAgentV3Device(fakeCredential({ device_id: '1234567890123456', machine_id: 'b'.repeat(32) }))).toEqual(legacy)
   })
@@ -311,7 +365,7 @@ describe('Agent V3 工具协议', () => {
     expect(server.defer_loading_server_name).toBe('client')
     expect(server.tools[0]?.full_label).toBe('client_get_time')
     expect(typeof server.tools[0]?.input_schema).toBe('string')
-    expect(v3.traeAgentV3Tools([{ name: 'a' }], 'none')).toEqual({ list: [], names: {}, declared: [] })
+    expect(v3.traeAgentV3Tools([{ name: 'a' }], 'none')).toMatchObject({ list: [], names: {}, declared: [] })
   })
 
   it('分片 tool_call 按 id 聚合，run_mcp 拆包并剥离 client_ 前缀', () => {
@@ -466,6 +520,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     const fetched: Array<{ url: string, headers: Record<string, string>, body: string }> = []
     const sent: number[] = []
     const rateLimited: string[] = []
+    const refreshed: number[] = []
     const accounts: Record<string, Record<string, unknown>> = {
       'acc-1': fakeCredential(),
       'acc-2': fakeCredential({ device_id: '987654321098765', machine_id: 'c'.repeat(64) }),
@@ -495,7 +550,9 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
         model: 'glm-5.2',
         messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
         resolveCredential: async () => accounts['acc-1'],
-        refresh: async () => undefined,
+        refresh: async () => {
+          refreshed.push(Date.now())
+        },
         accountPool: pool,
       },
       async send() {
@@ -523,7 +580,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
         return { credential: id.credential, accountId: id.entry.id }
       },
     }) as unknown as Record<string, unknown>, { remoteMeta: new Map(), fallbackIndex: new Map() })
-    return { host, fetched, sent, rateLimited }
+    return { host, fetched, sent, rateLimited, refreshed }
   }
 
   const chat4011 = () => response(429, '{"code":4011,"message":"exceeded the rate limit"}')
@@ -656,18 +713,21 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     expect(chunks.map(chunk => chunk.type)).not.toContain('finish')
   })
 
-  it('V3 输出工具调用后收到 4011：不换号、不冷却、工具调用不重放', async () => {
+  // 工具调用在**还原出宿主工具名之前**不会交给宿主（否则 run_mcp / Task 这些上游
+  // 名字会直接泄漏）。所以「只收到工具分片就出错」时宿主什么都没看到，换号是安全的
+  // —— 与「正文/思考已交出后不换号」不是同一件事。
+  it('V3 只收到工具分片就收到 4011：宿主未收到任何块，可以换号且不重放工具调用', async () => {
     const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [v3ToolThenError(4011)] }
     const { host, fetched, sent, rateLimited } = makeAdapter(scenario)
     const options = (host as unknown as { options: Record<string, unknown> }).options
 
     const { chunks, error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
-    expect(error?.message).toContain('4011')
-    expect(sent).toHaveLength(1)
+    expect(error).toBeUndefined()
+    expect(sent).toHaveLength(2)
     expect(fetched).toHaveLength(1)
-    expect(rateLimited).toEqual([])
-    expect(chunks.filter(chunk => chunk.type === 'tool-call-delta')).toHaveLength(1)
-    expect(chunks.map(chunk => chunk.type)).not.toContain('finish')
+    expect(rateLimited).toEqual(['acc-1'])
+    expect(chunks.filter(chunk => chunk.type === 'tool-call-delta')).toHaveLength(0)
+    expect(chunks.find(chunk => chunk.type === 'text-delta')?.text).toBe('chat')
   })
 
   it('V3 尚未输出任何内容时收到 4011：仍按账号级失败换号并冷却', async () => {
@@ -734,6 +794,381 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     expect(fetched).toHaveLength(1)
     expect(rateLimited).toEqual([])
     expect(chunks.filter(chunk => chunk.type === 'text-delta')).toHaveLength(1)
+  })
+
+  // 2026-12-26：`HTTP 403 {"code":4011,"message":"access_rejected [U002]"}` 是端点级
+  // 请求形状拒绝。它带着 4011，旧分类会落进 soft-rate → 写 1 小时冷却 + 刷新 token +
+  // 连续换号，把一个端点问题放大成「全池不可用」。
+  //
+  // 但它**不能**直接判终态：chat 与 task 是两条各自校验请求头 / `available_tool_list`
+  // 的路径，chat 403 不代表 task 也 403。顺序是先试一次 `create_agent_task`，
+  // task 也拒绝、或回退不可用时才收口。
+  const u002 = () => new Response('{"code":4011,"message":"access_rejected [U002]"}', {
+    status: 403,
+    headers: { 'content-type': 'application/json' },
+  })
+  const u002Retry = () => new Response('{"code":4011,"message":"access_rejected [U002]"}', {
+    status: 403,
+    headers: { 'content-type': 'application/json', 'retry-after': '30' },
+  })
+  const streamOf = (host: unknown) =>
+    (host as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(
+      (host as { options: Record<string, unknown> }).options,
+    )
+
+  it('chat 403 access_rejected：先发一次 create_agent_task，task 200 即整体成功', async () => {
+    // 第二个 chat 响应是哨兵：任何再撞一次 chat 的实现都会把它消费掉并因此失败。
+    const scenario: Scenario = { chatResponses: [u002(), u002()], v3Responses: [v3OK()] }
+    const { host, fetched, sent, rateLimited, refreshed } = makeAdapter(scenario)
+
+    const { chunks, error } = await drain(streamOf(host))
+    expect(error).toBeUndefined()
+    expect(chunks.find(chunk => chunk.type === 'text-delta')?.text).toBe('ok')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(fetched[0]?.url).toContain('/api/agent/v3/create_agent_task')
+    expect(fetched[0]?.headers['X-Helios']).toBeTruthy()
+    expect(fetched[0]?.headers['X-Medusa']).toBeTruthy()
+    expect(rateLimited).toEqual([])
+    expect(refreshed).toEqual([])
+  })
+
+  it('chat 403 access_rejected 且 task 也 403 U002：才抛出 access-rejected，且不刷新 token', async () => {
+    const scenario: Scenario = { chatResponses: [u002(), u002()], v3Responses: [u002(), v3OK()] }
+    const { host, fetched, sent, rateLimited, refreshed } = makeAdapter(scenario)
+
+    const { error } = await drain(streamOf(host))
+    expect(error?.code).toBe('INVALID_REQUEST')
+    expect((error?.extra as { status?: number }).status).toBe(422)
+    expect(error?.message).toContain('access_rejected')
+    expect(error?.message).toContain('agent task 端点')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+    expect(refreshed).toEqual([])
+
+    // 两个端点都拒绝后保留粘性：下一个请求直走 task，不再先白撞一次 chat。
+    const second = await drain(streamOf(host))
+    expect(second.error).toBeUndefined()
+    expect(second.chunks.find(chunk => chunk.type === 'text-delta')?.text).toBe('ok')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(2)
+  })
+
+  it('chat 403 access_rejected 且回退被关闭：直接收口为端点拒绝，并遵守上游 Retry-After', async () => {
+    const previous = process.env.DSH_TRAE_AGENT_V3
+    process.env.DSH_TRAE_AGENT_V3 = '0'
+    try {
+      const scenario: Scenario = { chatResponses: [u002Retry(), u002Retry()], v3Responses: [] }
+      const { host, fetched, sent, rateLimited, refreshed } = makeAdapter(scenario)
+
+      const { error } = await drain(streamOf(host))
+      expect(error?.code).toBe('INVALID_REQUEST')
+      expect((error?.extra as { status?: number }).status).toBe(422)
+      expect(error?.message).toContain('access_rejected')
+      expect(error?.message).toContain('30 秒')
+      expect((error as unknown as { retryAfterMs?: number }).retryAfterMs).toBe(30_000)
+      expect(sent).toHaveLength(1)
+      expect(fetched).toHaveLength(0)
+      expect(rateLimited).toEqual([])
+      expect(refreshed).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.DSH_TRAE_AGENT_V3
+      else process.env.DSH_TRAE_AGENT_V3 = previous
+    }
+  })
+
+  it('task 端点 403 access_rejected：按请求级拒绝处理（保留粘性、不冷却、不换号）', async () => {
+    const u002 = () => new Response('{"code":4011,"message":"access_rejected [U002]"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    })
+    const scenario: Scenario = { chatResponses: [chat4011(), chatOK()], v3Responses: [u002()] }
+    const { host, fetched, sent, rateLimited, refreshed } = makeAdapter(scenario)
+    const options = (host as unknown as { options: Record<string, unknown> }).options
+
+    const { error } = await drain((host as unknown as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options))
+    expect(error?.code).toBe('INVALID_REQUEST')
+    expect(error?.message).toContain('agent task 端点')
+    expect(error?.message).toContain('access_rejected')
+    expect(sent).toHaveLength(1)
+    expect(fetched).toHaveLength(1)
+    expect(rateLimited).toEqual([])
+    expect(refreshed).toEqual([])
+
+    // 脱敏失败摘要：只有 endpoint / 状态 / 正文 / available_tool_list 长度与两个准入头，
+    // 不含 token、封包体、pin。
+    const digest = (host as unknown as { agentV3FailureDigest: () => Record<string, unknown> | null }).agentV3FailureDigest()
+    expect(digest).toMatchObject({
+      endpoint: '/api/agent/v3/create_agent_task',
+      status: 403,
+      availableToolCount: 16,
+      hasHelios: true,
+      hasMedusa: true,
+    })
+    expect(String(digest?.body)).toContain('access_rejected')
+    expect(JSON.stringify(digest)).not.toContain('fake-token-not-a-real-credential')
+  })
+})
+
+describe('2026-12-26 准入头（X-Helios / X-Medusa）', () => {
+  it('create_agent_task 的请求头同时带非空 X-Helios 与 X-Medusa，且不动既有版本串', () => {
+    const v3 = v3Module()
+    const sealed = v3.traeAgentV3Seal('{"model_name":"glm-5.2"}')
+    const headers = v3.traeAgentV3Headers(
+      fakeCredential(),
+      { appId: 'app' },
+      { deviceId: '123456789012345', machineId: 'a'.repeat(64) },
+      sealed,
+    )
+    // 形状 `1:<trace>:<span>` / `m<trace 前缀>`，与 X-Custom-Trace-Id 同源。
+    expect(headers['X-Helios']).toMatch(/^1:[0-9a-f]{32}:[0-9a-f]{16}$/)
+    expect(headers['X-Medusa']).toMatch(/^m[0-9a-f]{16}$/)
+    expect(headers['X-Helios']!.split(':')[1]).toBe(headers['X-Custom-Trace-Id'])
+    expect(headers['X-Helios']!.length).toBeGreaterThan(0)
+    expect(headers['X-Medusa']!.length).toBeGreaterThan(0)
+    // 两个准入头之外的既有约定保持不变。
+    expect(headers['App-Version']).toBe('3.4.38')
+    expect(headers['X-Request-Pin']).toBe(sealed.pin)
+    expect(headers['X-Requested-At']).toBe(sealed.at)
+  })
+
+  it('两个头每次请求都重新生成，服务端不可能拿到空串', () => {
+    const v3 = v3Module()
+    const device = { deviceId: '123456789012345', machineId: 'a'.repeat(64) }
+    const first = v3.traeAgentV3Headers(fakeCredential(), { appId: 'app' }, device, v3.traeAgentV3Seal('{}'))
+    const second = v3.traeAgentV3Headers(fakeCredential(), { appId: 'app' }, device, v3.traeAgentV3Seal('{}'))
+    expect(first['X-Helios']).not.toBe(second['X-Helios'])
+    expect(first['X-Medusa']).not.toBe(second['X-Medusa'])
+    for (const headers of [first, second]) {
+      expect(headers['X-Helios']!.trim()).not.toBe('')
+      expect(headers['X-Medusa']!.trim()).not.toBe('')
+    }
+  })
+})
+
+describe('available_tool_list 补足到 16 槽', () => {
+  const realTools = (count: number) => Array.from({ length: count }, (_, index) => ({
+    name: `tool_${index}`,
+    description: 'd',
+    parameters: { type: 'object', properties: {} },
+  }))
+
+  it('0 / 3 / 20 个工具时长度 ≥ 16、占位名唯一且不污染 mcp_tool_list', () => {
+    const v3 = v3Module()
+
+    const zero = v3.traeAgentV3Tools([], 'auto')
+    expect(zero.available).toHaveLength(16)
+    expect(zero.available.every(name => name.startsWith('__trae_client_tool_slot_'))).toBe(true)
+    expect(new Set(zero.available).size).toBe(16)
+    expect(zero.list).toEqual([])
+    expect(zero.names).toEqual({})
+    expect(zero.declared).toEqual([])
+
+    const few = v3.traeAgentV3Tools(realTools(3), 'auto')
+    expect(few.available).toHaveLength(16)
+    expect(few.available.slice(0, 3)).toEqual(['client_tool_0', 'client_tool_1', 'client_tool_2'])
+    expect(new Set(few.available).size).toBe(few.available.length)
+    expect(few.names).toEqual({ client: ['tool_0', 'tool_1', 'tool_2'] })
+    expect(JSON.stringify(few.list)).not.toContain('__trae_client_tool_slot_')
+    expect(JSON.stringify(few.names)).not.toContain('__trae_client_tool_slot_')
+
+    const many = v3.traeAgentV3Tools(realTools(20), 'auto')
+    expect(many.available).toHaveLength(20)
+    expect(many.available.every(name => name.startsWith('client_'))).toBe(true)
+    expect(new Set(many.available).size).toBe(20)
+    expect(many.declared).toHaveLength(20)
+  })
+
+  it('请求体用补位后的 available_tool_list，mcp_tool_list / mcp_tool_name 只有真实工具', () => {
+    const Adapter = adapterClass()
+    const tools = [{ name: 'get_time', parameters: { type: 'object', properties: {} } }]
+    const host = new Adapter({
+      product: { agentHost: 'https://trae-api-cn.mchost.guru', appId: 'app' },
+      remoteMeta: new Map(),
+      fallbackIndex: new Map(),
+    })
+    const task = (host as unknown as { agentV3Task: (c: unknown, o: unknown) => Record<string, unknown> })
+      .agentV3Task(fakeCredential(), { model: 'glm-5.2', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], tools })
+    expect(task).not.toBeNull()
+    const available = task!.available_tool_list as string[]
+    expect(available).toHaveLength(16)
+    expect(available[0]).toBe('client_get_time')
+    expect(new Set(available).size).toBe(16)
+    expect(task!.mcp_tool_name).toEqual({ client: ['get_time'] })
+    expect(JSON.stringify(task!.mcp_tool_list)).not.toContain('__trae_client_tool_slot_')
+    expect(JSON.stringify(task!.mcp_tool_name)).not.toContain('__trae_client_tool_slot_')
+  })
+})
+
+describe('回包侧工具白名单', () => {
+  const tools = [{ name: 'get_time', parameters: { type: 'object', properties: {} } }]
+
+  it('占位名与 Trae 内部工具都不 emit 给宿主', async () => {
+    for (const name of [
+      '__trae_client_tool_slot_3',
+      'ToolSearch',
+      'DeferExecuteTool',
+      'Agent',
+      'SendMessage',
+      'new_context',
+    ]) {
+      const { chunks, error } = await drain(agentEvents(toolTurn([
+        ['tool_call', { toolcall_id: 'c1', tool_name: name, arguments: '{"a":1}' }],
+      ]), tools))
+      expect(error, name).toBeUndefined()
+      expect(toolBlocks(chunks), name).toHaveLength(0)
+      expect(JSON.stringify(chunks), name).not.toContain(name)
+    }
+  })
+
+  it('require_local_execution: false 的远端执行调用不透传', async () => {
+    const { chunks } = await drain(agentEvents(toolTurn([
+      ['tool_call', { toolcall_id: 'c9', tool_name: 'get_time', arguments: '{}', require_local_execution: false }],
+    ]), tools))
+    expect(toolBlocks(chunks)).toHaveLength(0)
+    expect(JSON.stringify(chunks)).not.toContain('get_time')
+  })
+
+  it('parent_agent_run_id 的子代理调用不透传', async () => {
+    const { chunks } = await drain(agentEvents(toolTurn([
+      ['tool_call', { toolcall_id: 'c9', tool_name: 'get_time', arguments: '{}', parent_agent_run_id: 'run-1' }],
+    ]), tools))
+    expect(toolBlocks(chunks)).toHaveLength(0)
+  })
+
+  it('run_mcp 只放行 server_name=client 且工具已声明', async () => {
+    const ok = await drain(agentEvents(toolTurn([
+      ['tool_call', { toolcall_id: 'c1', tool_name: 'run_mcp', arguments: '{"tool_name":"client_get_time","server_name":"client"}' }],
+      ['tool_call', { toolcall_id: 'c1', arguments: '{"args":{"timezone":"CST"},"server_name":"client"}' }],
+    ]), tools))
+    const blocks = toolBlocks(ok.chunks)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.name).toBe('get_time')
+    expect(JSON.parse(blocks[0]!.arguments)).toEqual({ timezone: 'CST' })
+
+    for (const args of [
+      '{"tool_name":"client_get_time","server_name":"other"}',
+      '{"tool_name":"client_undeclared","server_name":"client"}',
+      '{"tool_name":"Task","server_name":"client"}',
+      '{"tool_name":"ToolSearch","server_name":"client"}',
+    ]) {
+      const { chunks } = await drain(agentEvents(toolTurn([
+        ['tool_call', { toolcall_id: 'c1', tool_name: 'run_mcp', arguments: args }],
+      ]), tools))
+      expect(toolBlocks(chunks), args).toHaveLength(0)
+    }
+  })
+
+  it('未声明的裸工具名一律拦截，已声明的照常转发', async () => {
+    const blocked = await drain(agentEvents(toolTurn([
+      ['tool_call', { toolcall_id: 'c1', tool_name: 'shell', arguments: '{}' }],
+    ]), tools))
+    expect(toolBlocks(blocked.chunks)).toHaveLength(0)
+    expect(JSON.stringify(blocked.chunks)).not.toContain('shell')
+
+    const allowed = await drain(agentEvents(toolTurn([
+      ['tool_call', { toolcall_id: 'c1', tool_name: 'get_time', arguments: '{"timezone":"CST"}' }],
+    ]), tools))
+    expect(toolBlocks(allowed.chunks).map(block => block.name)).toEqual(['get_time'])
+  })
+})
+
+describe('Task → subagent 受控映射', () => {
+  const subagent = {
+    name: 'subagent',
+    parameters: {
+      type: 'object',
+      required: ['prompt'],
+      properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+    },
+  }
+
+  const taskTurn = (args: string) => toolTurn([
+    ['tool_call', { toolcall_id: 't1', tool_name: 'Task', arguments: args }],
+  ])
+
+  it('宿主声明了唯一 subagent 且参数兼容时映射过去', async () => {
+    const { chunks } = await drain(agentEvents(taskTurn('{"prompt":"查一下","description":"子任务"}'), [subagent, { name: 'get_time' }]))
+    const blocks = toolBlocks(chunks)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.name).toBe('subagent')
+    expect(JSON.parse(blocks[0]!.arguments)).toEqual({ prompt: '查一下', description: '子任务' })
+    expect(JSON.stringify(chunks)).not.toContain('"Task"')
+  })
+
+  it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
+    for (const name of ['Task', 'task']) {
+      const { chunks } = await drain(agentEvents(toolTurn([
+        ['tool_call', { toolcall_id: 't1', tool_name: name, arguments: '{"prompt":"x"}' }],
+      ]), [{ name: 'get_time' }]))
+      expect(toolBlocks(chunks), name).toHaveLength(0)
+      expect(JSON.stringify(chunks), name).not.toContain(name)
+    }
+  })
+
+  it('subagent 不唯一 / 参数不兼容时不映射', async () => {
+    const cases: Array<{ label: string, tools: unknown[], args: string }> = [
+      { label: '两个 subagent', tools: [subagent, { name: 'Subagent' }], args: '{"prompt":"x"}' },
+      { label: '缺 required', tools: [subagent], args: '{"description":"没有 prompt"}' },
+      { label: '未知字段', tools: [subagent], args: '{"prompt":"x","unknown_key":1}' },
+      { label: '参数不是对象', tools: [subagent], args: '"just a string"' },
+    ]
+    for (const entry of cases) {
+      const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+})
+
+describe('HTTP 403 access_rejected [U002] 分类', () => {
+  const U002 = '{"code":4011,"message":"access_rejected [U002]"}'
+
+  it('与普通限流 / 登录态失效分开', () => {
+    const v3 = v3Module()
+    expect(v3.isTraeAccessRejected(403, U002)).toBe(true)
+    expect(v3.isTraeAccessRejected(403, '{"error":{"message":"access_rejected [U002]"}}')).toBe(true)
+    expect(v3.isTraeAccessRejected(429, U002)).toBe(false)
+    expect(v3.isTraeAccessRejected(403, '{"code":4011,"message":"exceeded the rate limit"}')).toBe(false)
+    expect(v3.isTraeAccessRejected(403, 'not json')).toBe(false)
+
+    expect(v3.classifyTraeError(403, U002)).toBe('access-rejected')
+    expect(v3.classifyTraeError(429, '{"code":4011,"message":"exceeded the rate limit"}')).toBe('soft-rate')
+    expect(v3.classifyTraeError(401, '{"code":1001,"message":"sign in again"}')).toBe('session-dead')
+    // 403 上的额度措辞仍按额度处理，不被端点级拒绝吞掉。
+    expect(v3.classifyTraeError(403, '{"code":4008,"message":"quota exceeded"}')).toBe('quota-exceeded')
+
+    expect(v3.shouldRotateTraeAccount('access-rejected')).toBe(false)
+    expect(v3.recordsTraeRateLimit('access-rejected')).toBe(false)
+  })
+
+  it('只解析上游真的给了的 Retry-After', () => {
+    const v3 = v3Module()
+    expect(v3.traeRetryAfterMs({ get: name => (name.toLowerCase() === 'retry-after' ? '30' : null) })).toBe(30_000)
+    expect(v3.traeRetryAfterMs({ get: () => '0' })).toBe(0)
+    expect(v3.traeRetryAfterMs({ get: () => null })).toBeUndefined()
+    expect(v3.traeRetryAfterMs({ get: () => 'not a date' })).toBeUndefined()
+  })
+})
+
+describe('Agent V3 排查开关', () => {
+  it('默认开启，只有 DSH_TRAE_AGENT_V3=0 才跳过回退', () => {
+    const Adapter = adapterClass()
+    const host = new Adapter({
+      product: { agentHost: 'https://trae-api-cn.mchost.guru', appId: 'app' },
+      remoteMeta: new Map(),
+      fallbackIndex: new Map(),
+    })
+    const options = { model: 'glm-5.2', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }
+    expect(host.agentV3Eligible(fakeCredential(), options)).toBe(true)
+
+    process.env.DSH_TRAE_AGENT_V3 = '0'
+    try {
+      expect(host.agentV3Eligible(fakeCredential(), options)).toBe(false)
+    } finally {
+      delete process.env.DSH_TRAE_AGENT_V3
+    }
+    expect(host.agentV3Eligible(fakeCredential(), options)).toBe(true)
   })
 })
 

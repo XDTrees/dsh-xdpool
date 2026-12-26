@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3115157 | `aca77a5d490997ada44368ec93ce963a129d6bcdfa583652edc7a52db160a31c` |
+| `pack.js` | 3130976 | `0f9477b7e1a4c452171231a08d98e825d1c23035e54cc329654100f4806dbe34` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,9 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 86 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 91 处（当前文件实测）= 既有 72 处 + 2026-12 这一轮 **五个**脚本写入的 14 处：`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处；再加 2026-12-26 `access_rejected [U002]` 这一轮由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。按用途分组：
+
+> 2026-12-26 补充：`tools/patch-pack-*.mjs` 曾被 `730095d`（清理临时与历史过程文件）一并删除，而 `tests/patch-pack-scripts.test.ts`、`tests/trae-agent-v3.test.ts`、`tests/pack-refresh-token-guard-359.test.ts` 仍直接复跑它们 —— 那一版有 9 条用例因此失败。本次按测试引用的清单从 `730095d^` 原样恢复这 4 个脚本（`trae-v3` / `buddy-refresh` / `store-selection` / `buddy-refresh-token-guard`），未改动其既有逻辑，只在 `trae-v3` 末尾追加本轮补丁。其余被删的 `patch-pack-*` 仍按「不可重建」处理，见文末。
 
 **应用顺序**：TRAE 三脚本有依赖，必须按 `patch-pack-trae-device.mjs` → `patch-pack-trae-4011.mjs` → `patch-pack-trae-v3.mjs` 执行 —— 后者依赖前者提供的 `randomBytesTrae` / `randomIntTrae` 别名、15/64 设备形状与共用的 `isTrae4011`；顺序颠倒会因锚点缺失直接报错。其余脚本彼此独立，历史执行顺序**不可恢复**。
 
@@ -94,6 +96,21 @@
 - 只要 task 已经向调用方交出块（正文 / 思考 / 工具调用），之后任何错误都原样抛出（错误上带 `agentV3Emitted`），三处回退点据此停止换号与回退 chat —— 与 chat SSE 的 `emittedAnyOutput` 保护等价，避免已输出的半截内容与新账号的输出以同一块索引拼在一起。未输出任何内容时仍按账号级分类轮换。
 
 回归由 `tests/trae-agent-v3.test.ts` 执行 bundle 中的真实封包、准入、工具拆包、SSE 解析与 `TraeAdapter.stream()` 状态机（`fetch` 与 chat `send` 为 mock）守护；另有脚本幂等性用例直接复跑两次并校验 `pack.js` 字节不变。
+
+### TRAE Agent V3 2026-12-26 准入加严（`access_rejected [U002]`）
+
+同一轮由 `tools/patch-pack-trae-v3.mjs` 追加（脚本仍是幂等 + 锚点唯一），对应上游三个变化：
+
+- **准入头**：`create_agent_task` 的请求头必须**同时**带非空的 `X-Helios` 与 `X-Medusa`，缺一个或空串都是 `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`。取值形状 `1:<trace>:<span>` / `m<trace 前缀>` 来自 `magpie-community/plugins#2998`，与 `X-Custom-Trace-Id` **同源**生成（参考 `dsh-providers-hub` 的 `buildAgentTaskHeaders`）。`App-Version` / `X-Ide-Version` 仍为 `3.4.38`，`DSH_TRAE_ROTATE_MACHINE_ID` 默认关闭这两条都未改动。
+- **`available_tool_list`**：少于 16 项会被上游拒绝。真实宿主工具以 `client_<name>`（与 `mcp_tool_list` 的 `full_label` 一致）原样保留，不足的槽位用唯一占位名 `__trae_client_tool_slot_<i>` 补满（做法参考 `dsh-connect-trae@4.20.2` 的 `availableToolListForUpstream`）。占位名**不**进入 `mcp_tool_list` / `mcp_tool_name`，响应侧也一律拦截。
+- **回包工具白名单**：`agentV3Events` 维护 `declared_host_tools`（来自 `options.tools`），只转发真实声明过的工具名 —— `run_mcp` 仅允许 `server_name === "client"` 且还原后的工具名在名单内；裸工具名同样必须在名单内。`ToolSearch` / `DeferExecuteTool` / `Agent` / `SendMessage` / `new_context`、带 `parent_agent_run_id` 的子代理事件与 `require_local_execution: false` 的远端执行调用全部过滤。`Task` / `task` 只在白名单里**恰好**有一个 `subagent`、且参数与它的 schema 兼容（`required` 齐备、无未知字段）时映射为 `subagent`，否则直接拦截。工具调用在还原出真实宿主工具名之前不向宿主 emit（`block-start` / `tool-call-delta` / `block-end` 一起在收尾时发），因此宿主永远不会看到 `run_mcp` / `Task` / 占位名，也不会留下没有 `block-end` 的悬挂块；纯工具分片后出错时宿主尚未收到任何块，仍可安全换号。
+- **端点级拒绝分类**：`classifyTraeError` 新增 `access-rejected`（判据同时要求 `403` + JSON 正文 + `access_rejected`，裸 `4011` 子串不算），`shouldRotateTraeAccount` / `recordsTraeRateLimit` 都排除它 —— 不换号、不写冷却、不刷新 token（`stream()` 的 403 刷新分支只看正文决定**跳过**刷新，不再就地抛错），错误映射为 `INVALID_REQUEST` + `status 422`（参考 `dsh-providers-hub` PR #293）。上游**真的**给了 `Retry-After` 才解析并写进错误（`error.retryAfterMs`），没有就留空，不拿本地 1 小时兜底冷却冒充上游解禁时间。agent task 端点的 403 同样按请求级拒绝处理（保留粘性、不冷却）。
+- **回退顺序（补丁执行顺序 bug）**：`llm_utils_chat` 返回 `403 / 4011 / access_rejected [U002]` 时**不**再当场判终态 —— chat 与 task 是两条各自校验请求头与 `available_tool_list` 的路径，前者被拒不代表后者也被拒。现在的顺序是：先发一次 `create_agent_task`（准入头与 16 槽已补齐）；task 200 即整体成功；task 也拒绝（`agentV3RequestRefused`）时保留粘性并抛出该拒绝；准入不满足（非 CN / 企业 console host / 带图 / `DSH_TRAE_AGENT_V3=0`）或回退本身失败，才收口为 `access-rejected`。两条路径都不刷新 token、不换号、不写冷却。
+- **脱敏诊断**：`traeAgentV3LastFailure` 只在内存留最近一条失败摘要 —— endpoint、HTTP 状态、正文摘要、`available_tool_list.length`、`X-Helios` / `X-Medusa` 是否存在；token / cookie / Authorization / pin / 封包体一律不入内，不落盘。
+
+- **排查开关**：`DSH_TRAE_AGENT_V3=0` 只跳过 Agent V3 回退（默认开启 —— `llm_utils_chat` 现在存在端点级拒绝，默认关掉会让这些账号彻底不可用）。
+
+回归新增于 `tests/trae-agent-v3.test.ts`：准入头、16 槽补位（0 / 3 / 20 个工具）、占位名与内部工具过滤、`run_mcp` 白名单、`Task → subagent` 映射与拦截、403 `access_rejected` 分类与「不刷新、不换号、不冷却」，以及回退顺序（chat 403 U002 必先发一次 task；task 200 → 成功；task 也 403 → 才收口；回退关闭 → 直接收口并遵守 `Retry-After`）。
 
 ### Issue #336 / #344 账号状态后端选择（1 处新增 `[xdpool-local]` 标记）
 

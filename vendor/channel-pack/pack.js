@@ -41246,7 +41246,58 @@ function isTrae4011(raw) {
     return /(?:^|[^\w-])4011(?:$|[^\w-])/.test(text);
   }
 }
+// [xdpool-local] 2026-12-26 U002：HTTP 403 + JSON 正文 message 含 `access_rejected`
+// 是**端点级**请求形状拒绝（本次是 create_agent_task 的 SDK 请求头校验），不是限流，
+// 也不是登录态失效。三条腿必须同时成立：只看裸 `4011` 子串会误伤普通限流 ——
+// U002 报文恰好也带 `code:4011`；非 403 上的同名文案尚未取证，不擅自扩大。
+function isTraeAccessRejected(status, body) {
+  if (Number(status) !== 403) return false;
+  const text = typeof body === "string" ? body.trim() : "";
+  if (text.length === 0) return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  const nested = parsed.error !== null && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? parsed.error.message : void 0;
+  return [parsed.message, parsed.msg, nested].some((value) => typeof value === "string" && value.toLowerCase().includes("access_rejected"));
+}
+// 上游**真的**给了 Retry-After 才解析（秒数或 HTTP-date）；没有就返回 undefined。
+// 本地那套 1 小时兜底冷却不是上游解禁时间，不能伪装成它。
+function traeRetryAfterMs(headers) {
+  const raw = typeof headers?.get === "function" ? headers.get("retry-after") : null;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (text.length === 0) return void 0;
+  if (/^\d+$/.test(text)) {
+    const seconds = Number(text);
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1e3 : void 0;
+  }
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) return void 0;
+  return Math.max(0, at - Date.now());
+}
+// 端点级拒绝的统一错误：不换号、不写冷却、不刷新 token。码不能用 AUTH（宿主 UI
+// 会替换成「请登录」），也不能用 RATE_LIMIT / QUOTA_EXCEEDED（会触发自动续跑与
+// 限额徽章）：INVALID_REQUEST + status 422 不在宿主默认重试表内。
+function traeAccessRejectedError(model, body, headers) {
+  const retryAfterMs = traeRetryAfterMs(headers);
+  const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;
+  const error = new LlmError8(
+    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——这是上游网关的请求形状校验，不是凭证失效，刷新或重新登录不会恢复${retryAfter}。若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,
+    "INVALID_REQUEST",
+    { status: 422 }
+  );
+  error.retryAfterMs = retryAfterMs;
+  error.traeAccessRejected = true;
+  return error;
+}
+
 function classifyTraeError(status, body) {
+  // 端点级拒绝优先于一切关键词：报文里同时带 4011，落进 soft-rate 会写 1 小时
+  // 冷却、刷新 token、连续换号，把一个端点形状问题放大成「全池不可用」。
+  if (isTraeAccessRejected(status, body)) return "access-rejected";
   const lower = body.toLowerCase();
   for (const marker of PLAN_LIMIT_MARKERS) {
     if (body.includes(marker) && (body.includes("plan") || lower.includes("plan"))) {
@@ -41272,7 +41323,9 @@ function classifyTraeError(status, body) {
   return "none";
 }
 function shouldRotateTraeAccount(kind) {
-  return kind !== "none";
+  // access-rejected 是端点级拒绝而非账号级限流：换号只会把请求放大到全池，
+  // 最终错误还会变成误导性的「所有账号均不可用」。
+  return kind !== "none" && kind !== "access-rejected";
 }
 function recordsTraeRateLimit(kind) {
   return kind === "hard-plan" || kind === "soft-rate" || kind === "not-found" || kind === "quota-exceeded";
@@ -41352,6 +41405,46 @@ var TRAE_AGENT_V3_QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"];
 var TRAE_AGENT_V3_REFUSED = [4011, "4011"];
 var TRAE_AGENT_V3_STICKY_MS = 36e5;
 var TRAE_AGENT_V3_STICKY_LIMIT = 256;
+
+// [xdpool-local] 2026-12-26 上游 create_agent_task 新增的准入校验：
+//   * 请求头必须**同时**带非空的 X-Helios / X-Medusa —— 缺一个或空串都是
+//     `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`，在进入模型
+//     之前就被拒（不是凭证失效，刷新 / 重登都不会恢复）；
+//   * available_tool_list 少于 16 项同样被拒。
+// 真实宿主工具名通常没有 16 个，所以不足的槽位用唯一占位名补齐：占位名只用于
+// 过闸，既不会注册成 MCP 工具（mcp_tool_list / mcp_tool_name 只放真实工具），
+// 也不会转发回宿主（响应侧一律拦截）。
+var TRAE_AGENT_V3_TOOL_SLOTS = 16;
+var TRAE_AGENT_V3_TOOL_SLOT = "__trae_client_tool_slot_";
+// Trae 自己的内部工具：它们不在宿主声明的工具集里，原样 emit 只会在宿主侧变成
+// 「未知工具」。Task / task 走 traeAgentV3UnwrapCall 的受控别名映射。
+var TRAE_AGENT_V3_INTERNAL_TOOLS = /* @__PURE__ */ new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "parent_agent_run_id"]);
+var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
+
+// 最近一次 agent task 失败的**脱敏**摘要，只在内存里留一条，供排查用：
+// endpoint / HTTP 状态 / 正文摘要 / available_tool_list 长度 / 两个准入头是否带上。
+// token、cookie、Authorization、pin、封包体一律不入内。
+var traeAgentV3LastFailure = null;
+function traeAgentV3BodySummary(text) {
+  const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+  if (raw.length === 0) return "";
+  const scrubbed = raw.replace(/("?(?:authorization|proxy-authorization|access_token|refresh_token|token|cookie|x-request-pin|pin)"?\s*[:=]\s*"?)[^",;}\s]+/gi, "$1<redacted>");
+  return scrubbed.slice(0, 300);
+}
+function traeAgentV3RememberFailure(status, text, task, headers) {
+  traeAgentV3LastFailure = {
+    at: Date.now(),
+    endpoint: TRAE_AGENT_V3_PATH,
+    status: Number(status) || 0,
+    body: traeAgentV3BodySummary(text),
+    availableToolCount: Array.isArray(task?.available_tool_list) ? task.available_tool_list.length : 0,
+    hasHelios: typeof headers?.["X-Helios"] === "string" && headers["X-Helios"].length > 0,
+    hasMedusa: typeof headers?.["X-Medusa"] === "string" && headers["X-Medusa"].length > 0,
+  };
+}
+function traeAgentV3FailureDigest() {
+  return traeAgentV3LastFailure === null ? null : { ...traeAgentV3LastFailure };
+}
 var TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i;
 var TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i;
 
@@ -41480,6 +41573,8 @@ function traeAgentV3Headers(credential, product, device, sealed) {
     "X-Bridge-Transport": "aha",
     "X-Agent-Host-Type": "0",
     "X-Lgw-Req-Sdk-Type": "3",
+    "X-Helios": `1:${trace}:${span}`,
+    "X-Medusa": "m" + trace.slice(0, 16),
     "X-Custom-Trace-Id": trace,
     Traceparent: `00-${trace}-${span}-01`,
     "X-Flow-Traceparent": `04-${trace}-${span}-01`,
@@ -41588,8 +41683,20 @@ function traeAgentV3Flatten(messages) {
 }
 
 // tools 是单个 client MCP server；mcp_tool_name 必须是 map（列表是 400）。
+function traeAgentV3Available(names) {
+  const unique = [];
+  for (const name of names) {
+    const trimmed = String(name ?? "").trim();
+    if (trimmed.length === 0 || unique.includes(trimmed)) continue;
+    unique.push(trimmed);
+  }
+  const length = Math.max(TRAE_AGENT_V3_TOOL_SLOTS, unique.length);
+  const slots = [];
+  for (let index = 0; index < length; index++) slots.push(unique[index] ?? TRAE_AGENT_V3_TOOL_SLOT + index);
+  return slots;
+}
 function traeAgentV3Tools(tools, toolChoice) {
-  if (toolChoice === "none" || !Array.isArray(tools)) return { list: [], names: {}, declared: [] };
+  if (toolChoice === "none" || !Array.isArray(tools)) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
   const only = typeof toolChoice === "object" && toolChoice !== null ? String(toolChoice.function?.name ?? toolChoice.name ?? "") : typeof toolChoice === "string" && !["auto", "required", "any", ""].includes(toolChoice) ? toolChoice : "";
   const out = [];
   const seen = new Set();
@@ -41600,8 +41707,8 @@ function traeAgentV3Tools(tools, toolChoice) {
     const schema = typeof tool.parameters === "string" ? tool.parameters : JSON.stringify(tool.parameters ?? { type: "object", properties: {} });
     out.push({ name, full_label: "client_" + name, description: String(tool.description ?? ""), input_schema: schema });
   }
-  if (out.length === 0) return { list: [], names: {}, declared: [] };
-  return { list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }], names: { client: out.map((tool) => tool.name) }, declared: out.map((tool) => tool.name) };
+  if (out.length === 0) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
+  return { list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }], names: { client: out.map((tool) => tool.name) }, declared: out.map((tool) => tool.name), available: traeAgentV3Available(out.map((tool) => "client_" + tool.name)) };
 }
 
 function traeAgentV3DayOf(now) {
@@ -41668,20 +41775,105 @@ function traeAgentV3MergeArgs(pieces) {
   }
   return out;
 }
-function traeAgentV3UnwrapCall(name, args, declared) {
-  if (name !== "run_mcp" || args === null || typeof args !== "object") return { name, args: args !== null && typeof args === "object" ? args : {} };
-  let inner = String(args.tool_name ?? args.name ?? "").trim();
-  if (inner.length === 0) return { name, args };
-  if (!declared.has(inner) && inner.startsWith("client_") && declared.has(inner.slice(7))) inner = inner.slice(7);
-  let callArgs = args.args ?? args.arguments;
-  if (typeof callArgs === "string") {
-    try {
-      callArgs = JSON.parse(callArgs);
-    } catch {
-      callArgs = { arguments: callArgs };
+// 宿主工具白名单：只转发 options.tools 里真实声明过的工具名。上游会把自己的内置
+// 工具（Task / ToolSearch / DeferExecuteTool / Agent / SendMessage …）也作为
+// tool_call 发回来，原样 emit 给 DSH 只会得到「未知工具」。
+function traeAgentV3DeclaredSet(declared) {
+  if (declared instanceof Set) return declared;
+  return new Set(Array.isArray(declared) ? declared.map((name) => String(name ?? "").trim()).filter((name) => name.length > 0) : []);
+}
+function traeAgentV3PlaceholderName(name) {
+  return String(name ?? "").trim().startsWith(TRAE_AGENT_V3_TOOL_SLOT);
+}
+function traeAgentV3InternalName(name) {
+  const raw = String(name ?? "").trim();
+  return raw.length > 0 && TRAE_AGENT_V3_INTERNAL_TOOLS.has(raw);
+}
+// 裸工具名（或 client_<name>）只有在白名单里才放行；否则返回空串 = 拦截。
+function traeAgentV3HostToolName(name, declared) {
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return "";
+  if (declared.has(raw)) return raw;
+  if (raw.startsWith("client_") && declared.has(raw.slice(7))) return raw.slice(7);
+  return "";
+}
+// Task → subagent 的唯一别名目标：白名单里必须**恰好**有一个 subagent。
+function traeAgentV3SubagentName(declared) {
+  let found = "";
+  let count = 0;
+  for (const name of declared) {
+    if (String(name).toLowerCase() !== "subagent") continue;
+    count += 1;
+    found = String(name);
+  }
+  return count === 1 ? found : "";
+}
+// 参数兼容：给了声明 schema 就按 required / properties 判，未知字段一律视为不兼容
+// —— 宁可拦截上游的 Task 形状，也不把猜出来的参数塞给宿主的 subagent。
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return true;
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const key of required) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) return false;
+  }
+  const properties = schema.properties;
+  if (properties !== null && typeof properties === "object" && !Array.isArray(properties)) {
+    for (const key of Object.keys(args)) {
+      if (!Object.prototype.hasOwnProperty.call(properties, key)) return false;
     }
   }
-  return { name: inner, args: callArgs !== null && typeof callArgs === "object" && !Array.isArray(callArgs) ? callArgs : {} };
+  return true;
+}
+function traeAgentV3SchemaOf(schemas, name) {
+  if (schemas instanceof Map) return schemas.get(name);
+  if (schemas !== null && typeof schemas === "object") return schemas[name];
+  return void 0;
+}
+function traeAgentV3Record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+// 名字级预判：blocked 的调用连块都不发（发了 block-start 就会留下没有 block-end
+// 的悬挂块）。run_mcp / Task 要等参数聚合完才知道真实宿主工具名，这里不拦。
+function traeAgentV3CallBlocked(name, declared) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0) return false;
+  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true;
+  if (raw === "run_mcp") return false;
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0;
+  return traeAgentV3HostToolName(raw, whitelist).length === 0;
+}
+function traeAgentV3UnwrapCall(name, args, declared, schemas) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const record = traeAgentV3Record(args);
+  const raw = String(name ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: "", args: {} };
+  if (raw === "run_mcp") {
+    // server_name 只允许 client：显式给了别的 server 一律拦截。缺省按单一 client
+    // server 处理（工具名仍必须在白名单里，等价于「这个工具只可能来自 client」）。
+    const server = record.server_name;
+    if (server !== void 0 && server !== null && String(server).trim() !== "client") return { name: "", args: {} };
+    const target = traeAgentV3HostToolName(record.tool_name ?? record.name, whitelist);
+    let callArgs = record.args ?? record.arguments;
+    if (typeof callArgs === "string") {
+      try {
+        callArgs = JSON.parse(callArgs);
+      } catch {
+        callArgs = { arguments: callArgs };
+      }
+    }
+    if (target.length === 0) return { name: "", args: {} };
+    return { name: target, args: traeAgentV3Record(callArgs) };
+  }
+  const direct = traeAgentV3HostToolName(raw, whitelist);
+  if (direct.length > 0) return { name: direct, args: record };
+  // 受控别名：只有宿主确实声明了唯一的 subagent 且参数兼容时才映射，否则拦截。
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
+    const alias = traeAgentV3SubagentName(whitelist);
+    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record };
+  }
+  return { name: "", args: {} };
 }
 
 // 0.2.85 taskRefusedRequest：task 拒绝的是本次请求而不是账号。
@@ -41706,6 +41898,16 @@ function traeAgentV3WhyOf(status, text) {
     }
   }
   return { status: Number(status) || 0, code, message: message.length > 0 ? message : raw.slice(0, 300) };
+}
+// agent task 端点级拒绝：与 chat 的 access_rejected 同一类，标记为请求级拒绝，
+// 调用方据此保留粘性、不换号、不冷却。
+function traeAgentV3EndpointRejected(status, why) {
+  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
+  const said = why.message === "" ? "no message" : why.message.slice(0, 300);
+  const error = new LlmError8(`trae: 上游拒绝了 agent task 端点（HTTP ${status}${detail}: ${said}）——这是请求形状校验（请求头 / available_tool_list），不是凭证失效，刷新或重新登录不会恢复。`, "INVALID_REQUEST", { status: 422 });
+  error.agentV3Why = why;
+  error.agentV3RequestRefused = true;
+  return error;
 }
 function traeAgentV3FailureCode(why) {
   if (TRAE_AGENT_V3_REFUSED.includes(why.code) || TRAE_AGENT_V3_QUOTA.includes(why.code)) return "QUOTA_EXCEEDED";
@@ -42273,7 +42475,11 @@ var TraeAdapter = class extends LlmAdapter5 {
       }
     }
     let response = await this.send(credential, body, options);
-    if (!response.ok && (response.status === 401 || response.status === 403)) {
+    // [xdpool-local] 2026-12-26 U002：403 正文若是 access_rejected，刷新 token 不会让
+    // 它恢复（缺的是请求头形状，不是新凭据），只会多打一次上游。
+    const chatRefusal = !response.ok && response.status === 403 ? await response.clone().text().catch(() => "") : "";
+    const chatEndpointRejected = isTraeAccessRejected(response.status, chatRefusal);
+    if (!response.ok && !chatEndpointRejected && (response.status === 401 || response.status === 403)) {
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
@@ -42307,6 +42513,33 @@ var TraeAdapter = class extends LlmAdapter5 {
         lastErrorText = await response.text().catch(() => "");
         lastStatus = response.status;
         lastKind = classifyTraeError(response.status, lastErrorText);
+        // [xdpool-local] 2026-12-26 U002：端点级请求形状拒绝。换号只会把同一个
+        // 请求放大到全池，刷新 token 无效，本地 1 小时冷却也不代表上游解禁时间。
+        // 但 chat 被拒不代表 agent task 也被拒：准入满足时先问一次 task，它也拒绝
+        // 才判定为端点拒绝（与下面 4011 分支共用同一套「请求级拒绝」分流）。
+        if (lastKind === "access-rejected") {
+          if (this.agentV3Eligible(credential, options)) {
+            const agentV3KeyRejected = traeAgentV3StickyKey(credential, currentAccountId);
+            try {
+              yield* this.agentV3Turn(credential, options, agentV3KeyRejected);
+              return;
+            } catch (error) {
+              if (options.signal?.aborted) throw error;
+              if (!(error instanceof LlmError8)) throw error;
+              if (error.agentV3Why !== void 0) {
+                // 请求级拒绝：保留粘性，后续请求直接拿 task 的诊断，不再先白撞 chat。
+                if (error.agentV3RequestRefused === true) {
+                  traeAgentV3Hold(agentV3KeyRejected);
+                  throw error;
+                }
+                // 已经输出过内容：原错误抛出，不再回退、不再换号。
+                if (error.agentV3Emitted === true) throw error;
+                traeAgentV3Release(agentV3KeyRejected);
+              }
+            }
+          }
+          throw traeAccessRejectedError(options.model, lastErrorText, response.headers);
+        }
         // [xdpool-local] traeAgentV3: chat 以业务码 4011 拒绝这个账号时，先问一次
         // agent task 再判定账号 —— 否则账号会在 task 还能答的时候被写进 4011 冷却。
         if (lastKind === "soft-rate" && isTrae4011(lastErrorText) && this.agentV3Eligible(credential, options)) {
@@ -42438,6 +42671,9 @@ var TraeAdapter = class extends LlmAdapter5 {
    * enterprise_id、没有 host 的账号照常走。
    */
   agentV3Eligible(credential, options) {
+    // [xdpool-local] 2026-12-26：只做排查用的关闭开关。默认开启 —— llm_utils_chat
+    // 现在存在端点级拒绝，默认关掉回退会让这些账号彻底不可用。
+    if (process.env.DSH_TRAE_AGENT_V3 === "0") return false;
     if (this.product.agentHost !== TRAE_AGENT_HOST) return false;
     if (traeAgentV3Enterprise(credential)) return false;
     return this.agentV3Task(credential, options) !== null;
@@ -42471,7 +42707,7 @@ var TraeAdapter = class extends LlmAdapter5 {
       extra: { auth_token: credential.access_token, user_scope: "marscode" },
       query,
       user_input: { id: randomBytesTrae(12).toString("hex"), messages: [{ type: "text", text_content: flat.prompt }], query },
-      history_id_list: [], missing_history: null, available_tool_list: [],
+      history_id_list: [], missing_history: null, available_tool_list: tools.available,
       mcp_tool_list: tools.list, mcp_tool_name: tools.names,
       render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, new Date())), references: {} },
       request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
@@ -42497,11 +42733,12 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (task === null) throw new LlmError8("trae: agent task cannot carry this request", "UNSUPPORTED_CONTENT");
     const sealed = traeAgentV3Seal(JSON.stringify(task));
     const device = traeAgentV3Device(credential);
+    const headers = traeAgentV3Headers(credential, this.product, device, sealed);
     let response;
     try {
       response = await this.fetchImpl(`${TRAE_AGENT_V3_HOST}${TRAE_AGENT_V3_PATH}`, {
         method: "POST",
-        headers: traeAgentV3Headers(credential, this.product, device, sealed),
+        headers,
         body: sealed.body,
         signal: options.signal
       });
@@ -42511,11 +42748,15 @@ var TraeAdapter = class extends LlmAdapter5 {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
+      traeAgentV3RememberFailure(response.status, text, task, headers);
+      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
       throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
     }
     const contentType = response.headers.get("content-type") ?? "";
     if (!/event-stream/i.test(contentType)) {
       const text = await response.text().catch(() => "");
+      traeAgentV3RememberFailure(response.status, text, task, headers);
+      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
       throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
     }
     // 一旦有块交给调用方，之后的错误就不能再换号 / 回退：宿主已经收到 index 0 的
@@ -42544,7 +42785,22 @@ var TraeAdapter = class extends LlmAdapter5 {
     const blocks = [];
     const calls = new Map();
     const toolOrder = [];
-    const declared = new Set((Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "")).filter((name) => name.length > 0));
+    const declared = new Set((Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "").trim()).filter((name) => name.length > 0));
+    // 宿主声明的工具参数 schema：Task→subagent 的参数兼容判定要用它。
+    const declaredSchemas = new Map();
+    for (const tool of Array.isArray(options.tools) ? options.tools : []) {
+      const toolName = String(tool?.name ?? "").trim();
+      if (toolName.length === 0) continue;
+      let parameters = tool?.parameters;
+      if (typeof parameters === "string") {
+        try {
+          parameters = JSON.parse(parameters);
+        } catch {
+          parameters = void 0;
+        }
+      }
+      if (parameters !== null && typeof parameters === "object" && !Array.isArray(parameters)) declaredSchemas.set(toolName, parameters);
+    }
     let buffer = "";
     let currentEvent = "";
     let currentData = "";
@@ -42592,24 +42848,31 @@ var TraeAdapter = class extends LlmAdapter5 {
         const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim();
         const name = String(d.tool_name ?? d.name ?? "").trim();
         if (id.length === 0 && name.length === 0) return out;
+        // 子代理 / 远端执行的内层事件不属于本次对话：`parent_agent_run_id` 是子代理
+        // 的调用链，`require_local_execution: false` 表示这次调用由上游远端执行。
+        if (d.parent_agent_run_id !== void 0 && d.parent_agent_run_id !== null && String(d.parent_agent_run_id).length > 0) return out;
+        if (d.require_local_execution === false) return out;
         const key = id.length > 0 ? id : "name:" + name;
         let call = calls.get(key);
         if (call === void 0) {
-          call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false };
+          // 占位名 / Trae 内部工具 / 未声明的裸工具名连槽位都不建：发了 block-start
+          // 就会在宿主侧留下一个永远等不到 block-end 的悬挂块。
+          if (name.length > 0 && traeAgentV3CallBlocked(name, declared)) return out;
+          call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false, blocked: false };
           calls.set(key, call);
         }
         if (name.length > 0) call.name = name;
+        if (!call.announced && call.name.length > 0) {
+          call.announced = true;
+          call.blocked = traeAgentV3CallBlocked(call.name, declared);
+          if (!call.blocked) toolOrder.push(call.index);
+        }
+        if (call.blocked) return out;
         const args = d.arguments ?? d.args;
         const fragment = args === null || args === void 0 ? "" : typeof args === "string" ? args : JSON.stringify(args);
         if (fragment.length > 0) call.pieces.push(args);
-        if (!call.announced && call.name.length > 0) {
-          call.announced = true;
-          toolOrder.push(call.index);
-          out.push({ type: "block-start", index: call.index, blockType: "tool-call" });
-          out.push({ type: "tool-call-delta", index: call.index, id: ToolCallId5(call.id), name: call.name, argumentsDelta: fragment });
-        } else if (call.announced) {
-          out.push({ type: "tool-call-delta", index: call.index, id: ToolCallId5(call.id), argumentsDelta: fragment });
-        }
+        // 真实宿主工具名要等 run_mcp / Task 的参数聚合完才确定，所以这里只聚合，
+        // 不提前把 run_mcp / Task 这些上游名字交给宿主。
         return out;
       }
       if (event === "token_usage") {
@@ -42666,12 +42929,16 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (!sawEvent) throw new LlmError8("trae: agent task returned no events", "TRANSPORT");
     if (!done) throw new LlmError8("trae: agent task ended before its turn did", "SERVER");
     let blockCount = 0;
+    let emittedCalls = 0;
     for (const index of toolOrder) {
       const call = [...calls.values()].find((candidate) => candidate.index === index);
       if (call === void 0) continue;
-      const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared);
+      const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared, declaredSchemas);
       if (merged.name.length === 0) continue;
       blockCount += 1;
+      emittedCalls += 1;
+      yield { type: "block-start", index, blockType: "tool-call" };
+      yield { type: "tool-call-delta", index, id: ToolCallId5(call.id), name: merged.name, argumentsDelta: JSON.stringify(merged.args) };
       yield { type: "block-end", index, block: { type: "tool-call", id: ToolCallId5(call.id), name: merged.name, arguments: JSON.stringify(merged.args) } };
     }
     const text = blocks.find((candidate) => candidate.kind === "text");
@@ -42687,7 +42954,7 @@ var TraeAdapter = class extends LlmAdapter5 {
     if (usage !== void 0) yield { type: "usage", usage };
     // 到这里 turn_completion 已到且有输出：该账号进入 1 小时粘性。
     traeAgentV3Hold(stickyKey);
-    const reason = toolOrder.length > 0 || finishReason === "tool_calls" ? { kind: "tool-calls" } : finishReason === "length" ? { kind: "max-tokens" } : { kind: "stop" };
+    const reason = emittedCalls > 0 ? { kind: "tool-calls" } : finishReason === "length" ? { kind: "max-tokens" } : { kind: "stop" };
     yield { type: "finish", reason: resolveEmptyResponseReason(reason, blockCount) };
   }
   async send(credential, body, options) {
