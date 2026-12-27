@@ -453,8 +453,15 @@ export async function scrubStoredAccount(
   let names: string[]
   try {
     names = await readdir(dir)
-  } catch {
+  } catch (error: unknown) {
     // 目录还不存在 = 这份存储从来没写过，也就没有凭据可清。
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { rewritten, unresolved }
+    /*
+      其余错误（EACCES / EPERM / ENOTDIR / 占用）一律是「读不出来」，不是「没有」。
+      把它当空目录会让「彻底删除」报告凭据已清干净，而正本可能还在里面 —— 所以
+      如实记进 `unresolved`，交给调用方告诉用户哪些没动。
+    */
+    unresolved.push(dir)
     return { rewritten, unresolved }
   }
   /*

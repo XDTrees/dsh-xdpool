@@ -68,7 +68,7 @@ import {
 } from './adapter.ts'
 import { registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
 import { AggregateCatalog, probeAggregateProvider, type AggregateModelRow } from './aggregate.ts'
-import { adoptChannelPackAccounts } from './pack-accounts.ts'
+import { adoptChannelPackAccounts, readPackCredentialFor, readPackAccountPool } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
 import { createFreeLaneSource } from './free-lane.ts'
 import { getProvider } from './providers.ts'
@@ -281,6 +281,7 @@ import {
   type CachedDay,
 } from './spend-cache.ts'
 import {
+  adoptSignedInAccount as adoptIgnoredSignedIn,
   dshHome,
   ignoreAccount,
   ignoredIdsPath,
@@ -1083,11 +1084,13 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
   // entirely.
   const ignoredPath = ignoredIdsPath()
   let ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
-  core.pool.applyIgnored(ignoredAccounts.map(entry => entry.id))
+  // 传整行，不只传 id：`purgedAt` 是「凭据已清掉」的墓碑，落成普通忽略会让
+  // `accountsToPersist()` 把该账号的旧行又写回 `accounts.json`（#366 / fec3faa）。
+  core.pool.applyIgnored(ignoredAccounts)
   /** Re-read the ignore file and push it into the pool. */
   const refreshIgnored = (): void => {
     ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
-    core.pool.applyIgnored(ignoredAccounts.map(entry => entry.id))
+    core.pool.applyIgnored(ignoredAccounts)
   }
   // The pinned account, read the same way and for the same reason.
   //
@@ -1893,6 +1896,14 @@ function canonicalJson(value: unknown): string {
   }
   let stopped = false
   /**
+   * pack 账号池的句柄，供「显式重新登录后解除墓碑」这条链现读。
+   *
+   * 必须是 getter 而不是快照：`accountPool` 由 pack 在它自己的 `apply` 里
+   * `provide`，比路由注册晚（见 {@link adoptChannelPackAccounts} 里那段关于
+   * `scoped` 的注释）。读的时候账号池通常已经在了，但注册那一刻未必。
+   */
+  let packPoolGetter: (() => ReturnType<typeof readPackAccountPool>) | undefined
+  /**
    * The LAN relay, mounted on the CN shim only.
    *
    * It is not folded into the shim's own listener on purpose — see
@@ -2597,6 +2608,32 @@ function canonicalJson(value: unknown): string {
       refreshIgnored()
       return outcome
     },
+    /**
+     * 显式重新登录/添加成功之后，把账号从「已移出 / 墓碑」里放回来（#366）。
+     *
+     * 触发条件与被动扫描严格分开：这条路只由**用户主动发起的登录**调用（渠道页
+     * 扫码/授权成功、`import` 导入），参数是 pack 那次登录返回的 `accountId`。
+     * 后端先用它读出 pack 刚写下的凭据，再换算成池内身份 —— 因此被动 `scan()`、
+     * 桌面端后台重写凭据、普通「重新扫描」都不会走到这里，彻底删除的语义不变。
+     *
+     * 解析不出凭据就什么也不做：宁可让用户走 CLI 的 `unpurge`，也不能靠猜身份
+     * 去解封一个他没碰过的账号。
+     */
+    adoptSignedInAccount: async (provider, signInId) => {
+      const credential = await readPackCredentialFor(packPoolGetter?.(), provider, signInId)
+      if (credential === undefined) return { adopted: false }
+      const accountId = workbuddyAccountId(credential)
+      const outcome = await adoptIgnoredSignedIn(accountId, ignoredPath)
+      if (!outcome.readmitted) return { adopted: false, accountId }
+      /*
+        清单解除之后必须立刻重扫：清单一解除，账号就在池子的扫描源里了，但池子内存
+        列表只在自己 `scan()` 时更新。不重扫的话卡片下一次轮询看到的是「已移出里没了、
+        账号池里也没有」——正是 #287 那次「恢复了但没回来」的形状。
+      */
+      refreshIgnored()
+      await core.pool.scan()
+      return { adopted: true, accountId, hadTombstone: outcome.hadTombstone }
+    },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.
     //
@@ -3046,6 +3083,7 @@ function canonicalJson(value: unknown): string {
         // outer apply ctx finds nothing — and the pool then silently keeps
         // serving only the desktop credentials, which is exactly how the scanned
         // accounts went missing while the channel cards still rendered.
+        packPoolGetter = () => readPackAccountPool(scoped)
         void adoptChannelPackAccounts(scoped, core.pool, ctx.logger)
       })
   })

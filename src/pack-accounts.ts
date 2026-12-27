@@ -228,6 +228,50 @@ export async function readPackCredentials(pool: PackAccountReader | undefined): 
 }
 
 /**
+ * The credential behind ONE pack account, named by the id the pack returned for
+ * that login.
+ *
+ * Used by the explicit re-login path (#366): the card knows only the pack's
+ * `accountId` (that is what `login.poll` polls), while the ignore list and the
+ * pool key accounts by their UPSTREAM identity. Reading the credential the pack
+ * just wrote is what turns one into the other — the alternative, guessing an id
+ * from a nickname or lifting every tombstone that happens to have a file on
+ * disk, would re-admit accounts the user never touched.
+ *
+ * Matching accepts the row id OR its credential ref, because older pack rows
+ * use the ref as the account id. Returns undefined for anything it cannot
+ * resolve; the caller then leaves the tombstone alone.
+ */
+export async function readPackCredentialFor(
+  pool: PackAccountReader | undefined,
+  provider: string,
+  accountRef: string,
+): Promise<WorkBuddyCredential | undefined> {
+  const wanted = accountRef.trim()
+  if (pool === undefined || wanted === '') return undefined
+  if (!PACK_REGION_CHANNELS.includes(provider)) return undefined
+  let entries: readonly PackAccountEntry[]
+  try {
+    entries = await pool.listAllAccounts()
+  } catch {
+    return undefined
+  }
+  const entry = entries.find(candidate =>
+    text(candidate.provider) === provider
+    && (text(candidate.id) === wanted || text(candidate.credentialRef) === wanted))
+  if (entry === undefined) return undefined
+  const refName = text(entry.credentialRef)
+  if (refName === undefined) return undefined
+  try {
+    const document = await pool.resolveCredentialByRef(refName)
+    if (document === undefined || document === null || typeof document !== 'object') return undefined
+    return packCredentialToWorkBuddy(entry, document as PackCredentialDocument)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Point a pool at the pack's accounts and pull them in once.
  *
  * Called after the channel pack finished mounting — or failed to, since the

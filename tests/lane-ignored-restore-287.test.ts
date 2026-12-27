@@ -434,7 +434,13 @@ describe('#purge clears the machine, not just the pool', () => {
     try {
       const stateDir = join(home, '.xdpool')
       await mkdir(stateDir, { recursive: true })
-      const snapshot = join(stateDir, 'workbuddy-desktop.purge.info')
+      /*
+        插件自己的快照命名规则是 `<md5 前 8 位>.info`（`bin.ts` 的 `snapshotPath`）。
+        这里以前用的是 `workbuddy-desktop.purge.info` —— 那不是本插件写出来的名字，
+        而 `workbuddy-desktop.info` 恰是官方桌面端的 live 凭据，purge 不该碰它
+        （#366 B3）。
+      */
+      const snapshot = join(stateDir, 'a1b2c3d4.info')
       await writeFile(snapshot, desktopCredential('purge'), 'utf8')
       const authDir = join(home, 'empty-auth')
       await mkdir(authDir, { recursive: true })
@@ -484,7 +490,7 @@ describe('#purge clears the machine, not just the pool', () => {
         persistent: true,
         logger: { warn() {} },
       })
-      revived.applyIgnored((await readIgnoredAccounts(ignoredPath)).map(entry => entry.id))
+      revived.applyIgnored(await readIgnoredAccounts(ignoredPath))
       expect((await revived.scan()).map(account => account.id)).not.toContain(id)
 
       // 普通「恢复」不能顺手解除墓碑，也不能悄悄把账号带回来。

@@ -330,3 +330,39 @@ export async function unpurgeAccount(
   await writeIgnoredAccounts(next, path)
   return next
 }
+
+/** 显式重新登录之后的解除结果。 */
+export interface AdoptSignedInResult {
+  /** 清单里本来就有这条记录，因此已经解除。 */
+  readmitted: boolean
+  /** 解除的是一条墓碑（`purgedAt`）：凭据曾被清理，这次是重新授权换来的。 */
+  hadTombstone: boolean
+}
+
+/**
+ * 用户**显式重新登录/添加**了这个账号：解除它的「已移出」与墓碑。
+ *
+ * 为什么需要这条豁免：purge 之后卡片按设计不再展示这一行，用户唯一的「加回来」
+ * 办法就是重新登录一次。但墓碑恰恰挡住的正是这条重登 —— 扫描读到同一身份就跳过，
+ * 于是「重新登录了却还是加不上」。
+ *
+ * 边界必须说清楚：**只有显式发起的登录/导入**（扫码成功、OAuth 回调、`import`）
+ * 才允许走这里。被动 `scan()`、桌面端自动重写凭据、普通「重新扫描」都**不能**
+ * 调用它 —— 否则「彻底删除」就等于没有做，密钥轮换或后台刷新都会把账号带回来。
+ *
+ * 忽略与墓碑一次写掉：分两步删同一个 id 时，中间那次崩溃会留下「既不忽略也不
+ * 墓碑」的半截清单，下一次扫描就把账号读回来 —— 那正是这个函数要防的事。
+ */
+export async function adoptSignedInAccount(
+  accountId: string,
+  path: string = ignoredIdsPath(),
+): Promise<AdoptSignedInResult> {
+  const id = accountId.trim()
+  if (id === '') return { readmitted: false, hadTombstone: false }
+  const current = await readIgnoredAccounts(path)
+  const target = current.find(entry => entry.id === id)
+  if (target === undefined) return { readmitted: false, hadTombstone: false }
+  const next = current.filter(entry => entry.id !== id)
+  await writeIgnoredAccounts(next, path)
+  return { readmitted: true, hadTombstone: target.purgedAt !== undefined }
+}

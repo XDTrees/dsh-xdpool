@@ -145,6 +145,17 @@ export interface WorkBuddyCredential {
   sourcePath: string
 }
 
+/**
+ * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
+ *
+ * `purgedAt` marks a TOMBSTONE: the account was purged, its credential is gone,
+ * and the row exists only to keep the next scan from reading it back.
+ */
+export interface IgnoredIdentity {
+  readonly id: string
+  readonly purgedAt?: string | undefined
+}
+
 /** An account is a credential plus pool bookkeeping. */
 export interface WorkBuddyAccount {
   /** Stable pool key: sha256 of the billing identity. */
@@ -583,25 +594,57 @@ async function authFilesIn(dir: string): Promise<string[]> {
 }
 
 /**
- * Snapshot files in the plugin data directory that are account snapshots.
+ * What the importer names a snapshot: the first 8 hex digits of the key's md5.
  *
- * Every `*.info` file there is one (the importer keeps that extension for
- * uniformity with the auth dirs it copies from); the plugin's own JSON state
- * files (`accounts.json`, `ignored.json`, `preferred.json`) are NOT and must
- * never reach the credential parser.
+ * See {@link snapshotPath} in `bin.ts` — every copy this plugin writes matches
+ * it. Nothing else in the data directory is ours, and that distinction matters:
+ * `workbuddy-desktop.info` is the OFFICIAL DESKTOP APP's live sign-in when the
+ * data dir overlaps an auth dir. Reading it as a pool snapshot is wrong, and
+ * `purgeSnapshotFiles()` would then DELETE it — signing the desktop app out for
+ * an account the user only asked to forget locally.
  */
-export async function snapshotFilesIn(dir: string): Promise<string[]> {
+const SNAPSHOT_FILE_NAME = /^[a-f0-9]{8}\.info$/
+
+/**
+ * Snapshot files in the plugin data directory, plus the ones that could not be
+ * enumerated.
+ *
+ * `unresolved` is the directory itself when `readdir` failed for any reason
+ * other than "it does not exist". Reporting EACCES/EPERM/ENOTDIR as "no files"
+ * is how a purge would announce that the credential is gone while the copies it
+ * could not list are still sitting there.
+ */
+export async function snapshotFilesSettled(
+  dir: string,
+): Promise<{ files: string[]; unresolved: string[] }> {
   let entries: string[]
   try {
     entries = await readdir(dir)
-  } catch {
-    return []
+  } catch (error: unknown) {
+    // 只有 ENOENT 是「这个目录根本没有过」，其余都是「读不出来」。
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], unresolved: [] }
+    return { files: [], unresolved: [dir] }
   }
-  return entries
-    .filter(name => name.endsWith('.info'))
+  const files = entries
+    .filter(name => SNAPSHOT_FILE_NAME.test(name))
     .filter(name => !isStateFile(name))
     .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
     .map(name => join(dir, name))
+  return { files, unresolved: [] }
+}
+
+/**
+ * Snapshot files in the plugin data directory that are account snapshots.
+ *
+ * Only the plugin's own naming rule counts (`<8 hex>.info`); the plugin's JSON
+ * state files (`accounts.json`, `ignored.json`, `preferred.json`) and the
+ * desktop app's live credential files must never reach the credential parser.
+ * A directory that cannot be listed reads as empty here — `scan()` must keep
+ * working with one unreadable directory — while the purge path uses
+ * {@link snapshotFilesSettled} so it can report what it could not enumerate.
+ */
+export async function snapshotFilesIn(dir: string): Promise<string[]> {
+  return (await snapshotFilesSettled(dir)).files
 }
 
 /**
@@ -622,10 +665,11 @@ export async function purgeSnapshotFiles(
   accountId: string,
   dir: string = snapshotDirPath(),
 ): Promise<{ removed: string[]; unresolved: string[] }> {
+  const settled = await snapshotFilesSettled(dir)
   const removed: string[] = []
-  const unresolved: string[] = []
+  const unresolved: string[] = [...settled.unresolved]
   if (accountId === '') return { removed, unresolved }
-  for (const file of await snapshotFilesIn(dir)) {
+  for (const file of settled.files) {
     const cheap = await cheapIdentityIdFromFile(file)
     let matches = cheap === accountId
     if (!matches && cheap === undefined) {
@@ -1540,9 +1584,31 @@ export class WorkBuddyAccountPool {
    * is visible without waiting for the next scan: the card refreshes its status
    * document right after the write, and an account still sitting in `accounts`
    * would keep showing up there.
+   *
+   * Takes the stored rows, not just the ids. `purgedAt` is a DIFFERENT state
+   * from "ignored" — a purged account's credential is gone, so a stale row left
+   * in `accounts.json` must not be retained for a later restore. Reading only
+   * the ids on startup lost that distinction: the tombstoned id landed in
+   * `ignoredIds`, `purgedIds` stayed empty, and `accountsToPersist()` wrote the
+   * row it was supposed to have deleted straight back to disk. Bare ids are
+   * still accepted (older callers, tests) and read as plain ignores.
    */
-  applyIgnored(ids: Iterable<string>): void {
-    this.ignoredIds = new Set(ids)
+  applyIgnored(entries: Iterable<string | IgnoredIdentity>): void {
+    const ignored = new Set<string>()
+    const purged = new Set<string>()
+    for (const entry of entries) {
+      if (typeof entry === 'string') {
+        const id = entry.trim()
+        if (id !== '') ignored.add(id)
+        continue
+      }
+      const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+      if (id === '') continue
+      if (entry.purgedAt !== undefined && entry.purgedAt !== '') purged.add(id)
+      else ignored.add(id)
+    }
+    this.ignoredIds = ignored
+    this.purgedIds = purged
     if (this.ignoredIds.size === 0 && this.purgedIds.size === 0) return
     const kept: WorkBuddyAccount[] = []
     for (const account of this.accounts) {

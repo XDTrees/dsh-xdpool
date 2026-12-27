@@ -26,7 +26,7 @@ import {
 import { WORKBUDDY_APP_EXECUTABLE_ENV, workbuddyAppExecutableCandidates } from './at-rest.ts'
 import { createCore } from './index.ts'
 import { ACCOUNTS_FILE_NAME } from './account-store.ts'
-import { ignoreAccount, readIgnoredAccounts, unignoreAccount, unpurgeAccount } from './ignored.ts'
+import { adoptSignedInAccount, ignoreAccount, readIgnoredAccounts, unignoreAccount, unpurgeAccount } from './ignored.ts'
 import { purgeAccountLocally } from './account-purge.ts'
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
@@ -50,7 +50,9 @@ const ACCOUNT_DIR_NAME = '.xdpool'
 async function cliCore() {
   const core = createCore()
   const ignored = await readIgnoredAccounts()
-  core.pool.applyIgnored(ignored.map(entry => entry.id))
+  // 与桌面端同一份语义：墓碑（`purgedAt`）必须原样交给池子，否则 CLI 这条链
+  // 会把「已彻底删除」当成普通忽略，下一次落盘就把旧凭据行写回去。
+  core.pool.applyIgnored(ignored)
   return core
 }
 
@@ -470,6 +472,19 @@ async function commandImport(args: string[]): Promise<number> {
   await copyFile(source, target)
   const text = await readFile(target, 'utf8')
   const credential = parseWorkBuddyAuth(text, target)
+  /*
+    `import` 是三条「显式添加」路径里唯一由本进程亲手写凭据的一条：既然用户主动把
+    这个账号导回来了，忽略清单与墓碑都该让路 —— 否则 purge 之后这台机器上再也没有
+    任何加号的办法（卡片按设计不展示墓碑行）。被动扫描不走这里，语义不变。
+  */
+  if (credential !== undefined) {
+    const adopted = await adoptSignedInAccount(workbuddyAccountId(credential))
+    if (adopted.readmitted) {
+      console.log(adopted.hadTombstone
+        ? '  Cleared the 「彻底删除」 tombstone for this account; it can rejoin the pool.'
+        : '  Cleared its 「已移出」 entry; it can rejoin the pool.')
+    }
+  }
   const label =
     credential === undefined ? 'unknown' : (credential.nickname ?? 'WorkBuddy') + `#${workbuddyAccountId(credential).slice(0, 8)}`
   console.log(`Imported "${key}" → ${label}\n  saved: ${target}`)

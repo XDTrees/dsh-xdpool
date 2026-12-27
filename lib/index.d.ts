@@ -1122,6 +1122,16 @@ interface WorkBuddyCredential {
   /** Where this credential came from, for diagnostics. */
   sourcePath: string;
 }
+/**
+ * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
+ *
+ * `purgedAt` marks a TOMBSTONE: the account was purged, its credential is gone,
+ * and the row exists only to keep the next scan from reading it back.
+ */
+interface IgnoredIdentity {
+  readonly id: string;
+  readonly purgedAt?: string | undefined;
+}
 /** An account is a credential plus pool bookkeeping. */
 interface WorkBuddyAccount {
   /** Stable pool key: sha256 of the billing identity. */
@@ -1574,8 +1584,16 @@ export declare class WorkBuddyAccountPool {
    * is visible without waiting for the next scan: the card refreshes its status
    * document right after the write, and an account still sitting in `accounts`
    * would keep showing up there.
+   *
+   * Takes the stored rows, not just the ids. `purgedAt` is a DIFFERENT state
+   * from "ignored" — a purged account's credential is gone, so a stale row left
+   * in `accounts.json` must not be retained for a later restore. Reading only
+   * the ids on startup lost that distinction: the tombstoned id landed in
+   * `ignoredIds`, `purgedIds` stayed empty, and `accountsToPersist()` wrote the
+   * row it was supposed to have deleted straight back to disk. Bare ids are
+   * still accepted (older callers, tests) and read as plain ignores.
    */
-  applyIgnored(ids: Iterable<string>): void;
+  applyIgnored(entries: Iterable<string | IgnoredIdentity>): void;
   /**
    * True when this id must never (re-)enter the pool: ignored or purged.
    *
@@ -2987,6 +3005,18 @@ interface PoolWebAccountIgnore {
   accountId: string;
   /** `true` ignores the account permanently; `false` takes it back. */
   ignored: boolean;
+}
+/**
+ * 显式重新登录/添加成功后，把账号从「已移出」里放回来的结果。
+ *
+ * `adopted` 只在真的解除了一条记录时为真；`hadTombstone` 说明解除的是一条
+ * 「彻底删除」的墓碑（这次是重新授权换来的，凭据本来就是新的）。
+ */
+interface PoolWebAccountAdopt {
+  adopted: boolean;
+  /** 解析出的池内账号 id；解析不出来时缺省。 */
+  accountId?: string;
+  hadTombstone?: boolean;
 }
 /**
  * One account the user has thrown out of the pool.
@@ -5459,6 +5489,17 @@ interface PoolStatusRouteOptions {
     deleted?: readonly string[];
     unresolved?: readonly string[];
   };
+  /**
+   * 显式重新登录/添加成功后，解除该账号的「已移出」与墓碑（#366）。
+   *
+   * `provider` 是渠道 id（`buddy` / `workbuddy`），`accountId` 是 pack 侧那次
+   * 登录返回的账号 id —— 后端据此解析出池子里的账号身份，所以界面无法用它去解除
+   * 一个自己随便写的 id，也不能借此清空整份忽略清单。
+   *
+   * 返回 `undefined`/`adopted:false` 表示这次登录还解析不出账号（凭据尚未落盘、
+   * 或不是这两条 lane）；那不是失败，重扫之后账号自然会入池。
+   */
+  adoptSignedInAccount?: (provider: string, accountId: string) => Promise<PoolWebAccountAdopt> | PoolWebAccountAdopt;
   /**
    * Name the account to try first, or clear the pin with a null id.
    *

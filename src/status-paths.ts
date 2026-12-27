@@ -88,6 +88,14 @@ export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
  * `purgedAt` 墓碑 —— 没有墓碑，下一次扫描就会把账号从桌面端的 `.info` 重新读回来。
  */
 export const POOL_ACCOUNT_PURGE_PATH = '/dsh-xdpool/accounts/purge'
+/**
+ * 显式重新登录/添加成功后，把这个账号从「已移出 / 墓碑」里放回来。
+ *
+ * 只由**用户主动发起**的登录链路调用（渠道页扫码成功、`import` 导入）：墓碑挡的是
+ * 被动回扫，不该顺手挡住用户自己重新授权的那一次。路由要求带上渠道与 pack 侧
+ * 的登录 id，由后端据此解析出池子里的账号身份，不接受"把清单整个清空"这种请求。
+ */
+export const POOL_ACCOUNT_ADOPT_PATH = '/dsh-xdpool/accounts/adopt'
 /** Run one automation job immediately, so the card can verify it on demand. */
 export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
 /**
@@ -1430,6 +1438,18 @@ export interface PoolWebAccountIgnore {
   accountId: string
   /** `true` ignores the account permanently; `false` takes it back. */
   ignored: boolean
+}
+/**
+ * 显式重新登录/添加成功后，把账号从「已移出」里放回来的结果。
+ *
+ * `adopted` 只在真的解除了一条记录时为真；`hadTombstone` 说明解除的是一条
+ * 「彻底删除」的墓碑（这次是重新授权换来的，凭据本来就是新的）。
+ */
+export interface PoolWebAccountAdopt {
+  adopted: boolean
+  /** 解析出的池内账号 id；解析不出来时缺省。 */
+  accountId?: string
+  hadTombstone?: boolean
 }
 /**
  * Body of the prefer route: one account id, or `null` to hand the choice back

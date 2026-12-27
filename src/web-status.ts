@@ -26,6 +26,7 @@ import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
+import { PACK_REGION_CHANNELS } from './pack-accounts.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
 import {
@@ -39,6 +40,7 @@ import { modelChoicesFor } from './aggregate.ts'
 import { isFreeLane } from './free-catalog.ts'
 import {
   isDistributionStrategy,
+  POOL_ACCOUNT_ADOPT_PATH,
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_IGNORE_PATH,
   POOL_ACCOUNT_PURGE_PATH,
@@ -70,6 +72,7 @@ import {
   type PoolWebAccount,
   type PoolWebAccountToggle,
   type PoolWebAccountIgnore,
+  type PoolWebAccountAdopt,
   type PoolWebAccountPrefer,
   type PoolWebAutomationJob,
   type PoolWebCreditReserve,
@@ -205,6 +208,20 @@ export interface PoolStatusRouteOptions {
     deleted?: readonly string[]
     unresolved?: readonly string[]
   }
+  /**
+   * 显式重新登录/添加成功后，解除该账号的「已移出」与墓碑（#366）。
+   *
+   * `provider` 是渠道 id（`buddy` / `workbuddy`），`accountId` 是 pack 侧那次
+   * 登录返回的账号 id —— 后端据此解析出池子里的账号身份，所以界面无法用它去解除
+   * 一个自己随便写的 id，也不能借此清空整份忽略清单。
+   *
+   * 返回 `undefined`/`adopted:false` 表示这次登录还解析不出账号（凭据尚未落盘、
+   * 或不是这两条 lane）；那不是失败，重扫之后账号自然会入池。
+   */
+  adoptSignedInAccount?: (
+    provider: string,
+    accountId: string,
+  ) => Promise<PoolWebAccountAdopt> | PoolWebAccountAdopt
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -2136,6 +2153,42 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
+    /**
+     * 显式重新登录/添加成功：把这个账号从「已移出」里放回来（#366）。
+     *
+     * 与 `/accounts/ignored` 的区别在触发条件，不在效果：那边是用户在清单里按
+     * 「恢复」，这边是用户**重新登录/添加**了同一个账号。墓碑挡的是被动回扫 ——
+     * 桌面端后台重写一次凭据、一次普通扫描 —— 但用户自己扫码重新授权之后还挡着，
+     * 「彻底删除」就变成一条永远回不去的单行道。
+     *
+     * 只接受这两条 lane 的渠道 id，且必须带上 pack 侧那次登录的 `accountId`：
+     * 后端据此解析出池内账号身份，所以这里没有「清空整份清单」这种用法。
+     */
+    const disposeAccountAdopt = register({
+      kind: 'exact',
+      path: POOL_ACCOUNT_ADOPT_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.adoptSignedInAccount === undefined) {
+          return json(res, 503, { error: 'settings service unavailable; the ignore list cannot be saved' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const provider = typeof body['provider'] === 'string' ? body['provider'].trim() : ''
+          const accountId = typeof body['accountId'] === 'string' ? body['accountId'].trim() : ''
+          if (!PACK_REGION_CHANNELS.includes(provider)) {
+            return json(res, 400, { error: 'provider must be buddy or workbuddy' })
+          }
+          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
+          const outcome = await deps.adoptSignedInAccount(provider, accountId)
+          if (outcome.adopted) invalidatePoolStatus()
+          json(res, 200, { ok: true, provider, signInId: accountId, ...outcome })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
     // 强制刷新单个账号的登录态。凭据来自桌面端实时文件，刷新可能失败，
     // 返回 refreshed 让卡片知道是真刷新还是只重载了视图。
     const disposeAccountRefresh = register({
@@ -2800,6 +2853,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeCreditReserve()
       disposeAccountIgnore()
       disposeAccountPurge()
+      disposeAccountAdopt()
       disposeAccountRefresh()
       disposeAccountPrefer()
       disposeCatalogRefresh()
