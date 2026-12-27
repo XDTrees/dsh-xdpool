@@ -41,9 +41,11 @@
 | POST | `/accounts/rescan` | — | `{accounts:number}`；重新扫账号 | web-status.ts:1166-1179 |
 | POST | `/models/refresh` | — | `{ok:true, regions:{cn,global:{source,models,error?}}}`；抓上游目录写缓存 | web-status.ts:1149-1165 |
 | POST | `/cooldowns/reset` | — | `{ok:true}`；清所有 429 冷却 | web-status.ts:1180-1189 |
-| POST | `/models/save` | `{enabledModelIds?, imageModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
+| POST | `/models/save` | `{enabledModelIds?, imageModelIds?, imageOffModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效；图像能力三档为「显式开 → 显式关 → 上游 `supportsImages`」，只提交一侧时另一侧保留，同一 id 出现在两侧时按「开」归一 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
 | POST | `/accounts/disabled` | `{accountId, disabled:boolean}` | `{ok:true,accountId,disabled}`；影响轮换 | web-status.ts:1276-1296 |
 | POST | `/accounts/ignored` | `{accountId, ignored:boolean}` | `{ok:true,accountId,ignored}`；永久忽略（保留凭据文件） | web-status.ts:1310-1335 |
+| POST | `/accounts/purge` | `{accountId}` | `{ok:true,accountId,purged:true,note,rewritten?,deleted?,unresolved?}`；彻底删除：清本机凭据（`accounts.json` 各世代 + 插件快照副本）并留 `purgedAt` 墓碑阻断回扫；不动桌面端 live 凭据、不撤销上游登录态 | web-status.ts |
+| POST | `/accounts/adopt` | `{provider:'buddy'\|'workbuddy', accountId}`（`accountId` 为 pack 侧那次登录返回的 id） | `{ok:true,provider,signInId,adopted,accountId?,hadTombstone?}`；**显式**重新登录/导入成功后解除该账号的「已移出」与 `purgedAt` 墓碑并重扫入池。被动 `scan()`、桌面端凭据自动回读都不会走这条路由 | web-status.ts |
 | POST | `/accounts/refresh` | `{accountId}` | `{ok:true,accountId,refreshed:boolean}`；强制刷新单个账号登录态 | web-status.ts |
 | POST | `/accounts/preferred` | `{accountId:string|null}`；`null` 清 pin（不校验），空串 400 | `{ok:true,accountId}`；立即对 pool 生效 | web-status.ts:1336-1360 |
 | POST | `/accounts/credit-reserve` | `{accountId, reserve:number≥0}`（floor） | `{ok:true,accountId,reserve}`；0 = 清除 | web-status.ts:1398-1418 |

@@ -1122,6 +1122,16 @@ interface WorkBuddyCredential {
   /** Where this credential came from, for diagnostics. */
   sourcePath: string;
 }
+/**
+ * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
+ *
+ * `purgedAt` marks a TOMBSTONE: the account was purged, its credential is gone,
+ * and the row exists only to keep the next scan from reading it back.
+ */
+interface IgnoredIdentity {
+  readonly id: string;
+  readonly purgedAt?: string | undefined;
+}
 /** An account is a credential plus pool bookkeeping. */
 interface WorkBuddyAccount {
   /** Stable pool key: sha256 of the billing identity. */
@@ -1396,6 +1406,15 @@ export declare class WorkBuddyAccountPool {
    */
   private ignoredIds;
   /**
+   * 已「彻底删除」的账号 id（墓碑）。
+   *
+   * 与 `ignoredIds` 分开记：删除之后凭据已经不在本机，但**身份**必须一直拦住 ——
+   * 桌面端再写一次 `.info`、或者另一个进程带着内存里的旧行回来，都不该让它复活。
+   * 与忽略清单里的 `purgedAt` 双重保险：清单是跨进程的事实，这个集合是本进程的
+   * 即时状态（用户刚点完 purge、下一次 `applyIgnored` 之前）。
+   */
+  private purgedIds;
+  /**
    * Per-account credit floor, keyed by account id. 0 (or absent) means "spend
    * it all".
    *
@@ -1565,8 +1584,38 @@ export declare class WorkBuddyAccountPool {
    * is visible without waiting for the next scan: the card refreshes its status
    * document right after the write, and an account still sitting in `accounts`
    * would keep showing up there.
+   *
+   * Takes the stored rows, not just the ids. `purgedAt` is a DIFFERENT state
+   * from "ignored" — a purged account's credential is gone, so a stale row left
+   * in `accounts.json` must not be retained for a later restore. Reading only
+   * the ids on startup lost that distinction: the tombstoned id landed in
+   * `ignoredIds`, `purgedIds` stayed empty, and `accountsToPersist()` wrote the
+   * row it was supposed to have deleted straight back to disk. Bare ids are
+   * still accepted (older callers, tests) and read as plain ignores.
    */
-  applyIgnored(ids: Iterable<string>): void;
+  applyIgnored(entries: Iterable<string | IgnoredIdentity>): void;
+  /**
+   * True when this id must never (re-)enter the pool: ignored or purged.
+   *
+   * One predicate instead of two checks at every gate, because a gate that
+   * forgot the purge half is exactly how a deleted account comes back.
+   */
+  private blockedId;
+  /**
+   * 彻底删除一个账号的本地记录（「已移出」的第二段）。
+   *
+   * 与 `applyIgnored` 的区别是**不可逆**：忽略只是读侧过滤，凭据还在；这里把
+   * 内存里的每一份引用和 `accounts.json` 里那一行一起摘掉，并把 id 记进
+   * `purgedIds`，使之后任何一次扫描都无法把它读回来。
+   *
+   * 只改 store 里这一行、不重写整份 `accountsToPersist()`：后者会让"只在磁盘上
+   * 存在"的账号被内存的残缺视图覆盖（#117 那次丢号的成因）。
+   *
+   * 返回值只说明"本进程见过这个账号"；磁盘清理由调用方（`account-purge`）负责。
+   */
+  purgeAccount(accountId: string): Promise<{
+    removed: boolean;
+  }>;
   /**
    * What the durable store must contain right now: the live rows plus any
    * ignored row the store still holds.
@@ -2958,6 +3007,18 @@ interface PoolWebAccountIgnore {
   ignored: boolean;
 }
 /**
+ * 显式重新登录/添加成功后，把账号从「已移出」里放回来的结果。
+ *
+ * `adopted` 只在真的解除了一条记录时为真；`hadTombstone` 说明解除的是一条
+ * 「彻底删除」的墓碑（这次是重新授权换来的，凭据本来就是新的）。
+ */
+interface PoolWebAccountAdopt {
+  adopted: boolean;
+  /** 解析出的池内账号 id；解析不出来时缺省。 */
+  accountId?: string;
+  hadTombstone?: boolean;
+}
+/**
  * One account the user has thrown out of the pool.
  *
  * Kept on the status document so the card can list what was ignored and offer a
@@ -2982,12 +3043,30 @@ interface PoolWebIgnoredAccount {
    * that was deliberately stopped.
    */
   region?: 'cn' | 'global';
+  /**
+   * ISO time this account was PURGED (彻底删除), not merely ignored.
+   *
+   * A purge is a tombstone, not a deletion of the record: the row has to stay in
+   * the ignore list or the next scan reads the account straight back out of the
+   * desktop app's credential file. What changes is (a) the credential record in
+   * `accounts.json` and the plugin's own snapshot copies are gone, and (b) the
+   * card stops listing it — see `ignoredRowsForRegion`. Clearing this flag is a
+   * deliberate, separate action (`unpurge`), so nobody gets silently blacklisted
+   * forever.
+   */
+  purgedAt?: string;
 }
 interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
   enabledModelIds?: readonly string[];
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models switched ON for image input. Additive: absent ids follow the upstream
+   * flag, so a model added upstream after this list was saved keeps its vendor
+   * capability instead of being downgraded to text-only (issue #355).
+   */
   imageModelIds?: readonly string[];
+  /** Models explicitly switched OFF; the only input that overrides upstream. */
+  imageOffModelIds?: readonly string[];
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>;
 }
@@ -3342,24 +3421,26 @@ export declare class WorkBuddyCatalog {
   current(): readonly WorkBuddyModelInfo[];
   /**
    * The models DSH should actually offer, after applying the user's selection:
-   * disabled models are dropped, an explicit image list decides image support,
-   * and a per-model budget caps the advertised window.
+   * disabled models are dropped, the image lists decide image support and a
+   * per-model budget caps the advertised window.
    *
    * An absent `enabledModelIds` means "everything" — a fresh install with no
    * saved selection must not present an empty picker.
    *
-   * IMAGE SUPPORT IS THE USER'S SET, NOT AN OR. The upstream flag is `true` for
-   * essentially every model of this vendor (measured: 15 of 16 on CN, 23 of 23
-   * on international), so `supportsImages || imageSet.has(id)` could only ever
-   * turn the flag ON — un-ticking the box in the card changed nothing, and the
-   * adapter kept advertising `['text','image']`. The checkbox existed and did
-   * not work, which is worse than not offering it.
+   * IMAGE SUPPORT IS NOT A PLAIN OR EITHER. Two earlier readings were both
+   * wrong, in opposite directions:
    *
-   * So when the user HAS saved an image selection, that set is the answer, in
-   * both directions. When they have not (undefined — a fresh install, or a
-   * config written before this fix), the upstream capability stands: silently
-   * disabling image input for everyone who never touched the switch would be a
-   * regression, and the absent case is exactly "no opinion".
+   *   - `supportsImages || imageSet.has(id)` could only ever turn the flag ON,
+   *     so un-ticking the box did nothing and the adapter kept advertising
+   *     `['text','image']` — a checkbox that exists and does not work;
+   *   - `imageSet.has(id)` alone made the saved list authoritative in BOTH
+   *     directions, so a model that appeared upstream after that list was saved
+   *     was absent from it and therefore silently published as text-only
+   *     (kimi-k3.2-flash, issue #355) — with no per-model image switch on the
+   *     card, the user had no way back short of editing YAML.
+   *
+   * Hence the split below: the saved list is an ON list, `imageOffModelIds` is
+   * the OFF list, and anything in neither follows the vendor's own flag.
    */
   visible(): readonly WorkBuddyModelInfo[];
   /** Replace the catalog and notify the adapter to rebuild its model list. */
@@ -3407,8 +3488,22 @@ export declare class WorkBuddyCatalog {
 interface ModelSelection {
   /** Absent = every model in the catalog is offered. */
   enabledModelIds?: readonly string[];
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models whose images the user switched ON. Additive: an id that is absent
+   * here follows the upstream flag, it is NOT implied to be text-only (a model
+   * added upstream after this list was saved would otherwise be downgraded —
+   * issue #355). Use `imageOffModelIds` to switch one off.
+   */
   imageModelIds?: readonly string[];
+  /**
+   * Models whose images the user explicitly switched OFF.
+   *
+   * This is the only input that may override an upstream `true`. Absent means
+   * "the user never switched any model off", which is a different statement from
+   * "every model is off" — an empty array is normalised away for exactly that
+   * reason, the same way an empty `imageModelIds` is.
+   */
+  imageOffModelIds?: readonly string[];
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>;
 }
@@ -5250,8 +5345,14 @@ export declare function ignoreAccount(account: {
   label?: string;
   region?: 'cn' | 'global';
 }, path?: string): Promise<IgnoredAccount[]>;
-/** Drop one account from the ignore list. Returns the resulting list. */
-export declare function unignoreAccount(accountId: string, path?: string): Promise<IgnoredAccount[]>;
+/**
+ * Drop one account from the ignore list. Returns the resulting list.
+ *
+ * `allowPurged` 是一次显式授权：只有「先 unpurge 再 unignore」这条链才该传它。
+ */
+export declare function unignoreAccount(accountId: string, path?: string, options?: {
+  allowPurged?: boolean;
+}): Promise<IgnoredAccount[]>;
 //#endregion
 //#region src/preferred.d.ts
 /** Absolute path of the preferred-account file. */
@@ -5364,6 +5465,41 @@ interface PoolStatusRouteOptions {
   } | void> | {
     restored?: boolean;
   } | void;
+  /**
+   * 彻底删除一个已移出的账号：清本地凭据并留下墓碑。
+   *
+   * 与 {@link setAccountIgnored} 分开，因为它不可逆：ignore 只是读侧过滤，purge 会
+   * 把 `accounts.json`（含 `.bak` / `.corrupt-*` 世代）与插件自己的快照副本里属于这个
+   * 账号的内容抹掉，并在忽略清单里写一条 `purgedAt` 墓碑阻断回扫。
+   *
+   * Absent when the host did not wire it: the route then answers 503 rather than
+   * claiming a deletion that did not happen.
+   */
+  purgeAccount?: (accountId: string) => Promise<{
+    removed: boolean;
+    /** 被重写或删掉的本地文件，供界面如实报告。 */
+    rewritten?: readonly string[];
+    /** 被删掉的插件自有快照副本。 */
+    deleted?: readonly string[];
+    /** 没能确认归属、因此没有动过的文件。 */
+    unresolved?: readonly string[];
+  }> | {
+    removed: boolean;
+    rewritten?: readonly string[];
+    deleted?: readonly string[];
+    unresolved?: readonly string[];
+  };
+  /**
+   * 显式重新登录/添加成功后，解除该账号的「已移出」与墓碑（#366）。
+   *
+   * `provider` 是渠道 id（`buddy` / `workbuddy`），`accountId` 是 pack 侧那次
+   * 登录返回的账号 id —— 后端据此解析出池子里的账号身份，所以界面无法用它去解除
+   * 一个自己随便写的 id，也不能借此清空整份忽略清单。
+   *
+   * 返回 `undefined`/`adopted:false` 表示这次登录还解析不出账号（凭据尚未落盘、
+   * 或不是这两条 lane）；那不是失败，重扫之后账号自然会入池。
+   */
+  adoptSignedInAccount?: (provider: string, accountId: string) => Promise<PoolWebAccountAdopt> | PoolWebAccountAdopt;
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -5650,6 +5786,14 @@ export interface Config {
    */
   imageModelIds?: string[];
   /**
+   * Model ids whose image input the user switched OFF.
+   *
+   * The only input that may override an upstream `supportsImages: true`; the ON
+   * list above is additive, so a model added upstream after that list was saved
+   * keeps its vendor capability (issue #355).
+   */
+  imageOffModelIds?: string[];
+  /**
    * Per-model context-window override, keyed by model id. The upstream can
    * advertise more than DSH wants to hand a single turn, so the card lets the
    * user cap a model without touching the catalog.
@@ -5737,6 +5881,12 @@ export interface Config {
    */
   marvisSoftCapTokens?: number;
   /**
+   * Marvis 模型黑名单（与 `doubaoDisabledModels` 同义）。
+   *
+   * `listModels()` 过滤、`stream()` 拒绝；卡片上的「编辑模型」写的就是这一份。
+   */
+  marvisDisabledModels?: string[];
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -5752,6 +5902,8 @@ export interface Config {
 export interface ModelSelectionConfig {
   enabledModelIds?: string[];
   imageModelIds?: string[];
+  /** Models switched OFF for image input; an absent list means "none off". */
+  imageOffModelIds?: string[];
   contextBudgets?: Record<string, number>;
 }
 /**

@@ -61,14 +61,20 @@ export interface MarvisRouteOptions {
    * 当前的首行改写、uskey 模式与单号软上限轮换阈值配置。
    * `local` 是旧设置里的已移除模式，仍允许读出/写入，但响应与下一次请求都按 auto 处理。
    * `softCapTokens` 为 0 表示关闭软上限切换；大于 0（如 4000000）表示单号达标后切下一个号。
+   * `disabledModels` 是卡片上取消勾选的模型 id（与 `doubaoDisabledModels` 同义）。
    */
-  options: () => Promise<MarvisFirstLineOption & { uskeyMode?: MarvisUskeyMode | 'local'; softCapTokens?: number }>
+  options: () => Promise<MarvisFirstLineOption & {
+    uskeyMode?: MarvisUskeyMode | 'local'
+    softCapTokens?: number
+    disabledModels?: readonly string[]
+  }>
   /** 写入配置；只带了的字段才改。 */
   saveOptions: (patch: {
     mode?: MarvisFirstLineMode
     text?: string
     uskeyMode?: MarvisUskeyMode | 'local'
     softCapTokens?: number
+    disabledModels?: readonly string[]
   }) => Promise<void>
   trustedHosts?: () => TrustedHosts
 }
@@ -95,6 +101,31 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 /** The safe message of an unknown error. */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * 归一化「被关掉的模型」列表。
+ *
+ * 三道约束都是为了让这份设置永远是一个可判定的集合，而不是一份会无限长大的废纸：
+ *   - 只接受字符串，去空白、去重；
+ *   - 只保留**当前编目**里存在的 id（`MARVIS_MODELS` 是编译期常量，模型槽位改名后
+ *     旧 id 留着只会让「全开」越点越乱）；
+ *   - 长度以编目大小为上限。
+ *
+ * 空数组是合法的「全部都开」，与「没有配置过」在行为上等价 —— 选择器默认就展示全量。
+ */
+export function normalizeMarvisDisabledModels(raw: unknown): string[] {
+  const source: readonly unknown[] = Array.isArray(raw) ? raw : typeof raw === 'string' ? [raw] : []
+  const known = new Set(MARVIS_MODELS.map(model => model.id))
+  const out: string[] = []
+  for (const value of source) {
+    if (typeof value !== 'string') continue
+    const id = value.trim()
+    if (id === '' || out.includes(id) || !known.has(id)) continue
+    out.push(id)
+    if (out.length >= MARVIS_MODELS.length) break
+  }
+  return out
 }
 
 /** Mount the Marvis routes. */
@@ -353,6 +384,7 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
               uskeyMode,
               uskey: marvisUskeyStatus(uskeyMode),
               softCapTokens: normalizeSoftCap(current.softCapTokens),
+              disabledModels: normalizeMarvisDisabledModels(current.disabledModels),
             })
           }
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
@@ -362,6 +394,9 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
             ...(typeof body['text'] === 'string' ? { text: body['text'] } : {}),
             ...(body['uskeyMode'] !== undefined ? { uskeyMode: normalizeMarvisUskeyMode(body['uskeyMode']) } : {}),
             ...(body['softCapTokens'] !== undefined ? { softCapTokens: normalizeSoftCap(body['softCapTokens']) } : {}),
+            ...(body['disabledModelIds'] !== undefined
+              ? { disabledModels: normalizeMarvisDisabledModels(body['disabledModelIds']) }
+              : {}),
           })
           const next = await deps.options()
           const uskeyMode = normalizeMarvisUskeyMode(next.uskeyMode)
@@ -373,6 +408,7 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
             uskeyMode,
             uskey: marvisUskeyStatus(uskeyMode),
             softCapTokens: normalizeSoftCap(next.softCapTokens),
+            disabledModels: normalizeMarvisDisabledModels(next.disabledModels),
           })
         } catch (error: unknown) {
           return json(res, 500, { error: messageOf(error) })

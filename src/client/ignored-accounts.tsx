@@ -28,7 +28,11 @@
  * @module dsh-xdpool/client/ignored-accounts
  */
 import type { ReactElement } from 'react'
-import { POOL_ACCOUNT_IGNORE_PATH, type PoolWebIgnoredAccount } from '../status-paths.ts'
+import {
+  POOL_ACCOUNT_IGNORE_PATH,
+  POOL_ACCOUNT_PURGE_PATH,
+  type PoolWebIgnoredAccount,
+} from '../status-paths.ts'
 
 /** 和账号卡同一套翻译签名：键由调用方注入，这里只取字符串。 */
 type Translate = (key: never, params?: Record<string, unknown>) => string
@@ -47,8 +51,16 @@ export function ignoredRowsForRegion(
   region: IgnoredRegion | undefined,
 ): readonly PoolWebIgnoredAccount[] {
   if (!Array.isArray(rows)) return []
-  if (region === undefined) return rows
-  return rows.filter(row => row.region === undefined || row.region === region)
+  /**
+   * 墓碑行（`purgedAt`）不再展示。
+   *
+   * 它们仍然留在 `ignored.json` 里 —— 那是「下次扫描不要再读回来」这条规则本身，
+   * 删掉记录等于解除封禁。它们只是不再是"可以恢复的东西"：凭据已经不在本机，
+   * 再给一颗「恢复」按钮只会换来一句"重新登录"。要撤销，走 CLI 的 `unpurge`。
+   */
+  const visible = rows.filter(row => row.purgedAt === undefined)
+  if (region === undefined) return visible
+  return visible.filter(row => row.region === undefined || row.region === region)
 }
 
 /**
@@ -78,6 +90,58 @@ export function ignoredAgeText(iso: string | undefined, now: number = Date.now()
 export type RestoreIgnoredResult =
   | { ok: true; restored: boolean }
   | { ok: false; message: string }
+
+/** 「彻底删除」的结果：`note` 是后端给出的、可以直接给用户看的那句话。 */
+export type PurgeIgnoredResult =
+  | { ok: true; note: string; unresolved: readonly string[] }
+  | { ok: false; message: string }
+
+/**
+ * 彻底删除一条「已移出」记录：清本机凭据，留墓碑。
+ *
+ * 与 {@link restoreIgnoredAccount} 共用同一套判断：空 id 在发请求前就拒掉，
+ * 非 2xx 把后端原话透出来。多出来的是 `unresolved` —— 有文件没能确认归属时，
+ * 界面必须说清"这些没动过"，而不是笼统地报一句"已删除"。
+ */
+export async function purgeIgnoredAccountRequest(
+  accountId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<PurgeIgnoredResult> {
+  if (typeof accountId !== 'string' || accountId.trim() === '') {
+    return { ok: false, message: '账号身份缺失，已拒绝删除' }
+  }
+  try {
+    const response = await fetchImpl(POOL_ACCOUNT_PURGE_PATH, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    })
+    const body = await response.json().catch(() => undefined) as
+      | { ok?: unknown; purged?: unknown; note?: unknown; unresolved?: unknown; error?: unknown }
+      | undefined
+    if (!response.ok || body?.ok === false || body?.purged !== true) {
+      return {
+        ok: false,
+        message: typeof body?.error === 'string' && body.error !== ''
+          ? body.error
+          : `HTTP ${String(response.status)}`,
+      }
+    }
+    const unresolved = Array.isArray(body.unresolved)
+      ? body.unresolved.filter((file): file is string => typeof file === 'string')
+      : []
+    return {
+      ok: true,
+      note: typeof body.note === 'string' && body.note !== ''
+        ? body.note
+        : '已从本地彻底移除；如需撤销服务端登录态，请在官方 WorkBuddy 客户端退出登录。',
+      unresolved,
+    }
+  } catch (cause: unknown) {
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) }
+  }
+}
 
 /**
  * 把一条「已移出」记录放回池子。
@@ -138,7 +202,10 @@ export async function restoreIgnoredAccount(
 export function IgnoredAccountsPanel({
   rows,
   busyId,
+  armedId,
+  purgingId,
   onRestore,
+  onPurge,
   t,
 }: {
   rows: readonly PoolWebIgnoredAccount[]
@@ -150,7 +217,22 @@ export function IgnoredAccountsPanel({
    * 点了没反应，所以禁用态必须让用户看得出来。
    */
   busyId?: string | undefined
+  /**
+   * 已经上膛「彻底删除」的那一行。
+   *
+   * 与账号卡的删除同一套两段式：第一下只上膛，第二下才真的删。上膛状态放在调用方
+   * （账号池页），因为这个组件被当作纯函数直接调用（见 `tests/ignored-restore-287`），
+   * 不能持有自己的 hook 状态。
+   */
+  armedId?: string | undefined
+  /** 正在删除的那一行；同一时间只允许一条。 */
+  purgingId?: string | undefined
   onRestore: (accountId: string) => void
+  /**
+   * 彻底删除。未提供时不画那颗按钮 —— 这样"只看不删"的调用方（测试、未来的只读
+   * 视图）不需要额外分支。
+   */
+  onPurge?: ((accountId: string) => void) | undefined
   t?: Translate | undefined
 }): ReactElement | null {
   if (rows.length === 0) return null
@@ -165,13 +247,18 @@ export function IgnoredAccountsPanel({
           ?? `${String(rows.length)} 个账号已不在池中`}
         {t?.('row.ignoredNote' as never)
           ?? '。桌面端重登不会自动回池，只有在这里点「恢复」才会重新加入；若凭据已不在本机，需要重新登录或重新导入。'}
+        {t?.('row.ignoredPurgeNote' as never)
+          ?? '「彻底删除」会清掉本机保存的凭据（含备份与导入副本），不影响官方客户端的登录态。'}
       </p>
       <div className="accts ic-accts">
         {rows.map(row => {
           const busy = busyId === row.id
-          const locked = busyId !== undefined
+          const purging = purgingId === row.id
+          const armed = armedId === row.id
+          const locked = busyId !== undefined || purgingId !== undefined
           return (
-            <article key={row.id} className="acct ic-acct" data-ignored="true" aria-busy={busy}>
+            <article key={row.id} className="acct ic-acct" data-ignored="true"
+              data-armed={armed ? 'true' : undefined} aria-busy={busy || purging}>
               <div className="acct-head ic-acct-head">
                 <span className="acct-dot" aria-hidden="true" style={{ background: 'var(--line-3)' }} />
                 <span className="acct-name" title={row.id}>{row.label}</span>
@@ -190,10 +277,24 @@ export function IgnoredAccountsPanel({
                   title={t?.('row.ignoredRestoreHint' as never) ?? '把这个账号放回池子'}
                   onClick={() => { onRestore(row.id) }}
                 >
-                  {busy
-                    ? '恢复中…'
-                    : (t?.('row.ignoredRestore' as never) ?? '恢复')}
+                  {busy ? '恢复中…' : (t?.('row.ignoredRestore' as never) ?? '恢复')}
                 </button>
+                {onPurge === undefined ? null : (
+                  <button
+                    type="button"
+                    className="tiny"
+                    disabled={locked}
+                    title={t?.('row.ignoredPurgeHint' as never)
+                      ?? '清掉本机保存的凭据并留下墓碑，使它不会在下次扫描时回到池子'}
+                    onClick={() => { onPurge(row.id) }}
+                  >
+                    {purging
+                      ? '删除中…'
+                      : armed
+                        ? (t?.('row.ignoredPurgeConfirm' as never) ?? '确认删除')
+                        : (t?.('row.ignoredPurge' as never) ?? '彻底删除')}
+                  </button>
+                )}
               </div>
             </article>
           )

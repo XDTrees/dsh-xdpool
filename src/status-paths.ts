@@ -80,6 +80,22 @@ export const POOL_ACCOUNT_REFRESH_PATH = '/dsh-xdpool/accounts/refresh'
  * rotation preference the account survives, ignoring survives the account.
  */
 export const POOL_ACCOUNT_IGNORE_PATH = '/dsh-xdpool/accounts/ignored'
+/**
+ * 彻底删除一个已移出的账号：清掉本地凭据并留下墓碑。
+ *
+ * 与 ignore 分开是因为它不可逆：ignore 只是读侧过滤，凭据还在；purge 会把
+ * `accounts.json` 里那一行和插件自己的快照副本一起清掉，同时在忽略清单里留一条
+ * `purgedAt` 墓碑 —— 没有墓碑，下一次扫描就会把账号从桌面端的 `.info` 重新读回来。
+ */
+export const POOL_ACCOUNT_PURGE_PATH = '/dsh-xdpool/accounts/purge'
+/**
+ * 显式重新登录/添加成功后，把这个账号从「已移出 / 墓碑」里放回来。
+ *
+ * 只由**用户主动发起**的登录链路调用（渠道页扫码成功、`import` 导入）：墓碑挡的是
+ * 被动回扫，不该顺手挡住用户自己重新授权的那一次。路由要求带上渠道与 pack 侧
+ * 的登录 id，由后端据此解析出池子里的账号身份，不接受"把清单整个清空"这种请求。
+ */
+export const POOL_ACCOUNT_ADOPT_PATH = '/dsh-xdpool/accounts/adopt'
 /** Run one automation job immediately, so the card can verify it on demand. */
 export const POOL_AUTOMATION_RUN_PATH = '/dsh-xdpool/automation/run'
 /**
@@ -1424,6 +1440,18 @@ export interface PoolWebAccountIgnore {
   ignored: boolean
 }
 /**
+ * 显式重新登录/添加成功后，把账号从「已移出」里放回来的结果。
+ *
+ * `adopted` 只在真的解除了一条记录时为真；`hadTombstone` 说明解除的是一条
+ * 「彻底删除」的墓碑（这次是重新授权换来的，凭据本来就是新的）。
+ */
+export interface PoolWebAccountAdopt {
+  adopted: boolean
+  /** 解析出的池内账号 id；解析不出来时缺省。 */
+  accountId?: string
+  hadTombstone?: boolean
+}
+/**
  * Body of the prefer route: one account id, or `null` to hand the choice back
  * to the distribution strategy.
  *
@@ -1459,12 +1487,30 @@ export interface PoolWebIgnoredAccount {
    * that was deliberately stopped.
    */
   region?: 'cn' | 'global'
+  /**
+   * ISO time this account was PURGED (彻底删除), not merely ignored.
+   *
+   * A purge is a tombstone, not a deletion of the record: the row has to stay in
+   * the ignore list or the next scan reads the account straight back out of the
+   * desktop app's credential file. What changes is (a) the credential record in
+   * `accounts.json` and the plugin's own snapshot copies are gone, and (b) the
+   * card stops listing it — see `ignoredRowsForRegion`. Clearing this flag is a
+   * deliberate, separate action (`unpurge`), so nobody gets silently blacklisted
+   * forever.
+   */
+  purgedAt?: string
 }
 export interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
   enabledModelIds?: readonly string[]
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models switched ON for image input. Additive: absent ids follow the upstream
+   * flag, so a model added upstream after this list was saved keeps its vendor
+   * capability instead of being downgraded to text-only (issue #355).
+   */
   imageModelIds?: readonly string[]
+  /** Models explicitly switched OFF; the only input that overrides upstream. */
+  imageOffModelIds?: readonly string[]
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>
 }

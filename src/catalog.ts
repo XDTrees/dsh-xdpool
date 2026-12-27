@@ -88,6 +88,7 @@ export const FALLBACK_WORKBUDDY_MODELS: readonly WorkBuddyModelInfo[] = [
   { id: 'glm-5.1', name: 'GLM-5.1', contextWindow: 200_000, maxOutputTokens: 48_000, supportsImages: false },
   { id: 'glm-5v-turbo', name: 'GLM-5v-Turbo', contextWindow: 200_000, maxOutputTokens: 64_000, supportsImages: true },
   { id: 'kimi-k3-1', name: 'Kimi-K3', contextWindow: 1_000_000, maxOutputTokens: 32_000, supportsImages: true, supportedEfforts: ['low', 'high', 'max'] },
+  { id: 'kimi-k3.2-flash', name: 'Kimi-K3.2-Flash', contextWindow: 1_000_000, maxOutputTokens: 64_000, supportsImages: true },
   { id: 'kimi-k2.8-preview', name: 'Kimi-K2.8-Preview', contextWindow: 1_000_000, maxOutputTokens: 64_000, supportsImages: true },
   { id: 'kimi-k2.7', name: 'Kimi-K2.7-Code', contextWindow: 256_000, maxOutputTokens: 32_000, supportsImages: true },
   { id: 'kimi-k2.6', name: 'Kimi-K2.6', contextWindow: 256_000, maxOutputTokens: 32_000, supportsImages: true },
@@ -201,24 +202,26 @@ export class WorkBuddyCatalog {
 
   /**
    * The models DSH should actually offer, after applying the user's selection:
-   * disabled models are dropped, an explicit image list decides image support,
-   * and a per-model budget caps the advertised window.
+   * disabled models are dropped, the image lists decide image support and a
+   * per-model budget caps the advertised window.
    *
    * An absent `enabledModelIds` means "everything" — a fresh install with no
    * saved selection must not present an empty picker.
    *
-   * IMAGE SUPPORT IS THE USER'S SET, NOT AN OR. The upstream flag is `true` for
-   * essentially every model of this vendor (measured: 15 of 16 on CN, 23 of 23
-   * on international), so `supportsImages || imageSet.has(id)` could only ever
-   * turn the flag ON — un-ticking the box in the card changed nothing, and the
-   * adapter kept advertising `['text','image']`. The checkbox existed and did
-   * not work, which is worse than not offering it.
+   * IMAGE SUPPORT IS NOT A PLAIN OR EITHER. Two earlier readings were both
+   * wrong, in opposite directions:
    *
-   * So when the user HAS saved an image selection, that set is the answer, in
-   * both directions. When they have not (undefined — a fresh install, or a
-   * config written before this fix), the upstream capability stands: silently
-   * disabling image input for everyone who never touched the switch would be a
-   * regression, and the absent case is exactly "no opinion".
+   *   - `supportsImages || imageSet.has(id)` could only ever turn the flag ON,
+   *     so un-ticking the box did nothing and the adapter kept advertising
+   *     `['text','image']` — a checkbox that exists and does not work;
+   *   - `imageSet.has(id)` alone made the saved list authoritative in BOTH
+   *     directions, so a model that appeared upstream after that list was saved
+   *     was absent from it and therefore silently published as text-only
+   *     (kimi-k3.2-flash, issue #355) — with no per-model image switch on the
+   *     card, the user had no way back short of editing YAML.
+   *
+   * Hence the split below: the saved list is an ON list, `imageOffModelIds` is
+   * the OFF list, and anything in neither follows the vendor's own flag.
    */
   visible(): readonly WorkBuddyModelInfo[] {
     const enabled = this.selection.enabledModelIds
@@ -237,19 +240,34 @@ export class WorkBuddyCatalog {
      * is recoverable in one click whereas "nothing" looks like a broken install.
      */
     const allow = enabled === undefined || enabled.length === 0 ? undefined : new Set(enabled)
-    /*
-     * Empty is an explicit all-off here. The settings read path uses
-     * normalizeModelSelection() to turn an unconfigured [] into `undefined`
-     * before the catalogue sees it.
+    /**
+     * Image support is decided by THREE inputs, in this order:
+     *
+     *   1. `imageModelIds` — the models the user ticked on. It can only turn
+     *      image input ON, because a missing id is ambiguous (below).
+     *   2. `imageOffModelIds` — the models the user explicitly ticked OFF.
+     *   3. the upstream `supportsImages` flag — the default for everything else.
+     *
+     * Why a missing id can no longer mean "off": `imageModelIds` is a SNAPSHOT
+     * taken when the card saved, and the roster keeps growing. A model added
+     * upstream afterwards (kimi-k3.2-flash was the reported one, issue #355) is
+     * absent from that snapshot through no choice of the user's, so reading
+     * "absent" as "text-only" silently downgraded a vision model — the card had
+     * no per-model image switch at all, so there was no way to opt back in
+     * short of hand-editing YAML. Only an explicit OFF entry may force
+     * `supportsImages: false` now; everything else follows the vendor.
      */
     const images = this.selection.imageModelIds
     const imageSet = images === undefined ? undefined : new Set(images)
+    const offList = this.selection.imageOffModelIds
+    const imageOffSet = offList === undefined ? undefined : new Set(offList)
     const budgets = this.selection.contextBudgets
     return sortFreeFirst(this.models
       .filter(model => allow === undefined || allow.has(model.id))
       .map(model => {
         const next = { ...model }
-        if (imageSet !== undefined) next.supportsImages = imageSet.has(model.id)
+        if (imageSet?.has(model.id) === true) next.supportsImages = true
+        else if (imageOffSet?.has(model.id) === true) next.supportsImages = false
         const budget = budgets?.[model.id]
         if (budget !== undefined && budget > 0 && budget < next.contextWindow) next.contextWindow = budget
         return next
@@ -349,8 +367,22 @@ export class WorkBuddyCatalog {
 export interface ModelSelection {
   /** Absent = every model in the catalog is offered. */
   enabledModelIds?: readonly string[]
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models whose images the user switched ON. Additive: an id that is absent
+   * here follows the upstream flag, it is NOT implied to be text-only (a model
+   * added upstream after this list was saved would otherwise be downgraded —
+   * issue #355). Use `imageOffModelIds` to switch one off.
+   */
   imageModelIds?: readonly string[]
+  /**
+   * Models whose images the user explicitly switched OFF.
+   *
+   * This is the only input that may override an upstream `true`. Absent means
+   * "the user never switched any model off", which is a different statement from
+   * "every model is off" — an empty array is normalised away for exactly that
+   * reason, the same way an empty `imageModelIds` is.
+   */
+  imageOffModelIds?: readonly string[]
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>
 }
@@ -360,8 +392,12 @@ export interface ModelSelection {
  * Source-Commit: d3b764815f5ea80480c3413a887d78135c6de9ee (adapted to preserve explicit regional off).
  */
 export function legacyModelSelection(selection: ModelSelection): ModelSelection {
-  const { imageModelIds, ...rest } = selection
-  return { ...rest, ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds } }
+  const { imageModelIds, imageOffModelIds, ...rest } = selection
+  return {
+    ...rest,
+    ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds },
+    ...imageOffModelIds === undefined || imageOffModelIds.length === 0 ? {} : { imageOffModelIds },
+  }
 }
 
 /**
@@ -382,9 +418,77 @@ export function legacyModelSelection(selection: ModelSelection): ModelSelection 
  * key too, because the card cannot tell the two intents apart.
  */
 export function normalizeModelSelection(selection: ModelSelection): ModelSelection {
-  const { imageModelIds, ...rest } = selection
-  return imageModelIds === undefined || imageModelIds.length === 0 ? rest : { ...rest, imageModelIds }
+  const { imageModelIds, imageOffModelIds, ...rest } = selection
+  return {
+    ...rest,
+    ...imageModelIds === undefined || imageModelIds.length === 0 ? {} : { imageModelIds },
+    ...imageOffModelIds === undefined || imageOffModelIds.length === 0 ? {} : { imageOffModelIds },
+  }
 }
+
+/** A region selection with both image lists pinned down, as the save route writes it. */
+export interface ResolvedModelSelection {
+  enabledModelIds: string[]
+  imageModelIds: string[]
+  imageOffModelIds: string[]
+  contextBudgets: Record<string, number | undefined>
+}
+
+/**
+ * Merge a (possibly partial) save against the selection in force.
+ *
+ * The card sends the whole region selection, but the route also accepts a
+ * one-sided update — and the two image lists can then contradict each other:
+ *
+ *   - only `imageModelIds` sent: an id the user just ticked ON may still sit in
+ *     the RETAINED off list, so it has to leave it;
+ *   - only `imageOffModelIds` sent: an id the user just ticked OFF may still sit
+ *     in the retained ON list, so the newest explicit statement wins and it has
+ *     to leave that one instead;
+ *   - BOTH lists naming the same id: ON wins, because that is the order
+ *     `visible()` reads (ON → OFF → upstream flag).
+ *
+ * Nothing here invents a value: a field the request did not name is inherited
+ * verbatim, so a partial save cannot silently drop the user's other choices.
+ */
+export function mergeModelSelection(held: ModelSelection, next: ModelSelection): ResolvedModelSelection {
+  const submittedOn = new Set(next.imageModelIds ?? [])
+  const submittedOff = new Set(next.imageOffModelIds ?? [])
+  const on = [...next.imageModelIds ?? held.imageModelIds ?? []]
+  const off = [...next.imageOffModelIds ?? held.imageOffModelIds ?? []]
+  // A newly explicit ON leaves the inherited OFF list…
+  const keptOff = off.filter(id => !submittedOn.has(id))
+  // …and a newly explicit OFF leaves the inherited ON list — unless this same
+  // request also ticked that id ON, in which case ON wins (see above).
+  const keptOn = next.imageOffModelIds === undefined
+    ? on
+    : on.filter(id => !submittedOff.has(id) || submittedOn.has(id))
+  const imageModelIds = [...new Set(keptOn)]
+  const onSet = new Set(imageModelIds)
+  // Final guard for lists that arrived already contradictory: ON wins, exactly
+  // like `visible()`, so a reload paints the same tick the catalogue honours.
+  const imageOffModelIds = [...new Set(keptOff)].filter(id => !onSet.has(id))
+  return {
+    enabledModelIds: [...next.enabledModelIds ?? held.enabledModelIds ?? []],
+    imageModelIds,
+    imageOffModelIds,
+    contextBudgets: { ...held.contextBudgets ?? {}, ...next.contextBudgets ?? {} },
+  }
+}
+
+/**
+ * Models whose vendor documents image input even when this gateway's row does
+ * not say so.
+ *
+ * Kimi-K3.2-Flash takes images natively (Moonshot's own documentation), but the
+ * WorkBuddy roster is generated upstream and has lagged behind the vendor
+ * before. Issue #355 measured it arriving as text-only, and the user-visible
+ * result was that attaching an image to it was refused. A capability the vendor
+ * documents is the honest value; a stale `false` is not — and the cost of being
+ * wrong in this direction (a text turn with an image part the model can read)
+ * is smaller than silently dropping the attachment.
+ */
+const KNOWN_VISION_MODEL_IDS: ReadonlySet<string> = new Set(['kimi-k3.2-flash'])
 
 /** Convert one upstream catalog entry into the plugin's model-info shape. */
 export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
@@ -393,7 +497,7 @@ export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
     name: model.name,
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxTokens,
-    supportsImages: model.supportsImages ?? false,
+    supportsImages: KNOWN_VISION_MODEL_IDS.has(model.id) ? true : model.supportsImages ?? false,
     ...model.creditMultiplier === undefined ? {} : { multiplier: model.creditMultiplier },
     ...model.reasoning?.supportedEfforts === undefined ? {} : { supportedEfforts: model.reasoning.supportedEfforts },
     // `tags` used to be dropped here as well, so even a gateway that DID send

@@ -145,6 +145,17 @@ export interface WorkBuddyCredential {
   sourcePath: string
 }
 
+/**
+ * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
+ *
+ * `purgedAt` marks a TOMBSTONE: the account was purged, its credential is gone,
+ * and the row exists only to keep the next scan from reading it back.
+ */
+export interface IgnoredIdentity {
+  readonly id: string
+  readonly purgedAt?: string | undefined
+}
+
 /** An account is a credential plus pool bookkeeping. */
 export interface WorkBuddyAccount {
   /** Stable pool key: sha256 of the billing identity. */
@@ -583,25 +594,101 @@ async function authFilesIn(dir: string): Promise<string[]> {
 }
 
 /**
- * Snapshot files in the plugin data directory that are account snapshots.
+ * What the importer names a snapshot: the first 8 hex digits of the key's md5.
  *
- * Every `*.info` file there is one (the importer keeps that extension for
- * uniformity with the auth dirs it copies from); the plugin's own JSON state
- * files (`accounts.json`, `ignored.json`, `preferred.json`) are NOT and must
- * never reach the credential parser.
+ * See {@link snapshotPath} in `bin.ts` — every copy this plugin writes matches
+ * it. Nothing else in the data directory is ours, and that distinction matters:
+ * `workbuddy-desktop.info` is the OFFICIAL DESKTOP APP's live sign-in when the
+ * data dir overlaps an auth dir. Reading it as a pool snapshot is wrong, and
+ * `purgeSnapshotFiles()` would then DELETE it — signing the desktop app out for
+ * an account the user only asked to forget locally.
  */
-export async function snapshotFilesIn(dir: string): Promise<string[]> {
+const SNAPSHOT_FILE_NAME = /^[a-f0-9]{8}\.info$/
+
+/**
+ * Snapshot files in the plugin data directory, plus the ones that could not be
+ * enumerated.
+ *
+ * `unresolved` is the directory itself when `readdir` failed for any reason
+ * other than "it does not exist". Reporting EACCES/EPERM/ENOTDIR as "no files"
+ * is how a purge would announce that the credential is gone while the copies it
+ * could not list are still sitting there.
+ */
+export async function snapshotFilesSettled(
+  dir: string,
+): Promise<{ files: string[]; unresolved: string[] }> {
   let entries: string[]
   try {
     entries = await readdir(dir)
-  } catch {
-    return []
+  } catch (error: unknown) {
+    // 只有 ENOENT 是「这个目录根本没有过」，其余都是「读不出来」。
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { files: [], unresolved: [] }
+    return { files: [], unresolved: [dir] }
   }
-  return entries
-    .filter(name => name.endsWith('.info'))
+  const files = entries
+    .filter(name => SNAPSHOT_FILE_NAME.test(name))
     .filter(name => !isStateFile(name))
     .sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
     .map(name => join(dir, name))
+  return { files, unresolved: [] }
+}
+
+/**
+ * Snapshot files in the plugin data directory that are account snapshots.
+ *
+ * Only the plugin's own naming rule counts (`<8 hex>.info`); the plugin's JSON
+ * state files (`accounts.json`, `ignored.json`, `preferred.json`) and the
+ * desktop app's live credential files must never reach the credential parser.
+ * A directory that cannot be listed reads as empty here — `scan()` must keep
+ * working with one unreadable directory — while the purge path uses
+ * {@link snapshotFilesSettled} so it can report what it could not enumerate.
+ */
+export async function snapshotFilesIn(dir: string): Promise<string[]> {
+  return (await snapshotFilesSettled(dir)).files
+}
+
+/**
+ * 删掉插件自己为这个账号留的快照副本。
+ *
+ * 与桌面端的 live 凭据无关：`~/.dsh/.xdpool/*.info` 是 `dsh-xdpool import` 写下的
+ * 副本（`snapshotDirPath()`），属于本插件。彻底删除一个账号时，它是"本地还留着一份
+ * 可用 token"的最后一处 —— `accounts.json` 清了、忽略清单也拦了，但这份副本仍能被
+ * 下一次扫描读回来（它就是这个池子的扫描源）。
+ *
+ * 判定用的是和扫描同一条身份规则（先明文 `uin`/`uid`，再完整解析），所以只可能命中
+ * 同一账号；顺序上先取列表再逐个判断，不做任何通配或递归删除。
+ *
+ * 读不出来的文件**不动**，放进 `unresolved` 让调用方如实报告：宁可说"这个文件我没能
+ * 确认归属"，也不要把一个可能是别的账号的副本删掉。
+ */
+export async function purgeSnapshotFiles(
+  accountId: string,
+  dir: string = snapshotDirPath(),
+): Promise<{ removed: string[]; unresolved: string[] }> {
+  const settled = await snapshotFilesSettled(dir)
+  const removed: string[] = []
+  const unresolved: string[] = [...settled.unresolved]
+  if (accountId === '') return { removed, unresolved }
+  for (const file of settled.files) {
+    const cheap = await cheapIdentityIdFromFile(file)
+    let matches = cheap === accountId
+    if (!matches && cheap === undefined) {
+      const credential = await readCredential(file)
+      if (credential === undefined) {
+        unresolved.push(file)
+        continue
+      }
+      matches = workbuddyAccountId(credential) === accountId
+    }
+    if (!matches) continue
+    try {
+      await unlink(file)
+      removed.push(file)
+    } catch {
+      unresolved.push(file)
+    }
+  }
+  return { removed, unresolved }
 }
 
 /**
@@ -1275,6 +1362,15 @@ export class WorkBuddyAccountPool {
    */
   private ignoredIds = new Set<string>()
   /**
+   * 已「彻底删除」的账号 id（墓碑）。
+   *
+   * 与 `ignoredIds` 分开记：删除之后凭据已经不在本机，但**身份**必须一直拦住 ——
+   * 桌面端再写一次 `.info`、或者另一个进程带着内存里的旧行回来，都不该让它复活。
+   * 与忽略清单里的 `purgedAt` 双重保险：清单是跨进程的事实，这个集合是本进程的
+   * 即时状态（用户刚点完 purge、下一次 `applyIgnored` 之前）。
+   */
+  private purgedIds = new Set<string>()
+  /**
    * Per-account credit floor, keyed by account id. 0 (or absent) means "spend
    * it all".
    *
@@ -1488,12 +1584,40 @@ export class WorkBuddyAccountPool {
    * is visible without waiting for the next scan: the card refreshes its status
    * document right after the write, and an account still sitting in `accounts`
    * would keep showing up there.
+   *
+   * Takes the stored rows, not just the ids. `purgedAt` is a DIFFERENT state
+   * from "ignored" — a purged account's credential is gone, so a stale row left
+   * in `accounts.json` must not be retained for a later restore. Reading only
+   * the ids on startup lost that distinction: the tombstoned id landed in
+   * `ignoredIds`, `purgedIds` stayed empty, and `accountsToPersist()` wrote the
+   * row it was supposed to have deleted straight back to disk. Bare ids are
+   * still accepted (older callers, tests) and read as plain ignores.
    */
-  applyIgnored(ids: Iterable<string>): void {
-    this.ignoredIds = new Set(ids)
-    if (this.ignoredIds.size === 0) return
+  applyIgnored(entries: Iterable<string | IgnoredIdentity>): void {
+    const ignored = new Set<string>()
+    const purged = new Set<string>()
+    for (const entry of entries) {
+      if (typeof entry === 'string') {
+        const id = entry.trim()
+        if (id !== '') ignored.add(id)
+        continue
+      }
+      const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+      if (id === '') continue
+      if (entry.purgedAt !== undefined && entry.purgedAt !== '') purged.add(id)
+      else ignored.add(id)
+    }
+    this.ignoredIds = ignored
+    this.purgedIds = purged
+    if (this.ignoredIds.size === 0 && this.purgedIds.size === 0) return
     const kept: WorkBuddyAccount[] = []
     for (const account of this.accounts) {
+      /*
+        A PURGED account is not merely ignored: its credential was scrubbed, so
+        there is nothing to retain for a later restore. Keeping the row "just in
+        case" would rewrite the very record the purge just deleted.
+      */
+      if (this.purgedIds.has(account.id)) continue
       if (this.ignoredIds.has(account.id)) {
         if (!this.retainedIgnored.has(account.id)) this.retainedIgnored.set(account.id, account)
       } else {
@@ -1501,6 +1625,60 @@ export class WorkBuddyAccountPool {
       }
     }
     this.accounts = kept
+  }
+
+  /**
+   * True when this id must never (re-)enter the pool: ignored or purged.
+   *
+   * One predicate instead of two checks at every gate, because a gate that
+   * forgot the purge half is exactly how a deleted account comes back.
+   */
+  private blockedId(id: string): boolean {
+    return this.ignoredIds.has(id) || this.purgedIds.has(id)
+  }
+
+  /**
+   * 彻底删除一个账号的本地记录（「已移出」的第二段）。
+   *
+   * 与 `applyIgnored` 的区别是**不可逆**：忽略只是读侧过滤，凭据还在；这里把
+   * 内存里的每一份引用和 `accounts.json` 里那一行一起摘掉，并把 id 记进
+   * `purgedIds`，使之后任何一次扫描都无法把它读回来。
+   *
+   * 只改 store 里这一行、不重写整份 `accountsToPersist()`：后者会让"只在磁盘上
+   * 存在"的账号被内存的残缺视图覆盖（#117 那次丢号的成因）。
+   *
+   * 返回值只说明"本进程见过这个账号"；磁盘清理由调用方（`account-purge`）负责。
+   */
+  async purgeAccount(accountId: string): Promise<{ removed: boolean }> {
+    if (accountId === '') return { removed: false }
+    const removed = this.accounts.some(account => account.id === accountId)
+      || this.retainedIgnored.has(accountId)
+    this.purgedIds.add(accountId)
+    this.accounts = this.accounts.filter(account => account.id !== accountId)
+    this.retainedIgnored.delete(accountId)
+    this.disabledIds.delete(accountId)
+    this.creditReserves.delete(accountId)
+    this.creditBalances.delete(accountId)
+    for (const [conversation, id] of [...this.affinity]) {
+      if (id === accountId) this.affinity.delete(conversation)
+    }
+    if (this.preferredAccountId === accountId) this.preferredAccountId = undefined
+    this.persistedCredentials.delete(accountId)
+    this.lastPersistedIds?.delete(accountId)
+    if (!this.persistent) return { removed }
+    try {
+      await withAccountStoreTransaction(this.storePath, async () => {
+        const stored = await loadStoredAccounts(this.storePath, message => { this.logger?.warn?.(message) })
+        const next = stored.filter(entry => entry.id !== accountId)
+        if (next.length !== stored.length) await saveStoredAccounts(this.storePath, next)
+      })
+    } catch (error: unknown) {
+      // A failed write must not look like a completed purge: the caller reports
+      // the residue instead of telling the user the credential is gone.
+      this.logger?.warn?.('dsh-xdpool: could not remove the purged account from the store', error)
+      throw error
+    }
+    return { removed }
   }
 
   /**
@@ -1514,9 +1692,17 @@ export class WorkBuddyAccountPool {
    * replaces `retainedIgnored` with its own snapshot.
    */
   private accountsToPersist(): WorkBuddyAccount[] {
+    /*
+      已 purge 的 id 一律不写回。
+
+      这是「彻底删除」的最后一道保险：`retainedIgnored` 里可能还留着扫描时抓到的
+      内存副本（purge 与下一次 scan 之间的窗口），把它写回 `accounts.json` 就等于
+      把刚清掉的凭据又放回磁盘。
+    */
+    const live = this.accounts.filter(account => !this.purgedIds.has(account.id))
     const retained = [...this.retainedIgnored.values()].filter(account =>
-      !this.accounts.some(row => row.id === account.id))
-    return [...this.accounts, ...retained]
+      !this.purgedIds.has(account.id) && !live.some(row => row.id === account.id))
+    return [...live, ...retained]
   }
 
   /** Apply only this operation to the latest rows, including any ignored accounts (#287, #335). */
@@ -1672,9 +1858,9 @@ export class WorkBuddyAccountPool {
         // at-rest key. A document whose identity lives in an encrypted nickname
         // returns undefined here and is checked again after the full parse
         // below — slower, but never wrongly admitted.
-        if (this.ignoredIds.size > 0) {
+        if (this.ignoredIds.size > 0 || this.purgedIds.size > 0) {
           const cheapId = await cheapIdentityIdFromFile(file)
-          if (cheapId !== undefined && this.ignoredIds.has(cheapId)) continue
+          if (cheapId !== undefined && this.blockedId(cheapId)) continue
         }
         const credential = await readCredential(file)
         if (credential === undefined) {
@@ -1686,7 +1872,7 @@ export class WorkBuddyAccountPool {
         }
         // Second gate: the cheap probe could not identify this file, so the
         // ignored check happens now that the credential is fully parsed.
-        if (this.ignoredIds.size > 0 && this.ignoredIds.has(workbuddyAccountId(credential))) continue
+        if (this.blockedId(workbuddyAccountId(credential))) continue
         found.push(credential)
       }
     }
@@ -1737,7 +1923,7 @@ export class WorkBuddyAccountPool {
       try {
         const external = await this.externalSource()
         for (const credential of external) {
-          if (this.ignoredIds.size > 0 && this.ignoredIds.has(workbuddyAccountId(credential))) continue
+          if (this.blockedId(workbuddyAccountId(credential))) continue
           found.push(credential)
         }
       } catch (error: unknown) {
@@ -1786,6 +1972,7 @@ export class WorkBuddyAccountPool {
          * may be its only copy, and un-ignoring has to be able to bring it
          * back. Keep the row out of the live pool, but write it back below.
          */
+        if (this.purgedIds.has(entry.id)) continue
         if (this.ignoredIds.size > 0 && this.ignoredIds.has(entry.id)) {
           retainedIgnored.push(accountFromStored(entry))
           continue

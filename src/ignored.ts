@@ -107,7 +107,24 @@ function normalize(raw: unknown): IgnoredAccount[] {
     const region = record['region'] === 'cn' || record['region'] === 'global'
       ? record['region']
       : undefined
-    out.push({ id, label, ignoredAt, ...region === undefined ? {} : { region } })
+    /**
+     * 墓碑必须原样透传。
+     *
+     * `normalize()` 是每一次写入的必经之路（`writeIgnoredAccounts` 收的是
+     * `IgnoredAccount[]`，而所有读改写都从这里过）。漏掉这个字段就等于：用户点一次
+     * 「彻底删除」，下一次任何一端写清单（卡片、CLI、另一条 lane）都会把
+     * `purgedAt` 洗掉 —— 墓碑消失，账号在下次扫描时原样回来。
+     */
+    const purgedAt = typeof record['purgedAt'] === 'string' && record['purgedAt'].trim() !== ''
+      ? record['purgedAt']
+      : undefined
+    out.push({
+      id,
+      label,
+      ignoredAt,
+      ...region === undefined ? {} : { region },
+      ...purgedAt === undefined ? {} : { purgedAt },
+    })
   }
   return out
 }
@@ -210,13 +227,142 @@ export async function ignoreAccount(
   return next
 }
 
-/** Drop one account from the ignore list. Returns the resulting list. */
+/**
+ * 已「彻底删除」的账号不能被普通 `unignore` 悄悄解禁。
+ *
+ * 墓碑的目的就是阻断回扫；如果 `unignore` 顺手把它清掉，那么一次误点「恢复」就会让
+ * 账号带着旧凭据回来 —— 用户按的是「放回池子」，不是「撤销删除」。要真的撤销，必须
+ * 显式走 `unpurgeAccount()`（CLI `unpurge`）。
+ */
+export class PurgedAccountError extends Error {
+  /**
+   * 显式字段，不写 `constructor(readonly accountId: string, …)`。
+   *
+   * Node 26 的 TypeScript "strip-only" 模式不支持参数属性（`ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`），
+   * 而这个模块会被 CLI 与测试里的子进程**直接**加载源码，不经打包器 —— 用了参数属性，
+   * 那些进程会在 import 阶段就崩掉。
+   */
+  readonly accountId: string
+
+  constructor(accountId: string, message: string) {
+    super(message)
+    this.name = 'PurgedAccountError'
+    this.accountId = accountId
+  }
+}
+
+/**
+ * Drop one account from the ignore list. Returns the resulting list.
+ *
+ * `allowPurged` 是一次显式授权：只有「先 unpurge 再 unignore」这条链才该传它。
+ */
 export async function unignoreAccount(
+  accountId: string,
+  path: string = ignoredIdsPath(),
+  options: { allowPurged?: boolean } = {},
+): Promise<IgnoredAccount[]> {
+  const current = await readIgnoredAccounts(path)
+  const target = current.find(entry => entry.id === accountId)
+  if (target?.purgedAt !== undefined && options.allowPurged !== true) {
+    throw new PurgedAccountError(
+      accountId,
+      '这个账号已被彻底删除，凭据也已从本机清理；先执行「解除墓碑」（CLI: unpurge）再恢复。',
+    )
+  }
+  const next = current.filter(entry => entry.id !== accountId)
+  if (next.length !== current.length) await writeIgnoredAccounts(next, path)
+  return next
+}
+
+/**
+ * 把一条忽略记录升级成墓碑，并返回新的清单。
+ *
+ * 记录本身**故意保留**：它是唯一还在阻断「下次扫描把账号读回来」的东西。已经存在的
+ * 行只补 `purgedAt`，不重置 `ignoredAt`（那会篡改"什么时候移出的"这个事实）。
+ */
+export async function purgeIgnoredAccount(
+  account: { id: string; label?: string; region?: 'cn' | 'global' },
+  path: string = ignoredIdsPath(),
+): Promise<IgnoredAccount[]> {
+  const current = await readIgnoredAccounts(path)
+  const at = new Date().toISOString()
+  const existing = current.find(entry => entry.id === account.id)
+  if (existing === undefined) {
+    const next = [
+      ...current,
+      {
+        id: account.id,
+        label: account.label ?? account.id,
+        ignoredAt: at,
+        ...account.region === undefined ? {} : { region: account.region },
+        purgedAt: at,
+      },
+    ]
+    await writeIgnoredAccounts(next, path)
+    return next
+  }
+  const next = current.map(entry => entry.id === account.id
+    ? { ...entry, purgedAt: entry.purgedAt ?? at }
+    : entry)
+  await writeIgnoredAccounts(next, path)
+  return next
+}
+
+/**
+ * 解除墓碑：只清 `purgedAt`，**不动**忽略状态。
+ *
+ * 结果是「仍被移出，但可以被恢复」。不顺手恢复账号，是因为恢复要重扫、还可能因为
+ * 凭据已被清理而失败 —— 那是 `unignore` 那条路要如实报告的事。
+ */
+export async function unpurgeAccount(
   accountId: string,
   path: string = ignoredIdsPath(),
 ): Promise<IgnoredAccount[]> {
   const current = await readIgnoredAccounts(path)
-  const next = current.filter(entry => entry.id !== accountId)
-  if (next.length !== current.length) await writeIgnoredAccounts(next, path)
+  const target = current.find(entry => entry.id === accountId)
+  if (target === undefined || target.purgedAt === undefined) return current
+  const next = current.map(entry => {
+    if (entry.id !== accountId) return entry
+    const cleared = { ...entry }
+    delete cleared.purgedAt
+    return cleared
+  })
+  await writeIgnoredAccounts(next, path)
   return next
+}
+
+/** 显式重新登录之后的解除结果。 */
+export interface AdoptSignedInResult {
+  /** 清单里本来就有这条记录，因此已经解除。 */
+  readmitted: boolean
+  /** 解除的是一条墓碑（`purgedAt`）：凭据曾被清理，这次是重新授权换来的。 */
+  hadTombstone: boolean
+}
+
+/**
+ * 用户**显式重新登录/添加**了这个账号：解除它的「已移出」与墓碑。
+ *
+ * 为什么需要这条豁免：purge 之后卡片按设计不再展示这一行，用户唯一的「加回来」
+ * 办法就是重新登录一次。但墓碑恰恰挡住的正是这条重登 —— 扫描读到同一身份就跳过，
+ * 于是「重新登录了却还是加不上」。
+ *
+ * 边界必须说清楚：**只有显式发起的登录/导入**（扫码成功、OAuth 回调、`import`）
+ * 才允许走这里。被动 `scan()`、桌面端自动重写凭据、普通「重新扫描」都**不能**
+ * 调用它 —— 否则「彻底删除」就等于没有做，密钥轮换或后台刷新都会把账号带回来。
+ *
+ * 忽略与墓碑一次写掉：分两步删同一个 id 时，中间那次崩溃会留下「既不忽略也不
+ * 墓碑」的半截清单，下一次扫描就把账号读回来 —— 那正是这个函数要防的事。
+ */
+export async function adoptSignedInAccount(
+  accountId: string,
+  path: string = ignoredIdsPath(),
+): Promise<AdoptSignedInResult> {
+  const id = accountId.trim()
+  if (id === '') return { readmitted: false, hadTombstone: false }
+  const current = await readIgnoredAccounts(path)
+  const target = current.find(entry => entry.id === id)
+  if (target === undefined) return { readmitted: false, hadTombstone: false }
+  const next = current.filter(entry => entry.id !== id)
+  await writeIgnoredAccounts(next, path)
+  return { readmitted: true, hadTombstone: target.purgedAt !== undefined }
 }

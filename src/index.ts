@@ -45,8 +45,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { WorkBuddyAccountPool } from './accounts.ts'
-import { WorkBuddyCatalog, legacyModelSelection, normalizeModelSelection } from './catalog.ts'
+import { WorkBuddyAccountPool, workbuddyAccountId } from './accounts.ts'
+import { purgeAccountLocally } from './account-purge.ts'
+import { WorkBuddyCatalog, legacyModelSelection, mergeModelSelection, normalizeModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -67,7 +68,7 @@ import {
 } from './adapter.ts'
 import { registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
 import { AggregateCatalog, probeAggregateProvider, type AggregateModelRow } from './aggregate.ts'
-import { adoptChannelPackAccounts } from './pack-accounts.ts'
+import { adoptChannelPackAccounts, readPackCredentialFor, readPackAccountPool } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
 import { createFreeLaneSource } from './free-lane.ts'
 import { getProvider } from './providers.ts'
@@ -280,10 +281,12 @@ import {
   type CachedDay,
 } from './spend-cache.ts'
 import {
+  adoptSignedInAccount as adoptIgnoredSignedIn,
   dshHome,
   ignoreAccount,
   ignoredIdsPath,
   pluginDataDir,
+  purgeIgnoredAccount,
   readIgnoredAccountsSync,
   unignoreAccount,
 } from './ignored.ts'
@@ -479,6 +482,14 @@ export interface Config {
    */
   imageModelIds?: string[]
   /**
+   * Model ids whose image input the user switched OFF.
+   *
+   * The only input that may override an upstream `supportsImages: true`; the ON
+   * list above is additive, so a model added upstream after that list was saved
+   * keeps its vendor capability (issue #355).
+   */
+  imageOffModelIds?: string[]
+  /**
    * Per-model context-window override, keyed by model id. The upstream can
    * advertise more than DSH wants to hand a single turn, so the card lets the
    * user cap a model without touching the catalog.
@@ -566,6 +577,12 @@ export interface Config {
    */
   marvisSoftCapTokens?: number
   /**
+   * Marvis 模型黑名单（与 `doubaoDisabledModels` 同义）。
+   *
+   * `listModels()` 过滤、`stream()` 拒绝；卡片上的「编辑模型」写的就是这一份。
+   */
+  marvisDisabledModels?: string[]
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -581,6 +598,8 @@ export interface Config {
 export interface ModelSelectionConfig {
   enabledModelIds?: string[]
   imageModelIds?: string[]
+  /** Models switched OFF for image input; an absent list means "none off". */
+  imageOffModelIds?: string[]
   contextBudgets?: Record<string, number>
 }
 /**
@@ -695,7 +714,8 @@ function unwrapVolatileDeep<T>(value: T): T {
  */
 const modelSelectionSchema = z.object({
   enabledModelIds: z.array(z.string()).description('Model ids enabled in this region\'s picker (absent = all)'),
-  imageModelIds: z.array(z.string()).description('Model ids accepting image input in this region (absent = follow upstream)'),
+  imageModelIds: z.array(z.string()).description('Model ids switched ON for image input in this region (absent = follow upstream)'),
+  imageOffModelIds: z.array(z.string()).description('Model ids switched OFF for image input in this region (absent = nothing switched off)'),
   contextBudgets: z.dict(z.number().step(1).min(1)).description('Per-model context-window override for this region'),
 })
 /**
@@ -761,6 +781,7 @@ export const Config: z<Config> = z.object({
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
   imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
+  imageOffModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-off list; used by a region that has no per-region selection yet')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -828,6 +849,17 @@ export const Config: z<Config> = z.object({
   marvisSoftCapTokens: asVolatile(
     z.number().min(0).default(0)
       .description('Marvis per-account daily token soft cap before rotating to the next account (0 disables soft-cap switching; e.g. 4000000 rotates every 4M tokens).'),
+  ),
+  /**
+   * Marvis 模型黑名单，与 `doubaoDisabledModels` 同义。
+   *
+   * 卡片上取消勾选的模型 id 落在这里，适配器每次 `listModels()` 现读 —— 所以改完
+   * 不必重启宿主，选择器立刻少一行；`stream()` 也按它拒绝，避免旧对话里残留的
+   * 选择绕过卡片直接打到上游。
+   */
+  marvisDisabledModels: asVolatile(
+    z.array(z.string()).default([])
+      .description('Marvis model ids switched off in the picker (mirrored from the Marvis card; empty shows the whole roster)'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
@@ -1052,11 +1084,13 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
   // entirely.
   const ignoredPath = ignoredIdsPath()
   let ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
-  core.pool.applyIgnored(ignoredAccounts.map(entry => entry.id))
+  // 传整行，不只传 id：`purgedAt` 是「凭据已清掉」的墓碑，落成普通忽略会让
+  // `accountsToPersist()` 把该账号的旧行又写回 `accounts.json`（#366 / fec3faa）。
+  core.pool.applyIgnored(ignoredAccounts)
   /** Re-read the ignore file and push it into the pool. */
   const refreshIgnored = (): void => {
     ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
-    core.pool.applyIgnored(ignoredAccounts.map(entry => entry.id))
+    core.pool.applyIgnored(ignoredAccounts)
   }
   // The pinned account, read the same way and for the same reason.
   //
@@ -1155,7 +1189,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     setSource(source: () => Config) { rawCurrent = source },
     onChange() { applyConfigFromSource() },
   }
-  const applyConfigFromSource = (): void => {    const { authFile, cooldownMs, distribution, disabledAccountIds, creditReserves, enabledModelIds, imageModelIds, contextBudgets, modelSelectionCn, modelSelectionGlobal, automation, freeLane: freeLaneEnabled } = current()
+  const applyConfigFromSource = (): void => {    const { authFile, cooldownMs, distribution, disabledAccountIds, creditReserves, enabledModelIds, imageModelIds, imageOffModelIds, contextBudgets, modelSelectionCn, modelSelectionGlobal, automation, freeLane: freeLaneEnabled } = current()
     // The 免密 lane's switch, applied here with everything else so a save takes
     // effect without a restart. Absent reads as OFF: the lane is a shared
     // third-party endpoint with no key of the user's own, and it used to appear
@@ -1196,6 +1230,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     const legacySelection = legacyModelSelection({
       ...enabledModelIds === undefined ? {} : { enabledModelIds },
       ...imageModelIds === undefined ? {} : { imageModelIds },
+      ...imageOffModelIds === undefined ? {} : { imageOffModelIds },
       ...contextBudgets === undefined ? {} : { contextBudgets },
     })
     // When NEITHER the region key NOR the legacy keys name anything, keep the
@@ -1221,6 +1256,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
        */
       const legacyEmpty = legacySelection.enabledModelIds === undefined
         && legacySelection.imageModelIds === undefined
+        && legacySelection.imageOffModelIds === undefined
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
     }
@@ -1860,6 +1896,14 @@ function canonicalJson(value: unknown): string {
   }
   let stopped = false
   /**
+   * pack 账号池的句柄，供「显式重新登录后解除墓碑」这条链现读。
+   *
+   * 必须是 getter 而不是快照：`accountPool` 由 pack 在它自己的 `apply` 里
+   * `provide`，比路由注册晚（见 {@link adoptChannelPackAccounts} 里那段关于
+   * `scoped` 的注释）。读的时候账号池通常已经在了，但注册那一刻未必。
+   */
+  let packPoolGetter: (() => ReturnType<typeof readPackAccountPool>) | undefined
+  /**
    * The LAN relay, mounted on the CN shim only.
    *
    * It is not folded into the shim's own listener on purpose — see
@@ -2226,12 +2270,16 @@ function canonicalJson(value: unknown): string {
         text: current().marvisFirstLineText ?? '',
         uskeyMode: current().marvisUskeyMode ?? 'auto',
         softCapTokens: current().marvisSoftCapTokens ?? 0,
+        disabledModels: current().marvisDisabledModels ?? [],
       }),
       saveOptions: async (patch) => {
         if (patch.mode !== undefined) await setSetting('marvisFirstLineMode', patch.mode, patch.mode)
         if (patch.text !== undefined) await setSetting('marvisFirstLineText', patch.text, patch.text)
         if (patch.uskeyMode !== undefined) await setSetting('marvisUskeyMode', patch.uskeyMode, patch.uskeyMode)
         if (patch.softCapTokens !== undefined) await setSetting('marvisSoftCapTokens', patch.softCapTokens, patch.softCapTokens)
+        if (patch.disabledModels !== undefined) {
+          await setSetting('marvisDisabledModels', [...patch.disabledModels], [...patch.disabledModels])
+        }
       },
       trustedHosts,
     })
@@ -2449,12 +2497,16 @@ function canonicalJson(value: unknown): string {
        * Merging against the selection in force fixes both: the payload IS the
        * complete region selection, so it round-trips exactly and nothing is lost.
        */
-      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
-      const payload = {
-        enabledModelIds: [...selection.enabledModelIds ?? held.enabledModelIds ?? []],
-        imageModelIds: [...selection.imageModelIds ?? held.imageModelIds ?? []],
-        contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
-      }
+      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as ModelSelection | undefined ?? {}
+      /**
+       * 合并的同时把两张图像清单的冲突消掉。
+       *
+       * 两个数组同源，但一次保存可能只带其中一个（或两个都带且内容矛盾）。
+       * 直接拼接会让同一个 id 同时留在「显式开」和「显式关」里 —— 之后谁赢取决于
+       * 读取方，卡片和目录就可能画出两个不同的答案。归一化规则与目录一致：
+       * 显式开 → 显式关 → 上游能力位。
+       */
+      const payload = mergeModelSelection(held, selection)
       await setSetting(modelSelectionKeyFor(region), payload, payload)
       /**
        * 写盘成功就立刻应用 + 失效宿主缓存，不依赖 settings volatile 事件。
@@ -2465,7 +2517,9 @@ function canonicalJson(value: unknown): string {
        * 仍显示旧模型。宿主只认 `handle.replace()`（invalidateCatalog 做的事），
        * 所以这里必须显式调一次。
        */
-      core.catalogs[region].applySelection(selection)
+      // 应用的是**归一化后的完整**选择：只带一侧的部分更新如果原样下发，目录会
+      // 把另一侧当成「未表态」而放宽，直到下一次配置事件才纠正。
+      core.catalogs[region].applySelection(normalizeModelSelection(payload))
       invalidateCatalog()
     },
     // Flip one account in or out of the pool. Read-modify-write rather than a
@@ -2526,6 +2580,59 @@ function canonicalJson(value: unknown): string {
        * empty and the pool empty too. The card must not call that a success.
        */
       return { restored: core.pool.list().some(account => account.id === accountId) }
+    },
+    /**
+     * 「彻底删除」：清本地凭据 + 留墓碑。
+     *
+     * 与 `setAccountIgnored` 的分工是这条链的核心：ignore 只把账号挡在读侧之外，
+     * 凭据仍在 `accounts.json`（明文 token）、上一代 `.bak` 和插件的快照副本里；purge
+     * 把这三处一并抹掉，并在忽略清单里写 `purgedAt` —— 没有墓碑，下一次扫描会从桌面端
+     * 的 `.info` 把账号原样读回来，删除就等于没做。
+     *
+     * 顺序：
+     *   1. 先清**扫描源**（插件自己的 `*.info` 副本）与现有的每一个 store 世代；
+     *   2. 再让池子摘掉内存引用并重写正本；
+     *   3. 因为第 2 步会把上一代整份推进 `.bak`，所以再抹一次 —— 否则刚清掉的
+     *      token 又活在 `.bak` 里；
+     *   4. 最后写墓碑。前三步任何一步抛错都不会留下墓碑，用户还能重试。
+     *
+     * 上游登录态不碰：仓库里没有经过验证的登出端点，界面会明说去官方客户端退出。
+     */
+    purgeAccount: async (accountId) => {
+      const ignoredRow = ignoredAccounts.find(entry => entry.id === accountId)
+      const outcome = await purgeAccountLocally(core.pool, accountId, {
+        ignoredPath,
+        ...ignoredRow === undefined ? {} : { label: ignoredRow.label },
+        ...ignoredRow?.region === undefined ? {} : { region: ignoredRow.region },
+      })
+      refreshIgnored()
+      return outcome
+    },
+    /**
+     * 显式重新登录/添加成功之后，把账号从「已移出 / 墓碑」里放回来（#366）。
+     *
+     * 触发条件与被动扫描严格分开：这条路只由**用户主动发起的登录**调用（渠道页
+     * 扫码/授权成功、`import` 导入），参数是 pack 那次登录返回的 `accountId`。
+     * 后端先用它读出 pack 刚写下的凭据，再换算成池内身份 —— 因此被动 `scan()`、
+     * 桌面端后台重写凭据、普通「重新扫描」都不会走到这里，彻底删除的语义不变。
+     *
+     * 解析不出凭据就什么也不做：宁可让用户走 CLI 的 `unpurge`，也不能靠猜身份
+     * 去解封一个他没碰过的账号。
+     */
+    adoptSignedInAccount: async (provider, signInId) => {
+      const credential = await readPackCredentialFor(packPoolGetter?.(), provider, signInId)
+      if (credential === undefined) return { adopted: false }
+      const accountId = workbuddyAccountId(credential)
+      const outcome = await adoptIgnoredSignedIn(accountId, ignoredPath)
+      if (!outcome.readmitted) return { adopted: false, accountId }
+      /*
+        清单解除之后必须立刻重扫：清单一解除，账号就在池子的扫描源里了，但池子内存
+        列表只在自己 `scan()` 时更新。不重扫的话卡片下一次轮询看到的是「已移出里没了、
+        账号池里也没有」——正是 #287 那次「恢复了但没回来」的形状。
+      */
+      refreshIgnored()
+      await core.pool.scan()
+      return { adopted: true, accountId, hadTombstone: outcome.hadTombstone }
     },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.
@@ -2976,6 +3083,7 @@ function canonicalJson(value: unknown): string {
         // outer apply ctx finds nothing — and the pool then silently keeps
         // serving only the desktop credentials, which is exactly how the scanned
         // accounts went missing while the channel cards still rendered.
+        packPoolGetter = () => readPackAccountPool(scoped)
         void adoptChannelPackAccounts(scoped, core.pool, ctx.logger)
       })
   })
@@ -3180,6 +3288,11 @@ function canonicalJson(value: unknown): string {
               }),
               /** 每次请求现读；改设置立刻生效。 */
               uskeyMode: () => current().marvisUskeyMode ?? 'auto',
+              /**
+               * 卡片上取消勾选的模型：`listModels()` 过滤、`stream()` 拒绝。
+               * 以 getter 传入的理由同 `uskeyMode` —— 卡片改完不必重启宿主。
+               */
+              disabled: () => current().marvisDisabledModels ?? [],
               /** 原生签名失败的诊断日志。 */
               log: (message: string) => { ctx.logger.warn(`dsh-xdpool: ${message}`) },
               /**

@@ -26,6 +26,7 @@ import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
+import { PACK_REGION_CHANNELS } from './pack-accounts.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
 import {
@@ -39,8 +40,10 @@ import { modelChoicesFor } from './aggregate.ts'
 import { isFreeLane } from './free-catalog.ts'
 import {
   isDistributionStrategy,
+  POOL_ACCOUNT_ADOPT_PATH,
   POOL_ACCOUNT_DISABLE_PATH,
   POOL_ACCOUNT_IGNORE_PATH,
+  POOL_ACCOUNT_PURGE_PATH,
   POOL_ACCOUNT_PREFER_PATH,
   POOL_ACCOUNT_REFRESH_PATH,
   POOL_AGGREGATE_DISCOVER_PATH,
@@ -69,6 +72,7 @@ import {
   type PoolWebAccount,
   type PoolWebAccountToggle,
   type PoolWebAccountIgnore,
+  type PoolWebAccountAdopt,
   type PoolWebAccountPrefer,
   type PoolWebAutomationJob,
   type PoolWebCreditReserve,
@@ -180,6 +184,44 @@ export interface PoolStatusRouteOptions {
     accountId: string,
     ignored: boolean,
   ) => Promise<{ restored?: boolean } | void> | { restored?: boolean } | void
+  /**
+   * 彻底删除一个已移出的账号：清本地凭据并留下墓碑。
+   *
+   * 与 {@link setAccountIgnored} 分开，因为它不可逆：ignore 只是读侧过滤，purge 会
+   * 把 `accounts.json`（含 `.bak` / `.corrupt-*` 世代）与插件自己的快照副本里属于这个
+   * 账号的内容抹掉，并在忽略清单里写一条 `purgedAt` 墓碑阻断回扫。
+   *
+   * Absent when the host did not wire it: the route then answers 503 rather than
+   * claiming a deletion that did not happen.
+   */
+  purgeAccount?: (accountId: string) => Promise<{
+    removed: boolean
+    /** 被重写或删掉的本地文件，供界面如实报告。 */
+    rewritten?: readonly string[]
+    /** 被删掉的插件自有快照副本。 */
+    deleted?: readonly string[]
+    /** 没能确认归属、因此没有动过的文件。 */
+    unresolved?: readonly string[]
+  }> | {
+    removed: boolean
+    rewritten?: readonly string[]
+    deleted?: readonly string[]
+    unresolved?: readonly string[]
+  }
+  /**
+   * 显式重新登录/添加成功后，解除该账号的「已移出」与墓碑（#366）。
+   *
+   * `provider` 是渠道 id（`buddy` / `workbuddy`），`accountId` 是 pack 侧那次
+   * 登录返回的账号 id —— 后端据此解析出池子里的账号身份，所以界面无法用它去解除
+   * 一个自己随便写的 id，也不能借此清空整份忽略清单。
+   *
+   * 返回 `undefined`/`adopted:false` 表示这次登录还解析不出账号（凭据尚未落盘、
+   * 或不是这两条 lane）；那不是失败，重扫之后账号自然会入池。
+   */
+  adoptSignedInAccount?: (
+    provider: string,
+    accountId: string,
+  ) => Promise<PoolWebAccountAdopt> | PoolWebAccountAdopt
   /**
    * Name the account to try first, or clear the pin with a null id.
    *
@@ -437,8 +479,13 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
  * saving that state) so it is preserved rather than treated as absent.
  */
 function parseSelection(body: Record<string, unknown>): PoolWebModelSelection | undefined {
-  const out: { enabledModelIds?: string[]; imageModelIds?: string[]; contextBudgets?: Record<string, number> } = {}
-  for (const key of ['enabledModelIds', 'imageModelIds'] as const) {
+  const out: {
+    enabledModelIds?: string[]
+    imageModelIds?: string[]
+    imageOffModelIds?: string[]
+    contextBudgets?: Record<string, number>
+  } = {}
+  for (const key of ['enabledModelIds', 'imageModelIds', 'imageOffModelIds'] as const) {
     const value = body[key]
     if (value === undefined) continue
     if (!Array.isArray(value)) return undefined
@@ -2048,6 +2095,100 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
         }
       },
     })
+    /**
+     * 彻底删除一个「已移出」的账号。
+     *
+     * 为什么还需要一条路由：ignore 已经把账号挡在读侧之外，但它的凭据仍然躺在
+     * `accounts.json`（明文 token）、上一代 `.bak` 和插件的快照副本里。想要"这台机器
+     * 上真的没有它了"，必须把这三处一并清掉 —— 同时又不能删掉桌面端的 live 凭据文件
+     * （那是别的应用正在用的会话，删了等于把它登出，而且它下次登录又会写回来）。
+     *
+     * 因此这里只做两件事：清本地记录、留一条 `purgedAt` 墓碑。墓碑必须留着 ——
+     * 没有它，下一次扫描会从桌面端的 `.info` 把账号原样读回来。
+     *
+     * 上游的登录态**不碰**：仓库里没有经过验证的 `/logout` 接口，猜一个端点的代价
+     * 是拿用户的会话去撞。界面会明确告诉用户去官方客户端退出登录。
+     */
+    const disposeAccountPurge = register({
+      kind: 'exact',
+      path: POOL_ACCOUNT_PURGE_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.purgeAccount === undefined) {
+          return json(res, 503, { error: 'settings service unavailable; the purge cannot be saved' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const accountId = typeof body['accountId'] === 'string' ? body['accountId'].trim() : ''
+          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
+          /*
+            只接受"已经是已移出"的账号：purge 是"移出"的第二段，不是一条绕过它的捷径。
+            已经不在池里、也不在忽略清单里的 id 说明它本来就不存在，答 404 比假装删掉好。
+          */
+          const knownIgnored = (deps.ignoredAccounts?.() ?? []).find(entry => entry.id === accountId)
+          const knownInPool = deps.pool.list().some(account => account.id === accountId)
+          if (knownIgnored === undefined && !knownInPool) {
+            return json(res, 404, { error: 'unknown account', accountId })
+          }
+          const outcome = await deps.purgeAccount(accountId)
+          invalidatePoolStatus()
+          const rewritten = [...outcome.rewritten ?? []]
+          const deleted = [...outcome.deleted ?? []]
+          const unresolved = [...outcome.unresolved ?? []]
+          json(res, 200, {
+            ok: true,
+            accountId,
+            purged: true,
+            removed: outcome.removed,
+            ...rewritten.length === 0 ? {} : { rewritten },
+            ...deleted.length === 0 ? {} : { deleted },
+            ...unresolved.length === 0 ? {} : { unresolved },
+            note: unresolved.length === 0
+              ? '已从本地彻底移除；如需撤销服务端登录态，请在官方 WorkBuddy 客户端退出登录。'
+              : '本地记录已清理，但这些文件没能确认归属，未做改动；如需撤销服务端登录态，请在官方 WorkBuddy 客户端退出登录。',
+          })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * 显式重新登录/添加成功：把这个账号从「已移出」里放回来（#366）。
+     *
+     * 与 `/accounts/ignored` 的区别在触发条件，不在效果：那边是用户在清单里按
+     * 「恢复」，这边是用户**重新登录/添加**了同一个账号。墓碑挡的是被动回扫 ——
+     * 桌面端后台重写一次凭据、一次普通扫描 —— 但用户自己扫码重新授权之后还挡着，
+     * 「彻底删除」就变成一条永远回不去的单行道。
+     *
+     * 只接受这两条 lane 的渠道 id，且必须带上 pack 侧那次登录的 `accountId`：
+     * 后端据此解析出池内账号身份，所以这里没有「清空整份清单」这种用法。
+     */
+    const disposeAccountAdopt = register({
+      kind: 'exact',
+      path: POOL_ACCOUNT_ADOPT_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.adoptSignedInAccount === undefined) {
+          return json(res, 503, { error: 'settings service unavailable; the ignore list cannot be saved' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const provider = typeof body['provider'] === 'string' ? body['provider'].trim() : ''
+          const accountId = typeof body['accountId'] === 'string' ? body['accountId'].trim() : ''
+          if (!PACK_REGION_CHANNELS.includes(provider)) {
+            return json(res, 400, { error: 'provider must be buddy or workbuddy' })
+          }
+          if (accountId === '') return json(res, 400, { error: 'accountId is required' })
+          const outcome = await deps.adoptSignedInAccount(provider, accountId)
+          if (outcome.adopted) invalidatePoolStatus()
+          json(res, 200, { ok: true, provider, signInId: accountId, ...outcome })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
     // 强制刷新单个账号的登录态。凭据来自桌面端实时文件，刷新可能失败，
     // 返回 refreshed 让卡片知道是真刷新还是只重载了视图。
     const disposeAccountRefresh = register({
@@ -2711,6 +2852,8 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeAutomationSet()
       disposeCreditReserve()
       disposeAccountIgnore()
+      disposeAccountPurge()
+      disposeAccountAdopt()
       disposeAccountRefresh()
       disposeAccountPrefer()
       disposeCatalogRefresh()

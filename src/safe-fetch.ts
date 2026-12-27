@@ -104,6 +104,22 @@ export async function safeFetch(
   if (isReqObj) ingestHeaders(input.headers)
   ingestHeaders(init.headers)
 
+  /**
+   * `node:http` sends no `user-agent`, while the undici `fetch` this replaces
+   * always sends one (`node`). Anything that branches on the header therefore
+   * behaved differently the moment `safeFetch` took over `globalThis.fetch`:
+   * Bing's translate endpoint answers `400 Client Browser Version not supported`
+   * and every plugin routing through the global fetch inherits the failure
+   * (issue #333).
+   *
+   * Filled in only when the caller did not ask for one. `ingestHeaders` has
+   * already lower-cased every key, so the check is case-insensitive whether the
+   * caller passed an object, a `[name, value][]`, or a `Headers` — including the
+   * ones carried by a `Request` input. Redirects copy the resolved header set,
+   * so an explicit UA also survives a cross-origin hop.
+   */
+  if (hdrObj['user-agent'] === undefined) hdrObj['user-agent'] = 'node'
+
   let bodyBuf: Buffer | undefined
   const rawBody = init.body !== undefined ? init.body : (isReqObj && input.body !== null ? input.body : undefined)
   if (rawBody !== undefined && rawBody !== null) {

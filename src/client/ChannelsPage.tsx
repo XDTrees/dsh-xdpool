@@ -47,6 +47,7 @@ import {
   POOL_MAGPIE_FUSION_ACTION_PATH,
   POOL_MAGPIE_FUSION_STATUS_PATH,
   POOL_RESCAN_PATH,
+  POOL_ACCOUNT_ADOPT_PATH,
 } from '../status-paths.ts'
 import type { FusionStatusDoc } from './MagpieFusionPage.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -156,6 +157,50 @@ export async function requestPoolRescan(fetchImpl?: typeof fetch, timeoutMs = 8_
     if (!response.ok) return false
     const body = await response.json().catch(() => undefined) as { accounts?: unknown } | undefined
     return typeof body?.accounts === 'number'
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * 显式扫码/授权成功之后，先把这个账号从「已移出」里解封（#366）。
+ *
+ * 「彻底删除」留下的墓碑在忽略清单里，扫描读到同一身份就跳过 —— 它挡的是
+ * **被动回扫**（桌面端后台重写凭据、一次普通扫描）。但用户自己重新扫码登录了
+ * 同一个账号，再挡着就变成「删了以后永远加不回来」：卡片按设计不展示墓碑行，
+ * 界面上没有任何解除入口。
+ *
+ * 所以这个调用只挂在**用户主动发起**的登录成功回调上，并且必须发生在重扫之前
+ * （顺序反了的话那一轮扫描仍会被墓碑挡住）。非 lane 渠道直接返回 false，不发请求：
+ * 它们的账号不在这个池子里，也没什么可解封的。
+ *
+ * 失败一律 false、绝不抛出：登录本身已经成功了，解封没做到只是这一轮要多等一次
+ * 手动恢复，不该把登录收尾一起搞坏。
+ */
+export async function adoptSignedInPoolAccount(
+  provider: string,
+  accountId: string,
+  fetchImpl?: typeof fetch,
+  timeoutMs = 8_000,
+): Promise<boolean> {
+  if (laneRegionOf(provider) === undefined) return false
+  if (typeof accountId !== 'string' || accountId.trim() === '') return false
+  const send = fetchImpl ?? fetch
+  const controller = new AbortController()
+  const timer = setTimeout(() => { controller.abort() }, timeoutMs)
+  try {
+    const response = await send(POOL_ACCOUNT_ADOPT_PATH, {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ provider, accountId }),
+      signal: controller.signal,
+    })
+    if (!response.ok) return false
+    const body = await response.json().catch(() => undefined) as { adopted?: unknown } | undefined
+    return body?.adopted === true
   } catch {
     return false
   } finally {
@@ -657,6 +702,11 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
           fail(channel.id, zh(answer.error, '登录失败，可以再试一次。'), 'pack')
           return
         }
+        /*
+          用户显式扫完码了：先解封再重扫。顺序不能反 —— `finishDone` 会把重扫排进
+          调度器，墓碑还在的话那一轮扫描仍会把账号挡回去。
+        */
+        await adoptSignedInPoolAccount(channel.id, accountId)
         finishDone(channel.id)
         /*
           账号数缓存作废 —— 登录通道刚刚多了一个账号，
@@ -879,6 +929,8 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
           const answer = pollFrom(envelope)
           if (answer.done && answer.success !== false) {
             stopPolling(channel.id)
+            // 同上：显式登录成功 → 先解封，再让 `finishDone` 排重扫。
+            await adoptSignedInPoolAccount(channel.id, current.accountId)
             finishDone(channel.id)
             refresh()
             return
@@ -1347,6 +1399,19 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
                     复制登录链接
                   </button>
                 </div>
+              )}
+              {/*
+                系统浏览器登录会复用**浏览器自己**的 QQ / 微信登录态。
+
+                Android / DSH-Go 上没有可驱动的独立窗口（`marvis-login.ts` 的
+                `manualLoginResult` 只准备授权页），于是每次点「登录」都拿到同一个
+                账号 —— 用户看到的是「只能登录一个账号」。这句提示给的是唯一可行的
+                动作：先在浏览器里退出那个账号。
+              */}
+              {channel.id === 'marvis' && activeUi.via === 'paste' && (
+                <p className="hint" role="note">
+                  若每次都登录成同一个账号：系统浏览器复用的是它自己的 QQ / 微信登录态，请先在浏览器里退出那个账号，再打开上面的授权页。
+                </p>
               )}
               <input
                 className="search"
