@@ -31,17 +31,23 @@ import {
   apixdModelsStale,
   createKeyForGroup,
   deleteKey,
+  onApixdBindingChanged,
   portalHeaders,
   readAccountSnapshot,
+  readApixdModelSelection,
   readCatalog,
   readKeysSection,
   readRewardsSection,
   readRouteStatus,
   resetRouteStatusCache,
   readStatsSection,
+  saveApixdDisabledModels,
   signOutApixd,
   syncApixdModels,
+  testApixdModel,
 } from '../src/apixd-portal.ts'
+import { AggregateCatalog } from '../src/aggregate.ts'
+import { readAggregateSettings } from '../src/store.ts'
 import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from '../src/apixd-login.ts'
 
 const BOOTSTRAP = {
@@ -160,6 +166,11 @@ function readApixdBinding(): {
   enabled?: boolean
   ownerMemberId?: string
   discovered?: string[]
+  disabledModels?: string[]
+  groupModels?: Record<string, string[]>
+  groupKeys?: Record<string, string[]>
+  groupNames?: Record<string, string>
+  groupLabels?: Record<string, Record<string, string>>
   modelLabels?: Record<string, string>
   modelKeys?: Record<string, string[]>
 } {
@@ -176,6 +187,11 @@ function readApixdBinding(): {
       enabled?: boolean
       ownerMemberId?: string
       discovered?: string[]
+      disabledModels?: string[]
+      groupModels?: Record<string, string[]>
+      groupKeys?: Record<string, string[]>
+      groupNames?: Record<string, string>
+      groupLabels?: Record<string, Record<string, string>>
       modelLabels?: Record<string, string>
       modelKeys?: Record<string, string[]>
     }>
@@ -962,6 +978,58 @@ describe('model roster publishing', () => {
     expect(readApixdBinding().discovered).toEqual(published)
   })
 
+  /**
+   * 部分失败：一把 Key 应答、一把 502。
+   *
+   * 应答者的并集只有它自己那几个模型，直接覆写就会把 502 那把 Key 独有的模型
+   * 从选择器里撤掉 —— 而这一轮对它们什么都没证明。所以部分轮是**加**不是**换**：
+   * 旧名册保留、新 id 追加，旧 `modelLabels` / `modelKeys` 里本轮没重写到的条目
+   * 一并留着（否则那几行的倍率会退回裸名）。
+   */
+  it('keeps the previous roster when only some keys answer', async () => {
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    await adoptIssuedKey(PAID_KEY, 283)
+    stubPortalAndInference()
+    await syncApixdModels()
+    // Both answered: the free lane's two, the paid lane's two, one shared id.
+    expect(readApixdBinding().discovered).toEqual(['deepseek-v4.1-flash', 'glm-5.4', 'claude-sonnet-4'])
+    expect(readApixdBinding().modelKeys?.['claude-sonnet-4']).toEqual([paidTail])
+
+    // The paid key now fails; the free key answers with one id it did not have.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith('/v1/models')) {
+        return headers['authorization'] === `Bearer ${PAID_KEY}`
+          ? new Response('', { status: 502 })
+          : new Response(JSON.stringify({ data: [{ id: 'kimi-k3.2-flash' }, { id: 'glm-5.4' }] }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        items: [
+          { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+          { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+        ],
+      }), { status: 200 })
+    }))
+    await syncApixdModels()
+
+    const binding = readApixdBinding()
+    // Nothing retracted, and the answering key's new id was added.
+    expect(binding.discovered).toEqual([
+      'deepseek-v4.1-flash',
+      'glm-5.4',
+      'claude-sonnet-4',
+      'kimi-k3.2-flash',
+    ])
+    // The silent key's model keeps its rate AND its key tail.
+    expect(binding.modelLabels?.['claude-sonnet-4']).toBe('Claude-Sonnet-4 · x0.09')
+    expect(binding.modelKeys?.['claude-sonnet-4']).toEqual([paidTail])
+    // The id only the free lane served is still there, with its tail.
+    expect(binding.modelKeys?.['deepseek-v4.1-flash']).toEqual([freeTail])
+  })
+
   it('clears the roster and the labels when the session is signed out', async () => {
     await seedCatalog()
     await saveApixdSession('sid=secret', 283)
@@ -994,6 +1062,53 @@ describe('model roster publishing', () => {
     await syncApixdModels()
 
     expect(apixdModelsStale()).toBe(false)
+  })
+
+  /**
+   * 升级实机截图：两把 Key 都在，`discovered` 也有 12 个模型，但 `groupModels`
+   * 是空的 —— 这一版之前写下的名册。老判定只看 `discovered`，于是启动不补同步，
+   * 卡片和选择器永远停在匿名「未分组」，两条分组车道一条都注册不出来。
+   */
+  it('treats a pre-split roster (models but no groups) as stale and rebuilds it', async () => {
+    // The file an older version leaves behind: a flat roster, no group maps.
+    writeFileSync(join(home, '.xdpool', 'aggregate.json'), JSON.stringify({
+      version: 1,
+      providers: {
+        apixd: {
+          enabled: true,
+          apiKeys: [FREE_KEY, PAID_KEY],
+          ownerMemberId: '283',
+          addedAt: '2026-12-01T00:00:00.000Z',
+          discovered: ['deepseek-v4.1-flash', 'glm-5.4'],
+          modelLabels: { 'deepseek-v4.1-flash': 'DeepSeek-V4.1-Flash', 'glm-5.4': 'GLM 5.4 · x0.09' },
+          modelKeys: { 'deepseek-v4.1-flash': [freeTail], 'glm-5.4': [freeTail, paidTail] },
+        },
+      },
+    }))
+
+    // The whole point: `discovered` is full, and it is still stale.
+    expect(apixdModelsStale()).toBe(true)
+    // …and what the card reads in that state is one anonymous group, all ON —
+    // not a 0/12. A disabledModels match bug here would show up as `enabled:false`.
+    const before = readApixdModelSelection()
+    expect(before.groups).toHaveLength(1)
+    expect(before.groups[0]?.id).toBe(0)
+    expect(before.groups[0]?.models).toHaveLength(2)
+    expect(before.groups[0]?.models.every(model => model.enabled)).toBe(true)
+    expect(before.disabled).toEqual([])
+
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    stubPortalAndInference()
+    await syncApixdModels()
+
+    expect(apixdModelsStale()).toBe(false)
+    const binding = readApixdBinding()
+    expect(Object.keys(binding.groupModels ?? {})).toEqual(['91', '92'])
+    // The rebuilt groups are what the card and the picker then read, all ON.
+    const after = readApixdModelSelection()
+    expect(after.groups.map(group => group.id)).toEqual([91, 92])
+    expect(after.groups.every(group => group.models.every(model => model.enabled))).toBe(true)
   })
 
   /**
@@ -1054,5 +1169,392 @@ describe('group picker', () => {
     const groups = pickerGroups(normalizeCatalog(CATALOG))
     expect(groups.filter(group => group.id === APIXD_FREE_GROUP_ID)).toHaveLength(1)
     expect(groups).toHaveLength(2)
+  })
+})
+
+/**
+ * 同一批模型 id 由两个分组各卖一次（`#91` 免费积分、`#92` 钱包余额）。
+ *
+ * 名册必须按组分别落盘：并集成一个 `discovered` 时，"这个模型开着还是关着"
+ * 只有一个答案，用户无法表达"我要免费那份、不要付费那份"，选择器也没法给出
+ * 两个价格不同却同名的行。
+ */
+describe('one roster, one lane per selling group', () => {
+  const FREE = '{{SECRET_gnvhx2tt}}'
+  const PAID = '{{SECRET_w8xr4cpu}}'
+  const freeTail = FREE.slice(-4)
+  const paidTail = PAID.slice(-4)
+  const FREE_MODELS = ['deepseek-v4.1-flash', 'glm-5.4']
+  const PAID_MODELS = ['glm-5.4', 'claude-sonnet-4']
+
+  function stubVendor(failing: readonly string[] = []): void {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith('/v1/models')) {
+        const auth = headers['authorization'] ?? ''
+        const key = auth.replace(/^Bearer /u, '')
+        if (failing.includes(key)) return new Response('', { status: 502 })
+        const ids = key === FREE ? FREE_MODELS : PAID_MODELS
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        items: [
+          { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+          { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+        ],
+      }), { status: 200 })
+    }))
+  }
+
+  async function seeded(): Promise<void> {
+    // Both groups are in the cached catalog, so their real names are published.
+    await cacheApixdCatalog(normalizeCatalog(CATALOG), Date.now())
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE, 283)
+    await adoptIssuedKey(PAID, 283)
+    stubVendor()
+    await syncApixdModels()
+  }
+
+  it('publishes each group’s roster, key tails, name and rate separately', async () => {
+    await seeded()
+    const binding = readApixdBinding()
+    expect(binding.groupModels).toEqual({ '91': FREE_MODELS, '92': PAID_MODELS })
+    expect(binding.groupKeys).toEqual({ '91': [freeTail], '92': [paidTail] })
+    expect(binding.groupNames?.['91']).toBe('国模 · 新人免费体验')
+    // The name comes from the cached catalog, not from a constant in this code.
+    expect(binding.groupNames?.['92']).toBe(CATALOG[1]?.name)
+    // The rate belongs to the GROUP: free prints the bare name, paid prints `· x`.
+    expect(binding.groupLabels?.['91']?.['glm-5.4']).toBe('GLM 5.4')
+    expect(binding.groupLabels?.['92']?.['glm-5.4']).toBe('GLM 5.4 · x0.09')
+    // The union view survives for the card's plain list, paid rate winning.
+    expect(binding.modelLabels?.['glm-5.4']).toBe('GLM 5.4 · x0.09')
+  })
+
+  it('switches a model off in one group only, and clears every group on sign-out', async () => {
+    await seeded()
+    expect(readApixdModelSelection().groups.map(group => group.id)).toEqual([91, 92])
+
+    await saveApixdDisabledModels(['92:glm-5.4'])
+    expect(readApixdBinding().disabledModels).toEqual(['92:glm-5.4'])
+    const selection = readApixdModelSelection()
+    const enabledIn = (groupId: number, modelId: string): boolean | undefined =>
+      selection.groups.find(group => group.id === groupId)?.models.find(model => model.id === modelId)?.enabled
+    expect(enabledIn(92, 'glm-5.4')).toBe(false)
+    // The free group's copy of the same id is untouched.
+    expect(enabledIn(91, 'glm-5.4')).toBe(true)
+    // …and a re-sync does not resurrect it.
+    await syncApixdModels()
+    expect(readApixdBinding().disabledModels).toEqual(['92:glm-5.4'])
+
+    await signOutApixd()
+    const after = readApixdBinding()
+    expect(after.groupModels).toBeUndefined()
+    expect(after.groupKeys).toBeUndefined()
+    expect(after.groupLabels).toBeUndefined()
+    expect(after.disabledModels).toBeUndefined()
+    expect(readApixdModelSelection().groups).toEqual([])
+  })
+
+  it('keeps a group’s roster when only that group’s key fails', async () => {
+    await seeded()
+    // The paid key now answers 502; the free key still answers.
+    stubVendor([PAID])
+    await syncApixdModels()
+    const binding = readApixdBinding()
+    // A round that proved nothing about the paid group does not retract it…
+    expect(binding.groupModels?.['92']).toEqual(PAID_MODELS)
+    expect(binding.groupKeys?.['92']).toEqual([paidTail])
+    expect(binding.groupLabels?.['92']?.['glm-5.4']).toBe('GLM 5.4 · x0.09')
+    // …while the group that answered is still authoritative for its own roster.
+    expect(binding.groupModels?.['91']).toEqual(FREE_MODELS)
+  })
+})
+
+/**
+ * 卡片上的「编辑模型」：停用集合必须落到磁盘、跨同步保留、退出时清空。
+ *
+ * 这三件事各自对应一种真实故障：不落盘 = 刷新就还原；被 sync 洗掉 = 每次开
+ * 卡片都要重勾；退出不清 = 下一个账号继承上一个账号的停用名单。
+ */
+describe('the card’s model list', () => {
+  const KEY = 'sk-fixture-card-models-1'
+  const tail = KEY.slice(-4)
+
+  function stubListing(ids: readonly string[], groupId = 92): void {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/portal-api/keys')) {
+        return new Response(JSON.stringify({
+          items: [{ id: 1, name: 'paid', suffix: tail, group_id: groupId, status: 'active' }],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/v1/models')) {
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+  }
+
+  /** A bound key with a published three-model roster. */
+  async function seeded(): Promise<void> {
+    await cacheApixdCatalog(normalizeCatalog([CATALOG[1]]), Date.now())
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(KEY, 283)
+    stubListing(['deepseek-v4.1-flash', 'glm-5.4', 'claude-sonnet-4'])
+    await syncApixdModels()
+  }
+
+  it('stores the switched-off id, keeps it across a re-sync, and clears it on sign-out', async () => {
+    await seeded()
+    expect(readApixdModelSelection()).toMatchObject({
+      disabled: [],
+      unbound: false,
+    })
+    expect(readApixdModelSelection().models.map(model => model.id))
+      .toEqual(['deepseek-v4.1-flash', 'glm-5.4', 'claude-sonnet-4'])
+    // The label is display only; the id is what a request is built from.
+    expect(readApixdModelSelection().models[1]?.label).toBe('GLM 5.4 · x0.09')
+
+    await saveApixdDisabledModels(['glm-5.4'])
+    expect(readApixdBinding().disabledModels).toEqual(['glm-5.4'])
+
+    // A re-sync rewrites `discovered`; the OFF set is the user's, not the vendor's.
+    await syncApixdModels()
+    expect(readApixdBinding().discovered).toHaveLength(3)
+    expect(readApixdModelSelection().disabled).toEqual(['glm-5.4'])
+
+    await signOutApixd()
+    // Nothing bound, nothing switched off — the next account inherits neither.
+    expect(readApixdBinding().disabledModels).toBeUndefined()
+    expect(readApixdModelSelection()).toMatchObject({ disabled: [], models: [], unbound: true })
+  })
+
+  it('never claims an id the published roster does not serve', async () => {
+    await seeded()
+    const stored = await saveApixdDisabledModels(['glm-5.4', 'model-that-was-deleted', ''])
+    expect(stored).toEqual(['glm-5.4'])
+    // Stored in roster order, so two saves of the same set do not churn the file.
+    expect(await saveApixdDisabledModels(['claude-sonnet-4', 'glm-5.4']))
+      .toEqual(['glm-5.4', 'claude-sonnet-4'])
+  })
+
+  it('does nothing at all on a machine with no binding', async () => {
+    expect(readApixdModelSelection()).toMatchObject({ models: [], disabled: [], unbound: true })
+    expect(await saveApixdDisabledModels(['glm-5.4'])).toEqual([])
+    expect(readApixdBinding()).toEqual({})
+  })
+})
+
+/**
+ * 「加了新分组却看不到新模型」这条链路的实证。
+ *
+ * 链路上每一次交接都被断言过一次：新 Key 的明文参与本轮 `/v1/models`，
+ * 并集写进 `discovered`，`onApixdBindingChanged` 通知宿主，宿主的 refresh 让
+ * `APIXD` 分组多出这些行。任何一环断掉，这里都会失败 —— 这就是「是否必须重启」
+ * 的答案，而不是靠读代码猜。
+ */
+describe('a newly bound group reaches the picker', () => {
+  const FREE_KEY = 'sk-fixture-free-lane-1'
+  const PAID_KEY = 'sk-fixture-paid-lane-2'
+  const freeTail = FREE_KEY.slice(-4)
+  const paidTail = PAID_KEY.slice(-4)
+  const FREE_MODELS = ['deepseek-v4.1-flash', 'glm-5.4']
+  const PAID_MODELS = ['glm-5.4', 'claude-sonnet-4']
+
+  function stubVendor(): { listing: string[] } {
+    const listing: string[] = []
+    const bound = (): string[] => {
+      const binding = readApixdBinding()
+      if (Array.isArray(binding.apiKeys)) return [...binding.apiKeys]
+      return binding.apiKey === undefined ? [] : [binding.apiKey]
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith('/v1/models')) {
+        const auth = headers['authorization'] ?? ''
+        listing.push(auth)
+        const ids = auth === `Bearer ${FREE_KEY}` ? FREE_MODELS : PAID_MODELS
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      if (url.includes('/portal-api/keys') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          data: {
+            issued: PAID_KEY,
+            item: { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+          },
+        }), { status: 200 })
+      }
+      if (url.includes('/portal-api/keys')) {
+        const paid = bound().includes(PAID_KEY)
+        return new Response(JSON.stringify({
+          items: [
+            { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+            ...(paid ? [{ id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' }] : []),
+          ],
+        }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+    return { listing }
+  }
+
+  it('publishes the new group’s rows without a restart, and notifies the host once per change', async () => {
+    await cacheApixdCatalog(normalizeCatalog([CATALOG[1]]), Date.now())
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    const vendor = stubVendor()
+    await syncApixdModels()
+
+    const catalog = new AggregateCatalog(() => readAggregateSettings())
+    await catalog.refresh()
+    // Groups are picker groups of their own now, so the apixd rows live outside
+    // the shared `providerRows()` list rather than being folded into it.
+    expect(catalog.rowsOfVendor('apixd')).toEqual([])
+    expect(catalog.apixdGroupIds()).toEqual([91])
+    expect(catalog.groupRows(91).map(row => row.modelId)).toEqual(FREE_MODELS)
+
+    /* The card's `POST /portal-api/keys`, in the order the route performs it. */
+    await createKeyForGroup(92, 'paid')
+    // 1) the new plaintext took part in this round's listing…
+    await syncApixdModels()
+    expect(vendor.listing).toContain(`Bearer ${PAID_KEY}`)
+    // 2) …its models were unioned into `discovered`…
+    expect(readApixdBinding().discovered).toEqual(['deepseek-v4.1-flash', 'glm-5.4', 'claude-sonnet-4'])
+    // 3) …and the refresh the host's listener runs puts them in the `APIXD` group.
+    await catalog.refresh()
+    expect(catalog.apixdGroupIds()).toEqual([91, 92])
+    expect(catalog.groupRows(91).map(row => row.modelId)).toEqual(FREE_MODELS)
+    expect(catalog.groupRows(92).map(row => row.modelId)).toEqual(PAID_MODELS)
+  })
+
+  it('reports the binding change that makes the host rebuild the picker', async () => {
+    let notified = 0
+    const off = onApixdBindingChanged(() => { notified += 1 })
+    try {
+      await cacheApixdCatalog(normalizeCatalog([CATALOG[1]]), Date.now())
+      await saveApixdSession('sid=secret', 283)
+      stubVendor()
+      await adoptIssuedKey(FREE_KEY, 283)
+      expect(notified).toBe(1)
+      await syncApixdModels()
+      expect(notified).toBe(2)
+      await saveApixdDisabledModels(['glm-5.4'])
+      expect(notified).toBe(3)
+    } finally {
+      off()
+    }
+  })
+})
+
+/**
+ * 单模型测活：用「该分组自己的 Key」测「该分组自己的模型」。
+ *
+ * 卡片现在一行一个模型，所以每行要能自己证明可用性；同时这条链路绝不能把
+ * 免费组的 Key 用到付费行上，也不能把 Key 带进错误文案。
+ */
+describe('one model, one group’s key', () => {
+  const FREE = 'sk-free-only-group-91-aaaa'
+  const PAID = 'sk-paid-only-group-92-bbbb'
+  const freeTail = FREE.slice(-4)
+  const paidTail = PAID.slice(-4)
+  const FREE_MODELS = ['deepseek-v4.1-flash', 'glm-5.4']
+  const PAID_MODELS = ['glm-5.4', 'claude-sonnet-4']
+
+  interface ChatCall { auth: string; model: string; maxTokens: number }
+
+  function stubChat(failure?: { model: string; status: number; message: string }): { calls: ChatCall[] } {
+    const calls: ChatCall[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith('/chat/completions')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string; max_tokens?: number }
+        calls.push({
+          auth: headers['authorization'] ?? '',
+          model: body.model ?? '',
+          maxTokens: Number(body.max_tokens ?? 0),
+        })
+        if (failure !== undefined && body.model === failure.model) {
+          return new Response(JSON.stringify({ error: { message: failure.message } }), { status: failure.status })
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), { status: 200 })
+      }
+      if (url.endsWith('/v1/models')) {
+        const key = (headers['authorization'] ?? '').replace(/^Bearer /u, '')
+        const ids = key === FREE ? FREE_MODELS : PAID_MODELS
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        items: [
+          { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+          { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+        ],
+      }), { status: 200 })
+    }))
+    return { calls }
+  }
+
+  async function seeded(): Promise<void> {
+    await cacheApixdCatalog(normalizeCatalog(CATALOG), Date.now())
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE, 283)
+    await adoptIssuedKey(PAID, 283)
+    stubChat()
+    await syncApixdModels()
+  }
+
+  it('calls the group’s own key with the bare model id and max_tokens: 1', async () => {
+    await seeded()
+    const { calls } = stubChat()
+
+    const free = await testApixdModel(91, 'deepseek-v4.1-flash')
+    expect(free.ok).toBe(true)
+    const paid = await testApixdModel(92, 'claude-sonnet-4')
+    expect(paid.ok).toBe(true)
+
+    // Isolation: the free lane never spends the paid key, and the reverse.
+    expect(calls.map(call => call.auth)).toEqual([`Bearer ${FREE}`, `Bearer ${PAID}`])
+    // The wire carries the vendor's id — no group name, no rate suffix.
+    expect(calls.map(call => call.model)).toEqual(['deepseek-v4.1-flash', 'claude-sonnet-4'])
+    expect(calls.every(call => call.maxTokens === 1)).toBe(true)
+    expect(free.latencyMs).toBeGreaterThanOrEqual(0)
+  })
+
+  it('refuses a model the group does not sell, before any upstream call', async () => {
+    await seeded()
+    const { calls } = stubChat()
+
+    await expect(testApixdModel(91, 'claude-sonnet-4')).rejects.toMatchObject({ code: 'unknown-model' })
+    // …and symmetrically for the paid group.
+    await expect(testApixdModel(92, 'deepseek-v4.1-flash')).rejects.toMatchObject({ code: 'unknown-model' })
+    expect(calls).toEqual([])
+  })
+
+  it('reports an upstream refusal without putting the key on the card', async () => {
+    await seeded()
+    const { calls } = stubChat({ model: 'glm-5.4', status: 402, message: `insufficient balance for ${PAID}` })
+
+    const result = await testApixdModel(92, 'glm-5.4')
+
+    expect(result.ok).toBe(false)
+    expect(result.message).toContain('402')
+    expect(result.message).toContain('insufficient balance')
+    expect(result.message).not.toContain(PAID)
+    expect(result.message).toContain('***')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('refuses a group with no roster entry, an invalid group and an empty model', async () => {
+    await seeded()
+    const { calls } = stubChat()
+
+    // 93 has no key on this machine.
+    await expect(testApixdModel(93, 'glm-5.4')).rejects.toMatchObject({ code: 'unknown-model' })
+    await expect(testApixdModel(0, 'glm-5.4')).rejects.toMatchObject({ code: 'bad-group-id' })
+    await expect(testApixdModel(91, '  ')).rejects.toMatchObject({ code: 'bad-model' })
+    expect(calls).toEqual([])
   })
 })
