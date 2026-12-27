@@ -23,13 +23,58 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
 }
 const readme = readFileSync(join(ROOT, 'README.md'), 'utf8')
 
+type ParsedVersion = { core: [number, number, number]; pre: Array<string | number> }
+
+function parseVersion(value: string): ParsedVersion {
+  const [core = '0.0.0', prerelease] = value.split('-', 2) as [string, string | undefined]
+  const [major = 0, minor = 0, patch = 0] = core.split('.').map(part => Number(part))
+  const pre = prerelease === undefined ? [] : prerelease.split('.').map(id => (/^\d+$/u.test(id) ? Number(id) : id))
+  return { core: [major, minor, patch], pre }
+}
+
+/** SemVer 2.0.0 precedence: a prerelease sorts below the release it qualifies. */
+function compareVersions(left: string, right: string): number {
+  const a = parseVersion(left)
+  const b = parseVersion(right)
+  for (let index = 0; index < a.core.length; index += 1) {
+    const difference = a.core[index]! - b.core[index]!
+    if (difference !== 0) return difference
+  }
+  if (a.pre.length === 0 || b.pre.length === 0) return (a.pre.length === 0 ? 1 : 0) - (b.pre.length === 0 ? 1 : 0)
+  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index += 1) {
+    const x = a.pre[index]
+    const y = b.pre[index]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    if (typeof x === 'number' && typeof y === 'number') return x - y
+    if (typeof x === 'number') return -1
+    if (typeof y === 'number') return 1
+    return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Evaluate the `>= lower < upper` shape every declaration in this file uses.
+ * A string comparison would answer the wrong question: `0.4.0-rc.1` is a
+ * prerelease of `0.4.0`, so it sorts BELOW the upper bound, which is exactly
+ * why the range can admit it while still refusing the untested `0.4.0` release.
+ */
+function admits(range: string, version: string): boolean {
+  const found = /^>=\s*(\S+)\s+<\s*(\S+)$/u.exec(range.trim())
+  if (found === null) throw new Error(`unsupported range shape: ${range}`)
+  return compareVersions(version, found[1]!) >= 0 && compareVersions(version, found[2]!) < 0
+}
+
 describe('engines.dsh admits the generation that actually works', () => {
   it('allows 0.2.x', () => {
     const range = pkg.engines?.['dsh'] ?? ''
     expect(range).not.toBe('')
     // The concrete regression: `<0.2.0` excluded a host the plugin runs on
     // fine, so the declaration contradicted reality.
-    expect(range).toContain('<0.3.0')
+    expect(range).toContain('<0.4.0')
+    expect(admits(range, '0.2.0')).toBe(true)
   })
 
   it('still refuses a major version it has never been tested against', () => {
@@ -37,7 +82,19 @@ describe('engines.dsh admits the generation that actually works', () => {
     // flagged by the range rather than silently claimed as supported.
     const range = pkg.engines?.['dsh'] ?? ''
     expect(range).not.toMatch(/^>=0\.1\.5-rc\.1$/)
-    expect(range).toContain('<0.3.0')
+    expect(range).toContain('<0.4.0')
+    expect(admits(range, '0.4.0')).toBe(false)
+  })
+
+  it('admits the 0.4.0 release candidate the plugin was verified against', () => {
+    // Verified on 0.4.0-rc.1: the only thing that stopped the bundle from
+    // loading was this declaration (the Host skips an incompatible bundle and
+    // lists it in `skippedBundles`), while every API this plugin imports is
+    // unchanged from 0.3.0-rc.4.
+    const range = pkg.engines?.['dsh'] ?? ''
+    expect(admits(range, '0.4.0-rc.1')).toBe(true)
+    // The host that already works must keep working.
+    expect(admits(range, '0.3.0-rc.4')).toBe(true)
   })
 
   it('keeps the host peer ranges in step with engines.dsh', () => {
@@ -45,7 +102,8 @@ describe('engines.dsh admits the generation that actually works', () => {
     // original inconsistency appeared.
     for (const name of ['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-pi-ai', '@deepseek-ai/dsh-settings']) {
       const range = pkg.peerDependencies?.[name] ?? ''
-      expect(range, `${name} must admit the 0.2.x line too`).toContain('<0.3.0')
+      expect(range, `${name} must admit the 0.2.x line too`).toContain('<0.4.0')
+      expect(admits(range, '0.4.0-rc.1'), `${name} must admit 0.4.0-rc.1 too`).toBe(true)
     }
   })
 })
