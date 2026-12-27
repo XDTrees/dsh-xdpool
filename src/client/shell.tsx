@@ -70,8 +70,6 @@ export interface PoolShellProps {
    * the page is for, and the card's copy is the only place that does.
    */
   hero?: ReactNode | undefined
-  /** 顶部附加的运行模式选择器（挂在 .rail-brand 下方）。 */
-  modeControl?: ReactNode | undefined
   /** 页面脚注。 */
   footer?: ReactNode | undefined
   children: ReactNode
@@ -109,7 +107,7 @@ export function initialShellTab<T extends string>(
   return known ? (remembered as T) : (tabs[0]?.id ?? ('' as T))
 }
 
-function rememberTab(id: string): void {
+export function rememberShellTab(id: string): void {
   try {
     window.localStorage.setItem(SHELL_TAB_KEY, id)
   } catch {
@@ -192,7 +190,6 @@ export function PoolShell({
   active,
   onSelect,
   hero,
-  modeControl,
   footer,
   theme: themeProp,
   children,
@@ -319,7 +316,7 @@ export function PoolShell({
   )
   const railRef = useRef<HTMLElement | null>(null)
   const select = useCallback((id: string): void => {
-    rememberTab(id)
+    rememberShellTab(id)
     onSelect(id)
   }, [onSelect])
   const onKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>): void => {
@@ -362,7 +359,6 @@ export function PoolShell({
       {tier !== 'wide' ? null : (
       <nav className="rail" aria-label={'Pages'} ref={railRef} onKeyDown={onKeyDown}>
         {brand}
-        {modeControl}
         {tabs.map(tab => (
           /*
             选中态：设计稿的 CSS 认的是 aria-current="page"（左侧竖条 + 图标变绿）。
@@ -387,15 +383,12 @@ export function PoolShell({
 
       {/*
         中窄（mid / narrow）：顶部两行 — 工具栏（44px）+ 功能页 Tab（40px）。
-        工具栏里放完整单行模式切换胶囊；右侧是主题与「更多」。
+        工具栏只剩品牌；模式胶囊已随「Local / Magpie 二选一」一起移除。
       */}
       {!compactTier ? null : (
         <header className="dsm-xdpool-topbar">
           <div className="dsm-xdpool-topbar-row">
             {topBrand}
-            {modeControl === undefined ? null : (
-              <div className="dsm-xdpool-topmode">{modeControl}</div>
-            )}
           </div>
           <nav className="dsm-xdpool-topnav" aria-label={'Pages'} onKeyDown={onKeyDown}>
             {tabs.map(tab => (
@@ -415,7 +408,7 @@ export function PoolShell({
       )}
 
       {/*
-        手机（<600）：顶部只有一条 44px —— ☰ + 当前页标题；右侧模式胶囊 + 主题。
+        手机（<600）：顶部只有一条 44px —— ☰ + 当前页标题。
         导航本身收进左侧抽屉（Overlay Drawer），底栏彻底废除。
       */}
       {tier !== 'phone' ? null : (
@@ -428,11 +421,6 @@ export function PoolShell({
               <span className="dsm-xdpool-menubtn-glyph" aria-hidden="true">☰</span>
               <span className="dsm-xdpool-phone-title">{activeLabel}</span>
             </button>
-            <div className="dsm-xdpool-topbar-actions">
-              {modeControl === undefined ? null : (
-                <div className="dsm-xdpool-topmode">{modeControl}</div>
-              )}
-            </div>
           </div>
         </header>
       )}

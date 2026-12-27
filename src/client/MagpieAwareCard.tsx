@@ -189,8 +189,6 @@ export function MagpieAwareCard(props: PoolCardProps) {
   const [status, setStatus] = useState<MagpieModeStatus | null | undefined>(undefined)
   const [probing, setProbing] = useState(false)
   const [lastSyncedAt, setLastSyncedAt] = useState<number | undefined>(undefined)
-  const [localSwitchBusy, setLocalSwitchBusy] = useState(false)
-  const [localSwitchError, setLocalSwitchError] = useState<string | undefined>(undefined)
   const mounted = useRef(true)
 
   const probe = useCallback(async (forceRefresh = false) => {
@@ -227,7 +225,6 @@ export function MagpieAwareCard(props: PoolCardProps) {
     mounted.current = true
     void probe(false)
     const onModeChanged = () => {
-      setLocalSwitchError(undefined)
       void probe(true)
     }
     window.addEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
@@ -245,25 +242,6 @@ export function MagpieAwareCard(props: PoolCardProps) {
     }, MAGPIE_POLL_INTERVAL_MS)
     return () => { window.clearInterval(timer) }
   }, [probe, status === undefined || status === null])
-
-  const handleSwitchToMagpie = useCallback(async () => {
-    if (localSwitchBusy) return
-    setLocalSwitchBusy(true)
-    setLocalSwitchError(undefined)
-    try {
-      const result = await switchRunMode('magpie', props.settingsScope)
-      if (!mounted.current) return
-      if (!result.ok) {
-        setLocalSwitchError(result.error ?? '无法切换到 Magpie 模式，已保留 Local 模式。')
-        return
-      }
-      // R3f：运行时已切换；偏好没存上时沿用同一消息区提示，不改成失败。
-      if (result.warning !== undefined) setLocalSwitchError(result.warning)
-      await probe(true)
-    } finally {
-      if (mounted.current) setLocalSwitchBusy(false)
-    }
-  }, [localSwitchBusy, props.settingsScope, probe])
 
   if (status === undefined) {
     return (
@@ -291,57 +269,11 @@ export function MagpieAwareCard(props: PoolCardProps) {
     )
   }
   if (status === null) {
-    const localModeControl = (
-      <div className="mp-rail-mode" data-testid="xdpool-run-mode-switcher">
-        <div className="mp-rail-mode-label">
-          <span>XDPool × Local mode</span>
-        </div>
-        <div className="mp-mode-seg" role="group" aria-label="运行模式切换">
-          <button
-            type="button"
-            className="mp-mode-btn"
-            data-mode="local"
-            data-active="true"
-            aria-pressed={true}
-            disabled={localSwitchBusy}
-          >
-            <span className="mp-mode-name">
-              <span className="mp-mode-name-full">Local 模式</span>
-              <span className="mp-mode-name-short">Local</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className="mp-mode-btn"
-            data-mode="magpie"
-            data-active="false"
-            aria-pressed={false}
-            disabled={localSwitchBusy}
-            title="先校验 Magpie 网关与配对状态，可用后切换至 Magpie 模式"
-            onClick={() => { void handleSwitchToMagpie() }}
-          >
-            <span className="mp-mode-name">
-              <span className="mp-mode-name-full">{localSwitchBusy ? '检测中…' : 'Magpie 模式'}</span>
-              <span className="mp-mode-name-short">{localSwitchBusy ? '…' : 'Magpie'}</span>
-            </span>
-          </button>
-        </div>
-        {localSwitchError !== undefined && (
-          <div className="mp-rail-mode-err" role="alert">
-            <span>{localSwitchError}</span>
-            <button
-              type="button"
-              className="btn"
-              style={{ alignSelf: 'flex-end', padding: '1px 6px', fontSize: 10 }}
-              onClick={() => { setLocalSwitchError(undefined) }}
-            >
-              知道了
-            </button>
-          </div>
-        )}
-      </div>
-    )
-    return <PoolCard {...props} modeControl={localModeControl} />
+    /*
+     * 本地模式就是账号池本身：Magpie 作为一个普通页签出现在侧栏里，不再有
+     * 「先选模式」这一步，所以这里不再往外壳塞任何模式控件。
+     */
+    return <PoolCard {...props} />
   }
   return (
     <MagpieModePanel
@@ -698,52 +630,12 @@ function MagpieModePanel({
     }
   }
 
-  /**
-   * 运行模式切换：交给 PoolShell 统一放在外壳里。
-   *
-   * 宽档在 .rail-brand 下方，中窄 / 手机在顶栏第一行 —— 同一个控件不再按档位
-   * 出现在两个不同的位置（以前在 .mhead 里，手机档会被挤到正文顶部）。
-   */
-  const modeControl = (
-    <div className="mp-mode-seg" role="group" aria-label="运行模式切换" data-testid="xdpool-run-mode-switcher">
-      <button
-        type="button"
-        className="mp-mode-btn"
-        data-mode="magpie"
-        data-active="true"
-        aria-pressed={true}
-        disabled={modeSwitching}
-      >
-        <span className="mp-mode-name">
-          <span className="mp-mode-name-full">Magpie 模式</span>
-          <span className="mp-mode-name-short">Magpie</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        className="mp-mode-btn"
-        data-mode="local"
-        data-active="false"
-        aria-pressed={false}
-        disabled={modeSwitching}
-        title="关闭 Magpie 模式并切回本地 XDPool（不会关闭 Magpie 程序，保留配对与本地配置）"
-        onClick={() => { setConfirmSwitchLocal(true) }}
-      >
-        <span className="mp-mode-name">
-          <span className="mp-mode-name-full">Local 模式</span>
-          <span className="mp-mode-name-short">Local</span>
-        </span>
-      </button>
-    </div>
-  )
-
   return (
     <PoolShell
       t={t}
       version={POOL_VERSION}
       avatar={POOL_CARD_AVATAR}
       wide
-      modeControl={modeControl}
       tabs={MAGPIE_TABS}
       active={activeTab}
       onSelect={(id) => {
@@ -788,6 +680,22 @@ function MagpieModePanel({
                 打开 XDPool Bridge
               </button>
             )}
+            {/*
+              侧栏顶部那个「Magpie 模式 | Local 模式」分段控件已经移除（它要求先选一套
+              模式才看得到内容，且 Magpie 模式会整套换壳）。但这一页只在后端确实是
+              Magpie 模式时才会出现，必须留一个出口，否则用户会被永久锁在这里 ——
+              原来唯一的退路就是那个分段控件。确认对话框沿用同一份，不新写一套。
+            */}
+            <button
+              type="button"
+              className="btn"
+              disabled={modeSwitching}
+              data-testid="xdpool-switch-local"
+              title="关闭 Magpie 模式并切回本地 XDPool（不会关闭 Magpie 程序，保留配对与本地配置）"
+              onClick={() => { setConfirmSwitchLocal(true) }}
+            >
+              切回 Local 模式
+            </button>
           </div>
         </header>
 

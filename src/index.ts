@@ -590,6 +590,15 @@ export interface Config {
    * DSH settings; it lives in `<DSH_HOME>/.xdpool/magpie-pairing.json`.
    */
   magpieMode?: boolean
+  /**
+   * 侧栏是否列出 Magpie 页（只影响入口，不影响后端运行模式）。
+   *
+   * 原来「Local 模式 / Magpie 模式」是侧栏顶部常驻的二选一分段控件 —— 要先选一套
+   * 模式才看得到内容，而 Magpie 模式会把整套外壳（Tab 列表、页头）换掉，于是
+   * 「看一眼 Magpie 融合页」读起来像「离开其它所有页」。现在它是一个普通 Tab，
+   * 由这一个开关决定列不列出来。默认关闭：Magpie 是给另一个桌面端程序的可选面板。
+   */
+  magpieEntry?: boolean
   /** The XDPool Bridge control URL; defaults to http://127.0.0.1:3477. */
   magpieControlUrl?: string
   /** Reuse an existing `magpie` provider instead of registering a duplicate. */
@@ -869,6 +878,17 @@ export const Config: z<Config> = z.object({
   magpieMode: asVolatile(
     z.boolean().default(false)
       .description('Use Magpie as the only model backend (no local Node lane, no silent fallback)'),
+  ),
+  /**
+   * 侧栏 Magpie 入口（设置页的单个开关）。与 `magpieMode` 是两件事：这个只决定
+   * 列不列出 Magpie 页，`magpieMode` 才决定后端用谁做模型后端。
+   *
+   * 默认 `false`，并且是客户端 `readMagpieEntry()` 的唯一判据 —— 设置镜像里没有这个
+   * 键就等于「没开」。`asVolatile` 让卡片改完立刻生效，不用重启宿主。
+   */
+  magpieEntry: asVolatile(
+    z.boolean().default(false)
+      .description('List the Magpie pages in the shell (off by default; this only shows or hides entries and never changes the Magpie backend mode)'),
   ),
   magpieControlUrl: asVolatile(
     z.string().default('http://127.0.0.1:3477')

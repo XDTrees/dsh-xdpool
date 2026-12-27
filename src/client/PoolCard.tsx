@@ -18,6 +18,7 @@ import type { CSSProperties } from 'react'
 import { createElement as h } from 'react'
 import { SIDEBAR_ROW_FIELD, readSidebarRow } from './sidebar-row.ts'
 import { QUOTA_INDICATOR_FIELD, readQuotaIndicator } from './quota-indicator.ts'
+import { MAGPIE_ENTRY_FIELD, readMagpieEntry } from './magpie-entry.ts'
 import { DIST_OPTIONS, distHint, distLabel } from './distribution.ts'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
@@ -49,7 +50,7 @@ import {
 import { DEFAULT_AUTOMATION_HOURS } from '../status-paths.ts'
 import { POOL_AUTOMATION_JOB_KINDS } from '../status-paths.ts'
 import { POOL_CARD_AVATAR } from './avatar.ts'
-import { PoolShell, PageHero, initialShellTab, rememberedShellTab } from './shell.tsx'
+import { PoolShell, PageHero, initialShellTab, rememberedShellTab, rememberShellTab } from './shell.tsx'
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
 import { MagpieFusionPage } from './MagpieFusionPage.tsx'
@@ -108,7 +109,7 @@ export interface PoolCardSettingsScope {
  */
 export type PoolCardProps = PropsRuntime<'settings.plugin.item'>
   & Partial<PoolCardInjected>
-  & { settingsScope?: PoolCardSettingsScope; modeControl?: import('react').ReactNode }
+  & { settingsScope?: PoolCardSettingsScope }
 /**
  * Default context window the card offers as the "capped" choice, in tokens.
  * Mirrors the host-side DEFAULT_CONTEXT_BUDGET; declared here rather than
@@ -471,7 +472,7 @@ function tagFor(
   return undefined
 }
 /** Render pool health, per-account credits/cooldown, and the model directory. */
-export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
+export function PoolCard({ t, settingsScope }: PoolCardProps) {
   // The slot tells us whether the settings document is writable; a
   // read-only scope (locked profile) renders the model rows disabled.
   const settingsWritable = settingsScope?.getSnapshot().writable === true
@@ -486,11 +487,21 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
   const [sidebarRowBusy, setSidebarRowBusy] = useState(false)
   const [quotaIndicator, setQuotaIndicatorState] = useState(() => readQuotaIndicator(settingsScope))
   const [quotaIndicatorBusy, setQuotaIndicatorBusy] = useState(false)
+  /**
+   * 侧栏是否列出 Magpie 页（替换原来的「Local 模式 / Magpie 模式」二选一控件）。
+   *
+   * 与 `sidebarRow` 同源：设置镜像里的 `magpieEntry` 是唯一判据，卡片只是它的
+   * 读写窗口。默认关闭，所以首帧读到「没有这个键」时侧栏里就没有 Magpie 页 ——
+   * 这正是「设置里那个开关没人动过」应有的样子。
+   */
+  const [magpieEntry, setMagpieEntryState] = useState(() => readMagpieEntry(settingsScope))
+  const [magpieEntryBusy, setMagpieEntryBusy] = useState(false)
   const [theme, setTheme] = usePoolTheme()
   useEffect(() => {
     const unsubscribe = settingsScope?.subscribe?.(() => {
       setSidebarRowState(readSidebarRow(settingsScope))
       setQuotaIndicatorState(readQuotaIndicator(settingsScope))
+      setMagpieEntryState(readMagpieEntry(settingsScope))
     })
     return () => { unsubscribe?.() }
   }, [settingsScope])
@@ -581,22 +592,42 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    * page and then swaps to another one, which on a slow paint is a visible
    * flash of the wrong page's content.
    */
-  const shellTabs = [
+  /**
+   * 侧栏页列表。
+   *
+   * Magpie 页是可选的一项，由设置里的 `magpieEntry` 决定在不在列表里 —— 侧栏、
+   * 中窄顶栏、手机抽屉三处都从这一份列表渲染，所以隐藏只需在这里少一项，不必
+   * 每个档位各写一次判断，也不会出现「宽屏没了、手机还有」。
+   */
+  const shellTabs: readonly { id: string; label: string }[] = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
     // 产品名，不参与翻译：站长改域名时这里跟着常量走的是文案，不是词条。
     { id: 'apixd', label: 'XD apixd' },
-    { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
+    ...(magpieEntry ? [{ id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' }] : []),
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
     { id: 'routing', label: t?.('shell.tabRouting') ?? 'Routing' },
     { id: 'gateway', label: t?.('shell.tabGateway') ?? 'Gateway' },
     { id: 'backup', label: t?.('shell.tabSettings') ?? 'Settings' },
-  ] as const
+  ]
   /** 中栏选中的渠道 id；空则由 ChannelPoolSection 退回第一家。 */
   const [selectedChannel, setSelectedChannel] = useState<string>('')
   const [page, setPage] = useState<string>(
     () => initialShellTab(rememberedShellTab(), shellTabs) ?? 'pool',
   )
+  /**
+   * 开关关掉时不能把用户留在已经不在列表里的页上。
+   *
+   * 两种情形会落到 `magpie`：一是旧版本留在 `localStorage` 里的
+   * `xdpool.tab=magpie`（首帧已被上面的 `initialShellTab` 过滤，这里兜住开关在
+   * 同一次会话里被关掉），二是用户正停在这一页时把开关关掉。后者必须主动回退，
+   * 并且把记忆一起改掉 —— 否则下次打开设置又会按旧记忆回到这一页，白屏一次。
+   */
+  useEffect(() => {
+    if (magpieEntry || page !== 'magpie') return
+    setPage('pool')
+    rememberShellTab('pool')
+  }, [magpieEntry, page])
   /**
    * Which side an in-flight action belongs to.
    *
@@ -1364,6 +1395,38 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
     }
   }
   /**
+   * 列出 / 隐藏侧栏里的 Magpie 页。
+   *
+   * 与 `sidebarRow` 走同一个设置作用域、同一套冲突判定。只改入口显隐，
+   * 不碰后端的 `magpieMode`：关掉这一项之后，插件仍然按原来的模式提供模型，
+   * 只是侧栏里不再有那个页签。关掉时若正停在 Magpie 页，由上面的 effect 送回
+   * 账号池 —— 写在这里会多一条隐形依赖，放在 effect 里才是「状态决定页面」。
+   */
+  const setMagpieEntry = async (next: boolean): Promise<void> => {
+    const write = settingsScope?.set
+    if (write === undefined) {
+      setError(t?.('row.modelsSaveError', { message: 'settings scope is read-only' })
+        ?? 'settings scope is read-only')
+      return
+    }
+    setMagpieEntryBusy(true)
+    setFlash(undefined)
+    try {
+      const accepted = await write.call(settingsScope, MAGPIE_ENTRY_FIELD, next)
+      if (accepted === false) {
+        if (mounted.current) {
+          setError(t?.('row.modelsConflict') ?? 'The settings changed elsewhere; review and save again')
+        }
+        return
+      }
+      if (mounted.current) setMagpieEntryState(next)
+    } catch (cause: unknown) {
+      if (mounted.current) setError(String(cause))
+    } finally {
+      if (mounted.current) setMagpieEntryBusy(false)
+    }
+  }
+  /**
    * Switch the daily-points automation on or off.
    *
    * This used to write `settingsScope.set('automation', …)` — the settings FORM
@@ -1665,7 +1728,6 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       tabs={shellTabs}
       active={page}
       onSelect={setPage}
-      modeControl={modeControl}
       theme={theme}
       /* 账号池是三列（有中栏），其余六页是两列 */
       wide={page !== 'pool'}
@@ -1673,7 +1735,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
         : page === 'apixd' ? <ApixdPage />
-        : page === 'magpie' ? <MagpieFusionPage t={t} />
+        : page === 'magpie' && magpieEntry ? <MagpieFusionPage t={t} />
         : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />
@@ -1690,6 +1752,9 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
                       quotaIndicator={quotaIndicator}
                       quotaIndicatorBusy={quotaIndicatorBusy}
                       onQuotaIndicator={next => { void setQuotaIndicator(next) }}
+                      magpieEntry={magpieEntry}
+                      magpieEntryBusy={magpieEntryBusy}
+                      onMagpieEntry={next => { void setMagpieEntry(next) }}
                     />
                   )
                   : <>
