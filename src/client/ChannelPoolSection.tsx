@@ -1197,21 +1197,36 @@ function placeholderEntries(): readonly ChannelEntry[] {
     })
 }
 
-function dedupeAccounts(accounts: readonly ChannelAccount[]): readonly ChannelAccount[] {
-  const byNickname = new Map<string, ChannelAccount>()
+/**
+ * Collapse duplicate rows, keyed by account id — never by the display name.
+ *
+ * The nickname is a PRESENTATION field and is not unique: TRAE returns an
+ * already-masked phone (`186******72`), so two genuinely different accounts are
+ * guaranteed to collide whenever the first three and last two digits match
+ * (issue #331). Keying on it dropped the earlier row from the card — the account
+ * still existed in `state.json` and still served turns through rotation, but it
+ * could no longer be refreshed, deleted or pinned from the page because nothing
+ * rendered it. The count next to the list used the same array, so it shrank too.
+ *
+ * `account.id` is the pack's own unique id (it also carries `credentialRef`), so
+ * it is the only safe key here. Rows that repeat an id still collapse to one
+ * entry, and the LATER row still wins — a refresh that re-lists an account with
+ * new fields must update the card rather than keep the stale copy.
+ */
+export function dedupeAccounts(accounts: readonly ChannelAccount[]): readonly ChannelAccount[] {
+  const byId = new Map<string, ChannelAccount>()
   const order: string[] = []
   for (const account of accounts) {
-    const nickname = (account.nickname ?? '').trim()
-    const key = nickname === '' ? `id:${account.id}` : `n:${nickname}`
-    const kept = byNickname.get(key)
+    const key = `id:${account.id}`
+    const kept = byId.get(key)
     if (kept === undefined) {
-      byNickname.set(key, account)
+      byId.set(key, account)
       order.push(key)
       continue
     }
-    byNickname.set(key, account)
+    byId.set(key, account)
   }
-  return order.map(key => byNickname.get(key)).filter((account): account is ChannelAccount => account !== undefined)
+  return order.map(key => byId.get(key)).filter((account): account is ChannelAccount => account !== undefined)
 }
 
 /** A refusal shaped like the pack's own envelope, so one catch covers both. */
