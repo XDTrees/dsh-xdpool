@@ -51,8 +51,8 @@ import {
   type ApixdRouteStatus,
   type ApixdStats,
 } from './apixd.ts'
-import { providerApiKeys, readAggregateSettingsSync, updateProviderSetting, writeAggregateSettings } from './store.ts'
-import { cacheApixdCatalog, readApixdSettingsSync } from './apixd-store.ts'
+import { providerApiKeys, readAggregateSettingsSync, updateProviderSetting } from './store.ts'
+import { cacheApixdCatalog, clearApixdSession, readApixdSettingsSync, rememberApixdMember } from './apixd-store.ts'
 
 /**
  * A failure the card may print.
@@ -215,6 +215,17 @@ export async function createKeyForGroup(groupId: number, name: string): Promise<
   if (!Number.isSafeInteger(groupId) || groupId <= 0) {
     throw new ApixdPortalError('bad-group', 0, '分组 id 无效')
   }
+  /**
+   * Resolve and check the owner BEFORE the vendor issues anything.
+   *
+   * The plaintext comes back exactly once and is never shown again, so a refusal
+   * after the create call costs the user a live key they can no longer see,
+   * test, or bind. Both failure modes — "the account cannot be identified" and
+   * "these are another account's keys" — are therefore answered before the POST,
+   * where the only cost is pressing the button again.
+   */
+  const owner = await ensureMemberId(readApixdSettingsSync().session)
+  assertOwnedBy(owner)
   const trimmed = name.trim() === '' ? `XD Pool ${new Date().toISOString().slice(0, 10)}` : name.trim().slice(0, 32)
   const payload = await portalRequest(APIXD_KEYS_PATH, {
     method: 'POST',
@@ -224,7 +235,7 @@ export async function createKeyForGroup(groupId: number, name: string): Promise<
   const data = (typeof record['data'] === 'object' && record['data'] !== null ? record['data'] : record) as Record<string, unknown>
   const issued = typeof data['issued'] === 'string' ? data['issued'] : ''
   const row = normalizeKeys({ data: { items: [data['item'] ?? data] } })[0]
-  if (issued !== '') await adoptIssuedKey(issued)
+  if (issued !== '') await adoptIssuedKey(issued, owner)
   if (row === undefined) {
     throw new ApixdPortalError('bad-create-response', 0, '创建成功但未读到 Key 记录')
   }
@@ -232,25 +243,80 @@ export async function createKeyForGroup(groupId: number, name: string): Promise<
 }
 
 /**
+ * The account the stored keys are stamped with, or 0 for a binding written
+ * before owners were recorded.
+ */
+function parseOwnerMemberId(raw: unknown): number {
+  const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
+function boundOwnerMemberId(): number {
+  return parseOwnerMemberId(readAggregateSettingsSync().providers?.['apixd']?.ownerMemberId)
+}
+
+/**
+ * Refuse to mix two apixd accounts in one local pool.
+ *
+ * THE PRODUCT RULE, NOT AN EDGE CASE
+ *
+ * This lane is single-account ON PURPOSE: the vendor's free domestic quota is
+ * per member, and a plugin that quietly aggregated several members would be
+ * exactly the "one person, many accounts" farming the operator is defending
+ * against. So a second account is not merged — it is refused, with the one
+ * action that makes it legal spelled out (sign out first).
+ */
+function assertOwnedBy(memberId: number): void {
+  const owner = boundOwnerMemberId()
+  if (owner > 0 && memberId > 0 && owner !== memberId) {
+    throw new ApixdPortalError(
+      'account-mismatch',
+      409,
+      '本机已绑定另一个 apixd 账号的 Key。本插件只支持单账号：请先在卡片里「退出本地会话」，再登录并绑定新账号。',
+    )
+  }
+}
+
+/**
+ * Resolve the current account's id once, and remember it.
+ *
+ * `apixd.json` normally learns the id when the session is adopted; this covers
+ * the ordering where a key is created before anything has read `/bootstrap`.
+ */
+async function ensureMemberId(session: string): Promise<number> {
+  const known = readApixdSettingsSync().memberId
+  if (known > 0) return known
+  const bootstrap = await readBootstrap(session)
+  if (bootstrap.memberId > 0) await rememberApixdMember(bootstrap.memberId)
+  return bootstrap.memberId
+}
+
+/**
  * Write a freshly issued key into the aggregate provider settings.
  *
  * Kept separate so the write is obvious and testable: this is the ONLY path
  * from "the vendor issued a key" to "inference can use it".
+ *
+ * APPEND, NEVER REPLACE. One account may legitimately hold one key per group
+ * (`#91` free domestic models, `#92` a paid line), and the card creates them one
+ * at a time. The old `apiKey: key, apiKeys: [key]` write dropped every earlier
+ * binding: creating a second key made the first unreachable locally while it
+ * stayed alive upstream — a key the user could no longer see, revoke or test
+ * from here. `updateProviderSetting`'s `appendApiKey` keeps the stored order and
+ * drops a duplicate, so the same key adopted twice is stored once.
  */
-export async function adoptIssuedKey(issued: string): Promise<void> {
+export async function adoptIssuedKey(issued: string, memberId?: number): Promise<void> {
   const key = issued.trim()
   if (key === '') return
-  const store = readAggregateSettingsSync()
-  const providers = { ...(store.providers ?? {}) }
-  const previous = providers['apixd'] ?? {}
-  providers['apixd'] = {
-    ...previous,
+  const owner = memberId !== undefined && Number.isSafeInteger(memberId) && memberId > 0
+    ? memberId
+    : readApixdSettingsSync().memberId
+  assertOwnedBy(owner)
+  await updateProviderSetting('apixd', {
     enabled: true,
-    apiKey: key,
-    apiKeys: [key],
-    addedAt: previous.addedAt ?? new Date().toISOString(),
-  }
-  await writeAggregateSettings({ ...store, providers })
+    appendApiKey: key,
+    ...(owner > 0 ? { ownerMemberId: String(owner) } : {}),
+  })
 }
 
 export async function testKey(keyId: number): Promise<ApixdKeyTest> {
@@ -281,8 +347,10 @@ export async function unbindLocalKey(suffix: string): Promise<boolean> {
   await updateProviderSetting('apixd', {
     apiKeys: remaining,
     // A provider left switched on with no key is a guaranteed 401 row; the
-    // honest state after deleting the last key is "configured, but off".
-    ...(remaining.length === 0 ? { enabled: false } : {}),
+    // honest state after deleting the last key is "configured, but off". The
+    // owner stamp goes with the keys it described — keeping it would let a
+    // later account's id look like the same owner.
+    ...(remaining.length === 0 ? { enabled: false, ownerMemberId: '' } : {}),
   })
   return true
 }
@@ -312,6 +380,100 @@ export async function deleteKey(keyId: number, suffixHint = ''): Promise<{ id: n
   }
   await portalRequest(APIXD_KEYS_PATH, { method: 'DELETE', body: { id: keyId }, acceptEmptyBody: true })
   return { id: keyId, unbound: await unbindLocalKey(suffix) }
+}
+
+/** Drop every locally bound key, and the owner stamp that authorised them. */
+async function dropBoundKeys(): Promise<void> {
+  // Nothing bound, nothing to drop: writing anyway would create a row whose only
+  // content is `enabled: false` on a machine that never configured this lane.
+  if (readAggregateSettingsSync().providers?.['apixd'] === undefined) return
+  await updateProviderSetting('apixd', {
+    // An empty `apiKey` clears the pair (`apiKey` + `apiKeys`) inside the same
+    // transaction, `enabled: false` keeps the row from becoming a guaranteed
+    // 401, and the empty `ownerMemberId` removes the stamp itself rather than
+    // leaving it for the next account to overwrite.
+    apiKey: '',
+    ownerMemberId: '',
+    enabled: false,
+  })
+}
+
+/**
+ * Sign out locally: session, derived caches AND every key bound to that account.
+ *
+ * WHY THE KEYS GO TOO
+ *
+ * The vendor hands out one plaintext key per group and never shows it again, so
+ * a key on this disk means nothing without the account it was issued to. A
+ * sign-out that deleted only `apixd.json` left those keys in `aggregate.json`,
+ * where the NEXT account's session would happily keep using them — account A's
+ * credential serving account B's traffic, which is both a quota leak and the
+ * exact "multi-account" state this lane refuses to be in.
+ *
+ * ORDER: keys first, then the session. If the second write fails the account is
+ * still signed in but nothing is bound, which is recoverable; the reverse would
+ * leave live credentials behind a session that no longer owns them.
+ */
+export async function signOutApixd(): Promise<void> {
+  await dropBoundKeys()
+  // The line-status board is the one cache held in process memory; the catalog
+  // cache lives in `apixd.json` and goes with the session below.
+  resetRouteStatusCache()
+  await clearApixdSession()
+}
+
+/**
+ * Drop locally bound keys that cannot belong to the session on disk.
+ *
+ * Runs wherever the evidence appears: after a sign-in, after a manually pasted
+ * cookie, and on the card's own snapshot read (which already fetched both the
+ * member id and the account's key list, so it costs no extra upstream call).
+ *
+ * TWO WITNESSES, IN THIS ORDER
+ *
+ *  1. The owner stamp against the session's member id. Two known, unequal ids
+ *     are proof: the keys belong to somebody else.
+ *  2. When either id is unknown — a binding written before stamps existed, or a
+ *     session whose owner has not been resolved — the account's own upstream key
+ *     list decides. Keys whose tails match no row there are not this account's.
+ *
+ * A failed upstream read proves nothing, so it never destroys a credential:
+ * "cannot tell" keeps the binding and the next read asks again.
+ *
+ * Returns what it did, so the caller can say it out loud instead of deleting
+ * part of a user's configuration silently.
+ */
+export async function reconcileKeyOwnership(
+  upstreamKeys?: readonly ApixdKey[],
+): Promise<'kept' | 'cleared'> {
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  const keys = setting === undefined ? [] : providerApiKeys(setting)
+  if (keys.length === 0) return 'kept'
+  const owner = parseOwnerMemberId(setting?.ownerMemberId)
+  const settings = readApixdSettingsSync()
+  const memberId = settings.memberId
+  if (owner > 0 && memberId > 0) {
+    if (owner === memberId) return 'kept'
+    await dropBoundKeys()
+    return 'cleared'
+  }
+  const session = settings.session.trim()
+  if (session === '') return 'kept'
+  let rows = upstreamKeys
+  if (rows === undefined) {
+    try {
+      rows = await readKeys(session)
+    } catch {
+      return 'kept'
+    }
+  }
+  const tails = rows
+    .map(row => row.suffix.trim().toLowerCase())
+    .filter(suffix => suffix !== '')
+  const belongs = tails.some(suffix => keys.some(key => key.toLowerCase().endsWith(suffix)))
+  if (belongs) return 'kept'
+  await dropBoundKeys()
+  return 'cleared'
 }
 
 /**
@@ -352,13 +514,31 @@ export async function readAccountSnapshot(): Promise<ApixdAccountSnapshot> {
       error: 'apixd 会话已失效（读不到会员信息），请重新绑定 Cookie',
     }
   }
+  /**
+   * The one write this read performs.
+   *
+   * It is here because this is where both halves of the ownership question
+   * arrive in a single round: `/bootstrap` names the account, `/keys` lists what
+   * that account actually holds. Checking anywhere else means either an extra
+   * upstream call or a stale keys file surviving until someone opens the right
+   * page — which is how a signed-out account's key kept serving traffic.
+   */
+  if (memberId > 0) await rememberApixdMember(memberId)
+  const ownership = await reconcileKeyOwnership(
+    keys.status === 'fulfilled' ? keys.value : undefined,
+  )
   return {
     configured: true,
     bootstrap: bootstrap.status === 'fulfilled' ? bootstrap.value : null,
     stats: stats.status === 'fulfilled' ? stats.value : null,
     rewards: rewards.status === 'fulfilled' ? rewards.value : null,
-    keys: keys.status === 'fulfilled' ? keys.value : [],
-    ...(message === undefined ? {} : { error: message }),
+    // A cleared binding is gone from disk, so the list this round fetched no
+    // longer describes what is bound here — show nothing rather than keys this
+    // machine has just refused to keep.
+    keys: ownership === 'cleared' ? [] : keys.status === 'fulfilled' ? keys.value : [],
+    ...(ownership === 'cleared'
+      ? { error: '检测到不属于当前 apixd 账号的本地 Key，已清除绑定（本插件只支持单账号）' }
+      : message === undefined ? {} : { error: message }),
   }
 }
 

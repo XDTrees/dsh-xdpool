@@ -36,6 +36,18 @@ export interface ApixdSettings {
    * working across that.
    */
   session: string
+  /**
+   * The member id this session belongs to, or 0 while it is not known yet.
+   *
+   * Set from `/bootstrap` at the moment the session is adopted (one-click
+   * login, pasted cookie) and never guessed. It is what makes the single-account
+   * rule enforceable later: a key stamped with another account's id, or a login
+   * captured while a DIFFERENT account is still bound, can be refused instead of
+   * silently merged. Not a credential — a public number in the portal's own
+   * pages — but it lives here anyway so the session and its owner cannot drift
+   * apart.
+   */
+  memberId: number
   updatedAt: string
   catalog?: {
     /** Epoch milliseconds of the read that produced `groups`. */
@@ -51,7 +63,7 @@ export function apixdSettingsPath(): string | undefined {
 }
 
 function emptySettings(): ApixdSettings {
-  return { version: SETTINGS_VERSION, session: '', updatedAt: '' }
+  return { version: SETTINGS_VERSION, session: '', memberId: 0, updatedAt: '' }
 }
 
 /**
@@ -72,8 +84,10 @@ export function readApixdSettingsSync(): ApixdSettings {
   if (typeof parsed !== 'object' || parsed === null) return emptySettings()
   const record = parsed as Record<string, unknown>
   const session = typeof record['session'] === 'string' ? record['session'] : ''
+  const memberRaw = record['memberId']
+  const memberId = typeof memberRaw === 'number' && Number.isSafeInteger(memberRaw) && memberRaw > 0 ? memberRaw : 0
   const updatedAt = typeof record['updatedAt'] === 'string' ? record['updatedAt'] : ''
-  const settings: ApixdSettings = { version: SETTINGS_VERSION, session, updatedAt }
+  const settings: ApixdSettings = { version: SETTINGS_VERSION, session, memberId, updatedAt }
   const catalog = record['catalog']
   if (typeof catalog === 'object' && catalog !== null) {
     const cache = catalog as Record<string, unknown>
@@ -100,14 +114,31 @@ export async function writeApixdSettings(settings: ApixdSettings): Promise<void>
  * The value is never logged and never echoed: callers only get the resulting
  * `configured` boolean back.
  */
-export async function saveApixdSession(cookie: string): Promise<void> {
+export async function saveApixdSession(cookie: string, memberId = 0): Promise<void> {
   const settings = readApixdSettingsSync()
   await writeApixdSettings({
     ...settings,
     version: SETTINGS_VERSION,
     session: cookie.trim(),
+    // A caller that does not know the id CLEARS it rather than keeping the
+    // previous one: the previous one belongs to whoever was signed in before,
+    // and carrying it over is how a stale owner would authorise the wrong keys.
+    memberId: Number.isSafeInteger(memberId) && memberId > 0 ? memberId : 0,
     updatedAt: new Date().toISOString(),
   })
+}
+
+/**
+ * Record which account the CURRENT session belongs to, without touching it.
+ *
+ * Used when a `/bootstrap` read is the first place the id shows up (the reader
+ * already had a cookie but nothing had resolved its owner yet).
+ */
+export async function rememberApixdMember(memberId: number): Promise<void> {
+  if (!Number.isSafeInteger(memberId) || memberId <= 0) return
+  const settings = readApixdSettingsSync()
+  if (settings.memberId === memberId) return
+  await writeApixdSettings({ ...settings, version: SETTINGS_VERSION, memberId })
 }
 
 /** Drop the session, and the catalog cache that was derived from it. */
@@ -115,6 +146,7 @@ export async function clearApixdSession(): Promise<void> {
   await writeApixdSettings({
     version: SETTINGS_VERSION,
     session: '',
+    memberId: 0,
     updatedAt: new Date().toISOString(),
   })
 }

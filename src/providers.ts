@@ -306,6 +306,21 @@ export interface ProviderSetting {
    */
   discovered?: readonly string[]
   addedAt?: string
+  /**
+   * Which account the stored keys belong to (`/bootstrap` member id).
+   *
+   * Only `xd apixd` writes this today, and it exists because that lane is
+   * deliberately SINGLE-account: the vendor's free quota is per member, so
+   * "two accounts in one pool" is the one thing it must not offer. Each key is
+   * stamped with its owner when it is adopted, and a stored owner that
+   * disagrees with the live session is refused instead of merged — otherwise
+   * signing out of A and into B would leave A's keys serving B's traffic.
+   *
+   * Absent means "written before owners were recorded": those keys are accepted
+   * only while they still match a row in the current account's upstream key
+   * list (`reconcileKeyOwnership`), never on faith.
+   */
+  ownerMemberId?: string
 }
 /** The whole aggregate section of the plugin settings. */
 export interface AggregateSettings {

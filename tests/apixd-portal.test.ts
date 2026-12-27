@@ -6,7 +6,7 @@
  * into the browser document, the DOM and any screenshot of the card.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -35,7 +35,9 @@ import {
   readRouteStatus,
   resetRouteStatusCache,
   readStatsSection,
+  signOutApixd,
 } from '../src/apixd-portal.ts'
+import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from '../src/apixd-login.ts'
 
 const BOOTSTRAP = {
   data: {
@@ -96,17 +98,74 @@ const CATALOG = [
 
 let home = ''
 
+/**
+ * The browser the one-click sign-in drives, under test control.
+ *
+ * `launchLoginBrowser()` really spawns Chrome/Edge and waits for its DevTools
+ * port, so it is replaced here by a deferred the test resolves by hand. That is
+ * the only way to hold the run inside the "still starting" window and cancel it
+ * there — the exact moment the orphan window used to be created.
+ */
+interface FakeSession {
+  port: number
+  dir: string
+  child: { on: (event: string, handler: () => void) => void }
+}
+
+const browserStub = vi.hoisted(() => ({
+  launch: null as null | ((url: string, tag: string) => Promise<FakeSession>),
+  cookies: [] as { name: string; value: string }[],
+  closed: [] as FakeSession[],
+}))
+
+vi.mock('../src/browser-login.ts', () => ({
+  launchLoginBrowser: async (url: string, tag: string): Promise<FakeSession> => {
+    if (browserStub.launch === null) throw new Error('launchLoginBrowser was not stubbed for this test')
+    return browserStub.launch(url, tag)
+  },
+  closeLoginBrowser: async (session: FakeSession): Promise<void> => {
+    browserStub.closed.push(session)
+  },
+  readBrowserCookies: async (): Promise<{ name: string; value: string }[]> => browserStub.cookies,
+}))
+
+function fakeSession(): FakeSession {
+  return { port: 0, dir: 'stub-profile', child: { on: () => { /* no exit event in the stub */ } } }
+}
+
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'xd-apixd-'))
   mkdirSync(join(home, '.xdpool'), { recursive: true })
   process.env['DSH_HOME'] = home
   resetRouteStatusCache()
+  browserStub.launch = null
+  browserStub.cookies = []
+  browserStub.closed = []
 })
 
 afterEach(() => {
   delete process.env['DSH_HOME']
   vi.unstubAllGlobals()
 })
+
+/** The `apixd` row as it sits on disk, or `{}` when nothing is bound. */
+function readApixdBinding(): {
+  apiKey?: string
+  apiKeys?: string[]
+  enabled?: boolean
+  ownerMemberId?: string
+} {
+  let raw: string
+  try {
+    raw = readFileSync(join(home, '.xdpool', 'aggregate.json'), 'utf8')
+  } catch {
+    return {}
+  }
+  const settings = JSON.parse(raw) as {
+    providers?: Record<string, { apiKey?: string; apiKeys?: string[]; enabled?: boolean; ownerMemberId?: string }>
+  }
+  return settings.providers?.['apixd'] ?? {}
+}
 
 describe('request headers', () => {
   it('adds Origin/Referer only on POST, and carries the session cookie', () => {
@@ -231,7 +290,10 @@ describe('key creation', () => {
       providers?: Record<string, { apiKey?: string; apiKeys?: string[]; enabled?: boolean }>
     }
     expect(settings.providers?.['apixd']?.apiKey).toBe('sk-issued-xyz')
-    expect(settings.providers?.['apixd']?.apiKeys).toEqual(['sk-issued-xyz'])
+    // A one-key binding keeps the plain shape on disk; `apiKeys` only appears
+    // once there is a second key to rotate to (the store applies this rule
+    // everywhere, so a single key must not be stored in the list form).
+    expect(settings.providers?.['apixd']?.apiKeys).toBeUndefined()
     expect(settings.providers?.['apixd']?.enabled).toBe(true)
   })
 
@@ -531,5 +593,243 @@ describe('line status', () => {
     // A transient empty read must not hide every strip for the next 90s.
     expect((await readRouteStatus()).groups).toEqual([])
     expect(fetchStub).toHaveBeenCalledTimes(2)
+  })
+})
+
+/**
+ * 单账号（B2）.
+ *
+ * The vendor's free domestic quota is per MEMBER, so this lane must never hold
+ * two accounts at once — that is the "one person, many accounts" farming the
+ * operator defends against, not an edge case. Two consequences are pinned here:
+ *
+ *   1. One account may hold several keys (one per group), so adoption APPENDS.
+ *      The old write replaced the list, which silently unbound every earlier
+ *      key while it stayed alive upstream.
+ *   2. A key belongs to the account it was issued to. A key stamped for another
+ *      account is refused, and a sign-out takes the keys with it.
+ */
+describe('one account, several keys', () => {
+  it('appends a second key instead of replacing the first', async () => {
+    await saveApixdSession('sid=abc', 283)
+    await adoptIssuedKey('sk-free-91-aaaa', 283)
+    await adoptIssuedKey('sk-paid-92-bbbb', 283)
+
+    const bound = readApixdBinding()
+    // Stored order is the retry order: the first key stays preferred.
+    expect(bound.apiKeys).toEqual(['sk-free-91-aaaa', 'sk-paid-92-bbbb'])
+    expect(bound.apiKey).toBe('sk-free-91-aaaa')
+    expect(bound.ownerMemberId).toBe('283')
+    expect(bound.enabled).toBe(true)
+  })
+
+  it('keeps appending to a binding that already holds several keys', async () => {
+    await saveApixdSession('sid=abc', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+    await adoptIssuedKey('sk-b-0002', 283)
+    await adoptIssuedKey('sk-c-0003', 283)
+
+    expect(readApixdBinding().apiKeys).toEqual(['sk-a-0001', 'sk-b-0002', 'sk-c-0003'])
+  })
+
+  it('stores a repeated key once, where it already was', async () => {
+    await saveApixdSession('sid=abc', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+    await adoptIssuedKey('sk-b-0002', 283)
+    await adoptIssuedKey('sk-b-0002', 283)
+
+    expect(readApixdBinding().apiKeys).toEqual(['sk-a-0001', 'sk-b-0002'])
+  })
+
+  it('refuses a key issued to a different account', async () => {
+    await saveApixdSession('sid=a', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+    // Another session replaced the first: the stored keys still belong to 283.
+    await saveApixdSession('sid=b', 999)
+
+    await expect(adoptIssuedKey('sk-b-0002', 999)).rejects.toBeInstanceOf(ApixdPortalError)
+    expect(readApixdBinding().apiKeys).toBeUndefined()
+    expect(readApixdBinding().apiKey).toBe('sk-a-0001')
+  })
+})
+
+describe('signing out takes the keys with it', () => {
+  it('clears the keys, the owner stamp and the session', async () => {
+    await saveApixdSession('sid=a', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+
+    await signOutApixd()
+
+    const bound = readApixdBinding()
+    expect(bound.apiKey).toBeUndefined()
+    expect(bound.apiKeys).toBeUndefined()
+    expect(bound.ownerMemberId).toBeUndefined()
+    // Off, not "on with no key": that row is a guaranteed 401.
+    expect(bound.enabled).toBe(false)
+    expect(readApixdSettingsSync().session).toBe('')
+    expect(readApixdSettingsSync().memberId).toBe(0)
+  })
+
+  it('leaves nothing for the next account to inherit (A out, B in)', async () => {
+    await saveApixdSession('sid=a', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+    await signOutApixd()
+
+    await saveApixdSession('sid=b', 999)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/bootstrap')) {
+        return new Response(JSON.stringify({ data: { member: { id: 999, balance: 0, concurrency: 1 } } }), { status: 200 })
+      }
+      if (url.includes('/keys')) return new Response(JSON.stringify({ data: { items: [] } }), { status: 200 })
+      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+    }))
+
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.bootstrap?.memberId).toBe(999)
+    expect(snapshot.keys).toEqual([])
+    // Not one byte of A's key may survive anywhere in the local binding.
+    expect(JSON.stringify(readApixdBinding())).not.toContain('sk-a-0001')
+    expect(readApixdBinding().ownerMemberId).toBeUndefined()
+  })
+})
+
+describe('a replaced session cannot re-adopt the previous account keys', () => {
+  function stubPortal(options: { memberId: number; keys?: unknown[]; keysFail?: boolean }): void {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/bootstrap')) {
+        return new Response(JSON.stringify({ data: { member: { id: options.memberId, balance: 1, concurrency: 5 } } }), { status: 200 })
+      }
+      if (url.includes('/keys')) {
+        if (options.keysFail === true) return new Response(JSON.stringify({ error: 'INTERNAL' }), { status: 500 })
+        return new Response(JSON.stringify({ data: { items: options.keys ?? [] } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 })
+    }))
+  }
+
+  it('drops keys stamped for another member when the session is swapped by hand', async () => {
+    await saveApixdSession('sid=a', 283)
+    await adoptIssuedKey('sk-a-0001', 283)
+    // Exactly what copying another `apixd.json` over this one does: B's cookie,
+    // and no member id recorded yet.
+    writeFileSync(
+      join(home, '.xdpool', 'apixd.json'),
+      `${JSON.stringify({ version: 1, session: 'sid=b', memberId: 0, updatedAt: '' }, null, 2)}\n`,
+    )
+    stubPortal({ memberId: 999, keys: [] })
+
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.error).toContain('不属于当前 apixd 账号')
+    expect(snapshot.keys).toEqual([])
+    expect(readApixdBinding().apiKey).toBeUndefined()
+    // The id the read learned is recorded, so the next round compares directly.
+    expect(readApixdSettingsSync().memberId).toBe(999)
+  })
+
+  it('keeps a legacy binding whose tail is still in the account key list', async () => {
+    writeFileSync(
+      join(home, '.xdpool', 'aggregate.json'),
+      `${JSON.stringify({ providers: { apixd: { enabled: true, apiKey: 'sk-legacy-9f2c' } } }, null, 2)}\n`,
+    )
+    await saveApixdSession('sid=a', 283)
+    stubPortal({ memberId: 283, keys: [{ id: 42, name: 'k', suffix: '9f2c', group_id: 91, status: 'active' }] })
+
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.error).toBeUndefined()
+    // No owner stamp, but the account's own list vouches for the key.
+    expect(readApixdBinding().apiKey).toBe('sk-legacy-9f2c')
+  })
+
+  it('drops a legacy binding that matches nothing in the account key list', async () => {
+    writeFileSync(
+      join(home, '.xdpool', 'aggregate.json'),
+      `${JSON.stringify({ providers: { apixd: { enabled: true, apiKey: 'sk-legacy-9f2c' } } }, null, 2)}\n`,
+    )
+    await saveApixdSession('sid=a', 283)
+    stubPortal({ memberId: 283, keys: [{ id: 7, name: 'other', suffix: '0000', group_id: 92, status: 'active' }] })
+
+    await readAccountSnapshot()
+    expect(readApixdBinding().apiKey).toBeUndefined()
+    expect(readApixdBinding().enabled).toBe(false)
+  })
+
+  it('keeps the binding when the key list cannot be read', async () => {
+    writeFileSync(
+      join(home, '.xdpool', 'aggregate.json'),
+      `${JSON.stringify({ providers: { apixd: { enabled: true, apiKey: 'sk-legacy-9f2c' } } }, null, 2)}\n`,
+    )
+    await saveApixdSession('sid=a', 283)
+    // A transient failure proves nothing about ownership, so it must not be
+    // allowed to destroy a working credential.
+    stubPortal({ memberId: 283, keysFail: true })
+
+    await readAccountSnapshot()
+    expect(readApixdBinding().apiKey).toBe('sk-legacy-9f2c')
+  })
+
+  it('has nothing to compare before any key is bound', async () => {
+    await saveApixdSession('sid=a', 283)
+    stubPortal({ memberId: 283 })
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.error).toBeUndefined()
+    expect(readApixdBinding()).toEqual({})
+  })
+})
+
+/**
+ * 一键登录的取消时序（B3）.
+ *
+ * `launchLoginBrowser()` takes a second or more. A cancel that lands inside that
+ * window used to find `session` still undefined, store it afterwards, and return
+ * on the first loop check — leaving a visible browser window nobody was watching.
+ */
+describe('cancelling a sign-in that has not finished starting', () => {
+  it('closes the window that arrives after the cancel', async () => {
+    let resolveLaunch: (session: FakeSession) => void = () => { /* replaced below */ }
+    browserStub.launch = () => new Promise<FakeSession>((resolve) => { resolveLaunch = resolve })
+
+    expect((await startApixdLogin()).state).toBe('launching')
+    expect((await cancelApixdLogin()).state).toBe('closed')
+
+    const session = fakeSession()
+    resolveLaunch(session)
+
+    await vi.waitFor(() => { expect(browserStub.closed).toContain(session) })
+    // And the late start must not resurrect the run the user cancelled.
+    expect(readApixdLoginStatus().state).toBe('closed')
+    expect(readApixdLoginStatus().message).toBe('已取消登录')
+  })
+
+  it('does not turn a cancelled run into an error when the launch itself fails', async () => {
+    let rejectLaunch: (error: Error) => void = () => { /* replaced below */ }
+    browserStub.launch = () => new Promise<FakeSession>((_resolve, reject) => { rejectLaunch = reject })
+
+    await startApixdLogin()
+    await cancelApixdLogin()
+    rejectLaunch(new Error('浏览器启动失败'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(readApixdLoginStatus().state).toBe('closed')
+  })
+
+  it('refuses a window that signed in as a different account', async () => {
+    await saveApixdSession('sid=a', 283)
+    browserStub.cookies = [{ name: 'sid', value: 'b' }]
+    browserStub.launch = async () => fakeSession()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ data: { member: { id: 999, balance: 0, concurrency: 1 } } }),
+      { status: 200 },
+    )))
+
+    await startApixdLogin()
+    await vi.waitFor(() => { expect(readApixdLoginStatus().state).toBe('error') })
+
+    expect(readApixdLoginStatus().message).toContain('只支持单账号')
+    // Nothing was captured: A is still the bound account and the window is gone.
+    expect(readApixdSettingsSync().memberId).toBe(283)
+    expect(browserStub.closed).toHaveLength(1)
   })
 })

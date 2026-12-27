@@ -35,17 +35,20 @@ import {
   APIXD_STATS_PATH,
 } from './apixd.ts'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
-import { clearApixdSession, readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
+import { readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
 import {
   ApixdPortalError,
   createKeyForGroup,
   deleteKey,
   readAccountSnapshot,
+  readBootstrap,
   readCatalog,
   readKeysSection,
   readRewardsSection,
   readRouteStatus,
   readStatsSection,
+  reconcileKeyOwnership,
+  signOutApixd,
   testKey,
 } from './apixd-portal.ts'
 import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from './apixd-login.ts'
@@ -125,14 +128,37 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
             return json(res, 200, { configured: readApixdSettingsSync().session.trim() !== '' })
           }
           if (req.method === 'DELETE') {
-            void clearApixdSession().then(() => json(res, 200, { configured: false })).catch(error => failure(res, error))
+            // Signing out is not just "delete the cookie file": every locally
+            // bound key belonged to that account, so it goes with it. See
+            // `signOutApixd` for why leaving them behind is a quota leak.
+            void signOutApixd().then(() => json(res, 200, { configured: false })).catch(error => failure(res, error))
             return
           }
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
           void readJsonBody(req).then(async body => {
             const cookie = typeof body['cookie'] === 'string' ? body['cookie'] : ''
             if (cookie.trim() === '') return json(res, 400, { error: 'cookie required' })
-            await saveApixdSession(cookie)
+            /*
+             * Read the member id BEFORE storing the cookie, so a pasted second
+             * account is refused here rather than merged. The read also turns a
+             * dead cookie into an honest 400 instead of a stored session that
+             * every later call fails on.
+             */
+            const bootstrap = await readBootstrap(cookie)
+            if (bootstrap.memberId <= 0) {
+              return json(res, 400, { error: '这个 Cookie 读不到会员信息，可能已过期；请重新登录后再试' })
+            }
+            const bound = readApixdSettingsSync().memberId
+            if (bound > 0 && bound !== bootstrap.memberId) {
+              return json(res, 409, {
+                error: '本机已绑定另一个 apixd 账号。本插件只支持单账号：请先「退出本地会话」，再绑定新账号。',
+                code: 'account-mismatch',
+              })
+            }
+            await saveApixdSession(cookie, bootstrap.memberId)
+            // Anything stamped for a different account is dropped as the new
+            // session lands, not on some later page visit.
+            await reconcileKeyOwnership()
             // The answer is a boolean on purpose: the card must be able to tell
             // "saved" from "saved wrong" without ever holding the value again.
             return json(res, 200, { configured: true })

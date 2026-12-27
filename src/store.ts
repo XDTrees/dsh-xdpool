@@ -168,6 +168,11 @@ function normalizeSetting(raw: unknown): ProviderSetting {
   }
   const addedAt = text(value.addedAt)
   if (addedAt !== '') setting.addedAt = addedAt
+  // Which account the keys belong to. Kept, not derived: without it every read
+  // would answer "owner unknown" and the single-account check upstream would
+  // never have anything to compare against.
+  const ownerMemberId = text(value.ownerMemberId)
+  if (ownerMemberId !== '') setting.ownerMemberId = ownerMemberId
   return setting
 }
 /** A de-duplicated list of non-empty trimmed strings from an untrusted array. */
@@ -537,6 +542,18 @@ export async function updateProviderSetting(
       const discovered = stringList(patch.discovered)
       if (discovered.length === 0) delete after.discovered
       else after.discovered = discovered
+    }
+    if (patch.ownerMemberId !== undefined) {
+      // Which account owns the keys (see `ProviderSetting.ownerMemberId`).
+      //
+      // An empty value CLEARS the field, the same convention `apiKey` uses: a
+      // binding whose owner is no longer known has to be able to go back to
+      // "unknown". Without that, signing out could only overwrite the id with
+      // another one, and the previous account's stamp would linger on a row that
+      // no longer holds any of its keys.
+      const owner = text(patch.ownerMemberId)
+      if (owner === '') delete after.ownerMemberId
+      else after.ownerMemberId = owner
     }
     // The first time a provider is touched it is stamped, so the settings page can
     // show when it joined without asking the user to fill in a date.
