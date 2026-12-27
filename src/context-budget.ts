@@ -95,16 +95,26 @@ function safeStringify(value: unknown): string {
   }
 }
 
+/**
+ * Token cost of ONE message, the same way `estimateMessagesTokens` counts it.
+ *
+ * Split out so callers that walk a list message-by-message can do it with one
+ * pass instead of re-estimating the surviving array on every step (issue #330:
+ * compaction of a 1,200-message history re-serialised the whole prompt ~1.39M
+ * times and stalled the DSH main thread for ~9.5s).
+ */
+function estimateMessageTokens(message: ChatMessage): number {
+  let total = PER_MESSAGE_TOKEN_OVERHEAD + estimateContentTokens(message.content)
+  // Tool-call metadata rides alongside `content` and is billed too.
+  if (message['tool_calls'] !== undefined) total += estimateContentTokens(message['tool_calls'])
+  if (message['name'] !== undefined) total += estimateTextTokens(String(message['name']))
+  return total
+}
+
 /** Estimate the prompt cost of a whole message array. */
 export function estimateMessagesTokens(messages: readonly ChatMessage[]): number {
   let total = 0
-  for (const message of messages) {
-    total += PER_MESSAGE_TOKEN_OVERHEAD
-    total += estimateContentTokens(message.content)
-    // Tool-call metadata rides alongside `content` and is billed too.
-    if (message['tool_calls'] !== undefined) total += estimateContentTokens(message['tool_calls'])
-    if (message['name'] !== undefined) total += estimateTextTokens(String(message['name']))
-  }
+  for (const message of messages) total += estimateMessageTokens(message)
   return total
 }
 
@@ -167,14 +177,19 @@ export function compactMessages(
   // reported `changed: false` even though most of the conversation had been cut.
   const head = body.slice(0, body.length - keep)
   let dropCount = 0
-  let candidate = [...pinned, ...head, ...tail]
-  let total = estimateMessagesTokens(candidate)
-
-  while (total > options.budget && dropCount < head.length) {
+  /**
+   * Walk the prefix once, subtracting each dropped message instead of rebuilding
+   * the survivor array and re-estimating it. The cost of a message does not
+   * depend on its neighbours, so the running total is identical to the old
+   * `estimateMessagesTokens([...pinned, ...head.slice(dropCount), ...tail])`.
+   */
+  let total = estimate
+  for (const message of head) {
+    if (!(total > options.budget)) break
+    total -= estimateMessageTokens(message)
     dropCount += 1
-    candidate = [...pinned, ...head.slice(dropCount), ...tail]
-    total = estimateMessagesTokens(candidate)
   }
+  const candidate = [...pinned, ...head.slice(dropCount), ...tail]
 
   // Summarisation input is exactly the prefix trimmed away.
   const dropped = head.slice(0, dropCount)
@@ -199,13 +214,14 @@ export function hardTruncate(
 ): CompactResult {
   if (messages.length === 0) return { messages: [], dropped: [], tokens: 0, changed: false }
   let start = 0
-  let candidate = [...messages]
-  let total = estimateMessagesTokens(candidate)
-  while (total > budget && start < messages.length - 1) {
+  /** Same one-pass subtraction; the newest message always survives. */
+  let total = estimateMessagesTokens(messages)
+  for (const message of messages) {
+    if (!(total > budget) || start >= messages.length - 1) break
+    total -= estimateMessageTokens(message)
     start += 1
-    candidate = messages.slice(start)
-    total = estimateMessagesTokens(candidate)
   }
+  const candidate = messages.slice(start)
   return {
     messages: candidate,
     dropped: messages.slice(0, start),
@@ -310,12 +326,19 @@ export async function compactWithSummary(
 
   // Give the summariser a bounded slice of the transcript.
   const summaryBudget = Math.max(256, Math.floor(options.budget / 4))
-  let toSummarize = first.dropped
+  /*
+   * Running total instead of `estimateMessagesTokens(toSummarize)` inside the
+   * loop: the elided prefix only ever shrinks, so one subtraction per step is
+   * exact and the transcript is never re-serialised (#330).
+   */
+  let summaryTokens = estimateMessagesTokens(first.dropped)
   let elided = 0
-  while (estimateMessagesTokens(toSummarize) > summaryBudget && toSummarize.length > 1) {
-    toSummarize = toSummarize.slice(1)
+  for (const message of first.dropped) {
+    if (!(summaryTokens > summaryBudget) || elided >= first.dropped.length - 1) break
+    summaryTokens -= estimateMessageTokens(message)
     elided += 1
   }
+  const toSummarize = first.dropped.slice(elided)
 
   let summary: string | undefined
   let skipped: string | undefined
@@ -350,11 +373,12 @@ export async function compactWithSummary(
   const withSummary = injectSummary(first.messages, summary)
 
   // The summary may itself push us back over budget; hard truncate if so.
-  if (estimateMessagesTokens(withSummary) > options.budget) {
+  const tokens = estimateMessagesTokens(withSummary)
+  if (tokens > options.budget) {
     const truncated = hardTruncate(withSummary, options.budget)
     return { messages: truncated.messages, summary, tokens: truncated.tokens }
   }
-  return { messages: withSummary, summary, tokens: estimateMessagesTokens(withSummary) }
+  return { messages: withSummary, summary, tokens }
 }
 
 /**
