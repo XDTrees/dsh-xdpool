@@ -1,6 +1,24 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.8.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.7.0...dsh-xdpool-v3.8.0) (2026-12-27)
+
+
+### Features
+
+* **apixd:** 接入 XD apixd 账号卡、一键登录、选组建 Key 与线路状态 ([193f73a](https://github.com/XDTrees/dsh-xdpool/commit/193f73a1a798beef201eb281bdf4a2b799337a8f))
+* **apixd:** 接入 XD apixd 账号卡、一键登录、选组建 Key 与线路状态 ([b88d77d](https://github.com/XDTrees/dsh-xdpool/commit/b88d77d2974ee0c160347c16fc9d479c752f47b1))
+* **apixd:** 模型名册与付费倍率、[#91](https://github.com/XDTrees/dsh-xdpool/issues/91) 选组卡片、官方风格展示名、APIXD 独立分组 ([8031937](https://github.com/XDTrees/dsh-xdpool/commit/8031937dd3e899b4bf7b5fc5349352464396e7f5))
+* **apixd:** 每个已售分组独立注册车道，分组卡可展开编辑模型并做单模型测活 ([3bae002](https://github.com/XDTrees/dsh-xdpool/commit/3bae002261862c1a7ffcda44888bed409b538a4e))
+* **ui:** 移除 Local/Magpie 二选一模式切换，Magpie 入口收进设置单个开关 ([da91aa2](https://github.com/XDTrees/dsh-xdpool/commit/da91aa20fb61d68a2712fb4d4b5df4785bcc4164))
+
+
+### Bug Fixes
+
+* **apixd:** Key 追加 + 严格单账号归属，退出即清；修启动中取消的孤儿窗口 ([fa2f093](https://github.com/XDTrees/dsh-xdpool/commit/fa2f093f450b09134687da16fd360b57a04c49c4))
+* **compat:** 支持 DSH 0.4.0-rc.1，放宽 engines.dsh 与 DSH peer 上限 ([124e0c7](https://github.com/XDTrees/dsh-xdpool/commit/124e0c7e78c66862d8de6fd9c38f8ae04f0efb9c))
+* **compat:** 让 engines.dsh / DSH peer 在 npm 真实规则下放行 0.3.0-rc.4 与 0.4.0(-rc.1) ([315473a](https://github.com/XDTrees/dsh-xdpool/commit/315473a48b8f7bab4278a3562c3ee650b243cd75))
+
 ## [3.7.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.6.0...dsh-xdpool-v3.7.0) (2026-12-27)
 
 
