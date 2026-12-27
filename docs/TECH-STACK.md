@@ -9,7 +9,7 @@
 | 语言 | TypeScript（宿主）/ TSX（客户端） | `src/**/*.ts`、`src/client/*.tsx` |
 | 模块系统 | ESM（`"type": "module"`） | `package.json:25` |
 | Node | `^22.19.0 \|\| >=24.0.0` | `package.json:26-29`（engines） |
-| DSH 宿主 | `>=0.1.5-rc.1 <0.3.0` | 同上 |
+| DSH 宿主 | `>=0.1.5-rc.1 <0.5.0 \|\| ^0.4.0-rc.1`（含 0.4.0-rc.1） | 同上 |
 | 包管理器 | pnpm 11（**无 `packageManager` 字段**，CI 显式指定） | `pnpm-lock.yaml`、`pnpm-workspace.yaml:1-6`、`.npmrc:1-2` |
 
 `.npmrc` 关掉了 `auto-install-peers` 和 `strict-peer-dependencies`：宿主提供的 peer 不能被 pnpm 擅自安装第二份。

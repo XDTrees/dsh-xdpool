@@ -23,13 +23,20 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
 }
 const readme = readFileSync(join(ROOT, 'README.md'), 'utf8')
 
-describe('engines.dsh admits the generation that actually works', () => {
-  it('allows 0.2.x', () => {
+describe('engines.dsh admits the generations that actually work', () => {
+  it('allows 0.2.x through 0.4.x', () => {
     const range = pkg.engines?.['dsh'] ?? ''
     expect(range).not.toBe('')
-    // The concrete regression: `<0.2.0` excluded a host the plugin runs on
-    // fine, so the declaration contradicted reality.
-    expect(range).toContain('<0.3.0')
+    // Concrete regressions: `<0.2.0` excluded 0.2.x, and `<0.3.0` excluded
+    // the 0.4.x line, though the host accepts the plugin.
+    expect(range).toContain('<0.5.0')
+  })
+
+  it('admits the running 0.4.0-rc.1 prerelease explicitly', () => {
+    // DSH's own check uses `includePrerelease: true`, but other SemVer
+    // consumers do not; the explicit clause keeps the rc accepted by both.
+    const range = pkg.engines?.['dsh'] ?? ''
+    expect(range).toContain('^0.4.0-rc.1')
   })
 
   it('still refuses a major version it has never been tested against', () => {
@@ -37,15 +44,21 @@ describe('engines.dsh admits the generation that actually works', () => {
     // flagged by the range rather than silently claimed as supported.
     const range = pkg.engines?.['dsh'] ?? ''
     expect(range).not.toMatch(/^>=0\.1\.5-rc\.1$/)
-    expect(range).toContain('<0.3.0')
+    expect(range).toContain('<0.5.0')
   })
 
   it('keeps the host peer ranges in step with engines.dsh', () => {
     // These bound the SAME host packages; letting them disagree is how the
     // original inconsistency appeared.
-    for (const name of ['@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-llm-pi-ai', '@deepseek-ai/dsh-settings']) {
+    for (const name of [
+      '@deepseek-ai/dsh-llm',
+      '@deepseek-ai/dsh-llm-pi-ai',
+      '@deepseek-ai/dsh-settings',
+      '@deepseek-ai/dsh-credentials',
+    ]) {
       const range = pkg.peerDependencies?.[name] ?? ''
-      expect(range, `${name} must admit the 0.2.x line too`).toContain('<0.3.0')
+      expect(range, `${name} must admit the 0.4.x line too`).toContain('<0.5.0')
+      expect(range, `${name} must admit the 0.4.0-rc.1 prerelease too`).toContain('^0.4.0-rc.1')
     }
   })
 })
@@ -81,5 +94,9 @@ describe('the README points at the entry point that exists', () => {
   it('does not still claim adaptation to the 0.1.2 host alone', () => {
     expect(readme).not.toContain('已针对 DSH Desktop host `0.1.2` 适配')
     expect(readme).toContain('0.2.0')
+  })
+
+  it('documents the 0.4 host range', () => {
+    expect(readme).toContain('0.4.0-rc.1')
   })
 })
