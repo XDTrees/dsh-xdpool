@@ -16,7 +16,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { normalizeMarvisDisabledModels } from '../src/marvis-routes.ts'
 import { MarvisHostAdapter } from '../src/marvis-host-adapter.ts'
 import { MARVIS_MODELS } from '../src/marvis-models.ts'
-import type { MarvisAccount } from '../src/marvis-protocol.ts'
+import { setMarvisBeaconLoaderForTesting, type MarvisAccount } from '../src/marvis-protocol.ts'
 
 const ROOT = join(import.meta.dirname, '..')
 const indexSource = readFileSync(join(ROOT, 'src', 'index.ts'), 'utf8')
@@ -39,6 +39,28 @@ function adapter(disabled: readonly string[]): MarvisHostAdapter {
     accounts: async () => [ACCOUNT],
     disabled: () => disabled,
   })
+}
+
+/**
+ * 注入假 Beacon SDK，只为了「放行的那条路真的会出网」这一条断言。
+ *
+ * 出票（uskey）在请求构造之前：`auto` 模式先要 qimei36，拿不到再找原生
+ * `beacon_napi.node`，两条都没有就抛 `MarvisSignatureError`，请求根本到不了
+ * `fetch`。本机装了 Marvis 客户端时第二条路是真的通的，所以这条用例在开发机
+ * 上靠「本机恰好装了 SDK」才绿；ubuntu CI 上没有那个组件、也没有 qimei 缓存，
+ * 于是 `expect(fetchStub).toHaveBeenCalled()` 失败（CI #366）。
+ *
+ * 这不是产品缺陷，也不该靠删断言掩盖：这里要证明的是「禁用清单放行」
+ * 与「被拦」的差别，出票环节不属于被测逻辑，给它一张确定的票即可。
+ */
+function installFakeBeacon(): void {
+  setMarvisBeaconLoaderForTesting(() => ({
+    init: () => 0,
+    setCommonParams: () => {},
+    setLoginIdentity: () => {},
+    getUskey: () => 'TEST-TICKET',
+    getQimei: () => '',
+  }))
 }
 
 describe('the stored disable list is always a decidable set', () => {
@@ -114,6 +136,7 @@ describe('a stale selection cannot reach the upstream', () => {
       throw new Error('stop-here')
     })
     vi.stubGlobal('fetch', fetchStub)
+    installFakeBeacon()
     try {
       const stream = adapter(['gpt-5.4']).stream({
         model: 'main-auto',
@@ -123,6 +146,7 @@ describe('a stale selection cannot reach the upstream', () => {
       // 它走到了网络层（被测试自己的桩打断），说明拦截放行的判断是"按模型 id"的。
       expect(fetchStub).toHaveBeenCalled()
     } finally {
+      setMarvisBeaconLoaderForTesting(null)
       vi.unstubAllGlobals()
     }
   })
