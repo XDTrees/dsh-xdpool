@@ -426,6 +426,56 @@ export function normalizeModelSelection(selection: ModelSelection): ModelSelecti
   }
 }
 
+/** A region selection with both image lists pinned down, as the save route writes it. */
+export interface ResolvedModelSelection {
+  enabledModelIds: string[]
+  imageModelIds: string[]
+  imageOffModelIds: string[]
+  contextBudgets: Record<string, number | undefined>
+}
+
+/**
+ * Merge a (possibly partial) save against the selection in force.
+ *
+ * The card sends the whole region selection, but the route also accepts a
+ * one-sided update — and the two image lists can then contradict each other:
+ *
+ *   - only `imageModelIds` sent: an id the user just ticked ON may still sit in
+ *     the RETAINED off list, so it has to leave it;
+ *   - only `imageOffModelIds` sent: an id the user just ticked OFF may still sit
+ *     in the retained ON list, so the newest explicit statement wins and it has
+ *     to leave that one instead;
+ *   - BOTH lists naming the same id: ON wins, because that is the order
+ *     `visible()` reads (ON → OFF → upstream flag).
+ *
+ * Nothing here invents a value: a field the request did not name is inherited
+ * verbatim, so a partial save cannot silently drop the user's other choices.
+ */
+export function mergeModelSelection(held: ModelSelection, next: ModelSelection): ResolvedModelSelection {
+  const submittedOn = new Set(next.imageModelIds ?? [])
+  const submittedOff = new Set(next.imageOffModelIds ?? [])
+  const on = [...next.imageModelIds ?? held.imageModelIds ?? []]
+  const off = [...next.imageOffModelIds ?? held.imageOffModelIds ?? []]
+  // A newly explicit ON leaves the inherited OFF list…
+  const keptOff = off.filter(id => !submittedOn.has(id))
+  // …and a newly explicit OFF leaves the inherited ON list — unless this same
+  // request also ticked that id ON, in which case ON wins (see above).
+  const keptOn = next.imageOffModelIds === undefined
+    ? on
+    : on.filter(id => !submittedOff.has(id) || submittedOn.has(id))
+  const imageModelIds = [...new Set(keptOn)]
+  const onSet = new Set(imageModelIds)
+  // Final guard for lists that arrived already contradictory: ON wins, exactly
+  // like `visible()`, so a reload paints the same tick the catalogue honours.
+  const imageOffModelIds = [...new Set(keptOff)].filter(id => !onSet.has(id))
+  return {
+    enabledModelIds: [...next.enabledModelIds ?? held.enabledModelIds ?? []],
+    imageModelIds,
+    imageOffModelIds,
+    contextBudgets: { ...held.contextBudgets ?? {}, ...next.contextBudgets ?? {} },
+  }
+}
+
 /**
  * Models whose vendor documents image input even when this gateway's row does
  * not say so.

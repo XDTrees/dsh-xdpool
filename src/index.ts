@@ -45,9 +45,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { WorkBuddyAccountPool } from './accounts.ts'
+import { WorkBuddyAccountPool, workbuddyAccountId } from './accounts.ts'
 import { purgeAccountLocally } from './account-purge.ts'
-import { WorkBuddyCatalog, legacyModelSelection, normalizeModelSelection } from './catalog.ts'
+import { WorkBuddyCatalog, legacyModelSelection, mergeModelSelection, normalizeModelSelection } from './catalog.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -2486,14 +2486,16 @@ function canonicalJson(value: unknown): string {
        * Merging against the selection in force fixes both: the payload IS the
        * complete region selection, so it round-trips exactly and nothing is lost.
        */
-      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; imageOffModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
-      const payload = {
-        enabledModelIds: [...selection.enabledModelIds ?? held.enabledModelIds ?? []],
-        imageModelIds: [...selection.imageModelIds ?? held.imageModelIds ?? []],
-        // 关闭清单与开启清单同源：客户端两个都发就都用客户端的，只发一个就保留另一个。
-        imageOffModelIds: [...selection.imageOffModelIds ?? held.imageOffModelIds ?? []],
-        contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
-      }
+      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as ModelSelection | undefined ?? {}
+      /**
+       * 合并的同时把两张图像清单的冲突消掉。
+       *
+       * 两个数组同源，但一次保存可能只带其中一个（或两个都带且内容矛盾）。
+       * 直接拼接会让同一个 id 同时留在「显式开」和「显式关」里 —— 之后谁赢取决于
+       * 读取方，卡片和目录就可能画出两个不同的答案。归一化规则与目录一致：
+       * 显式开 → 显式关 → 上游能力位。
+       */
+      const payload = mergeModelSelection(held, selection)
       await setSetting(modelSelectionKeyFor(region), payload, payload)
       /**
        * 写盘成功就立刻应用 + 失效宿主缓存，不依赖 settings volatile 事件。
@@ -2504,7 +2506,9 @@ function canonicalJson(value: unknown): string {
        * 仍显示旧模型。宿主只认 `handle.replace()`（invalidateCatalog 做的事），
        * 所以这里必须显式调一次。
        */
-      core.catalogs[region].applySelection(selection)
+      // 应用的是**归一化后的完整**选择：只带一侧的部分更新如果原样下发，目录会
+      // 把另一侧当成「未表态」而放宽，直到下一次配置事件才纠正。
+      core.catalogs[region].applySelection(normalizeModelSelection(payload))
       invalidateCatalog()
     },
     // Flip one account in or out of the pool. Read-modify-write rather than a

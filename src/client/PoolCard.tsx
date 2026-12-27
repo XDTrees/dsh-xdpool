@@ -339,25 +339,35 @@ type DistTranslator = PoolCardInjected['t'] | undefined
 /** One-line explanation of what a mode does to caching and spend. */
 /** Pick the right promotion chip for a model. */
 /** One model's draft state while the card holds unsaved edits. */
-interface ModelDraftEntry {
+export interface ModelDraftEntry {
   enabled: boolean
   images: boolean
   /** Context budget, or undefined to follow the model's native window. */
   budget?: number
 }
-/** Build the draft from the server's selection + catalog flags. */
-function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry> {
+/**
+ * Build the draft from the server's selection + catalog flags.
+ *
+ * Exported for the tests: the ON/OFF precedence has to be provable without
+ * rendering the whole card (see `tests/workbuddy-image-off-355.test.ts`).
+ */
+export function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry> {
   const selection = status.selection
   const enabled = selection.enabledModelIds
   /**
    * Image ticks are derived the same way the catalogue derives them: an
-   * EXPLICIT off entry wins, then an explicit on entry, then the vendor flag.
+   * EXPLICIT on entry wins, then an explicit off entry, then the vendor flag.
    *
    * The old reading made a non-empty `imageModelIds` authoritative in both
    * directions, so a model the vendor added after that list was saved showed up
    * unticked and every later save kept it that way — the stale snapshot
    * re-created itself, which is how kimi-k3.2-flash stayed text-only (issue
    * #355). Ids that are in neither list are "no opinion", not "off".
+   *
+   * The ON-before-OFF order is not cosmetic: a legacy save could leave one id
+   * in BOTH lists, and the two sides must resolve that the same way or the card
+   * paints a tick the catalogue does not honour. `WorkBuddyCatalog.visible()`
+   * checks the ON set first, so this does too.
    */
   const imageOn = new Set(selection.imageModelIds ?? [])
   const imageOff = new Set(selection.imageOffModelIds ?? [])
@@ -366,7 +376,7 @@ function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry>
   for (const model of status.models) {
     const entry: ModelDraftEntry = {
       enabled: enabled === undefined || enabled.includes(model.id),
-      images: imageOff.has(model.id) ? false : imageOn.has(model.id) ? true : model.supportsImages,
+      images: imageOn.has(model.id) ? true : imageOff.has(model.id) ? false : model.supportsImages,
     }
     const budget = budgets?.[model.id]
     if (budget !== undefined) entry.budget = budget
@@ -375,7 +385,7 @@ function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry>
   return out
 }
 /** True when the draft differs from what the server last reported. */
-function draftIsDirty(status: PoolWebStatus, draft: Record<string, ModelDraftEntry>): boolean {
+export function draftIsDirty(status: PoolWebStatus, draft: Record<string, ModelDraftEntry>): boolean {
   const selection = status.selection
   const enabled = new Set(selection.enabledModelIds ?? status.models.filter(m => m.enabled).map(m => m.id))
   const imageOn = new Set(selection.imageModelIds ?? [])
@@ -386,7 +396,7 @@ function draftIsDirty(status: PoolWebStatus, draft: Record<string, ModelDraftEnt
     if (entry === undefined) continue
     if (entry.enabled !== enabled.has(model.id)) return true
     // Same precedence as `draftFromStatus`, or a fresh draft would look dirty.
-    const savedImages = imageOff.has(model.id) ? false : imageOn.has(model.id) ? true : model.supportsImages
+    const savedImages = imageOn.has(model.id) ? true : imageOff.has(model.id) ? false : model.supportsImages
     if (entry.images !== savedImages) return true
     const saved = budgets[model.id] ?? model.nativeContextWindow
     const next = entry.budget ?? model.nativeContextWindow
