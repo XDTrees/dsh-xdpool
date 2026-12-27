@@ -49,6 +49,7 @@ import {
   type HostModelRow,
 } from './combos.ts'
 import { buildGroupCatalog } from './group-catalog.ts'
+import { APIXD_PROVIDER_ID } from './apixd.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 /** Registry `format` → the wire vocabulary this module speaks. */
 export type AggregateWire = 'chat' | 'responses' | 'messages'
@@ -198,6 +199,15 @@ export interface ResolvedAggregateProvider {
    * paste several.
    */
   apiKeys: readonly string[]
+  /**
+   * Which of those keys can serve which model, by key tail.
+   *
+   * Carried through from the provider's setting so the forwarding path can put
+   * a model's own key first without re-reading the store: a vendor that sells
+   * one model through several groups refuses it on the other groups' keys, and
+   * rotation alone would spend the turn on a key that cannot answer it.
+   */
+  modelKeys?: Readonly<Record<string, readonly string[]>>
   baseUrl: string
   format: ProviderFormat
   wire: AggregateWire
@@ -230,7 +240,20 @@ function settingFor(store: AggregateStore, providerId: string): ProviderSetting 
 export function resolveAggregateProvider(
   store: AggregateStore,
   providerId: string,
-  options: { requireEnabled?: boolean } = {},
+  options: {
+    requireEnabled?: boolean
+    /**
+     * Restrict the credential set to these key tails (`xd apixd`, one binding per
+     * selling group).
+     *
+     * STRICT, not a preference: the vendor refuses a model that a key's group does
+     * not carry, and worse, a free group's key answering a paid model's request
+     * would spend the wrong money. A group lane therefore may use ONLY its own
+     * keys — an empty intersection is a configuration error, not a reason to fall
+     * back to a key that cannot be right.
+     */
+    onlyKeyTails?: readonly string[]
+  } = {},
 ): ResolvedAggregateProvider {
   const id = text(providerId)
   const provider = id === '' ? null : getProvider(id)
@@ -277,7 +300,28 @@ export function resolveAggregateProvider(
   // Ordered by the chosen strategy so `apiKeys[0]` is the key to try first. The
   // retry loop walks the list in this order, which means a non-priority strategy
   // changes which key leads without changing the fallback order behind it.
-  const apiKeys = orderApiKeys(providerApiKeys(setting), setting.distribution)
+  const orderedKeys = orderApiKeys(providerApiKeys(setting), setting.distribution)
+  /**
+   * The group's own keys, when a lane is scoped to one selling group.
+   *
+   * Matching is by tail because that is the only join between a stored key and
+   * the vendor's own key row (the plaintext is never handed back). A scoped lane
+   * with no matching key is refused here rather than at the vendor: falling back
+   * to another group's key would bill the wrong account — the free lane's daily
+   * points spent on a paid model, or the reverse.
+   */
+  const allowed = options.onlyKeyTails === undefined
+    ? undefined
+    : new Set(options.onlyKeyTails.map(tail => text(tail).toLowerCase()).filter(tail => tail !== ''))
+  const apiKeys = allowed === undefined
+    ? orderedKeys
+    : orderedKeys.filter(key => allowed.has(key.trim().slice(-4).toLowerCase()))
+  if (allowed !== undefined && apiKeys.length === 0) {
+    throw new AggregateError(
+      'client',
+      `"${provider.name}" has no key bound to this selling group — create one in the group's card, or switch this lane off`,
+    )
+  }
   const apiKey = apiKeys[0] ?? ''
   // The provider's own declared headers first, credential last: a provider that
   // ships a `user-agent` or an `anthropic-beta` keeps it.
@@ -296,6 +340,7 @@ export function resolveAggregateProvider(
      * instead of failing the request.
      */
     apiKeys,
+    ...setting.modelKeys === undefined ? {} : { modelKeys: setting.modelKeys },
     baseUrl,
     format: provider.format,
     wire: WIRE_BY_FORMAT[provider.format],
@@ -310,12 +355,32 @@ export interface AggregateModelRow {
   id: string
   /** Display name: the provider's own name plus the row's label. */
   name: string
+  /**
+   * The row's own label, WITHOUT the vendor prefix.
+   *
+   * A vendor with a picker group of its own (`APIXD`) already says its name in
+   * the group header, so repeating it on all eighty rows is noise — the same
+   * reason the ` · vendorId` suffix is dropped there. Kept on the row rather
+   * than recomputed by the adapter, because the adapter cannot see
+   * `ProviderSetting.modelLabels`.
+   */
+  label: string
   providerId: string
   modelId: string
   contextWindow: number
   maxOutputTokens: number
   supportsImages: boolean
   wire: AggregateWire
+  /**
+   * The selling group this row belongs to, for the one vendor that sells the
+   * same ids through several groups (`xd apixd`).
+   *
+   * Rows of the shared lane leave it undefined. It is what lets the picker hold
+   * one heading per group while every row keeps the SAME composite id
+   * (`apixd/<model>`) — the group is carried by the lane that serves the row, not
+   * by the id, so nothing a user saved before the split has to be rewritten.
+   */
+  groupId?: number
   /** `static` from the registry, `discovered` from a live listing. */
   source: 'static' | 'discovered'
 }
@@ -382,19 +447,47 @@ function stringList(value: readonly string[] | undefined): string[] {
  * window, and none carries an output ceiling — the registry records ids and
  * published capacities, not a serving contract).
  */
-function rowOf(provider: ProviderRecord, modelId: string, source: 'static' | 'discovered'): AggregateModelRow {
+function rowOf(
+  provider: ProviderRecord,
+  modelId: string,
+  source: 'static' | 'discovered',
+  setting: ProviderSetting,
+  /**
+   * Per-group overrides, used by the split `xd apixd` lanes.
+   *
+   * `label` is that group's own display name (`GLM 5.4 · x0.09` for the paid
+   * group, `GLM 5.4` for the free one) and `groupId` tags the row so a lane can
+   * claim exactly its own rows. Both are display/routing metadata: the composite
+   * `id` and the upstream `modelId` are untouched, which is why a group split
+   * needs no migration of anything a user already saved.
+   */
+  override?: { label?: string | undefined; groupId?: number },
+): AggregateModelRow {
   const declared = provider.models.find(model => model.id === modelId)
   const contextWindow = number(declared?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW
-  const label = text(declared?.name) !== '' ? text(declared?.name) : modelId
+  const registryName = text(declared?.name) !== '' ? text(declared?.name) : modelId
+  /**
+   * A stored label wins over the registry's name.
+   *
+   * It carries what the registry cannot know: which SELLING GROUP the model is
+   * reachable through and at what paid multiplier (`DeepSeek V4 Pro · x0.09`).
+   * A free quota group contributes no suffix, so a model sold by both prints the
+   * paid rate alone. The name is display only — `id` below is what the request
+   * is built from — so this cannot move traffic, it just stops one id from
+   * reading as if it had one price.
+   */
+  const label = text(override?.label) || text(setting.modelLabels?.[modelId]) || registryName
   return {
     id: providerModelId(provider.id, modelId),
     name: `${provider.name} ${label}`,
+    label,
     providerId: provider.id,
     modelId,
     contextWindow,
     maxOutputTokens: Math.min(DEFAULT_MAX_OUTPUT, contextWindow),
     supportsImages: declared?.vision === true,
     wire: WIRE_BY_FORMAT[provider.format],
+    ...override?.groupId === undefined ? {} : { groupId: override.groupId },
     source,
   }
 }
@@ -421,10 +514,85 @@ export function buildAggregateCatalog(store: AggregateStore): AggregateModelRow[
     if (!providerAuthUsable(provider, setting)) continue
     if (!providerEnabled(provider, setting)) continue
     if (effectiveChatUrl(provider, setting) === null) continue
+    /**
+     * The one vendor that registers a picker group PER SELLING GROUP.
+     *
+     * Its rows are built by {@link buildApixdGroupRows} instead, because the same
+     * ids are sold by several groups at different prices and one flat list cannot
+     * say which price is about to be charged. Skipping it here is what keeps the
+     * shared `聚合渠道` heading from showing those rows a second time.
+     */
+    if (providerId === APIXD_PROVIDER_ID && apixdGroupKeys(setting).length > 0) continue
     const { ids, source } = modelIdsFor(provider, setting)
-    for (const modelId of ids) rows.push(rowOf(provider, modelId, source))
+    /**
+     * The card's OFF list, applied last.
+     *
+     * `modelIdsFor` answers what this provider COULD offer; `disabledModels` is
+     * what the user switched off in the card's "编辑模型" list. A disabled id
+     * contributes no row at all, which is stronger than hiding it in the picker:
+     * the id is not resolvable either, so a stale selection cannot reach a model
+     * the user turned off. The card still lists it in `modelChoicesFor`, so
+     * ticking it back on needs nothing but the write.
+     */
+    const disabled = new Set(stringList(setting.disabledModels))
+    for (const modelId of ids) {
+      if (disabled.has(modelId)) continue
+      rows.push(rowOf(provider, modelId, source, setting))
+    }
   }
   return rows
+}
+
+/** Every selling group this binding publishes, as numeric ids in ascending order. */
+function apixdGroupKeys(setting: ProviderSetting): number[] {
+  return Object.entries(setting.groupModels ?? {})
+    .filter(([, roster]) => Array.isArray(roster) && roster.length > 0)
+    .map(([key]) => Number.parseInt(key, 10))
+    .filter(id => Number.isSafeInteger(id) && id > 0)
+    .sort((left, right) => left - right)
+}
+
+/**
+ * One row set per selling group, keyed by group id.
+ *
+ * WHY A SEPARATE BUILDER
+ *
+ * `buildAggregateCatalog` answers "what does this vendor offer", which for apixd
+ * is a UNION — and a union is exactly what cannot be shown: `#91` and `#92` sell
+ * the same twelve ids at different prices (daily points vs wallet), so a merged
+ * list makes the free copy indistinguishable from the paid one. Each group is its
+ * own picker heading now, which means each group needs its own rows: its own
+ * roster, its own label (rate only where the group actually charges ¥), and its
+ * own `groupId` so a delete of one key removes exactly one heading.
+ *
+ * The composite id stays `apixd/<model>` on purpose — the group is carried by the
+ * lane that serves the row, so a saved selection or a chain member written before
+ * the split still resolves.
+ */
+export function buildApixdGroupRows(store: AggregateStore): Map<number, AggregateModelRow[]> {
+  const out = new Map<number, AggregateModelRow[]>()
+  if (store.enabled === false) return out
+  const setting = store.providers?.[APIXD_PROVIDER_ID]
+  if (setting === undefined || setting === null) return out
+  const provider = getProvider(APIXD_PROVIDER_ID)
+  if (provider === null) return out
+  if (!providerAuthUsable(provider, setting)) return out
+  if (!providerEnabled(provider, setting)) return out
+  if (effectiveChatUrl(provider, setting) === null) return out
+  const off = new Set(stringList(setting.disabledModels))
+  for (const groupId of apixdGroupKeys(setting)) {
+    const roster = setting.groupModels?.[String(groupId)] ?? []
+    const labels = setting.groupLabels?.[String(groupId)] ?? {}
+    const rows: AggregateModelRow[] = []
+    for (const modelId of roster) {
+      // Either spelling switches it off: the group-scoped entry this card writes,
+      // or the bare one a pre-split install left behind (meaning "everywhere").
+      if (off.has(`${groupId}:${modelId}`) || off.has(modelId)) continue
+      rows.push(rowOf(provider, modelId, 'discovered', setting, { label: labels[modelId], groupId }))
+    }
+    if (rows.length > 0) out.set(groupId, rows)
+  }
+  return out
 }
 /**
  * A row set is unchanged only when it is field-for-field equal.
@@ -449,6 +617,15 @@ function sameRows<T extends { id: string }>(previous: readonly T[], next: readon
 export class AggregateCatalog {
   private rows: readonly AggregateModelRow[] = []
   private chainRows: readonly ComboModelRow[] = []
+  /**
+   * `xd apixd` rows, one set per selling group.
+   *
+   * Held beside `rows` rather than inside it: the shared `聚合渠道` heading must
+   * not show them (each group is its own heading), while a group lane must still
+   * find its own rows without a second catalog instance. Same snapshot, two views
+   * — which is what keeps them from drifting apart.
+   */
+  private apixdGroups: ReadonlyMap<number, readonly AggregateModelRow[]> = new Map()
   /**
    * @param read    The settings document.
    * @param poolRows The pool's own rows, needed only to resolve a chain member
@@ -486,9 +663,64 @@ export class AggregateCatalog {
   providerRows(): readonly AggregateModelRow[] {
     return this.rows
   }
+  /**
+   * The rows of ONE vendor, for a picker group that vendor owns.
+   *
+   * `xd apixd` gets its own group (`APIXD`) because its rows are the only ones
+   * whose display name is maintained here — a rate per selling group — and
+   * mixing them into one seventy-vendor list buried that. The rows themselves
+   * are unchanged: `rowsExceptVendor` plus this must always cover `providerRows`
+   * exactly once, which is why both read the same snapshot.
+   */
+  rowsOfVendor(providerId: string): readonly AggregateModelRow[] {
+    return this.rows.filter(row => row.providerId === providerId)
+  }
+  /**
+   * Every third-party row EXCEPT one vendor's.
+   *
+   * The complement of {@link rowsOfVendor}, and the only correct way to keep
+   * one vendor out of the shared group: filtering the picker's output instead
+   * would leave the shared group claiming a row it no longer serves.
+   */
+  rowsExceptVendor(providerId: string): readonly AggregateModelRow[] {
+    return this.rows.filter(row => row.providerId !== providerId)
+  }
   /** Only the chain rows. */
   comboRows(): readonly ComboModelRow[] {
     return this.chainRows
+  }
+  /** The group ids `xd apixd` currently publishes, ascending. */
+  apixdGroupIds(): number[] {
+    return [...this.apixdGroups.keys()].sort((left, right) => left - right)
+  }
+  /** One group's rows, for the lane that serves it. */
+  groupRows(groupId: number): readonly AggregateModelRow[] {
+    return this.apixdGroups.get(groupId) ?? []
+  }
+  /**
+   * One group's rows as a STANDALONE catalog.
+   *
+   * A group lane is an ordinary provider over an ordinary loopback shim; the only
+   * difference is that its shim may serve nothing but this group. Handing the
+   * shim this view (instead of the whole catalog) is what makes `find()` refuse a
+   * request for another group's model — the id would resolve to no row, so the
+   * turn is rejected before any key is used.
+   */
+  groupView(groupId: number): {
+    current: () => readonly AggregateModelRow[]
+    providerRows: () => readonly AggregateModelRow[]
+    comboRows: () => readonly ComboModelRow[]
+    find: (id: string) => AggregateModelRow | undefined
+    findCombo: (id: string) => ComboModelRow | undefined
+  } {
+    const mine = (): readonly AggregateModelRow[] => this.groupRows(groupId)
+    return {
+      current: mine,
+      providerRows: mine,
+      comboRows: () => [],
+      find: id => mine().find(row => row.id === id),
+      findCombo: () => undefined,
+    }
   }
   /** Re-read the store and notify listeners when the roster actually changed. */
   async refresh(): Promise<readonly (AggregateModelRow | ComboModelRow)[]> {
@@ -497,6 +729,7 @@ export class AggregateCatalog {
     const seq = ++this.refreshSeq
     const store = await this.read()
     const next = buildAggregateCatalog(store)
+    const apixdGroupRows = buildApixdGroupRows(store)
     const sources = {
       pool: this.poolRows(),
       aggregate: next,
@@ -515,6 +748,7 @@ export class AggregateCatalog {
     // allChains，之前却只比较普通组合，只有组变化时会漏发，已有组时又重复发。
     const same = JSON.stringify(next) === JSON.stringify(this.rows)
       && JSON.stringify(allChains) === JSON.stringify(this.chainRows)
+      && JSON.stringify([...apixdGroupRows.entries()]) === JSON.stringify([...this.apixdGroups.entries()])
     /**
      * R4b（F07）：较早发起、较晚完成的一次刷新不得覆盖已发布的更新快照。
      * 取舍：如果较新的那次刷新失败（读取抛错），较早的这次成功结果同样被丢弃，
@@ -526,6 +760,7 @@ export class AggregateCatalog {
     if (same) return this.current()
     this.rows = next
     this.chainRows = allChains
+    this.apixdGroups = apixdGroupRows
     for (const listener of this.listeners) listener()
     return this.current()
   }
@@ -815,6 +1050,37 @@ export interface AggregateForwardResult {
   status: number
 }
 /**
+ * Put the keys that actually carry this model first.
+ *
+ * The rotation below is a RETRY order, so key 0 is tried first and a 404 is not
+ * retried (a wrong model is not a wrong credential). A vendor that sells one
+ * model through several groups therefore fails the turn outright when key 0
+ * belongs to a group that does not carry it — apixd's free group has no
+ * `GLM-5.4`, so an unbriefed rotation answered `model not found` for a model the
+ * account had paid for.
+ *
+ * Tails rather than whole keys, and only a REORDER: every key stays in the list,
+ * so a refusal still falls through to the rest exactly as before. When nothing
+ * matches — no stored tails, or keys replaced since the roster was written —
+ * the stored order is returned untouched.
+ */
+export function orderKeysForModel(
+  keys: readonly string[],
+  tails: readonly string[] | undefined,
+): readonly string[] {
+  if (keys.length < 2 || tails === undefined || tails.length === 0) return keys
+  const wanted = tails.map(tail => tail.trim().toLowerCase()).filter(tail => tail !== '')
+  if (wanted.length === 0) return keys
+  const preferred: string[] = []
+  const others: string[] = []
+  for (const key of keys) {
+    const lower = key.toLowerCase()
+    if (wanted.some(tail => lower.endsWith(tail))) preferred.push(key)
+    else others.push(key)
+  }
+  return preferred.length === 0 ? keys : [...preferred, ...others]
+}
+/**
  * POST one streaming completion to the provider.
  *
  * `onData` receives one SSE `data:` payload per provider frame, in order, and
@@ -913,7 +1179,8 @@ export async function forwardAggregateStreamed(
      * wait. Keys are tried in order and each at most once, so the attempt count is
      * bounded by how many the user pasted.
      */
-    const keys = resolved.apiKeys.length === 0 ? [''] : resolved.apiKeys
+    const ordered = orderKeysForModel(resolved.apiKeys, resolved.modelKeys?.[model])
+    const keys = ordered.length === 0 ? [''] : ordered
     let response!: Response
     let usedKey = resolved.apiKey
     for (const [index, key] of keys.entries()) {

@@ -116,6 +116,9 @@ export interface SettingsPageProps {
   readonly quotaIndicator?: boolean | undefined
   readonly quotaIndicatorBusy?: boolean | undefined
   readonly onQuotaIndicator?: ((next: boolean) => void) | undefined
+  readonly magpieEntry?: boolean | undefined
+  readonly magpieEntryBusy?: boolean | undefined
+  readonly onMagpieEntry?: ((next: boolean) => void) | undefined
 }
 
 /**
@@ -137,6 +140,9 @@ export function BackupPanel({
   quotaIndicator = false,
   quotaIndicatorBusy = false,
   onQuotaIndicator,
+  magpieEntry = false,
+  magpieEntryBusy = false,
+  onMagpieEntry,
 }: SettingsPageProps): ReactElement {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -466,6 +472,30 @@ export function BackupPanel({
                 aria-label={_t?.('row.quotaIndicatorTitle') ?? '显示额度指示器'}
                 disabled={!settingsWritable || quotaIndicatorBusy}
                 onClick={() => { onQuotaIndicator?.(!quotaIndicator) }} />
+            </div>
+            {/*
+              侧栏 Magpie 入口。它取代了原来侧栏顶部那个「Local 模式 / Magpie 模式」
+              分段控件：那个控件要先选一套模式才看得到内容，选 Magpie 还会把整套外壳
+              换掉；现在只是一个页签，列不列出来就是这一个开关。
+
+              关掉只影响入口 —— 插件照旧提供模型，后端的 Magpie 运行模式不受影响，
+              桌面端的 Magpie 程序也不会被卸载。
+            */}
+            <div className="ic-settings-row">
+              <span className="ic-settings-copy">
+                <span className="ic-settings-k">启用 Magpie 融合功能</span>
+                <span className="ic-settings-d">
+                  {magpieEntry
+                    ? '左侧栏列出「Magpie 融合」页，与账号池、XD apixd 等页面平级。'
+                    : '侧栏不显示 Magpie 页；打开后会出现「Magpie 融合」页签，模型与账号池不受影响。'}
+                </span>
+              </span>
+              <button type="button" role="switch" className="sw"
+                aria-checked={magpieEntry}
+                data-testid="xdpool-magpie-entry-toggle"
+                aria-label="启用 Magpie 融合功能"
+                disabled={!settingsWritable || magpieEntryBusy}
+                onClick={() => { onMagpieEntry?.(!magpieEntry) }} />
             </div>
             {theme === undefined || onTheme === undefined ? null : (
               <div className="ic-settings-row">

@@ -147,6 +147,14 @@ export interface AggregateLaneOptions {
   catalog: AggregateCatalog
   /** Where the stored settings come from, re-read per request. */
   readStore: () => AggregateStore
+  /**
+   * Key tails this shim may use — `xd apixd`'s one shim per selling group.
+   *
+   * A reader rather than a value: a lane can be rebound (a key replaced, a group
+   * deleted) while the shim keeps running, and the check must see the current
+   * binding. Absent means "no scope", which is every other lane.
+   */
+  onlyKeyTails?: () => readonly string[] | undefined
 }
 export interface ExtraLaneOptions {
   /**
@@ -1012,7 +1020,14 @@ function withBareModelId(raw: string, modelId: string): string {
     }
     let resolved: ReturnType<typeof resolveAggregateProvider>
     try {
-      resolved = resolveAggregateProvider(store, parsed.providerId)
+      // Read once: a group lane's binding can change between two calls, and the
+      // answer must be one consistent set of tails.
+      const scopedTails = aggregate?.onlyKeyTails?.()
+      resolved = resolveAggregateProvider(
+        store,
+        parsed.providerId,
+        scopedTails === undefined ? {} : { onlyKeyTails: scopedTails },
+      )
     } catch (error: unknown) {
       // A provider that is switched off, missing a key, or carrying a placeholder
       // base URL is a SETTINGS state, not a transport fault. `client` maps to 400,
@@ -1575,7 +1590,12 @@ function withBareModelId(raw: string, modelId: string): string {
       }
       let resolved: ReturnType<typeof resolveAggregateProvider>
       try {
-        resolved = resolveAggregateProvider(store, parsed.providerId)
+        const scopedTails = aggregate?.onlyKeyTails?.()
+        resolved = resolveAggregateProvider(
+          store,
+          parsed.providerId,
+          scopedTails === undefined ? {} : { onlyKeyTails: scopedTails },
+        )
       } catch (error: unknown) {
         last = {
           kind: 'combo_config',

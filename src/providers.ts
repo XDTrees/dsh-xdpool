@@ -305,7 +305,120 @@ export interface ProviderSetting {
    * "2 of 85 chosen" and re-widen a narrowed set after a refetch.
    */
   discovered?: readonly string[]
+  /**
+   * Per selling group roster: `"91" -> [model ids]`, `"92" -> [model ids]`.
+   *
+   * WHY THIS EXISTS ON TOP OF {@link discovered}
+   *
+   * apixd sells the SAME model ids through several groups at different prices —
+   * `#91` pays with daily free points, `#92` with the wallet. A single unioned
+   * roster therefore collapses them: twelve ids served by both groups look like
+   * twelve models with one price, and there is no way to pick "the free one".
+   * `discovered` stays as the union (the card's plain list and the pre-split
+   * installs keep working), while this map is what the picker registers one
+   * group at a time from.
+   */
+  groupModels?: Readonly<Record<string, readonly string[]>>
+  /**
+   * Which key tails belong to which group: `"91" -> ["5bb1", …]`.
+   *
+   * The vendor issues one key per group and refuses a model the key's group does
+   * not carry, so a group lane must be served ONLY by its own keys. Tails rather
+   * than whole keys for the same reason {@link modelKeys} uses them: the keys
+   * themselves already live in this document and a second copy would go stale.
+   */
+  groupKeys?: Readonly<Record<string, readonly string[]>>
+  /**
+   * The operator's own name for each group, so a picker heading can say
+   * `APIXD · 国模 · 新人免费体验` instead of `APIXD · #91`.
+   *
+   * Copied from the cached catalog at sync time rather than read live: the card
+   * and the picker must agree even when the catalog read fails.
+   */
+  groupNames?: Readonly<Record<string, string>>
+  /**
+   * Per-group display label per model: `"92" -> { "glm-5.4": "GLM 5.4 · x0.09" }`.
+   *
+   * The label carries the RATE, and the rate is a property of the GROUP, not of
+   * the model — that is the whole reason the roster was split. `modelLabels`
+   * stays as the union view (paid rate wins, so an id sold by both groups reads
+   * as its paid price); this map is what each group lane prints.
+   */
+  groupLabels?: Readonly<Record<string, Readonly<Record<string, string>>>>
+  /**
+   * Model ids this provider must keep OUT of the picker, when the roster is
+   * wider than what the user wants to choose from.
+   *
+   * The complement of {@link models}, and a different question. `models` is an
+   * ALLOW list for a vendor whose roster is large; this one is a DENY list, and
+   * `xd apixd` is the reason it exists: its roster is whatever the bound keys
+   * happen to serve (`discovered`), it changes every time a key is bound or
+   * deleted, and a picker that re-listed everything on every sync would keep
+   * re-adding models the user had switched off. Storing the OFF set instead of
+   * the ON set means a model the vendor adds later shows up by default, which is
+   * what a user who bound a key for a new group is asking for.
+   *
+   * Applied in `buildAggregateCatalog`, so a disabled id contributes no row at
+   * all — it cannot be typed into the picker either. It stays in
+   * `modelChoicesFor`, so the card can always tick it back on.
+   *
+   * ENTRIES MAY BE GROUP SCOPED: `"91:deepseek-v4.1-flash"` switches that model
+   * off in group 91 only, which is the granularity the picker needs now that each
+   * group is its own heading — a user who wants the free lane's copy but not the
+   * paid lane's must be able to say so. A bare `"deepseek-v4.1-flash"` (the
+   * spelling older installs wrote) keeps meaning "off in every group".
+   *
+   * Absent or empty means "nothing switched off".
+   */
+  disabledModels?: readonly string[]
+  /**
+   * Display label per model id, when the registry's own name is not enough.
+   *
+   * `xd apixd` writes this. Its models are sold per GROUP, one model is often
+   * listed by several groups at different multipliers, and the picker draws one
+   * row per model id — so the label carries the PAID rate
+   * (`DeepSeek V4 Pro · x0.09`) and the user can tell which line they are
+   * choosing. A free quota group contributes no suffix: its rows are paid with
+   * daily points, and a rate there would name a price it never charges. The
+   * separator and the `xN.NN` spelling are the ones every other lane already
+   * uses (see `DISPLAY_SEPARATOR` in `adapter.ts`).
+   *
+   * DISPLAY ONLY. Routing reads `id`; `rowOf` in `aggregate.ts` puts this string
+   * into `name` and nothing else, so a label can never change which model is
+   * requested, billed or logged.
+   */
+  modelLabels?: Readonly<Record<string, string>>
+  /**
+   * Which keys can serve which model, named by KEY TAIL (last four characters).
+   *
+   * A vendor that sells one model through several groups issues one key per
+   * group, and its own gateway refuses a model the key's group does not carry.
+   * Rotation order alone then wastes the turn on a key that cannot answer:
+   * apixd lists `GLM-5.4` in the paid group only, so the free group's key
+   * answers "model not found" — and the retry loop deliberately does not retry
+   * a 404, so the turn fails with a message about the model, not the key.
+   *
+   * Tails rather than whole keys on purpose: this document already stores the
+   * keys, and a second copy would go stale the moment one is deleted upstream.
+   * A tail that matches no stored key simply contributes nothing.
+   */
+  modelKeys?: Readonly<Record<string, readonly string[]>>
   addedAt?: string
+  /**
+   * Which account the stored keys belong to (`/bootstrap` member id).
+   *
+   * Only `xd apixd` writes this today, and it exists because that lane is
+   * deliberately SINGLE-account: the vendor's free quota is per member, so
+   * "two accounts in one pool" is the one thing it must not offer. Each key is
+   * stamped with its owner when it is adopted, and a stored owner that
+   * disagrees with the live session is refused instead of merged — otherwise
+   * signing out of A and into B would leave A's keys serving B's traffic.
+   *
+   * Absent means "written before owners were recorded": those keys are accepted
+   * only while they still match a row in the current account's upstream key
+   * list (`reconcileKeyOwnership`), never on faith.
+   */
+  ownerMemberId?: string
 }
 /** The whole aggregate section of the plugin settings. */
 export interface AggregateSettings {

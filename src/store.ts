@@ -166,9 +166,77 @@ function normalizeSetting(raw: unknown): ProviderSetting {
     const discovered = stringList(value.discovered)
     if (discovered.length > 0) setting.discovered = discovered
   }
+  // The OFF set behind a card's "编辑模型" list. Kept next to `discovered` and
+  // for the same reason: without this pass-through the next unrelated save would
+  // rewrite `aggregate.json` from this normalized view and silently switch every
+  // model the user turned off back on.
+  if (Array.isArray(value.disabledModels)) {
+    const disabledModels = stringList(value.disabledModels)
+    if (disabledModels.length > 0) setting.disabledModels = disabledModels
+  }
+  // Display label and per-model key tails (`xd apixd`). Both are written by
+  // `syncApixdModels`; without this pass-through the next unrelated save would
+  // rewrite `aggregate.json` from this normalized view and drop them, which is
+  // the same silent-loss shape the top-level preservation exists to prevent.
+  const modelLabels = recordMap(value.modelLabels, entry => text(entry) || undefined)
+  if (modelLabels !== undefined) setting.modelLabels = modelLabels
+  const modelKeys = recordMap(value.modelKeys, entry => {
+    const tails = stringList(entry)
+    return tails.length > 0 ? tails : undefined
+  })
+  if (modelKeys !== undefined) setting.modelKeys = modelKeys
+  // The per-group half (`xd apixd`). Same pass-through rule: the split roster,
+  // the group→key-tails map and the operator's group names are written by
+  // `syncApixdModels`, and a save that forgot them would drop every group lane
+  // back to the unioned `discovered` list the picker no longer uses.
+  const groupModels = recordMap(value.groupModels, entry => {
+    const ids = stringList(entry)
+    return ids.length > 0 ? ids : undefined
+  })
+  if (groupModels !== undefined) setting.groupModels = groupModels
+  const groupKeys = recordMap(value.groupKeys, entry => {
+    const tails = stringList(entry)
+    return tails.length > 0 ? tails : undefined
+  })
+  if (groupKeys !== undefined) setting.groupKeys = groupKeys
+  const groupNames = recordMap(value.groupNames, entry => text(entry) || undefined)
+  if (groupNames !== undefined) setting.groupNames = groupNames
+  const groupLabels = recordMap(value.groupLabels, entry => {
+    const labels = recordMap(entry, label => text(label) || undefined)
+    return labels
+  })
+  if (groupLabels !== undefined) setting.groupLabels = groupLabels
   const addedAt = text(value.addedAt)
   if (addedAt !== '') setting.addedAt = addedAt
+  // Which account the keys belong to. Kept, not derived: without it every read
+  // would answer "owner unknown" and the single-account check upstream would
+  // never have anything to compare against.
+  const ownerMemberId = text(value.ownerMemberId)
+  if (ownerMemberId !== '') setting.ownerMemberId = ownerMemberId
   return setting
+}
+/**
+ * A `Record<string, T>` read from an untrusted value, keeping only the entries
+ * whose key AND value are usable.
+ *
+ * `undefined` when nothing survives rather than `{}`: every caller here writes
+ * the result back into a settings object, and an empty map would be stored as a
+ * field that says nothing — the same reason `discovered: []` deletes the field.
+ */
+function recordMap<T>(
+  value: unknown,
+  read: (entry: unknown) => T | undefined,
+): Record<string, T> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, T> = {}
+  for (const [rawKey, rawEntry] of Object.entries(value as Record<string, unknown>)) {
+    const key = text(rawKey)
+    if (key === '') continue
+    const entry = read(rawEntry)
+    if (entry === undefined) continue
+    out[key] = entry
+  }
+  return Object.keys(out).length === 0 ? undefined : out
 }
 /** A de-duplicated list of non-empty trimmed strings from an untrusted array. */
 function stringList(value: unknown): string[] {
@@ -537,6 +605,70 @@ export async function updateProviderSetting(
       const discovered = stringList(patch.discovered)
       if (discovered.length === 0) delete after.discovered
       else after.discovered = discovered
+    }
+    // An EMPTY list clears the field rather than storing `[]` — the same
+    // convention `discovered` and `apiKey` already follow: a stored empty array
+    // reads as "set" to anything that only tests for presence.
+    if (patch.disabledModels !== undefined) {
+      const disabledModels = stringList(patch.disabledModels)
+      if (disabledModels.length === 0) delete after.disabledModels
+      else after.disabledModels = disabledModels
+    }
+    // Display-only label map, and the per-model key tails that decide which key
+    // leads a turn. Both are cleared by writing an empty map, the same way an
+    // empty `apiKey` clears the pair — a stored `{}` would read as "set".
+    if (patch.modelLabels !== undefined) {
+      const labels = recordMap(patch.modelLabels, entry => text(entry) || undefined)
+      if (labels === undefined) delete after.modelLabels
+      else after.modelLabels = labels
+    }
+    if (patch.modelKeys !== undefined) {
+      const tails = recordMap(patch.modelKeys, entry => {
+        const list = stringList(entry)
+        return list.length > 0 ? list : undefined
+      })
+      if (tails === undefined) delete after.modelKeys
+      else after.modelKeys = tails
+    }
+    // The per-group half. An empty map clears, like every other map here: a
+    // stored `{}` would read as "set" and leave a picker group with no roster.
+    if (patch.groupModels !== undefined) {
+      const groupModels = recordMap(patch.groupModels, entry => {
+        const ids = stringList(entry)
+        return ids.length > 0 ? ids : undefined
+      })
+      if (groupModels === undefined) delete after.groupModels
+      else after.groupModels = groupModels
+    }
+    if (patch.groupKeys !== undefined) {
+      const groupKeys = recordMap(patch.groupKeys, entry => {
+        const tails = stringList(entry)
+        return tails.length > 0 ? tails : undefined
+      })
+      if (groupKeys === undefined) delete after.groupKeys
+      else after.groupKeys = groupKeys
+    }
+    if (patch.groupNames !== undefined) {
+      const names = recordMap(patch.groupNames, entry => text(entry) || undefined)
+      if (names === undefined) delete after.groupNames
+      else after.groupNames = names
+    }
+    if (patch.groupLabels !== undefined) {
+      const labels = recordMap(patch.groupLabels, entry => recordMap(entry, label => text(label) || undefined))
+      if (labels === undefined) delete after.groupLabels
+      else after.groupLabels = labels
+    }
+    if (patch.ownerMemberId !== undefined) {
+      // Which account owns the keys (see `ProviderSetting.ownerMemberId`).
+      //
+      // An empty value CLEARS the field, the same convention `apiKey` uses: a
+      // binding whose owner is no longer known has to be able to go back to
+      // "unknown". Without that, signing out could only overwrite the id with
+      // another one, and the previous account's stamp would linger on a row that
+      // no longer holds any of its keys.
+      const owner = text(patch.ownerMemberId)
+      if (owner === '') delete after.ownerMemberId
+      else after.ownerMemberId = owner
     }
     // The first time a provider is touched it is stamped, so the settings page can
     // show when it joined without asking the user to fill in a date.

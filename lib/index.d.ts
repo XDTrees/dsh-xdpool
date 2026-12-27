@@ -3580,7 +3580,120 @@ interface ProviderSetting {
    * "2 of 85 chosen" and re-widen a narrowed set after a refetch.
    */
   discovered?: readonly string[];
+  /**
+   * Per selling group roster: `"91" -> [model ids]`, `"92" -> [model ids]`.
+   *
+   * WHY THIS EXISTS ON TOP OF {@link discovered}
+   *
+   * apixd sells the SAME model ids through several groups at different prices —
+   * `#91` pays with daily free points, `#92` with the wallet. A single unioned
+   * roster therefore collapses them: twelve ids served by both groups look like
+   * twelve models with one price, and there is no way to pick "the free one".
+   * `discovered` stays as the union (the card's plain list and the pre-split
+   * installs keep working), while this map is what the picker registers one
+   * group at a time from.
+   */
+  groupModels?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * Which key tails belong to which group: `"91" -> ["5bb1", …]`.
+   *
+   * The vendor issues one key per group and refuses a model the key's group does
+   * not carry, so a group lane must be served ONLY by its own keys. Tails rather
+   * than whole keys for the same reason {@link modelKeys} uses them: the keys
+   * themselves already live in this document and a second copy would go stale.
+   */
+  groupKeys?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The operator's own name for each group, so a picker heading can say
+   * `APIXD · 国模 · 新人免费体验` instead of `APIXD · #91`.
+   *
+   * Copied from the cached catalog at sync time rather than read live: the card
+   * and the picker must agree even when the catalog read fails.
+   */
+  groupNames?: Readonly<Record<string, string>>;
+  /**
+   * Per-group display label per model: `"92" -> { "glm-5.4": "GLM 5.4 · x0.09" }`.
+   *
+   * The label carries the RATE, and the rate is a property of the GROUP, not of
+   * the model — that is the whole reason the roster was split. `modelLabels`
+   * stays as the union view (paid rate wins, so an id sold by both groups reads
+   * as its paid price); this map is what each group lane prints.
+   */
+  groupLabels?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /**
+   * Model ids this provider must keep OUT of the picker, when the roster is
+   * wider than what the user wants to choose from.
+   *
+   * The complement of {@link models}, and a different question. `models` is an
+   * ALLOW list for a vendor whose roster is large; this one is a DENY list, and
+   * `xd apixd` is the reason it exists: its roster is whatever the bound keys
+   * happen to serve (`discovered`), it changes every time a key is bound or
+   * deleted, and a picker that re-listed everything on every sync would keep
+   * re-adding models the user had switched off. Storing the OFF set instead of
+   * the ON set means a model the vendor adds later shows up by default, which is
+   * what a user who bound a key for a new group is asking for.
+   *
+   * Applied in `buildAggregateCatalog`, so a disabled id contributes no row at
+   * all — it cannot be typed into the picker either. It stays in
+   * `modelChoicesFor`, so the card can always tick it back on.
+   *
+   * ENTRIES MAY BE GROUP SCOPED: `"91:deepseek-v4.1-flash"` switches that model
+   * off in group 91 only, which is the granularity the picker needs now that each
+   * group is its own heading — a user who wants the free lane's copy but not the
+   * paid lane's must be able to say so. A bare `"deepseek-v4.1-flash"` (the
+   * spelling older installs wrote) keeps meaning "off in every group".
+   *
+   * Absent or empty means "nothing switched off".
+   */
+  disabledModels?: readonly string[];
+  /**
+   * Display label per model id, when the registry's own name is not enough.
+   *
+   * `xd apixd` writes this. Its models are sold per GROUP, one model is often
+   * listed by several groups at different multipliers, and the picker draws one
+   * row per model id — so the label carries the PAID rate
+   * (`DeepSeek V4 Pro · x0.09`) and the user can tell which line they are
+   * choosing. A free quota group contributes no suffix: its rows are paid with
+   * daily points, and a rate there would name a price it never charges. The
+   * separator and the `xN.NN` spelling are the ones every other lane already
+   * uses (see `DISPLAY_SEPARATOR` in `adapter.ts`).
+   *
+   * DISPLAY ONLY. Routing reads `id`; `rowOf` in `aggregate.ts` puts this string
+   * into `name` and nothing else, so a label can never change which model is
+   * requested, billed or logged.
+   */
+  modelLabels?: Readonly<Record<string, string>>;
+  /**
+   * Which keys can serve which model, named by KEY TAIL (last four characters).
+   *
+   * A vendor that sells one model through several groups issues one key per
+   * group, and its own gateway refuses a model the key's group does not carry.
+   * Rotation order alone then wastes the turn on a key that cannot answer:
+   * apixd lists `GLM-5.4` in the paid group only, so the free group's key
+   * answers "model not found" — and the retry loop deliberately does not retry
+   * a 404, so the turn fails with a message about the model, not the key.
+   *
+   * Tails rather than whole keys on purpose: this document already stores the
+   * keys, and a second copy would go stale the moment one is deleted upstream.
+   * A tail that matches no stored key simply contributes nothing.
+   */
+  modelKeys?: Readonly<Record<string, readonly string[]>>;
   addedAt?: string;
+  /**
+   * Which account the stored keys belong to (`/bootstrap` member id).
+   *
+   * Only `xd apixd` writes this today, and it exists because that lane is
+   * deliberately SINGLE-account: the vendor's free quota is per member, so
+   * "two accounts in one pool" is the one thing it must not offer. Each key is
+   * stamped with its owner when it is adopted, and a stored owner that
+   * disagrees with the live session is refused instead of merged — otherwise
+   * signing out of A and into B would leave A's keys serving B's traffic.
+   *
+   * Absent means "written before owners were recorded": those keys are accepted
+   * only while they still match a row in the current account's upstream key
+   * list (`reconcileKeyOwnership`), never on faith.
+   */
+  ownerMemberId?: string;
 }
 /** The whole aggregate section of the plugin settings. */
 interface AggregateSettings {
@@ -4048,12 +4161,32 @@ interface AggregateModelRow {
   id: string;
   /** Display name: the provider's own name plus the row's label. */
   name: string;
+  /**
+   * The row's own label, WITHOUT the vendor prefix.
+   *
+   * A vendor with a picker group of its own (`APIXD`) already says its name in
+   * the group header, so repeating it on all eighty rows is noise — the same
+   * reason the ` · vendorId` suffix is dropped there. Kept on the row rather
+   * than recomputed by the adapter, because the adapter cannot see
+   * `ProviderSetting.modelLabels`.
+   */
+  label: string;
   providerId: string;
   modelId: string;
   contextWindow: number;
   maxOutputTokens: number;
   supportsImages: boolean;
   wire: AggregateWire;
+  /**
+   * The selling group this row belongs to, for the one vendor that sells the
+   * same ids through several groups (`xd apixd`).
+   *
+   * Rows of the shared lane leave it undefined. It is what lets the picker hold
+   * one heading per group while every row keeps the SAME composite id
+   * (`apixd/<model>`) — the group is carried by the lane that serves the row, not
+   * by the id, so nothing a user saved before the split has to be rewritten.
+   */
+  groupId?: number;
   /** `static` from the registry, `discovered` from a live listing. */
   source: 'static' | 'discovered';
 }
@@ -4076,6 +4209,15 @@ declare class AggregateCatalog {
   private readonly hostRows;
   private rows;
   private chainRows;
+  /**
+   * `xd apixd` rows, one set per selling group.
+   *
+   * Held beside `rows` rather than inside it: the shared `聚合渠道` heading must
+   * not show them (each group is its own heading), while a group lane must still
+   * find its own rows without a second catalog instance. Same snapshot, two views
+   * — which is what keeps them from drifting apart.
+   */
+  private apixdGroups;
   /**
    * @param read    The settings document.
    * @param poolRows The pool's own rows, needed only to resolve a chain member
@@ -4105,8 +4247,46 @@ declare class AggregateCatalog {
   current(): readonly (AggregateModelRow | ComboModelRow)[];
   /** Only the third-party rows, which is what the aggregate resolver needs. */
   providerRows(): readonly AggregateModelRow[];
+  /**
+   * The rows of ONE vendor, for a picker group that vendor owns.
+   *
+   * `xd apixd` gets its own group (`APIXD`) because its rows are the only ones
+   * whose display name is maintained here — a rate per selling group — and
+   * mixing them into one seventy-vendor list buried that. The rows themselves
+   * are unchanged: `rowsExceptVendor` plus this must always cover `providerRows`
+   * exactly once, which is why both read the same snapshot.
+   */
+  rowsOfVendor(providerId: string): readonly AggregateModelRow[];
+  /**
+   * Every third-party row EXCEPT one vendor's.
+   *
+   * The complement of {@link rowsOfVendor}, and the only correct way to keep
+   * one vendor out of the shared group: filtering the picker's output instead
+   * would leave the shared group claiming a row it no longer serves.
+   */
+  rowsExceptVendor(providerId: string): readonly AggregateModelRow[];
   /** Only the chain rows. */
   comboRows(): readonly ComboModelRow[];
+  /** The group ids `xd apixd` currently publishes, ascending. */
+  apixdGroupIds(): number[];
+  /** One group's rows, for the lane that serves it. */
+  groupRows(groupId: number): readonly AggregateModelRow[];
+  /**
+   * One group's rows as a STANDALONE catalog.
+   *
+   * A group lane is an ordinary provider over an ordinary loopback shim; the only
+   * difference is that its shim may serve nothing but this group. Handing the
+   * shim this view (instead of the whole catalog) is what makes `find()` refuse a
+   * request for another group's model — the id would resolve to no row, so the
+   * turn is rejected before any key is used.
+   */
+  groupView(groupId: number): {
+    current: () => readonly AggregateModelRow[];
+    providerRows: () => readonly AggregateModelRow[];
+    comboRows: () => readonly ComboModelRow[];
+    find: (id: string) => AggregateModelRow | undefined;
+    findCombo: (id: string) => ComboModelRow | undefined;
+  };
   /** Re-read the store and notify listeners when the roster actually changed. */
   refresh(): Promise<readonly (AggregateModelRow | ComboModelRow)[]>;
   private listeners;
@@ -4344,6 +4524,14 @@ interface AggregateLaneOptions {
   catalog: AggregateCatalog;
   /** Where the stored settings come from, re-read per request. */
   readStore: () => AggregateStore;
+  /**
+   * Key tails this shim may use — `xd apixd`'s one shim per selling group.
+   *
+   * A reader rather than a value: a lane can be rebound (a key replaced, a group
+   * deleted) while the shim keeps running, and the check must see the current
+   * binding. Absent means "no scope", which is every other lane.
+   */
+  onlyKeyTails?: () => readonly string[] | undefined;
 }
 interface ExtraLaneOptions {
   /**
@@ -4551,6 +4739,26 @@ interface WorkBuddyAdapterOptions {
    * since #169), and this one is no different.
    */
   hasAccounts?: (() => boolean) | undefined;
+  /**
+   * Which aggregate rows this route serves, when the lane is SPLIT.
+   *
+   * `xdpool-aggregate` and `xdpool-apixd` are two picker groups over ONE
+   * catalogue, so each has to name its half: reading the whole catalogue from
+   * both would list every apixd model twice, and filtering in the component
+   * would leave the host's discovery answer disagreeing with the adapter.
+   * Omitted means "the whole lane", which is how the single-group days worked.
+   */
+  aggregateRows?: (catalog: AggregateCatalog) => readonly (AggregateModelRow | ComboModelRow)[];
+  /**
+   * Print the row's own label, without the vendor prefix or the ` · vendorId`
+   * suffix.
+   *
+   * Only a group that IS the vendor can set this: `APIXD DeepSeek V4 Pro · x0.09`
+   * needs neither the vendor name twice nor the id it just used as its title.
+   * The aggregate group keeps both, because there the vendor is the only thing
+   * distinguishing two identically named rows.
+   */
+  bareVendorName?: boolean;
 }
 /** What {@link createWorkBuddyAdapter} hands back. */
 interface WorkBuddyAdapter {
@@ -5893,6 +6101,15 @@ export interface Config {
    * DSH settings; it lives in `<DSH_HOME>/.xdpool/magpie-pairing.json`.
    */
   magpieMode?: boolean;
+  /**
+   * 侧栏是否列出 Magpie 页（只影响入口，不影响后端运行模式）。
+   *
+   * 原来「Local 模式 / Magpie 模式」是侧栏顶部常驻的二选一分段控件 —— 要先选一套
+   * 模式才看得到内容，而 Magpie 模式会把整套外壳（Tab 列表、页头）换掉，于是
+   * 「看一眼 Magpie 融合页」读起来像「离开其它所有页」。现在它是一个普通 Tab，
+   * 由这一个开关决定列不列出来。默认关闭：Magpie 是给另一个桌面端程序的可选面板。
+   */
+  magpieEntry?: boolean;
   /** The XDPool Bridge control URL; defaults to http://127.0.0.1:3477. */
   magpieControlUrl?: string;
   /** Reuse an existing `magpie` provider instead of registering a duplicate. */

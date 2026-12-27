@@ -27,6 +27,7 @@ export const PROVIDER_NOTES_ZH: Readonly<Record<string, string>> = Object.freeze
   "agnes": "推理内容以 think 标签返回",
   "alibaba_cloud": "DashScope 国际版兼容模式端点，base URL 与 FCC 一致",
   "anthropic": "Anthropic Messages 原生透传，标记 native_messages_passthrough",
+  "apixd": "XD apixd 自建门户，Key 由插件卡片创建后直接写入本供应商配置",
   "azure_openai": "无默认端点，必须配置 AZURE_OPENAI_BASE_URL 与部署名",
   "baidu": "百度千帆 v2 的 OpenAI 兼容端点",
   "bazaarlink": "多厂商网关，带 auto:free slug，归为 free-tier",

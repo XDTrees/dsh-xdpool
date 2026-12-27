@@ -21,6 +21,7 @@ import { badgeLabels, shouldSpellOutFree } from './badges.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import { isAggregateCatalog, type AggregateCatalog, type AggregateModelRow } from './aggregate.ts'
 import type { ComboModelRow } from './combos.ts'
+import { isComboRow } from './combos.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { FreeModelRow } from './free-catalog.ts'
 /** Provider route this bundle owns. */
@@ -39,6 +40,21 @@ export const XDPOOL_GLOBAL_PROVIDER = 'xdpool-global'
  * panel, both of which the user reads as WorkBuddy traffic.
  */
 export const XDPOOL_AGGREGATE_PROVIDER = 'xdpool-aggregate'
+/**
+ * Provider route for `XD apixd` alone.
+ *
+ * Its OWN id, not a row inside `xdpool-aggregate`: the aggregate group is a
+ * directory of seventy-odd vendors and apixd is the one member whose rows carry
+ * a per-group rate and a single-account rule. Sharing a group meant a
+ * seventy-row list where the rate column applied to one vendor, and a display
+ * name that had to repeat a vendor name the group header never said.
+ *
+ * The model ids are NOT affected: every row still publishes `apixd/<model>`,
+ * because that prefix is the provider id inside the composite id, which is what
+ * the loopback shim parses. This constant names a DSH provider ROUTE, and the
+ * two vocabularies never meet.
+ */
+export const XDPOOL_APIXD_PROVIDER = 'xdpool-apixd'
 /**
  * Provider route for the免密 free lane.
  *
@@ -182,6 +198,26 @@ export interface WorkBuddyAdapterOptions {
    * since #169), and this one is no different.
    */
   hasAccounts?: (() => boolean) | undefined
+  /**
+   * Which aggregate rows this route serves, when the lane is SPLIT.
+   *
+   * `xdpool-aggregate` and `xdpool-apixd` are two picker groups over ONE
+   * catalogue, so each has to name its half: reading the whole catalogue from
+   * both would list every apixd model twice, and filtering in the component
+   * would leave the host's discovery answer disagreeing with the adapter.
+   * Omitted means "the whole lane", which is how the single-group days worked.
+   */
+  aggregateRows?: (catalog: AggregateCatalog) => readonly (AggregateModelRow | ComboModelRow)[]
+  /**
+   * Print the row's own label, without the vendor prefix or the ` · vendorId`
+   * suffix.
+   *
+   * Only a group that IS the vendor can set this: `APIXD DeepSeek V4 Pro · x0.09`
+   * needs neither the vendor name twice nor the id it just used as its title.
+   * The aggregate group keeps both, because there the vendor is the only thing
+   * distinguishing two identically named rows.
+   */
+  bareVendorName?: boolean
 }
 /** What {@link createWorkBuddyAdapter} hands back. */
 export interface WorkBuddyAdapter {
@@ -331,10 +367,18 @@ function toPiModel(info: WorkBuddyModelInfo, baseUrl: string, providerId: string
  * compact a conversation early, guessing high would let it run into the
  * provider's real limit and get a 400 the user cannot explain.
  */
-function toAggregateModel(row: AggregateModelRow, baseUrl: string, providerId: string): Model<Api> {
+function toAggregateModel(
+  row: AggregateModelRow,
+  baseUrl: string,
+  providerId: string,
+  bare = false,
+): Model<Api> {
   return {
     id: row.id,
-    name: `${row.name}${DISPLAY_SEPARATOR}${row.providerId}`,
+    // The ` · vendorId` suffix tells a user WHICH of seventy vendors a row
+    // belongs to. A group that is one vendor says it in its header, so the
+    // suffix there is the same word twice (`APIXD … · apixd`).
+    name: bare ? row.label : `${row.name}${DISPLAY_SEPARATOR}${row.providerId}`,
     api: 'openai-completions',
     provider: providerId,
     baseUrl,
@@ -440,10 +484,18 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
       // Narrowed per set on purpose: a third-party row and a chain row are
       // different records with different fields, and pushing both through one
       // mapper is what would let a chain row claim a provider it has none of.
-      return [
-        ...catalog.providerRows().map(row => toAggregateModel(row, baseUrl, providerId)),
-        ...catalog.comboRows().map(row => toComboModel(row, baseUrl, providerId)),
-      ]
+      //
+      // The row SET comes from the route's own selector when the lane is split
+      // (`xdpool-aggregate` / `xdpool-apixd`), and from the whole lane when it
+      // is not. Both halves read the same snapshot, so a vendor cannot appear in
+      // both groups or in neither.
+      const rows = options.aggregateRows === undefined
+        ? [...catalog.providerRows(), ...catalog.comboRows()]
+        : options.aggregateRows(catalog)
+      const bare = options.bareVendorName === true
+      return rows.map(row => (isComboRow(row)
+        ? toComboModel(row, baseUrl, providerId)
+        : toAggregateModel(row, baseUrl, providerId, bare)))
     }
     /**
      * The models this provider LISTS — the user's tick boxes, nothing else.

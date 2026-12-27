@@ -8,6 +8,9 @@ const hookSrc = readFileSync(new URL('../src/client/useQuotaCenter.ts', import.m
 const pageSrc = readFileSync(new URL('../src/client/page.tsx', import.meta.url), 'utf8')
 const modeSrc = readFileSync(new URL('../src/backend/magpie-mode.ts', import.meta.url), 'utf8')
 const settingsSrc = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
+const shellSrc = readFileSync(new URL('../src/client/shell.tsx', import.meta.url), 'utf8')
+const poolCardSrc = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
+const magpieEntrySrc = readFileSync(new URL('../src/client/magpie-entry.ts', import.meta.url), 'utf8')
 
 describe('Magpie × XDPool UI regressions', () => {
   it('renders MagpieModePanel inside PoolShell (wide) instead of bare 3-col .app', () => {
@@ -84,7 +87,6 @@ describe('Magpie × XDPool UI regressions', () => {
 
   it('unifies QuotaCenter across dock popover and main fullscreen with hover preview and mode headers', () => {
     expect(cardSrc).toContain('XDPool × Magpie mode')
-    expect(cardSrc).toContain('XDPool × Local mode')
     expect(cardSrc).toContain('<QuotaCenter')
     expect(dotSrc).toContain('<QuotaCenter')
     expect(dotSrc).toContain('xdpool-dock-bar')
@@ -97,13 +99,32 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(qcSrc).toContain('供应商用量分布')
   })
 
-  it('exposes explicit Magpie/Local run mode switcher with confirmation and dock sync', () => {
-    expect(cardSrc).toContain('xdpool-run-mode-switcher')
+  it('drops the always-on Magpie/Local switcher and keeps the escape hatch plus dock sync', () => {
+    /*
+     * 侧栏顶部常驻的「XDPool × Local mode + Local 模式 | Magpie 模式」分段控件已移除：
+     * 它要求先选一套模式才看得到内容，而 Magpie 模式会整套换壳，于是「看一眼
+     * Magpie 页」读起来像「离开其它所有页」。入口改为设置页的单个开关。
+     *
+     * 保住的：后端 magpieMode、`switchRunMode`、以及 Magpie 模式页里的「切回 Local」
+     * 出口 —— 那个对话框原来是分段控件的下游，控件没了就必须另留一个入口。
+     */
+    expect(cardSrc).not.toContain('mp-mode-seg')
+    expect(cardSrc).not.toContain('xdpool-run-mode-switcher')
+    expect(cardSrc).not.toContain('XDPool × Local mode')
+    // 外壳不再有模式控件的位置（宽档 .rail-brand 下 / 中窄顶栏 / 手机顶栏三处）
+    expect(shellSrc).not.toContain('modeControl')
+    expect(shellSrc).not.toContain('dsm-xdpool-topmode')
+    expect(poolCardSrc).not.toContain('modeControl')
     expect(cardSrc).toContain('xdpool-confirm-local-switch')
+    expect(cardSrc).toContain('xdpool-switch-local')
     expect(cardSrc).toContain('Magpie 模式')
     expect(cardSrc).toContain('Local 模式')
     expect(cardSrc).toContain('switchRunMode')
     expect(dotSrc).toContain('XDPOOL_MODE_CHANGED_EVENT')
+    // 入口显隐由设置页的开关决定，默认关闭
+    expect(settingsSrc).toContain('xdpool-magpie-entry-toggle')
+    expect(magpieEntrySrc).toContain("MAGPIE_ENTRY_FIELD = 'magpieEntry'")
+    expect(poolCardSrc).toContain('readMagpieEntry(settingsScope)')
   })
 
   it('keeps credits, tokens and vendor units in separate Quota Center dimensions', () => {
