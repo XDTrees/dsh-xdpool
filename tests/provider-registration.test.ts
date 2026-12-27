@@ -52,8 +52,9 @@ describe('a rejected directory entry cannot take the adapters down with it', () 
     const optionalCalls = block.match(/\bregisterOptional\(/g) ?? []
     const directoryCall = block.match(/ctx\.llm\.registerConfigurableProviders\(/g) ?? []
     /**
-     * Four core providers register directly and stay strict: the two region pools, the
-     * aggregate lane and the credential-free lane. The nine optional channel adapters
+     * Five core providers register directly and stay strict: the two region pools, the
+     * aggregate lane, the `APIXD` lane (its own group since the split, but the same
+     * loopback shim and the same kind of registration) and the credential-free lane. The nine optional channel adapters
      * (Doubao, Marvis, AStudio, Accio, MonkeyCode's two sites, Baizhi and AutoClaw's two
      * sites) go through `registerOptional`, which skips only the host's explicit
      * `DUPLICATE_ADAPTER` conflict (#288). An unknown error from any of them still reaches
@@ -72,10 +73,10 @@ describe('a rejected directory entry cannot take the adapters down with it', () 
      * built and still serve the loopback shims; only the duplicate listing entry is gone, so
      * the count here drops to two.
      */
-    expect(adapterCalls).toHaveLength(4)
+    expect(adapterCalls).toHaveLength(5)
     expect(optionalCalls).toHaveLength(9)
     expect(directoryCall).toHaveLength(1)
-    // The four adapter calls must all precede the directory call: the adapters
+    // The core adapter calls must all precede the directory call: the adapters
     // have to be LIVE before the directory is offered, so a directory rejection
     // finds something already installed to keep.
     const lastAdapter = Math.max(

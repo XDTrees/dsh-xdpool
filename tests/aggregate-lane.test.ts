@@ -17,8 +17,9 @@ import type { WorkBuddyCatalog, WorkBuddyModelInfo } from '../src/catalog.ts'
 import type { WorkBuddyAccountPool } from '../src/accounts.ts'
 import type { WorkBuddyUpstreamClient, WorkBuddyRegion } from '../src/upstream.ts'
 import { POOL_MODEL_PREFIX, createWorkBuddyShim } from '../src/shim.ts'
-import { AggregateCatalog, readSseHead } from '../src/aggregate.ts'
+import { AggregateCatalog, buildAggregateCatalog, orderKeysForModel, readSseHead } from '../src/aggregate.ts'
 import type { AggregateStore } from '../src/store.ts'
+import { XDPOOL_AGGREGATE_PROVIDER, XDPOOL_APIXD_PROVIDER, createWorkBuddyAdapter } from '../src/adapter.ts'
 /** A registry entry that takes an API key, speaks openai-chat, and lists a model. */
 const PROVIDER_ID = 'agnes'
 const MODEL_ID = 'agnes-2.0-flash'
@@ -229,6 +230,156 @@ describe('the aggregate lane splits traffic by model id', () => {
       await shim.close()
       await new Promise<void>(resolve => upstream.close(() => resolve()))
     }
+  })
+})
+
+/**
+ * `xd apixd` sells the same model through several groups at different
+ * multipliers, and its picker draws ONE row per model id. The rate therefore has
+ * to ride the LABEL — and only the label: `id`/`modelId` are what the request is
+ * built from, so a `· x0.09` leaking into either turns every model the card
+ * renamed into a `model not found`.
+ */
+describe('apixd rate labels and per-model key order', () => {
+  const FREE_KEY = 'key-free-1111'
+  const PAID_KEY = 'key-paid-2222'
+  const store: AggregateStore = {
+    providers: {
+      apixd: {
+        apiKey: FREE_KEY,
+        apiKeys: [FREE_KEY, PAID_KEY],
+        discovered: ['GLM-5.4', 'DeepSeek-V4-Pro'],
+        modelLabels: {
+          'GLM-5.4': 'GLM 5.4 · x0.09',
+          'DeepSeek-V4-Pro': 'DeepSeek V4 Pro · x0.09',
+        },
+        modelKeys: { 'GLM-5.4': ['2222'] },
+      },
+    },
+  }
+
+  it('prints the group rate in `name` and leaves the request ids bare', () => {
+    const rows = buildAggregateCatalog(store)
+    expect(rows.map(row => row.id)).toEqual(['apixd/GLM-5.4', 'apixd/DeepSeek-V4-Pro'])
+    const [glm, deep] = rows
+    expect(glm?.name).toBe('XD apixd GLM 5.4 · x0.09')
+    expect(glm?.modelId).toBe('GLM-5.4')
+    // Two bound groups, one row: the paid rate is what a turn costs once the
+    // free lane's daily points are gone, and the free lane contributes nothing.
+    expect(deep?.name).toBe('XD apixd DeepSeek V4 Pro · x0.09')
+    expect(deep?.modelId).toBe('DeepSeek-V4-Pro')
+  })
+
+  it('puts the model’s own key first and keeps every key in rotation', () => {
+    expect(orderKeysForModel([FREE_KEY, PAID_KEY], ['2222'])).toEqual([PAID_KEY, FREE_KEY])
+    // A tail that matches nothing (key replaced since the roster was written)
+    // keeps the stored order rather than inventing one.
+    expect(orderKeysForModel(['a', 'b'], ['zzzz'])).toEqual(['a', 'b'])
+    expect(orderKeysForModel(['a', 'b'], undefined)).toEqual(['a', 'b'])
+    expect(orderKeysForModel(['only'], ['x'])).toEqual(['only'])
+  })
+
+  /**
+   * 实机截图里的 dated 行（`…-1214`）。展示名可以是 `DeepSeek-V4.1-Flash-1214`，
+   * 但发往上游的 `model` 必须仍是 `deepseek-v4.1-flash-1214` —— 差一个字符就是
+   * `model not found`。
+   */
+  it('keeps a dated id out of the label it prettifies', () => {
+    const dated: AggregateStore = {
+      providers: {
+        apixd: {
+          apiKey: FREE_KEY,
+          discovered: ['deepseek-v4.1-flash-1214', 'glm-5.3-flash'],
+          modelLabels: {
+            'deepseek-v4.1-flash-1214': 'DeepSeek-V4.1-Flash-1214 · x0.09',
+            'glm-5.3-flash': 'GLM-5.3-Flash · x0.09',
+          },
+        },
+      },
+    }
+    const rows = buildAggregateCatalog(dated)
+    expect(rows.map(row => row.id)).toEqual([
+      'apixd/deepseek-v4.1-flash-1214',
+      'apixd/glm-5.3-flash',
+    ])
+    expect(rows.map(row => row.modelId)).toEqual(['deepseek-v4.1-flash-1214', 'glm-5.3-flash'])
+    expect(rows[0]?.name).toBe('XD apixd DeepSeek-V4.1-Flash-1214 · x0.09')
+    expect(rows[1]?.name).toBe('XD apixd GLM-5.3-Flash · x0.09')
+  })
+
+  /**
+   * `APIXD` 独立分组：与「聚合渠道」**严格互补**。
+   *
+   * 两个 provider 路由读同一份 catalog，所以正确的实现不是「各取所需」，而是
+   * 「一边取、另一边取补集」——否则 apixd 会在选择器里出现两次，或者被两边
+   * 都漏掉（后者更糟：模型还在配置里，选择器却再也调不到）。
+   */
+  it('splits the lane into apixd + the rest without duplicating or losing a row', async () => {
+    const twoVendors: AggregateStore = {
+      version: 1,
+      enabled: true,
+      providers: {
+        apixd: {
+          apiKey: FREE_KEY,
+          discovered: ['DeepSeek-V4-Pro'],
+          modelLabels: { 'DeepSeek-V4-Pro': 'DeepSeek V4 Pro · x0.09' },
+        },
+        agnes: { apiKey: 'key-agnes-0001', baseUrl: 'http://127.0.0.1:9/v1', enabled: true },
+      },
+    }
+    const catalog = new AggregateCatalog(() => twoVendors)
+    await catalog.refresh()
+
+    const mine = catalog.rowsOfVendor('apixd')
+    const rest = catalog.rowsExceptVendor('apixd')
+    expect(mine.map(row => row.providerId)).toEqual(['apixd'])
+    expect(rest.some(row => row.providerId === 'apixd')).toBe(false)
+    // Union of the two halves is the whole lane, once each.
+    expect([...mine, ...rest].map(row => row.id).sort()).toEqual(catalog.providerRows().map(row => row.id).sort())
+  })
+
+  it('shows the split group with a bare label, and keeps `apixd/<model>` as the id', async () => {
+    const twoVendors: AggregateStore = {
+      version: 1,
+      enabled: true,
+      providers: {
+        apixd: {
+          apiKey: FREE_KEY,
+          discovered: ['DeepSeek-V4-Pro'],
+          modelLabels: { 'DeepSeek-V4-Pro': 'DeepSeek V4 Pro · x0.09' },
+        },
+        agnes: { apiKey: 'key-agnes-0001', baseUrl: 'http://127.0.0.1:9/v1', enabled: true },
+      },
+    }
+    const catalog = new AggregateCatalog(() => twoVendors)
+    await catalog.refresh()
+    const shim = { baseUrl: () => 'http://127.0.0.1:9', token: () => 'loopback-secret' }
+
+    const apixd = createWorkBuddyAdapter({
+      shim,
+      catalog,
+      providerId: XDPOOL_APIXD_PROVIDER,
+      displayName: 'APIXD',
+      aggregateRows: source => source.rowsOfVendor('apixd'),
+      bareVendorName: true,
+    } as never)
+    const onlyApixd = apixd.buildModels()
+    expect(onlyApixd.map(model => model.id)).toEqual(['apixd/DeepSeek-V4-Pro'])
+    // No `XD apixd ` prefix, no ` · apixd` suffix — the group title says both.
+    expect(onlyApixd[0]?.name).toBe('DeepSeek V4 Pro · x0.09')
+    expect(apixd.displayName).toBe('APIXD')
+
+    const aggregate = createWorkBuddyAdapter({
+      shim,
+      catalog,
+      providerId: XDPOOL_AGGREGATE_PROVIDER,
+      displayName: '聚合渠道',
+      aggregateRows: source => [...source.rowsExceptVendor('apixd'), ...source.comboRows()],
+    } as never)
+    const rest = aggregate.buildModels()
+    // The shared group keeps the vendor decorations, and no longer carries apixd.
+    expect(rest.every(model => !String(model.id).startsWith('apixd/'))).toBe(true)
+    expect(rest.every(model => !String(model.name).startsWith('XD apixd '))).toBe(true)
   })
 })
 describe('the aggregate catalog lists both lanes', () => {

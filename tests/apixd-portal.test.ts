@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  APIXD_FREE_GROUP_ID,
   normalizeBootstrap,
   normalizeCatalog,
   normalizeKeys,
@@ -20,11 +21,14 @@ import {
   unwrapData,
   formatAvailability,
   formatLatency,
+  pickerGroups,
+  prettyModelName,
 } from '../src/apixd.ts'
-import { readApixdSettingsSync, saveApixdSession } from '../src/apixd-store.ts'
+import { cacheApixdCatalog, readApixdSettingsSync, saveApixdSession } from '../src/apixd-store.ts'
 import {
   ApixdPortalError,
   adoptIssuedKey,
+  apixdModelsStale,
   createKeyForGroup,
   deleteKey,
   portalHeaders,
@@ -36,6 +40,7 @@ import {
   resetRouteStatusCache,
   readStatsSection,
   signOutApixd,
+  syncApixdModels,
 } from '../src/apixd-portal.ts'
 import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from '../src/apixd-login.ts'
 
@@ -154,6 +159,9 @@ function readApixdBinding(): {
   apiKeys?: string[]
   enabled?: boolean
   ownerMemberId?: string
+  discovered?: string[]
+  modelLabels?: Record<string, string>
+  modelKeys?: Record<string, string[]>
 } {
   let raw: string
   try {
@@ -162,7 +170,15 @@ function readApixdBinding(): {
     return {}
   }
   const settings = JSON.parse(raw) as {
-    providers?: Record<string, { apiKey?: string; apiKeys?: string[]; enabled?: boolean; ownerMemberId?: string }>
+    providers?: Record<string, {
+      apiKey?: string
+      apiKeys?: string[]
+      enabled?: boolean
+      ownerMemberId?: string
+      discovered?: string[]
+      modelLabels?: Record<string, string>
+      modelKeys?: Record<string, string[]>
+    }>
   }
   return settings.providers?.['apixd'] ?? {}
 }
@@ -244,6 +260,17 @@ describe('field mapping', () => {
     expect(groups.map(group => group.id)).toEqual([92, 91])
     expect(groups[1]?.intro).toBe('新用户免费额度')
     expect(groups[1]?.models[0]?.tiers[0]?.maxTokens).toBe(1000)
+  })
+
+  it('prettifies an id the way the official channels print it', () => {
+    expect(prettyModelName('deepseek-v4.1-flash-1214')).toBe('DeepSeek-V4.1-Flash-1214')
+    expect(prettyModelName('glm-5.3-flash')).toBe('GLM-5.3-Flash')
+    expect(prettyModelName('kimi-k3.1-pro')).toBe('Kimi-K3.1-Pro')
+    // Anything it cannot read stays byte-for-byte: a guess here would rename a
+    // model the user is trying to match against their bill.
+    expect(prettyModelName('vendor:model')).toBe('vendor:model')
+    expect(prettyModelName('a/b')).toBe('a/b')
+    expect(prettyModelName('')).toBe('')
   })
 })
 
@@ -831,5 +858,201 @@ describe('cancelling a sign-in that has not finished starting', () => {
     // Nothing was captured: A is still the bound account and the window is gone.
     expect(readApixdSettingsSync().memberId).toBe(283)
     expect(browserStub.closed).toHaveLength(1)
+  })
+})
+
+/**
+ * 模型名册（DSH 选择器看到的那一份）.
+ *
+ * Two things are pinned here that a regression would quietly break:
+ *  - the ROSTER comes from the keys' own `/v1/models`, never from the five
+ *    registry seeds, or a bound account keeps seeing models it cannot call;
+ *  - the multiplier rides the LABEL only. The id that goes on the wire is the
+ *    vendor's bare id — a suffix leaking into it is a "model not found" for
+ *    every model the card renamed.
+ */
+describe('model roster publishing', () => {
+  /**
+   * The two keys this account holds: one for the free group, one for the paid
+   * line. Compared by FULL value below, never by a typed tail — the vendor's
+   * suffix is whatever the last four characters happen to be, and a test that
+   * hard-codes them asserts on a coincidence.
+   */
+  const FREE_KEY = 'apixd-key-free-group-91'
+  const PAID_KEY = 'apixd-key-paid-group-92'
+  const freeTail = FREE_KEY.slice(-4)
+  const paidTail = PAID_KEY.slice(-4)
+
+  /** The catalog the card cached: group 92 only, which is the real shape (#91 is absent). */
+  async function seedCatalog(): Promise<void> {
+    await cacheApixdCatalog(normalizeCatalog([CATALOG[1]]), Date.now())
+  }
+
+  function stubPortalAndInference(): { calls: { url: string; auth: string }[] } {
+    const calls: { url: string; auth: string }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      calls.push({ url, auth: headers['authorization'] ?? '' })
+      if (url.includes('/portal-api/keys')) {
+        return new Response(JSON.stringify({
+          items: [
+            { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+            { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/v1/models')) {
+        const ids = headers['authorization'] === `Bearer ${FREE_KEY}`
+          ? ['deepseek-v4.1-flash', 'glm-5.4']
+          : ['glm-5.4', 'claude-sonnet-4']
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }))
+    return { calls }
+  }
+
+  it('publishes the union of the bound keys, with each group’s rate on the label only', async () => {
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    await adoptIssuedKey(PAID_KEY, 283)
+    const { calls } = stubPortalAndInference()
+
+    await syncApixdModels()
+
+    const binding = readApixdBinding()
+    expect(binding.discovered).toEqual(['deepseek-v4.1-flash', 'glm-5.4', 'claude-sonnet-4'])
+    // One key was asked with each credential, never with the cookie.
+    expect(calls.filter(call => call.url.endsWith('/v1/models'))).toHaveLength(2)
+    // #92 is in the catalog (0.09×); #91 is not, and falls back to the free lane.
+    expect(binding.modelLabels).toEqual({
+      // The free lane (#91) adds NO suffix: its rows cost daily points, not ¥.
+      'deepseek-v4.1-flash': 'DeepSeek-V4.1-Flash',
+      // Sold by both, so the paid rate is the one that shows.
+      'glm-5.4': 'GLM 5.4 · x0.09',
+      'claude-sonnet-4': 'Claude-Sonnet-4 · x0.09',
+    })
+    // …and the ids themselves stay exactly what the vendor listed.
+    for (const id of binding.discovered ?? []) expect(id).not.toContain('·')
+    expect(binding.modelKeys).toEqual({
+      'deepseek-v4.1-flash': [freeTail],
+      'glm-5.4': [freeTail, paidTail],
+      'claude-sonnet-4': [paidTail],
+    })
+  })
+
+  it('keeps the published roster when every listing round fails', async () => {
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    stubPortalAndInference()
+    await syncApixdModels()
+    const published = readApixdBinding().discovered
+    expect(published).toEqual(['deepseek-v4.1-flash', 'glm-5.4'])
+
+    // A flaky listing must not delete models the user can actually call.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
+      String(input).endsWith('/v1/models')
+        ? new Response('', { status: 502 })
+        : new Response(JSON.stringify({ items: [] }), { status: 200 })
+    )))
+    await syncApixdModels()
+    expect(readApixdBinding().discovered).toEqual(published)
+  })
+
+  it('clears the roster and the labels when the session is signed out', async () => {
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    stubPortalAndInference()
+    await syncApixdModels()
+    expect(readApixdBinding().discovered).toEqual(['deepseek-v4.1-flash', 'glm-5.4'])
+
+    await signOutApixd()
+
+    const binding = readApixdBinding()
+    expect(binding.apiKey).toBeUndefined()
+    expect(binding.enabled).toBe(false)
+    // A next account must not inherit the previous owner's roster or rates.
+    expect(binding.discovered).toBeUndefined()
+    expect(binding.modelLabels).toBeUndefined()
+    expect(binding.modelKeys).toBeUndefined()
+  })
+
+  it('asks for a startup catch-up only while the roster has never been published', async () => {
+    // Nothing bound: a fresh machine must not make an upstream call at boot.
+    expect(apixdModelsStale()).toBe(false)
+    await adoptIssuedKey(FREE_KEY, 283)
+    // Bound but never listed — the state this version inherits from the old one.
+    expect(apixdModelsStale()).toBe(true)
+
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    stubPortalAndInference()
+    await syncApixdModels()
+
+    expect(apixdModelsStale()).toBe(false)
+  })
+
+  /**
+   * 实机截图里出现过的两行原始小写 id：`deepseek-v4.1-flash-1214` 和
+   * `glm-5.3-flash`。日期尾巴不能丢、大小写要按官方写法，且**只能进展示名**。
+   */
+  it('prettifies dated ids in the label and leaves `discovered` raw', async () => {
+    await seedCatalog()
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE_KEY, 283)
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => (
+      String(input).endsWith('/v1/models')
+        ? new Response(JSON.stringify({
+          data: [
+            { id: 'deepseek-v4.1-flash-1214' },
+            { id: 'glm-5.3-flash' },
+          ],
+        }), { status: 200 })
+        : new Response(JSON.stringify({ items: [{ id: 1, suffix: freeTail, group_id: 91 }] }), { status: 200 })
+    )))
+
+    await syncApixdModels()
+
+    const binding = readApixdBinding()
+    // The ids the picker will send upstream are untouched.
+    expect(binding.discovered).toEqual(['deepseek-v4.1-flash-1214', 'glm-5.3-flash'])
+    expect(binding.modelLabels).toEqual({
+      'deepseek-v4.1-flash-1214': 'DeepSeek-V4.1-Flash-1214',
+      'glm-5.3-flash': 'GLM-5.3-Flash',
+    })
+    for (const id of Object.keys(binding.modelLabels ?? {})) {
+      expect(id).not.toContain('·')
+      expect(id).not.toMatch(/[A-Z]/u)
+    }
+  })
+})
+
+/**
+ * #91 选组卡片. 公开目录通常不返回这个福利组，但新账号第一个该用的就是它。
+ */
+describe('group picker', () => {
+  it('adds the free domestic lane when the catalog omits it', () => {
+    const catalog = normalizeCatalog(CATALOG).filter(group => group.id !== 91)
+    const groups = pickerGroups(catalog)
+
+    const card = groups[0]
+    expect(card?.id).toBe(APIXD_FREE_GROUP_ID)
+    expect(card?.name).toBe('免费国模积分 · 国模 · 新人免费体验')
+    expect(card?.rateMultiplier).toBe(1)
+    expect(card?.intro).toBe('当日积分优先，默认用完暂停；开启余额接续后按 #92 计费')
+    // No invented roster: the card shows a purpose line instead of a count.
+    expect(card?.models).toEqual([])
+    // Everything the catalog DID return survives, in order.
+    expect(groups.slice(1).map(group => group.id)).toEqual(catalog.map(group => group.id))
+  })
+
+  it('never doubles the card when the catalog already lists #91', () => {
+    const groups = pickerGroups(normalizeCatalog(CATALOG))
+    expect(groups.filter(group => group.id === APIXD_FREE_GROUP_ID)).toHaveLength(1)
+    expect(groups).toHaveLength(2)
   })
 })
