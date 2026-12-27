@@ -28,6 +28,8 @@ import {
   APIXD_BOOTSTRAP_PATH,
   APIXD_CATALOG_PATH,
   APIXD_CATALOG_TTL_MS,
+  APIXD_FREE_GROUP_ID,
+  APIXD_INFERENCE_BASE,
   APIXD_KEYS_PATH,
   APIXD_KEYS_TEST_PATH,
   APIXD_REWARDS_PATH,
@@ -42,6 +44,7 @@ import {
   normalizeRewards,
   normalizeRouteMetrics,
   normalizeStats,
+  prettyModelName,
   type ApixdAccountSnapshot,
   type ApixdBootstrap,
   type ApixdCatalogGroup,
@@ -53,6 +56,7 @@ import {
 } from './apixd.ts'
 import { providerApiKeys, readAggregateSettingsSync, updateProviderSetting } from './store.ts'
 import { cacheApixdCatalog, clearApixdSession, readApixdSettingsSync, rememberApixdMember } from './apixd-store.ts'
+import { getProvider } from './providers.ts'
 
 /**
  * A failure the card may print.
@@ -69,6 +73,51 @@ export class ApixdPortalError extends Error {
     this.name = 'ApixdPortalError'
     this.code = code
     this.status = status
+  }
+}
+
+/**
+ * Listeners told when the locally bound keys change.
+ *
+ * WHY THIS EXISTS
+ *
+ * The model picker is built from `aggregate.json`, but this module writes that
+ * file DIRECTLY: a fresh key is adopted here, and a refused one is dropped by
+ * `reconcileKeyOwnership` from a plain card read. Neither goes through the
+ * settings route that refreshes the aggregate catalogue, so without a signal
+ * the host keeps publishing the roster it built at startup — the exact "I bound
+ * a key and DSH still shows nothing" symptom this lane is meant to avoid.
+ *
+ * Deliberately a plain listener list rather than an event bus: one subscriber
+ * (the plugin's own catalogue refresh), no payload, no ordering rules.
+ */
+type ApixdBindingListener = () => void
+
+const bindingListeners = new Set<ApixdBindingListener>()
+
+/** Subscribe to binding changes; the return value unsubscribes. */
+export function onApixdBindingChanged(listener: ApixdBindingListener): () => void {
+  bindingListeners.add(listener)
+  return () => {
+    bindingListeners.delete(listener)
+  }
+}
+
+/**
+ * Tell the host the bound keys moved.
+ *
+ * A listener that throws must not fail the write that already happened: the
+ * key IS adopted at this point, and reporting an error would send the user to
+ * retry a create that already spent the one-time plaintext.
+ */
+function notifyBindingChanged(): void {
+  for (const listener of [...bindingListeners]) {
+    try {
+      listener()
+    } catch {
+      // The write is already durable; a refresh failure is reported by the
+      // listener's own logger, not by losing this key.
+    }
   }
 }
 
@@ -317,6 +366,7 @@ export async function adoptIssuedKey(issued: string, memberId?: number): Promise
     appendApiKey: key,
     ...(owner > 0 ? { ownerMemberId: String(owner) } : {}),
   })
+  notifyBindingChanged()
 }
 
 export async function testKey(keyId: number): Promise<ApixdKeyTest> {
@@ -350,8 +400,15 @@ export async function unbindLocalKey(suffix: string): Promise<boolean> {
     // honest state after deleting the last key is "configured, but off". The
     // owner stamp goes with the keys it described — keeping it would let a
     // later account's id look like the same owner.
-    ...(remaining.length === 0 ? { enabled: false, ownerMemberId: '' } : {}),
+    ...
+      remaining.length === 0
+        // The published roster belonged to the keys that just went away, so it
+        // goes with them: a DSH picker still offering a model whose key this
+        // machine no longer holds answers 401 on the first turn.
+        ? { enabled: false, ownerMemberId: '', discovered: [], modelLabels: {}, modelKeys: {} }
+        : {},
   })
+  notifyBindingChanged()
   return true
 }
 
@@ -395,7 +452,15 @@ async function dropBoundKeys(): Promise<void> {
     apiKey: '',
     ownerMemberId: '',
     enabled: false,
+    // The model roster and its rate labels described THESE keys. Publishing them
+    // after a sign-out would leave DSH offering a whole vendor whose credential
+    // no longer exists — and, worse, a next account would inherit labels that
+    // name the previous owner's groups.
+    discovered: [],
+    modelLabels: {},
+    modelKeys: {},
   })
+  notifyBindingChanged()
 }
 
 /**
@@ -420,6 +485,251 @@ export async function signOutApixd(): Promise<void> {
   // cache lives in `apixd.json` and goes with the session below.
   resetRouteStatusCache()
   await clearApixdSession()
+}
+
+/**
+ * The four-character tail the vendor itself prints for a key.
+ *
+ * The same join `unbindLocalKey` uses: the plaintext never comes back, so a
+ * tail is the only thing that can tie a stored key to a row upstream.
+ */
+function keyTail(key: string): string {
+  const text = key.trim()
+  return text.length <= 4 ? text.toLowerCase() : text.slice(-4).toLowerCase()
+}
+
+/** `0.09` → `x0.09`, the spelling every other lane's picker already uses. */
+function multiplierLabel(multiplier: number): string {
+  if (!Number.isFinite(multiplier)) return ''
+  if (multiplier === 0) return '免费'
+  return `x${multiplier.toFixed(2)}`
+}
+
+/**
+ * The rate a group's models are sold at, as the picker writes it — or `''` for
+ * "print no rate at all".
+ *
+ * TWO REASONS TO PRINT NOTHING
+ *
+ *  - `#91` is the member's daily free quota, not a price. It is routinely
+ *    missing from the public catalog, and both possible spellings were worse
+ *    than silence: `· x?` reads as a bug, and `· 免费1×` — which this used to
+ *    write — reads as a rate on a lane whose cost is points that expire at
+ *    midnight. The rule is now simply: the free lane carries no suffix.
+ *  - A group the catalog does not list, and that is not `#91`, is unknown. An
+ *    invented number would be a wrong price on a row the user is about to pick.
+ *
+ * When the same model is also sold by a paid group, the paid rate is the one
+ * that shows: the row would otherwise list two, and the free lane's would be
+ * the misleading half.
+ */
+function groupRateLabel(groupId: number, groups: readonly ApixdCatalogGroup[]): string {
+  if (groupId === APIXD_FREE_GROUP_ID) return ''
+  const group = groups.find(entry => entry.id === groupId)
+  if (group !== undefined) return multiplierLabel(group.rateMultiplier)
+  return ''
+}
+
+/**
+ * Model ids from one listing answer, tolerantly.
+ *
+ * apixd speaks the OpenAI dialect (`{data:[{id}]}`), but the reader accepts the
+ * two other spellings the aggregate lane already has to cope with so that a
+ * proxy in front of the vendor cannot turn a working key into "no models".
+ */
+function listingIds(payload: unknown): string[] | null {
+  const record = (value: unknown): Record<string, unknown> | null =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+  const rows = Array.isArray(payload)
+    ? payload
+    : Array.isArray(record(payload)?.['data'])
+      ? record(payload)?.['data'] as unknown[]
+      : Array.isArray(record(payload)?.['models'])
+        ? record(payload)?.['models'] as unknown[]
+        : null
+  if (rows === null) return null
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const entry = typeof row === 'string' ? { id: row } : record(row)
+    if (entry === null) continue
+    for (const field of ['id', 'name', 'model']) {
+      const value = typeof entry[field] === 'string' ? (entry[field] as string).trim() : ''
+      if (value !== '') {
+        seen.add(value)
+        break
+      }
+    }
+  }
+  return [...seen]
+}
+
+const APIXD_MODELS_TIMEOUT_MS = 15_000
+
+/**
+ * One key's live model listing, or `null` when the round failed.
+ *
+ * INFERENCE, NOT PORTAL. This is `https://api.apixd.top/v1/models` with
+ * `Authorization: Bearer <key>` — the endpoint a real turn uses — so the ids it
+ * returns are exactly the ids that turn will accept. The portal cookie is not
+ * attached and does not need to be: a key on its own is enough.
+ *
+ * Nothing from the response is logged, and the body never reaches a message:
+ * a vendor that echoes the rejected credential back would otherwise put it in
+ * the host's durable log.
+ */
+async function listModelIdsForKey(key: string): Promise<string[] | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), APIXD_MODELS_TIMEOUT_MS)
+  try {
+    const response = await fetch(`${APIXD_INFERENCE_BASE}/models`, {
+      headers: { accept: 'application/json', authorization: `Bearer ${key}` },
+      redirect: 'error',
+      signal: controller.signal,
+    })
+    if (!response.ok) return null
+    return listingIds(JSON.parse(await response.text()) as unknown)
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * The best display name this side can produce for a model id.
+ *
+ * THREE SOURCES, IN ORDER
+ *
+ *  1. The registry's own name for the five seeded models (`GLM 5.4`,
+ *     `Kimi K3.1 Pro`) — matched case-insensitively, because the vendor lists
+ *     `glm-5.4` while the registry records `GLM-5.4`.
+ *  2. `prettyModelName` for everything a live listing returns. Without it a
+ *     dated row (`deepseek-v4.1-flash-1214`) and every newly added vendor row
+ *     printed as the bare lowercase id — the same shape the official channels
+ *     print as `DeepSeek-V4.1-Flash-1214`.
+ *  3. The id itself, when even the formatter declines (`vendor:model`).
+ *
+ * DISPLAY ONLY. What goes on the wire is the id from `discovered`, which this
+ * never touches.
+ */
+function registryModelLabel(modelId: string): string {
+  const wanted = modelId.trim().toLowerCase()
+  const declared = getProvider('apixd')?.models.find(model => model.id.trim().toLowerCase() === wanted)
+  if (declared !== undefined && declared.name.trim() !== '') return declared.name.trim()
+  return prettyModelName(modelId)
+}
+
+/**
+ * Publish what the BOUND KEYS actually serve, with their groups' rates.
+ *
+ * THE BREAK THIS FIXES
+ *
+ * The lane's registry entry carries five seed models because, at registration
+ * time, nobody knows which groups this account bought. Before this ran, a user
+ * who bound a key saw those five seeds and nothing else until a DSH restart —
+ * and after a restart, still only the seeds, because nothing ever asked the
+ * vendor. Reading `/v1/models` per key is the only honest source.
+ *
+ * WHAT IS WRITTEN, AND WHAT IS NOT
+ *
+ *  - `discovered` — the union of the keys' listings, which is the roster the
+ *    picker draws from. Never `models`: that field is the user's own CHOICE, and
+ *    writing a fetch into it would silently re-enable everything they unticked.
+ *  - `modelLabels` — display only. The same model is often sold by several
+ *    groups at different multipliers and the picker has one row per id, so the
+ *    label lists the PAID rate it is sold at (`· x0.09`). The free lane `#91`
+ *    contributes nothing: its rows are paid with daily points, so a rate there
+ *    would be a price it never charges. `id` is untouched either way.
+ *  - `modelKeys` — model id → the tails of the keys that listed it. The vendor
+ *    refuses a model that a key's group does not carry, so the forwarding path
+ *    puts a matching key first instead of spending the turn on key 0.
+ *
+ * A round where EVERY key failed writes nothing: a flaky listing must not delete
+ * a roster the user can actually use. A round that answered with an empty
+ * listing is authoritative and does clear it.
+ */
+export async function syncApixdModels(): Promise<void> {
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  if (setting === undefined) return
+  const keys = providerApiKeys(setting)
+  if (keys.length === 0) return
+  const settings = readApixdSettingsSync()
+  const owner = parseOwnerMemberId(setting.ownerMemberId)
+  // Two known, unequal ids: these keys are another account's and
+  // `reconcileKeyOwnership` is about to drop them. Publishing their roster in
+  // the meantime would put a second account's models in this picker.
+  if (owner > 0 && settings.memberId > 0 && owner !== settings.memberId) return
+  // Which group each key was issued for. A failed read only costs the rate
+  // label, so it is not fatal to the round.
+  const groupOfKey = new Map<string, number>()
+  if (settings.session.trim() !== '') {
+    try {
+      for (const row of await readKeys(settings.session)) {
+        if (row.suffix.trim() !== '') groupOfKey.set(row.suffix.trim().toLowerCase(), row.groupId)
+      }
+    } catch {
+      // Rate labels drop out (no group id, so no rate); the roster still publishes.
+    }
+  }
+  const groups = settings.catalog?.groups ?? []
+  const ids = new Set<string>()
+  const ratesByModel = new Map<string, string[]>()
+  const tailsByModel = new Map<string, string[]>()
+  let answered = 0
+  for (const key of keys) {
+    const listed = await listModelIdsForKey(key)
+    if (listed === null) continue
+    answered += 1
+    const tail = keyTail(key)
+    // No group id means the `/keys` read failed. Leaving the rate off is the
+    // honest answer; assuming #91 would label a paid line as free.
+    const groupId = groupOfKey.get(tail)
+    const rate = groupId === undefined ? '' : groupRateLabel(groupId, groups)
+    for (const modelId of listed) {
+      ids.add(modelId)
+      if (rate !== '') {
+        const rates = ratesByModel.get(modelId) ?? []
+        if (!rates.includes(rate)) rates.push(rate)
+        ratesByModel.set(modelId, rates)
+      }
+      const tails = tailsByModel.get(modelId) ?? []
+      if (!tails.includes(tail)) tails.push(tail)
+      tailsByModel.set(modelId, tails)
+    }
+  }
+  if (answered === 0) return
+  const modelLabels: Record<string, string> = {}
+  for (const modelId of ids) {
+    const rates = ratesByModel.get(modelId) ?? []
+    const name = registryModelLabel(modelId)
+    // A label is written even when no rate is known: the pretty name is the
+    // whole point, and `· x?` would be a wrong claim where the bare name is not.
+    modelLabels[modelId] = rates.length === 0 ? name : `${name} · ${rates.join(' / ')}`
+  }
+  const modelKeys: Record<string, string[]> = {}
+  for (const [modelId, tails] of tailsByModel) modelKeys[modelId] = tails
+  await updateProviderSetting('apixd', {
+    discovered: [...ids],
+    modelLabels,
+    modelKeys,
+  })
+  notifyBindingChanged()
+}
+
+/**
+ * Whether the published roster has never been filled in for the keys on disk.
+ *
+ * The one case `syncApixdModels` cannot reach on its own: a user who bound keys
+ * BEFORE this version existed never creates or deletes one afterwards, so
+ * nothing would ever ask the vendor and the picker would keep showing the
+ * registry's seeds. Startup calls this and refreshes once; every later change
+ * comes from the adoption/removal paths, so no timer is needed.
+ */
+export function apixdModelsStale(): boolean {
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  if (setting === undefined) return false
+  if (providerApiKeys(setting).length === 0) return false
+  return (setting.discovered?.length ?? 0) === 0
 }
 
 /**

@@ -305,6 +305,38 @@ export interface ProviderSetting {
    * "2 of 85 chosen" and re-widen a narrowed set after a refetch.
    */
   discovered?: readonly string[]
+  /**
+   * Display label per model id, when the registry's own name is not enough.
+   *
+   * `xd apixd` writes this. Its models are sold per GROUP, one model is often
+   * listed by several groups at different multipliers, and the picker draws one
+   * row per model id — so the label carries the PAID rate
+   * (`DeepSeek V4 Pro · x0.09`) and the user can tell which line they are
+   * choosing. A free quota group contributes no suffix: its rows are paid with
+   * daily points, and a rate there would name a price it never charges. The
+   * separator and the `xN.NN` spelling are the ones every other lane already
+   * uses (see `DISPLAY_SEPARATOR` in `adapter.ts`).
+   *
+   * DISPLAY ONLY. Routing reads `id`; `rowOf` in `aggregate.ts` puts this string
+   * into `name` and nothing else, so a label can never change which model is
+   * requested, billed or logged.
+   */
+  modelLabels?: Readonly<Record<string, string>>
+  /**
+   * Which keys can serve which model, named by KEY TAIL (last four characters).
+   *
+   * A vendor that sells one model through several groups issues one key per
+   * group, and its own gateway refuses a model the key's group does not carry.
+   * Rotation order alone then wastes the turn on a key that cannot answer:
+   * apixd lists `GLM-5.4` in the paid group only, so the free group's key
+   * answers "model not found" — and the retry loop deliberately does not retry
+   * a 404, so the turn fails with a message about the model, not the key.
+   *
+   * Tails rather than whole keys on purpose: this document already stores the
+   * keys, and a second copy would go stale the moment one is deleted upstream.
+   * A tail that matches no stored key simply contributes nothing.
+   */
+  modelKeys?: Readonly<Record<string, readonly string[]>>
   addedAt?: string
   /**
    * Which account the stored keys belong to (`/bootstrap` member id).

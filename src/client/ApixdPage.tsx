@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   APIXD_BOOTSTRAP_PATH,
   APIXD_CATALOG_PATH,
+  APIXD_FREE_GROUP_ID,
   APIXD_KEYS_PATH,
   APIXD_KEYS_TEST_PATH,
   APIXD_LOGIN_PATH,
@@ -40,6 +41,7 @@ import {
   formatLatency,
   formatMultiplier,
   formatYuan,
+  pickerGroups,
   type ApixdAccountSnapshot,
   type ApixdCatalogGroup,
   type ApixdKey,
@@ -51,7 +53,7 @@ import {
 } from '../apixd.ts'
 
 /** Common groups first: the cheap free lanes are what a new user wants. */
-const PINNED_GROUPS = [91]
+const PINNED_GROUPS = [APIXD_FREE_GROUP_ID]
 
 /** The domestic lanes are not a `platform` value, so the tab carries its own token. */
 const MAINLAND_TAB = '__mainland'
@@ -615,7 +617,11 @@ export function ApixdPage() {
 
   const visibleGroups = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const filtered = groups.filter(group => {
+    // `#91` is a welfare lane the public catalog usually omits; `pickerGroups`
+    // adds it back (and never twice). Everything below — search, platform tab,
+    // pinning — then treats it like any other group, so creating a key in it
+    // needs no special path.
+    const filtered = pickerGroups(groups).filter(group => {
       if (platform === MAINLAND_TAB) {
         if (!isMainlandGroup(group)) return false
       } else if (platform !== '' && group.platform !== platform) return false
@@ -1002,10 +1008,10 @@ export function ApixdPage() {
                     // The free lane (#91) is a welfare group the public catalog
                     // does not list, so a missing entry is expected there — show
                     // its real name instead of a misleading "0 款模型".
-                    const missingName = key.groupId === 91 ? '免费国模体验组' : `分组 #${String(key.groupId)}`
+                    const missingName = key.groupId === APIXD_FREE_GROUP_ID ? '免费国模体验组' : `分组 #${String(key.groupId)}`
                     const groupName = group?.name ?? missingName
                     const models = group?.models.length
-                    const isFreeLane = group?.subscriptionType === 'subscription' || key.groupId === 91
+                    const isFreeLane = group?.subscriptionType === 'subscription' || key.groupId === APIXD_FREE_GROUP_ID
                     const subline = group === undefined
                       ? `每日签到免费积分池 · 并发 ${String(key.currentConcurrency)} · 余额接续：${key.walletFallback ? '开' : '关'}`
                       : `${String(models ?? 0)} 款模型 · 并发 ${String(key.currentConcurrency)} · 余额接续：${key.walletFallback ? '开' : '关'}`
@@ -1183,6 +1189,10 @@ export function ApixdPage() {
               const existing = keys.find(key => key.groupId === group.id)
               const confirming = confirmGroup === group.id
               const cheap = group.rateMultiplier > 0 && group.rateMultiplier <= 0.2
+              // The synthesised free-lane card carries no roster (the vendor does
+              // not publish one), so it shows a purpose line instead of a count,
+              // and its own badge wording instead of a bare `1×`.
+              const freeLane = group.id === APIXD_FREE_GROUP_ID && group.models.length === 0
               return (
                 <div
                   className="acct"
@@ -1191,7 +1201,9 @@ export function ApixdPage() {
                 >
                   <div className="acct-head" style={{ gap: '6px', minWidth: 0, alignItems: 'baseline' }}>
                     <span className="acct-name" title={group.name} style={{ whiteSpace: 'normal' }}>{group.name}</span>
-                    <span className="badge" data-kind={cheap ? 'free' : undefined}>{formatMultiplier(group.rateMultiplier)}</span>
+                    <span className="badge" data-kind={freeLane || cheap ? 'free' : undefined}>
+                      {freeLane ? '免费积分 1×' : formatMultiplier(group.rateMultiplier)}
+                    </span>
                   </div>
                   <div
                     style={{
@@ -1205,7 +1217,7 @@ export function ApixdPage() {
                     }}
                   >
                     <span>{`#${String(group.id)}`}</span>
-                    <span>{`${platformLabel(group.platform)} · ${String(group.models.length)} 款模型`}</span>
+                    <span>{freeLane ? '每日签到积分池' : `${platformLabel(group.platform)} · ${String(group.models.length)} 款模型`}</span>
                     {group.subscriptionType !== '' && <span className="badge">{group.subscriptionType}</span>}
                     {group.exclusive && <span className="badge">独享</span>}
                   </div>

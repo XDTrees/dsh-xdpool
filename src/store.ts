@@ -166,6 +166,17 @@ function normalizeSetting(raw: unknown): ProviderSetting {
     const discovered = stringList(value.discovered)
     if (discovered.length > 0) setting.discovered = discovered
   }
+  // Display label and per-model key tails (`xd apixd`). Both are written by
+  // `syncApixdModels`; without this pass-through the next unrelated save would
+  // rewrite `aggregate.json` from this normalized view and drop them, which is
+  // the same silent-loss shape the top-level preservation exists to prevent.
+  const modelLabels = recordMap(value.modelLabels, entry => text(entry) || undefined)
+  if (modelLabels !== undefined) setting.modelLabels = modelLabels
+  const modelKeys = recordMap(value.modelKeys, entry => {
+    const tails = stringList(entry)
+    return tails.length > 0 ? tails : undefined
+  })
+  if (modelKeys !== undefined) setting.modelKeys = modelKeys
   const addedAt = text(value.addedAt)
   if (addedAt !== '') setting.addedAt = addedAt
   // Which account the keys belong to. Kept, not derived: without it every read
@@ -174,6 +185,29 @@ function normalizeSetting(raw: unknown): ProviderSetting {
   const ownerMemberId = text(value.ownerMemberId)
   if (ownerMemberId !== '') setting.ownerMemberId = ownerMemberId
   return setting
+}
+/**
+ * A `Record<string, T>` read from an untrusted value, keeping only the entries
+ * whose key AND value are usable.
+ *
+ * `undefined` when nothing survives rather than `{}`: every caller here writes
+ * the result back into a settings object, and an empty map would be stored as a
+ * field that says nothing — the same reason `discovered: []` deletes the field.
+ */
+function recordMap<T>(
+  value: unknown,
+  read: (entry: unknown) => T | undefined,
+): Record<string, T> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, T> = {}
+  for (const [rawKey, rawEntry] of Object.entries(value as Record<string, unknown>)) {
+    const key = text(rawKey)
+    if (key === '') continue
+    const entry = read(rawEntry)
+    if (entry === undefined) continue
+    out[key] = entry
+  }
+  return Object.keys(out).length === 0 ? undefined : out
 }
 /** A de-duplicated list of non-empty trimmed strings from an untrusted array. */
 function stringList(value: unknown): string[] {
@@ -542,6 +576,22 @@ export async function updateProviderSetting(
       const discovered = stringList(patch.discovered)
       if (discovered.length === 0) delete after.discovered
       else after.discovered = discovered
+    }
+    // Display-only label map, and the per-model key tails that decide which key
+    // leads a turn. Both are cleared by writing an empty map, the same way an
+    // empty `apiKey` clears the pair — a stored `{}` would read as "set".
+    if (patch.modelLabels !== undefined) {
+      const labels = recordMap(patch.modelLabels, entry => text(entry) || undefined)
+      if (labels === undefined) delete after.modelLabels
+      else after.modelLabels = labels
+    }
+    if (patch.modelKeys !== undefined) {
+      const tails = recordMap(patch.modelKeys, entry => {
+        const list = stringList(entry)
+        return list.length > 0 ? list : undefined
+      })
+      if (tails === undefined) delete after.modelKeys
+      else after.modelKeys = tails
     }
     if (patch.ownerMemberId !== undefined) {
       // Which account owns the keys (see `ProviderSetting.ownerMemberId`).

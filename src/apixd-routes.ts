@@ -49,6 +49,7 @@ import {
   readStatsSection,
   reconcileKeyOwnership,
   signOutApixd,
+  syncApixdModels,
   testKey,
 } from './apixd-portal.ts'
 import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from './apixd-login.ts'
@@ -159,6 +160,11 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
             // Anything stamped for a different account is dropped as the new
             // session lands, not on some later page visit.
             await reconcileKeyOwnership()
+            // Keys that survived that check were bound before this session
+            // existed (a rebind, or a restart that lost the roster). Re-publish
+            // their models now so the picker matches `aggregate.json` without
+            // waiting for the next key to be created.
+            await syncApixdModels().catch(() => { /* the roster is a cache, never a gate */ })
             // The answer is a boolean on purpose: the card must be able to tell
             // "saved" from "saved wrong" without ever holding the value again.
             return json(res, 200, { configured: true })
@@ -266,7 +272,12 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
               const suffix = typeof body['suffix'] === 'string' ? body['suffix'] : ''
               // The upstream call is made first inside `deleteKey`: a refusal
               // leaves the local binding untouched.
-              return json(res, 200, await deleteKey(id, suffix))
+              const outcome = await deleteKey(id, suffix)
+              // The roster follows the keys: the deleted key's group may have
+              // been the only one serving some models. A failed round keeps the
+              // published list rather than emptying the picker.
+              await syncApixdModels().catch(() => { /* see above */ })
+              return json(res, 200, outcome)
             }).catch(error => failure(res, error))
             return
           }
@@ -275,6 +286,10 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
             const groupId = Number(body['groupId'] ?? body['group_id'] ?? 0)
             const name = typeof body['name'] === 'string' ? body['name'] : ''
             const row = await createKeyForGroup(groupId, name)
+            // Publish the new key's models (and this group's rate) straight
+            // away: the picker is built from `aggregate.json`, and nothing else
+            // tells the host that a vendor it already knew about just grew.
+            await syncApixdModels().catch(() => { /* the key is bound either way */ })
             return json(res, 200, { item: row, bound: true })
           }).catch(error => failure(res, error))
           return

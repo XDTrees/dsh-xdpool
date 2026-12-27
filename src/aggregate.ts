@@ -198,6 +198,15 @@ export interface ResolvedAggregateProvider {
    * paste several.
    */
   apiKeys: readonly string[]
+  /**
+   * Which of those keys can serve which model, by key tail.
+   *
+   * Carried through from the provider's setting so the forwarding path can put
+   * a model's own key first without re-reading the store: a vendor that sells
+   * one model through several groups refuses it on the other groups' keys, and
+   * rotation alone would spend the turn on a key that cannot answer it.
+   */
+  modelKeys?: Readonly<Record<string, readonly string[]>>
   baseUrl: string
   format: ProviderFormat
   wire: AggregateWire
@@ -296,6 +305,7 @@ export function resolveAggregateProvider(
      * instead of failing the request.
      */
     apiKeys,
+    ...setting.modelKeys === undefined ? {} : { modelKeys: setting.modelKeys },
     baseUrl,
     format: provider.format,
     wire: WIRE_BY_FORMAT[provider.format],
@@ -310,6 +320,16 @@ export interface AggregateModelRow {
   id: string
   /** Display name: the provider's own name plus the row's label. */
   name: string
+  /**
+   * The row's own label, WITHOUT the vendor prefix.
+   *
+   * A vendor with a picker group of its own (`APIXD`) already says its name in
+   * the group header, so repeating it on all eighty rows is noise — the same
+   * reason the ` · vendorId` suffix is dropped there. Kept on the row rather
+   * than recomputed by the adapter, because the adapter cannot see
+   * `ProviderSetting.modelLabels`.
+   */
+  label: string
   providerId: string
   modelId: string
   contextWindow: number
@@ -382,13 +402,30 @@ function stringList(value: readonly string[] | undefined): string[] {
  * window, and none carries an output ceiling — the registry records ids and
  * published capacities, not a serving contract).
  */
-function rowOf(provider: ProviderRecord, modelId: string, source: 'static' | 'discovered'): AggregateModelRow {
+function rowOf(
+  provider: ProviderRecord,
+  modelId: string,
+  source: 'static' | 'discovered',
+  setting: ProviderSetting,
+): AggregateModelRow {
   const declared = provider.models.find(model => model.id === modelId)
   const contextWindow = number(declared?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW
-  const label = text(declared?.name) !== '' ? text(declared?.name) : modelId
+  const registryName = text(declared?.name) !== '' ? text(declared?.name) : modelId
+  /**
+   * A stored label wins over the registry's name.
+   *
+   * It carries what the registry cannot know: which SELLING GROUP the model is
+   * reachable through and at what paid multiplier (`DeepSeek V4 Pro · x0.09`).
+   * A free quota group contributes no suffix, so a model sold by both prints the
+   * paid rate alone. The name is display only — `id` below is what the request
+   * is built from — so this cannot move traffic, it just stops one id from
+   * reading as if it had one price.
+   */
+  const label = text(setting.modelLabels?.[modelId]) || registryName
   return {
     id: providerModelId(provider.id, modelId),
     name: `${provider.name} ${label}`,
+    label,
     providerId: provider.id,
     modelId,
     contextWindow,
@@ -422,7 +459,7 @@ export function buildAggregateCatalog(store: AggregateStore): AggregateModelRow[
     if (!providerEnabled(provider, setting)) continue
     if (effectiveChatUrl(provider, setting) === null) continue
     const { ids, source } = modelIdsFor(provider, setting)
-    for (const modelId of ids) rows.push(rowOf(provider, modelId, source))
+    for (const modelId of ids) rows.push(rowOf(provider, modelId, source, setting))
   }
   return rows
 }
@@ -485,6 +522,28 @@ export class AggregateCatalog {
   /** Only the third-party rows, which is what the aggregate resolver needs. */
   providerRows(): readonly AggregateModelRow[] {
     return this.rows
+  }
+  /**
+   * The rows of ONE vendor, for a picker group that vendor owns.
+   *
+   * `xd apixd` gets its own group (`APIXD`) because its rows are the only ones
+   * whose display name is maintained here — a rate per selling group — and
+   * mixing them into one seventy-vendor list buried that. The rows themselves
+   * are unchanged: `rowsExceptVendor` plus this must always cover `providerRows`
+   * exactly once, which is why both read the same snapshot.
+   */
+  rowsOfVendor(providerId: string): readonly AggregateModelRow[] {
+    return this.rows.filter(row => row.providerId === providerId)
+  }
+  /**
+   * Every third-party row EXCEPT one vendor's.
+   *
+   * The complement of {@link rowsOfVendor}, and the only correct way to keep
+   * one vendor out of the shared group: filtering the picker's output instead
+   * would leave the shared group claiming a row it no longer serves.
+   */
+  rowsExceptVendor(providerId: string): readonly AggregateModelRow[] {
+    return this.rows.filter(row => row.providerId !== providerId)
   }
   /** Only the chain rows. */
   comboRows(): readonly ComboModelRow[] {
@@ -815,6 +874,37 @@ export interface AggregateForwardResult {
   status: number
 }
 /**
+ * Put the keys that actually carry this model first.
+ *
+ * The rotation below is a RETRY order, so key 0 is tried first and a 404 is not
+ * retried (a wrong model is not a wrong credential). A vendor that sells one
+ * model through several groups therefore fails the turn outright when key 0
+ * belongs to a group that does not carry it — apixd's free group has no
+ * `GLM-5.4`, so an unbriefed rotation answered `model not found` for a model the
+ * account had paid for.
+ *
+ * Tails rather than whole keys, and only a REORDER: every key stays in the list,
+ * so a refusal still falls through to the rest exactly as before. When nothing
+ * matches — no stored tails, or keys replaced since the roster was written —
+ * the stored order is returned untouched.
+ */
+export function orderKeysForModel(
+  keys: readonly string[],
+  tails: readonly string[] | undefined,
+): readonly string[] {
+  if (keys.length < 2 || tails === undefined || tails.length === 0) return keys
+  const wanted = tails.map(tail => tail.trim().toLowerCase()).filter(tail => tail !== '')
+  if (wanted.length === 0) return keys
+  const preferred: string[] = []
+  const others: string[] = []
+  for (const key of keys) {
+    const lower = key.toLowerCase()
+    if (wanted.some(tail => lower.endsWith(tail))) preferred.push(key)
+    else others.push(key)
+  }
+  return preferred.length === 0 ? keys : [...preferred, ...others]
+}
+/**
  * POST one streaming completion to the provider.
  *
  * `onData` receives one SSE `data:` payload per provider frame, in order, and
@@ -913,7 +1003,8 @@ export async function forwardAggregateStreamed(
      * wait. Keys are tried in order and each at most once, so the attempt count is
      * bounded by how many the user pasted.
      */
-    const keys = resolved.apiKeys.length === 0 ? [''] : resolved.apiKeys
+    const ordered = orderKeysForModel(resolved.apiKeys, resolved.modelKeys?.[model])
+    const keys = ordered.length === 0 ? [''] : ordered
     let response!: Response
     let usedKey = resolved.apiKey
     for (const [index, key] of keys.entries()) {

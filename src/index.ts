@@ -57,6 +57,7 @@ import {
 import {
   POOL_NAME_BY_REGION,
   POOL_PROVIDER_BY_REGION,
+  XDPOOL_APIXD_PROVIDER,
   XDPOOL_AGGREGATE_PROVIDER,
   XDPOOL_FREE_PROVIDER,
   XDPOOL_GLOBAL_PROVIDER,
@@ -98,6 +99,8 @@ import {
 } from './store.ts'
 import { aggregateStatusOf, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
 import { registerApixdRoutes } from './apixd-routes.ts'
+import { apixdModelsStale, onApixdBindingChanged, syncApixdModels } from './apixd-portal.ts'
+import { APIXD_PROVIDER_ID } from './apixd.ts'
 import type {
   PoolWebAggregatePatch,
   PoolWebAggregateProbe,
@@ -3192,6 +3195,47 @@ function canonicalJson(value: unknown): string {
             catalog: aggregateCatalog,
             providerId: XDPOOL_AGGREGATE_PROVIDER,
             displayName: '聚合渠道',
+            // `XD apixd` has a group of its own (below), so this one names its
+            // complement. Chains stay here: a chain is a route over several
+            // vendors, and one of its members may well be apixd — filtering the
+            // member list would silently break it.
+            aggregateRows: catalog => [
+              ...catalog.rowsExceptVendor(APIXD_PROVIDER_ID),
+              ...catalog.comboRows(),
+            ],
+          }),
+          /**
+           * `XD apixd`, as its own picker group.
+           *
+           * WHY A FOURTH REGISTRATION RATHER THAN A ROW IN THE AGGREGATE GROUP
+           *
+           * apixd is the one aggregate vendor whose rows are maintained here: a
+           * per-selling-group rate (`· x0.09`) and a single-account rule. In a
+           * seventy-vendor list that read as one more anonymous row with a
+           * number nobody could attribute. As its own group the header says
+           * `APIXD` once, and the rows can drop both the vendor prefix and the
+           * ` · apixd` suffix they were carrying.
+           *
+           * Nothing about routing changes: the rows still publish
+           * `apixd/<model>`, the shim still parses that prefix, and both groups
+           * share `shims.cn` exactly as `free` already does.
+           */
+          apixd: createWorkBuddyAdapter({
+            ctx,
+            shim: shims.cn,
+            catalog: aggregateCatalog,
+            providerId: XDPOOL_APIXD_PROVIDER,
+            displayName: 'APIXD',
+            aggregateRows: catalog => catalog.rowsOfVendor(APIXD_PROVIDER_ID),
+            bareVendorName: true,
+            /**
+             * No key, no group — the same rule the two pool lanes follow (#204).
+             *
+             * An empty `APIXD` heading in the picker would read as "this vendor
+             * is configured and broken", which is exactly the state a machine
+             * that never bound an apixd key is NOT in.
+             */
+            hasAccounts: () => aggregateCatalog.rowsOfVendor(APIXD_PROVIDER_ID).length > 0,
           }),
           // The免密 lane: a pooled gateway credential with a per-session quota.
           // Its own provider id keeps that shared quota out of the pool's cooldown
@@ -3214,6 +3258,7 @@ function canonicalJson(value: unknown): string {
         let releaseAdapterCn: AdapterHandle | undefined
         let releaseAdapterGlobal: AdapterHandle | undefined
         let releaseAdapterAggregate: AdapterHandle | undefined
+        let releaseAdapterApixd: AdapterHandle | undefined
         let releaseAdapterFree: AdapterHandle | undefined
         let releaseAdapterDoubao: AdapterHandle | undefined
         let releaseAdapterMarvis: AdapterHandle | undefined
@@ -3268,6 +3313,10 @@ function canonicalJson(value: unknown): string {
           releaseAdapterAggregate = ctx.llm.registerAdapter(
             [XDPOOL_AGGREGATE_PROVIDER],
             adaptersByRegion.aggregate.adapter,
+          )
+          releaseAdapterApixd = ctx.llm.registerAdapter(
+            [XDPOOL_APIXD_PROVIDER],
+            adaptersByRegion.apixd.adapter,
           )
           // The free lane registers in the SAME try as the three pool adapters,
           // deliberately. It is the same kind of thing — a pi-ai provider over
@@ -3439,6 +3488,7 @@ function canonicalJson(value: unknown): string {
             releaseAdapterCn,
             releaseAdapterGlobal,
             releaseAdapterAggregate,
+            releaseAdapterApixd,
             releaseAdapterFree,
             releaseAdapterDoubao,
             releaseAdapterMarvis,
@@ -3519,6 +3569,7 @@ function canonicalJson(value: unknown): string {
           adaptersByRegion.cn.invalidate()
           adaptersByRegion.global.invalidate()
           adaptersByRegion.aggregate.invalidate()
+          adaptersByRegion.apixd.invalidate()
           adaptersByRegion.free.invalidate()
           // `invalidate()` only swaps the adapter's own snapshot. The host keeps
           // a second snapshot keyed by the identity of our `profiles` map, and
@@ -3531,6 +3582,7 @@ function canonicalJson(value: unknown): string {
             [releaseAdapterCn, [POOL_PROVIDER_BY_REGION.cn]],
             [releaseAdapterGlobal, [POOL_PROVIDER_BY_REGION.global]],
             [releaseAdapterAggregate, [XDPOOL_AGGREGATE_PROVIDER]],
+            [releaseAdapterApixd, [XDPOOL_APIXD_PROVIDER]],
             [releaseAdapterFree, [XDPOOL_FREE_PROVIDER]],
           ] as const) {
             if (handle === undefined) continue
@@ -3553,6 +3605,38 @@ function canonicalJson(value: unknown): string {
         ctx.effect(() => aggregateCatalog.onChange(() => {
           invalidateCatalog()
         }))
+        /**
+         * …and the same for the one lane that writes `aggregate.json` OUTSIDE
+         * the settings routes.
+         *
+         * `xd apixd` adopts a key inside the portal module (a created key, or a
+         * `reconcileKeyOwnership` drop on an ordinary card read), so none of the
+         * paths above ever runs for it: the roster stayed at whatever startup
+         * built — typically nothing, because no key existed then. That is the
+         * whole "I bound an apixd key and DSH still cannot see its models"
+         * report, and it needs no new cache: `refresh()` reads the store, and
+         * `onChange` above publishes the difference to the host.
+         */
+        ctx.effect(() => onApixdBindingChanged(() => {
+          void aggregateCatalog.refresh().catch((error: unknown) => {
+            ctx.logger.warn('dsh-xdpool: aggregate roster refresh after a binding change failed', error)
+          })
+        }))
+        /**
+         * One catch-up round for the installs this version inherits.
+         *
+         * A user who bound an apixd key before this ran will never create or
+         * delete another one, so no adoption path would ever publish their
+         * roster: they would keep seeing the registry's five seed models. The
+         * read happens only while `discovered` is empty, so a normal start makes
+         * no upstream call at all — and the subscription above is already in
+         * place, so the rows land in the picker without a second restart.
+         */
+        if (apixdModelsStale()) {
+          void syncApixdModels().catch((error: unknown) => {
+            ctx.logger.warn('dsh-xdpool: apixd model roster sync at startup failed', error)
+          })
+        }
         /**
          * The two gateway catalogues get the same treatment, which they never had.
          *
@@ -3584,6 +3668,7 @@ function canonicalJson(value: unknown): string {
             releaseAdapterCn,
             releaseAdapterGlobal,
             releaseAdapterAggregate,
+            releaseAdapterApixd,
             releaseAdapterFree,
             releaseAdapterDoubao,
             releaseAdapterMarvis,
@@ -3626,9 +3711,29 @@ function canonicalJson(value: unknown): string {
             // directly, so hiding it from the picker would make it reachable only
             // by typing its id. The shared fields are read off a union rather than
             // cast, so a new field on either kind has to be accounted for.
-            return aggregateCatalog.current().map(row => ({
+            //
+            // The apixd rows are absent because this route no longer SERVES
+            // them — see the `xdpool-apixd` branch below. Answering with the
+            // whole lane here would list every apixd model in both groups.
+            return [
+              ...aggregateCatalog.rowsExceptVendor(APIXD_PROVIDER_ID),
+              ...aggregateCatalog.comboRows(),
+            ].map(row => ({
               id: row.id,
               name: row.name,
+              contextWindow: row.contextWindow,
+              maxTokens: row.maxOutputTokens,
+              inputModalities: row.supportsImages ? ['text', 'image'] : ['text'],
+            }))
+          }
+          if (request.provider === XDPOOL_APIXD_PROVIDER) {
+            // Same rows as the adapter, and the same bare label: this route is
+            // how the picker asks for a provider's catalogue, so answering with
+            // the prefixed `XD apixd … · apixd` form here would undo the split
+            // in the one place the user actually reads.
+            return aggregateCatalog.rowsOfVendor(APIXD_PROVIDER_ID).map(row => ({
+              id: row.id,
+              name: row.label,
               contextWindow: row.contextWindow,
               maxTokens: row.maxOutputTokens,
               inputModalities: row.supportsImages ? ['text', 'image'] : ['text'],

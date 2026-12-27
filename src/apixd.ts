@@ -26,6 +26,25 @@ export const APIXD_REWARDS_URL = 'https://apixd.top/rewards'
  * session: a request carries the user's own `sk-…` key and nothing else.
  */
 export const APIXD_INFERENCE_BASE = 'https://api.apixd.top/v1'
+/**
+ * The welfare group whose free domestic quota the card reads (`group91`).
+ *
+ * It is pinned here because the PUBLIC catalog does not always list it: the
+ * group exists for every signed-in member, yet a catalog read can come back
+ * with 33 of the 34 groups and no #91. Anything that keys off the group id —
+ * the card's fallback name, the roster's rate label — therefore has to know the
+ * number without asking the catalog for it.
+ */
+export const APIXD_FREE_GROUP_ID = 91
+/**
+ * The provider id `xd apixd` is registered under inside `aggregate.json`.
+ *
+ * Distinct from the DSH provider ROUTE (`XDPOOL_APIXD_PROVIDER`) on purpose:
+ * this one names a vendor in the settings document and is the prefix of every
+ * composite model id (`apixd/deepseek-v4.1-flash-1214`), which is what the
+ * loopback shim parses. Changing the route must NOT change this.
+ */
+export const APIXD_PROVIDER_ID = 'apixd'
 
 /**
  * Our own route prefix for the portal adapter.
@@ -564,4 +583,104 @@ export function formatHourLabel(at: number): string {
   }).formatToParts(date)
   const pick = (type: string): string => parts.find(part => part.type === type)?.value ?? ''
   return `${pick('month')}-${pick('day')} ${pick('hour')}:00`
+}
+
+/**
+ * Vendors whose brand casing is not title-case.
+ *
+ * Only the FIRST id segment needs this: `deepseek` → `DeepSeek`, `glm` → `GLM`.
+ * Capitalising each segment would print `Glm-5.3-Flash`, which is not what the
+ * vendor, the official channel or the operator call it.
+ */
+const VENDOR_CASE: Readonly<Record<string, string>> = {
+  deepseek: 'DeepSeek',
+  glm: 'GLM',
+  kimi: 'Kimi',
+  qwen: 'Qwen',
+  minimax: 'MiniMax',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  llama: 'Llama',
+  mistral: 'Mistral',
+  grok: 'Grok',
+  doubao: 'Doubao',
+  ernie: 'Ernie',
+  hunyuan: 'Hunyuan',
+  moonshot: 'Moonshot',
+  step: 'Step',
+  mimo: 'MiMo',
+}
+
+/**
+ * `deepseek-v4.1-flash-1214` → `DeepSeek-V4.1-Flash-1214`, the spelling the
+ * official channels print.
+ *
+ * WHY A FORMATTER AND NOT ONLY A DICTIONARY
+ *
+ * The pool's own tables (`catalog.ts`, the pack's `MODEL_DISPLAY_NAMES`) map a
+ * KNOWN id to a name, and fall back to the raw id otherwise. A gateway that
+ * publishes dated rows (`…-1214`) or a newly added vendor row therefore showed
+ * a bare lowercase id in the picker — which reads as "this plugin does not know
+ * this model", not as a model name.
+ *
+ * Rules, in one line: split on `-`, brand-case the first segment, keep version
+ * tokens (`v4.1`, `5.3`, `1214`) as they are with their dots, title-case the
+ * rest, join with `-`.
+ *
+ * Returns the id UNCHANGED for anything it does not understand — a namespaced
+ * id (`vendor:model`), a path, an id with spaces. A wrong guess would be worse
+ * than the raw id: the picker's text is how a user matches a row to a bill.
+ */
+export function prettyModelName(modelId: string): string {
+  const id = modelId.trim()
+  if (id === '' || !/^[a-z0-9][a-z0-9.+_-]*$/u.test(id)) return id
+  const parts = id.split('-').filter(part => part !== '')
+  if (parts.length === 0) return id
+  const out = parts.map((part, index) => {
+    const brand = index === 0 ? VENDOR_CASE[part.toLowerCase()] : undefined
+    // Capitalising is enough for the rest: a version or a date keeps its digits
+    // and dots (`V4.1`, `5.3`, `1214`), and a word becomes `Flash` / `Pro`.
+    return brand ?? part.charAt(0).toUpperCase() + part.slice(1)
+  })
+  return out.join('-')
+}
+
+/**
+ * The card the group picker draws for the free domestic lane (`#91`).
+ *
+ * WHY IT IS SYNTHESISED RATHER THAN FETCHED
+ *
+ * `#91` exists for every signed-in member, but the PUBLIC catalog routinely
+ * comes back with 33 of the 34 groups and no `#91` — the welfare lane is not
+ * part of the storefront it publishes. Without this card the picker silently
+ * omits the one group a new account is supposed to start with, and the only way
+ * to reach it was to already have a key in it.
+ *
+ * `models` is empty on purpose: the vendor never lists that group's roster
+ * publicly, and inventing names would put models in the picker that the group
+ * may not carry. The card therefore shows a purpose line instead of a count.
+ */
+export const APIXD_FREE_GROUP_CARD: ApixdCatalogGroup = {
+  id: APIXD_FREE_GROUP_ID,
+  name: '免费国模积分 · 国模 · 新人免费体验',
+  platform: 'openai',
+  rateMultiplier: 1,
+  subscriptionType: '',
+  exclusive: false,
+  intro: '当日积分优先，默认用完暂停；开启余额接续后按 #92 计费',
+  tag: '免费',
+  models: [],
+}
+
+/**
+ * The group list the picker draws: the catalog, plus `#91` when it is missing.
+ *
+ * Appended through one function so "does the picker show the free lane" has a
+ * single answer — a card added in the component would be invisible to every
+ * other reader, and a catalog that DOES list the group must not get a second
+ * copy of it.
+ */
+export function pickerGroups(groups: readonly ApixdCatalogGroup[]): ApixdCatalogGroup[] {
+  if (groups.some(group => group.id === APIXD_FREE_GROUP_ID)) return [...groups]
+  return [APIXD_FREE_GROUP_CARD, ...groups]
 }
