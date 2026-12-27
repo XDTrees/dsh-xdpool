@@ -349,19 +349,24 @@ interface ModelDraftEntry {
 function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry> {
   const selection = status.selection
   const enabled = selection.enabledModelIds
-  const images = selection.imageModelIds
+  /**
+   * Image ticks are derived the same way the catalogue derives them: an
+   * EXPLICIT off entry wins, then an explicit on entry, then the vendor flag.
+   *
+   * The old reading made a non-empty `imageModelIds` authoritative in both
+   * directions, so a model the vendor added after that list was saved showed up
+   * unticked and every later save kept it that way — the stale snapshot
+   * re-created itself, which is how kimi-k3.2-flash stayed text-only (issue
+   * #355). Ids that are in neither list are "no opinion", not "off".
+   */
+  const imageOn = new Set(selection.imageModelIds ?? [])
+  const imageOff = new Set(selection.imageOffModelIds ?? [])
   const budgets = selection.contextBudgets
   const out: Record<string, ModelDraftEntry> = {}
   for (const model of status.models) {
     const entry: ModelDraftEntry = {
       enabled: enabled === undefined || enabled.includes(model.id),
-      /*
-       * An EMPTY image list is "the switches were never touched", not "turn
-       * every model off": the card writes that array unconditionally, so
-       * reading it as an explicit off made the tick boxes all start unchecked
-       * and every later save persist that state.
-       */
-      images: images === undefined || images.length === 0 ? model.supportsImages : images.includes(model.id),
+      images: imageOff.has(model.id) ? false : imageOn.has(model.id) ? true : model.supportsImages,
     }
     const budget = budgets?.[model.id]
     if (budget !== undefined) entry.budget = budget
@@ -373,17 +378,16 @@ function draftFromStatus(status: PoolWebStatus): Record<string, ModelDraftEntry>
 function draftIsDirty(status: PoolWebStatus, draft: Record<string, ModelDraftEntry>): boolean {
   const selection = status.selection
   const enabled = new Set(selection.enabledModelIds ?? status.models.filter(m => m.enabled).map(m => m.id))
-  const images = new Set(
-    selection.imageModelIds === undefined || selection.imageModelIds.length === 0
-      ? status.models.filter(m => m.supportsImages).map(m => m.id)
-      : selection.imageModelIds,
-  )
+  const imageOn = new Set(selection.imageModelIds ?? [])
+  const imageOff = new Set(selection.imageOffModelIds ?? [])
   const budgets = selection.contextBudgets ?? {}
   for (const model of status.models) {
     const entry = draft[model.id]
     if (entry === undefined) continue
     if (entry.enabled !== enabled.has(model.id)) return true
-    if (entry.images !== images.has(model.id)) return true
+    // Same precedence as `draftFromStatus`, or a fresh draft would look dirty.
+    const savedImages = imageOff.has(model.id) ? false : imageOn.has(model.id) ? true : model.supportsImages
+    if (entry.images !== savedImages) return true
     const saved = budgets[model.id] ?? model.nativeContextWindow
     const next = entry.budget ?? model.nativeContextWindow
     if (saved !== next) return true
@@ -1197,6 +1201,20 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       // card sat open is not silently dropped by an unrelated save.
       const enabledModelIds = Object.entries(local).filter(([, e]) => e.enabled).map(([id]) => id)
       const imageModelIds = Object.entries(local).filter(([, e]) => e.images).map(([id]) => id)
+      /**
+       * The other half of the image switches: every model the card SHOWED as
+       * image-capable and the user left unticked.
+       *
+       * Without this list a save could only say "these are on", so the next read
+       * had to guess what an absent id meant — and it guessed "off", which is
+       * what turned each newly added upstream model text-only (issue #355).
+       * Restricted to the vendor-capable rows: recording "off" for a text-only
+       * model would be a claim about a switch that does not exist.
+       */
+      const vendorImages = new Set(statusOf(region)?.models.filter(model => model.supportsImages).map(model => model.id) ?? [])
+      const imageOffModelIds = Object.entries(local)
+        .filter(([id, e]) => !e.images && vendorImages.has(id))
+        .map(([id]) => id)
       const contextBudgets: Record<string, number> = {}
       for (const [id, entry] of Object.entries(local)) {
         if (entry.budget !== undefined) contextBudgets[id] = entry.budget
@@ -1207,7 +1225,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       const accepted = await write.call(
         settingsScope,
         MODEL_SELECTION_KEY[region],
-        { enabledModelIds, imageModelIds, contextBudgets },
+        { enabledModelIds, imageModelIds, imageOffModelIds, contextBudgets },
       )
       if (accepted === false) {
         // Keep the draft: the user's ticks are still the thing they meant to

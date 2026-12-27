@@ -481,6 +481,14 @@ export interface Config {
    */
   imageModelIds?: string[]
   /**
+   * Model ids whose image input the user switched OFF.
+   *
+   * The only input that may override an upstream `supportsImages: true`; the ON
+   * list above is additive, so a model added upstream after that list was saved
+   * keeps its vendor capability (issue #355).
+   */
+  imageOffModelIds?: string[]
+  /**
    * Per-model context-window override, keyed by model id. The upstream can
    * advertise more than DSH wants to hand a single turn, so the card lets the
    * user cap a model without touching the catalog.
@@ -589,6 +597,8 @@ export interface Config {
 export interface ModelSelectionConfig {
   enabledModelIds?: string[]
   imageModelIds?: string[]
+  /** Models switched OFF for image input; an absent list means "none off". */
+  imageOffModelIds?: string[]
   contextBudgets?: Record<string, number>
 }
 /**
@@ -703,7 +713,8 @@ function unwrapVolatileDeep<T>(value: T): T {
  */
 const modelSelectionSchema = z.object({
   enabledModelIds: z.array(z.string()).description('Model ids enabled in this region\'s picker (absent = all)'),
-  imageModelIds: z.array(z.string()).description('Model ids accepting image input in this region (absent = follow upstream)'),
+  imageModelIds: z.array(z.string()).description('Model ids switched ON for image input in this region (absent = follow upstream)'),
+  imageOffModelIds: z.array(z.string()).description('Model ids switched OFF for image input in this region (absent = nothing switched off)'),
   contextBudgets: z.dict(z.number().step(1).min(1)).description('Per-model context-window override for this region'),
 })
 /**
@@ -769,6 +780,7 @@ export const Config: z<Config> = z.object({
   creditReserves: asVolatile(z.dict(z.number().step(1).min(0)).default({}).description('Per-account credit floor: stop using an account once its balance reaches this value')),
   enabledModelIds: asVolatile(z.array(z.string()).default([]).description('Legacy shared model-id list; used by a region that has no per-region selection yet')),
   imageModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-id list; used by a region that has no per-region selection yet')),
+  imageOffModelIds: asVolatile(z.array(z.string()).description('Legacy shared image-off list; used by a region that has no per-region selection yet')),
   contextBudgets: asVolatile(z.dict(z.number().step(1).min(1)).default({}).description('Legacy shared context budgets; used by a region with no per-region selection yet')),
   modelSelectionCn: asVolatile(modelSelectionSchema.description('Model selection for the domestic gateway')),
   modelSelectionGlobal: asVolatile(modelSelectionSchema.description('Model selection for the international gateway')),
@@ -1174,7 +1186,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     setSource(source: () => Config) { rawCurrent = source },
     onChange() { applyConfigFromSource() },
   }
-  const applyConfigFromSource = (): void => {    const { authFile, cooldownMs, distribution, disabledAccountIds, creditReserves, enabledModelIds, imageModelIds, contextBudgets, modelSelectionCn, modelSelectionGlobal, automation, freeLane: freeLaneEnabled } = current()
+  const applyConfigFromSource = (): void => {    const { authFile, cooldownMs, distribution, disabledAccountIds, creditReserves, enabledModelIds, imageModelIds, imageOffModelIds, contextBudgets, modelSelectionCn, modelSelectionGlobal, automation, freeLane: freeLaneEnabled } = current()
     // The 免密 lane's switch, applied here with everything else so a save takes
     // effect without a restart. Absent reads as OFF: the lane is a shared
     // third-party endpoint with no key of the user's own, and it used to appear
@@ -1215,6 +1227,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     const legacySelection = legacyModelSelection({
       ...enabledModelIds === undefined ? {} : { enabledModelIds },
       ...imageModelIds === undefined ? {} : { imageModelIds },
+      ...imageOffModelIds === undefined ? {} : { imageOffModelIds },
       ...contextBudgets === undefined ? {} : { contextBudgets },
     })
     // When NEITHER the region key NOR the legacy keys name anything, keep the
@@ -1240,6 +1253,7 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
        */
       const legacyEmpty = legacySelection.enabledModelIds === undefined
         && legacySelection.imageModelIds === undefined
+        && legacySelection.imageOffModelIds === undefined
         && legacySelection.contextBudgets === undefined
       return legacyEmpty ? core.catalogs[region].currentSelection() : legacySelection
     }
@@ -2472,10 +2486,12 @@ function canonicalJson(value: unknown): string {
        * Merging against the selection in force fixes both: the payload IS the
        * complete region selection, so it round-trips exactly and nothing is lost.
        */
-      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
+      const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as { enabledModelIds?: readonly string[]; imageModelIds?: readonly string[]; imageOffModelIds?: readonly string[]; contextBudgets?: Readonly<Record<string, number | undefined>> } | undefined ?? {}
       const payload = {
         enabledModelIds: [...selection.enabledModelIds ?? held.enabledModelIds ?? []],
         imageModelIds: [...selection.imageModelIds ?? held.imageModelIds ?? []],
+        // 关闭清单与开启清单同源：客户端两个都发就都用客户端的，只发一个就保留另一个。
+        imageOffModelIds: [...selection.imageOffModelIds ?? held.imageOffModelIds ?? []],
         contextBudgets: { ...selection.contextBudgets ?? held.contextBudgets ?? {} },
       }
       await setSetting(modelSelectionKeyFor(region), payload, payload)

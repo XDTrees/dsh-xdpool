@@ -3029,8 +3029,14 @@ interface PoolWebIgnoredAccount {
 interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
   enabledModelIds?: readonly string[];
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models switched ON for image input. Additive: absent ids follow the upstream
+   * flag, so a model added upstream after this list was saved keeps its vendor
+   * capability instead of being downgraded to text-only (issue #355).
+   */
   imageModelIds?: readonly string[];
+  /** Models explicitly switched OFF; the only input that overrides upstream. */
+  imageOffModelIds?: readonly string[];
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>;
 }
@@ -3385,24 +3391,26 @@ export declare class WorkBuddyCatalog {
   current(): readonly WorkBuddyModelInfo[];
   /**
    * The models DSH should actually offer, after applying the user's selection:
-   * disabled models are dropped, an explicit image list decides image support,
-   * and a per-model budget caps the advertised window.
+   * disabled models are dropped, the image lists decide image support and a
+   * per-model budget caps the advertised window.
    *
    * An absent `enabledModelIds` means "everything" — a fresh install with no
    * saved selection must not present an empty picker.
    *
-   * IMAGE SUPPORT IS THE USER'S SET, NOT AN OR. The upstream flag is `true` for
-   * essentially every model of this vendor (measured: 15 of 16 on CN, 23 of 23
-   * on international), so `supportsImages || imageSet.has(id)` could only ever
-   * turn the flag ON — un-ticking the box in the card changed nothing, and the
-   * adapter kept advertising `['text','image']`. The checkbox existed and did
-   * not work, which is worse than not offering it.
+   * IMAGE SUPPORT IS NOT A PLAIN OR EITHER. Two earlier readings were both
+   * wrong, in opposite directions:
    *
-   * So when the user HAS saved an image selection, that set is the answer, in
-   * both directions. When they have not (undefined — a fresh install, or a
-   * config written before this fix), the upstream capability stands: silently
-   * disabling image input for everyone who never touched the switch would be a
-   * regression, and the absent case is exactly "no opinion".
+   *   - `supportsImages || imageSet.has(id)` could only ever turn the flag ON,
+   *     so un-ticking the box did nothing and the adapter kept advertising
+   *     `['text','image']` — a checkbox that exists and does not work;
+   *   - `imageSet.has(id)` alone made the saved list authoritative in BOTH
+   *     directions, so a model that appeared upstream after that list was saved
+   *     was absent from it and therefore silently published as text-only
+   *     (kimi-k3.2-flash, issue #355) — with no per-model image switch on the
+   *     card, the user had no way back short of editing YAML.
+   *
+   * Hence the split below: the saved list is an ON list, `imageOffModelIds` is
+   * the OFF list, and anything in neither follows the vendor's own flag.
    */
   visible(): readonly WorkBuddyModelInfo[];
   /** Replace the catalog and notify the adapter to rebuild its model list. */
@@ -3450,8 +3458,22 @@ export declare class WorkBuddyCatalog {
 interface ModelSelection {
   /** Absent = every model in the catalog is offered. */
   enabledModelIds?: readonly string[];
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models whose images the user switched ON. Additive: an id that is absent
+   * here follows the upstream flag, it is NOT implied to be text-only (a model
+   * added upstream after this list was saved would otherwise be downgraded —
+   * issue #355). Use `imageOffModelIds` to switch one off.
+   */
   imageModelIds?: readonly string[];
+  /**
+   * Models whose images the user explicitly switched OFF.
+   *
+   * This is the only input that may override an upstream `true`. Absent means
+   * "the user never switched any model off", which is a different statement from
+   * "every model is off" — an empty array is normalised away for exactly that
+   * reason, the same way an empty `imageModelIds` is.
+   */
+  imageOffModelIds?: readonly string[];
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>;
 }
@@ -5723,6 +5745,14 @@ export interface Config {
    */
   imageModelIds?: string[];
   /**
+   * Model ids whose image input the user switched OFF.
+   *
+   * The only input that may override an upstream `supportsImages: true`; the ON
+   * list above is additive, so a model added upstream after that list was saved
+   * keeps its vendor capability (issue #355).
+   */
+  imageOffModelIds?: string[];
+  /**
    * Per-model context-window override, keyed by model id. The upstream can
    * advertise more than DSH wants to hand a single turn, so the card lets the
    * user cap a model without touching the catalog.
@@ -5831,6 +5861,8 @@ export interface Config {
 export interface ModelSelectionConfig {
   enabledModelIds?: string[];
   imageModelIds?: string[];
+  /** Models switched OFF for image input; an absent list means "none off". */
+  imageOffModelIds?: string[];
   contextBudgets?: Record<string, number>;
 }
 /**

@@ -462,8 +462,13 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
  * saving that state) so it is preserved rather than treated as absent.
  */
 function parseSelection(body: Record<string, unknown>): PoolWebModelSelection | undefined {
-  const out: { enabledModelIds?: string[]; imageModelIds?: string[]; contextBudgets?: Record<string, number> } = {}
-  for (const key of ['enabledModelIds', 'imageModelIds'] as const) {
+  const out: {
+    enabledModelIds?: string[]
+    imageModelIds?: string[]
+    imageOffModelIds?: string[]
+    contextBudgets?: Record<string, number>
+  } = {}
+  for (const key of ['enabledModelIds', 'imageModelIds', 'imageOffModelIds'] as const) {
     const value = body[key]
     if (value === undefined) continue
     if (!Array.isArray(value)) return undefined

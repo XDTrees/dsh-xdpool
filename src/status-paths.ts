@@ -1483,8 +1483,14 @@ export interface PoolWebIgnoredAccount {
 export interface PoolWebModelSelection {
   /** Absent = every model is enabled. */
   enabledModelIds?: readonly string[]
-  /** Absent = each model follows its upstream image capability. */
+  /**
+   * Models switched ON for image input. Additive: absent ids follow the upstream
+   * flag, so a model added upstream after this list was saved keeps its vendor
+   * capability instead of being downgraded to text-only (issue #355).
+   */
   imageModelIds?: readonly string[]
+  /** Models explicitly switched OFF; the only input that overrides upstream. */
+  imageOffModelIds?: readonly string[]
   /** Per-model context-window cap, keyed by model id. */
   contextBudgets?: Readonly<Record<string, number | undefined>>
 }
