@@ -99,6 +99,7 @@ import {
 } from './store.ts'
 import { aggregateStatusOf, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
 import { registerApixdRoutes } from './apixd-routes.ts'
+import { reconcileApixdLanes } from './apixd-lanes.ts'
 import { apixdModelsStale, onApixdBindingChanged, syncApixdModels } from './apixd-portal.ts'
 import { APIXD_PROVIDER_ID } from './apixd.ts'
 import type {
@@ -3563,6 +3564,24 @@ function canonicalJson(value: unknown): string {
         // that into a named file and a named replacement.
         recordStartupNote(describeProviderIdRename())
         builtAdapter = adaptersByRegion.cn
+        /**
+         * `xd apixd`'s per-group lanes (one loopback shim + one adapter each).
+         *
+         * WHY THE MAP EXISTS BEFORE THE INVALIDATOR
+         *
+         * `invalidateCatalog` below has to move these lanes too — a group whose
+         * roster changed must republish — so the store it reads is declared
+         * first, and the lanes register/unregister through {@link syncApixdLanes}.
+         *
+         * Composite ids stay `apixd/<model>`; the group is carried by which
+         * loopback endpoint the adapter points at, so nothing a user saved before
+         * the split has to be rewritten.
+         */
+        const apixdGroupLanes = new Map<number, {
+          routeId: string
+          invalidate: () => void
+          release: () => void
+        }>()
         // From here on a settings change can rebuild the picker. Until this line
         // runs, `invalidateCatalog` is the no-op seeded at the top of apply.
         invalidateCatalog = () => {
@@ -3595,6 +3614,16 @@ function canonicalJson(value: unknown): string {
               ctx.logger.warn('dsh-xdpool: could not re-announce adapter routes', error)
             }
           }
+          // The per-group `APIXD · <group>` lanes: same two steps, one iteration
+          // per group. A lane whose group is gone is not in the map any more, so
+          // nothing here can resurrect a heading whose key was deleted.
+          for (const entry of apixdGroupLanes.values()) {
+            try {
+              entry.invalidate()
+            } catch (error: unknown) {
+              ctx.logger.warn('dsh-xdpool: could not re-announce an APIXD group lane', error)
+            }
+          }
         }
         // A stored provider (key added, provider switched off, model list pinned)
         // rewrites the aggregate roster. Without this the picker's three-region
@@ -3603,6 +3632,15 @@ function canonicalJson(value: unknown): string {
         // R3c（F05）：解除函数交给本实例的 effect，而不是随手丢弃 —— 与下面两个
         // 网关目录的订阅同一做法，卸载后目录再变化也不会去碰已释放的注册。
         ctx.effect(() => aggregateCatalog.onChange(() => {
+          /**
+           * The per-group lanes follow the same snapshot.
+           *
+           * This is also what saves the COLD START: `aggregateCatalog.refresh()`
+           * is fire-and-forget, so the group ids may still be empty when the
+           * startup pass runs. The first published snapshot arrives here, and the
+           * lanes are opened from it — no restart, no extra timer.
+           */
+          syncApixdLanes()
           invalidateCatalog()
         }))
         /**
@@ -3618,9 +3656,18 @@ function canonicalJson(value: unknown): string {
          * `onChange` above publishes the difference to the host.
          */
         ctx.effect(() => onApixdBindingChanged(() => {
-          void aggregateCatalog.refresh().catch((error: unknown) => {
-            ctx.logger.warn('dsh-xdpool: aggregate roster refresh after a binding change failed', error)
-          })
+          void aggregateCatalog.refresh().then(
+            () => {
+              // Refresh first, THEN reconcile the lanes: a new key for a new group
+              // has to have its rows before its heading can be registered, and a
+              // deleted key's heading must be retired after the roster moved.
+              syncApixdLanes()
+              invalidateCatalog()
+            },
+            (error: unknown) => {
+              ctx.logger.warn('dsh-xdpool: aggregate roster refresh after a binding change failed', error)
+            },
+          )
         }))
         /**
          * One catch-up round for the installs this version inherits.
@@ -3662,8 +3709,123 @@ function canonicalJson(value: unknown): string {
         ctx.effect(() => freeCatalog.onChange(() => {
           invalidateCatalog()
         }))
+        /**
+         * Register, refresh or retire one `APIXD · <group>` lane per bound group.
+         *
+         * Each lane is a full provider: its own loopback shim (so the group is
+         * carried by the ENDPOINT, never by the model id) and its own adapter (so
+         * the picker draws a heading of its own). The shim is scoped with
+         * `onlyKeyTails`, which is what makes a group's turns use that group's
+         * keys and nothing else.
+         *
+         * IDEMPOTENT BY CONSTRUCTION. It is called on every binding change, on
+         * every catalog refresh and once at startup, so it diffs against the map
+         * instead of rebuilding: an unchanged group keeps its listener and its
+         * handle (a rebuilt listener per settings apply would leak a port each
+         * time), and a retired group closes BOTH.
+         */
+        function syncApixdLanes(): void {
+          const settings = readAggregateSettingsSync()
+          const apixd = settings.providers?.[APIXD_PROVIDER_ID]
+          const openLane = (groupId: number): { routeId: string; invalidate: () => void; release: () => void } => {
+            const groupKey = String(groupId)
+            const declared = apixd?.groupNames?.[groupKey]?.trim() ?? ''
+            const title = declared === '' ? `APIXD · #${groupKey}` : `APIXD · ${declared}`
+            const routeId = `${XDPOOL_APIXD_PROVIDER}-g${groupKey}`
+            // The view, not the whole catalog: a group's shim must refuse an id
+            // that belongs to another group, so `find()` answers only its rows.
+            const view = aggregateCatalog.groupView(groupId)
+            const groupShim = createWorkBuddyShim({
+              pool: core.pool,
+              client: core.client,
+              catalog: core.catalogs.cn,
+              logger: ctx.logger,
+              region: 'cn',
+              usageRecorder,
+              sessionRoutes,
+              aggregate: {
+                // Cast at the boundary: `groupView` implements the four methods
+                // the shim actually calls, and nothing else claims to be a
+                // catalog, so the narrower type is the honest one here.
+                catalog: view as unknown as AggregateCatalog,
+                readStore: () => readAggregateSettingsSync(),
+                onlyKeyTails: () => readAggregateSettingsSync().providers?.[APIXD_PROVIDER_ID]?.groupKeys?.[groupKey],
+              },
+            })
+            let lane: ReturnType<typeof createWorkBuddyAdapter> | undefined
+            let handle: AdapterHandle | undefined
+            let released = false
+            /**
+             * THE SHIM LISTENS ASYNCHRONOUSLY, and the adapter reads its address
+             * while being built (`toAggregateModel` → `shim.baseUrl()`).
+             *
+             * Building the adapter in the same tick threw "workbuddy shim has no
+             * listening address" for every group, which is exactly what the
+             * picker reported as「暂无可用模型」— the lane never registered, so the
+             * heading had no models behind it. The three static lanes have always
+             * awaited `shim.ready` before their adapters; these did not. Hence:
+             * create the shim now (a lane must be releasable the moment it is in
+             * the map), publish the adapter once it is listening.
+             */
+            void groupShim.ready.then(() => {
+              if (released) return
+              try {
+                lane = createWorkBuddyAdapter({
+                  ctx,
+                  shim: groupShim,
+                  catalog: view as unknown as AggregateCatalog,
+                  providerId: routeId,
+                  displayName: title,
+                  aggregateRows: () => view.providerRows(),
+                  // The heading already says `APIXD · <group>`, so the row name is
+                  // the label alone — no vendor prefix, no ` · apixd` suffix.
+                  bareVendorName: true,
+                  hasAccounts: () => aggregateCatalog.groupRows(groupId).length > 0,
+                })
+                handle = ctx.llm.registerAdapter([routeId], lane.adapter)
+                recordStartupNote(`apixd group lane ready: ${title} route=${routeId}`)
+              } catch (error: unknown) {
+                // A lane that cannot be created must not take the other lanes —
+                // or the whole plugin — down with it: the rest still serve.
+                ctx.logger.warn(`dsh-xdpool: APIXD group lane "${title}" could not be registered`, error)
+                recordStartupNote(`apixd group lane FAILED: ${title}: ${describeError(error)}`)
+                void groupShim.close().catch(() => { /* nothing was published */ })
+              }
+            }).catch((error: unknown) => {
+              ctx.logger.warn(`dsh-xdpool: APIXD group lane "${title}" never started listening`, error)
+              recordStartupNote(`apixd group lane FAILED: ${title}: ${describeError(error)}`)
+              void groupShim.close().catch(() => { /* nothing was published */ })
+            })
+            return {
+              routeId,
+              invalidate: () => {
+                // Nothing to re-announce until the adapter exists; the first
+                // `ready` pass builds it from the snapshot current at that moment.
+                if (released || lane === undefined) return
+                lane.invalidate()
+                handle?.replace([routeId])
+              },
+              release: () => {
+                released = true
+                try {
+                  handle?.()
+                } catch {
+                  // Already disposed by a plugin reload: ordinary.
+                }
+                void groupShim.close().catch((error: unknown) => {
+                  ctx.logger.warn('dsh-xdpool: closing an APIXD group lane failed', error)
+                })
+              },
+            }
+          }
+          const diff = reconcileApixdLanes(apixdGroupLanes, aggregateCatalog.apixdGroupIds(), openLane)
+          for (const groupId of diff.removed) recordStartupNote(`apixd group lane retired: #${String(groupId)}`)
+        }
+        syncApixdLanes()
         /** Release everything the providers registered, once. */
         const releaseProviders = (): void => {
+          for (const entry of [...apixdGroupLanes.values()]) entry.release()
+          apixdGroupLanes.clear()
           releaseAdapterHandles([
             releaseAdapterCn,
             releaseAdapterGlobal,
@@ -3732,6 +3894,21 @@ function canonicalJson(value: unknown): string {
             // the prefixed `XD apixd … · apixd` form here would undo the split
             // in the one place the user actually reads.
             return aggregateCatalog.rowsOfVendor(APIXD_PROVIDER_ID).map(row => ({
+              id: row.id,
+              name: row.label,
+              contextWindow: row.contextWindow,
+              maxTokens: row.maxOutputTokens,
+              inputModalities: row.supportsImages ? ['text', 'image'] : ['text'],
+            }))
+          }
+          /**
+           * One `APIXD · <group>` lane. Its rows carry the same composite ids as
+           * every other group, because the group lives in the route, not the id;
+           * the label is the group's own (rate only where the group charges ¥).
+           */
+          if (request.provider !== undefined && request.provider.startsWith(`${XDPOOL_APIXD_PROVIDER}-g`)) {
+            const groupId = Number.parseInt(request.provider.slice(`${XDPOOL_APIXD_PROVIDER}-g`.length), 10)
+            return (Number.isSafeInteger(groupId) ? aggregateCatalog.groupRows(groupId) : []).map(row => ({
               id: row.id,
               name: row.label,
               contextWindow: row.contextWindow,

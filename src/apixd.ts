@@ -70,6 +70,17 @@ export const APIXD_SESSION_PATH = `${APIXD_PORTAL_PREFIX}/session`
  */
 export const APIXD_ROUTE_METRICS_PATH = `${APIXD_PORTAL_PREFIX}/route-metrics`
 /**
+ * The card's model roster: `GET` answers what the bound keys serve plus the ids
+ * the user switched OFF, `POST` writes that OFF set back.
+ *
+ * A route rather than a field on `/bootstrap` because it is the only half of the
+ * card that outlives the session's own read: `bootstrap` answers ¥ and quota,
+ * this answers which rows the picker should offer. It also keeps every write of
+ * `disabledModels` in one place, which is what makes "sync must not undo the
+ * user's ticks" checkable.
+ */
+export const APIXD_MODELS_PATH = `${APIXD_PORTAL_PREFIX}/models`
+/**
  * Our own one-click sign-in route: `POST` opens a browser window and reads the
  * session back, `GET` reports progress, `DELETE` cancels and closes it.
  */
@@ -212,6 +223,20 @@ export interface ApixdKeyTest {
   warn: boolean
 }
 /**
+ * One model's liveness probe on one selling group's own key.
+ *
+ * Lives here, not in the portal module, because the CARD renders it: the portal
+ * module imports `node:fs` and can never be pulled into the browser bundle, so
+ * this shape has to be reachable from a module with no `node:` import at all.
+ * `message` is built by the Host and never carries the key.
+ */
+export interface ApixdModelTest {
+  ok: boolean
+  latencyMs: number
+  model: string
+  message: string
+}
+/**
  * The vendor's four line states.
  *
  * Thresholds are theirs (`route-board` colours ≥99% green, ≥95% amber, below
@@ -263,6 +288,52 @@ export interface ApixdAccountSnapshot {
   keys: ApixdKey[]
   /** Why the last read failed, already credential-free. */
   error?: string
+}
+/**
+ * One row of the card's "编辑模型" list.
+ *
+ * `id` is what a request is built from, unchanged; `label` is what the picker
+ * prints (the pretty name plus a paid rate when the group has one). The two are
+ * kept apart here for the same reason they are apart in `modelLabels`: the card
+ * must never hand back a label where the wire expects an id.
+ */
+export interface ApixdModelChoice {
+  id: string
+  label: string
+  /** `false` when this row is switched off (in this group, or everywhere). */
+  enabled: boolean
+  /**
+   * What the card sends back when this row is toggled: `"91:deepseek-v4.1-flash"`
+   * for a group-scoped row, or the bare id when the install predates groups.
+   *
+   * Storage spelling only. `id` is what a request is built from and never moves.
+   */
+  key: string
+}
+/** One bound selling group, as the card's "编辑模型" list draws it. */
+export interface ApixdModelGroup {
+  /** Vendor group id (`91`, `92`, …); `0` for a pre-split install with no groups. */
+  id: number
+  /** The operator's own name, e.g. `国模 · 新人免费体验`. */
+  name: string
+  models: ApixdModelChoice[]
+}
+/** What `/portal-api/models` answers: the roster, and which ids are switched OFF. */
+export interface ApixdModelSelection {
+  /** Every id the bound keys serve, in the published order (the union view). */
+  models: ApixdModelChoice[]
+  /** The entries the user switched OFF, exactly as stored (`gid:model` or bare). */
+  disabled: string[]
+  /**
+   * The same roster split per selling group.
+   *
+   * This is the list the card renders: `#91` and `#92` sell the SAME twelve ids,
+   * so a single flat list could not say which of them the user just switched off
+   * — or which one a picker heading will charge for.
+   */
+  groups: ApixdModelGroup[]
+  /** `true` when no key is bound, so the card can say why the list is empty. */
+  unbound: boolean
 }
 
 /** Read a finite number, or `fallback`. */

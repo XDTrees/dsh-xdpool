@@ -31,6 +31,7 @@ import {
   APIXD_KEYS_PATH,
   APIXD_KEYS_TEST_PATH,
   APIXD_LOGIN_PATH,
+  APIXD_MODELS_PATH,
   APIXD_REWARDS_URL,
   APIXD_ROUTE_METRICS_PATH,
   APIXD_SESSION_PATH,
@@ -45,12 +46,21 @@ import {
   type ApixdAccountSnapshot,
   type ApixdCatalogGroup,
   type ApixdKey,
-  type ApixdKeyTest,
   type ApixdLoginStatus,
+  type ApixdModelTest,
+  type ApixdModelSelection,
   type ApixdRouteHealth,
   type ApixdRouteStatus,
   type ApixdStats,
 } from '../apixd.ts'
+
+/**
+ * One model row's probe state.
+ *
+ * `running` is its own shape rather than a boolean beside the result, so a row
+ * cannot accidentally render a stale latency next to "测试中…".
+ */
+type ModelProbe = { running: true } | ApixdModelTest
 
 /** Common groups first: the cheap free lanes are what a new user wants. */
 const PINNED_GROUPS = [APIXD_FREE_GROUP_ID]
@@ -264,6 +274,16 @@ export function ApixdPage() {
   // Line health, keyed by group id when read. A failed or empty read leaves this
   // as an empty map, and the strips simply do not render.
   const [routeStatus, setRouteStatus] = useState<ApixdRouteStatus[]>([])
+  // The roster and OFF set behind each group card's model rows. A LOCAL read
+  // (both live in `aggregate.json`), so opening a group never costs an upstream
+  // call — only an explicit 测试 button does.
+  const [modelList, setModelList] = useState<ApixdModelSelection | undefined>(undefined)
+  // Which group card is open. One at a time: each open card carries twelve model
+  // rows, and two of those push the second group's heading off a 1280 viewport.
+  const [expandedGroup, setExpandedGroup] = useState<number | undefined>(undefined)
+  // Per-model probe results, keyed `groupId:modelId`. A missing entry means
+  // "never tested here", which is different from "tested and failed".
+  const [modelTests, setModelTests] = useState<Record<string, ModelProbe>>({})
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -275,13 +295,21 @@ export function ApixdPage() {
   const [platform, setPlatform] = useState('')
   const [confirmGroup, setConfirmGroup] = useState<number | undefined>(undefined)
   const [selectedGroup, setSelectedGroup] = useState<number | undefined>(undefined)
-  const [keyTest, setKeyTest] = useState<{ id: number; result: ApixdKeyTest } | undefined>(undefined)
   // Two-step in-place confirm, the same shape the pool's other destructive
   // buttons use: the first click only arms, the second one deletes. The armed
   // row reverts on its own so a stray click cannot leave a live "确认删除" there.
   const [armedDelete, setArmedDelete] = useState<number | undefined>(undefined)
+  // Hover state for the delete label: it only turns red under the pointer, so a
+  // resting card never looks like it is one click from deleting a key.
+  const [hoverDelete, setHoverDelete] = useState<number | undefined>(undefined)
   const [now, setNow] = useState(() => Date.now())
   const mounted = useRef(true)
+  /**
+   * Whether the first group has already been opened for this mount.
+   *
+   * Separate from `expandedGroup` on purpose — see the effect that reads it.
+   */
+  const autoExpandedFirstGroup = useRef(false)
   const pickerRef = useRef<HTMLElement | null>(null)
   // Layout switches are driven by the viewport width and applied as inline
   // styles scoped to this page: the shared .acct / .accts rules stay untouched
@@ -355,13 +383,49 @@ export function ApixdPage() {
     }
   }, [])
 
+  /**
+   * The published roster and the OFF set, in one local read.
+   *
+   * Separate from `load()` on purpose: `load()` is the account round (wallet,
+   * quota, keys) and is re-run after every key change, while this one only
+   * changes when a sync round or an edit lands. A failure is silent — the block
+   * simply does not render rather than turning the card into an error page.
+   */
+  /**
+   * `sync` = the 刷新 button, not a mount.
+   *
+   * A roster published before the per-group split has models but no groups, and
+   * nothing in this install would ever re-list them (no key is created or
+   * deleted), so the host is asked to catch up once. Left off the mount read so
+   * a broken session cannot turn every page visit into an upstream round.
+   */
+  const loadModels = useCallback(async (sync = false): Promise<void> => {
+    try {
+      const url = sync ? `${APIXD_MODELS_PATH}?sync=1` : APIXD_MODELS_PATH
+      const res = await fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+      const body = await res.json().catch(() => undefined) as ApixdModelSelection | undefined
+      if (!mounted.current) return
+      if (Array.isArray(body?.models) && Array.isArray(body.disabled)) {
+        setModelList({
+          models: body.models,
+          disabled: body.disabled,
+          groups: Array.isArray(body.groups) ? body.groups : [],
+          unbound: body.unbound === true,
+        })
+      }
+    } catch {
+      // Keeping the previous list is the honest answer: the picker still serves it.
+    }
+  }, [])
+
   useEffect(() => {
     mounted.current = true
     void load()
     void loadCatalog()
     void loadRoutes()
+    void loadModels()
     return () => { mounted.current = false }
-  }, [load, loadCatalog, loadRoutes])
+  }, [load, loadCatalog, loadRoutes, loadModels])
 
   const resetAt = snapshot?.rewards?.nextResetAt ?? ''
   useEffect(() => {
@@ -402,6 +466,7 @@ export function ApixdPage() {
         setCookieDraft('')
         setNotice('会话已保存。Cookie 只写在 Host 本地，不会再显示。')
         await load()
+        await loadModels()
       } else {
         setError(body?.error ?? '保存会话失败')
       }
@@ -411,7 +476,7 @@ export function ApixdPage() {
     } finally {
       if (mounted.current) setBusy(false)
     }
-  }, [cookieDraft, load])
+  }, [cookieDraft, load, loadModels])
 
   const signOut = useCallback(async (): Promise<void> => {
     setBusy(true)
@@ -420,10 +485,14 @@ export function ApixdPage() {
       setSnapshot(undefined)
       setNotice('已清除本地会话。')
       await load()
+      // The OFF set belonged to that account's roster and is dropped with it.
+      setModelList(undefined)
+      setModelTests({})
+      await loadModels()
     } finally {
       if (mounted.current) setBusy(false)
     }
-  }, [load])
+  }, [load, loadModels])
 
   /**
    * Ask the Host to open the sign-in window.
@@ -488,6 +557,7 @@ export function ApixdPage() {
             setNotice(body.status.message)
             setCookieDraft('')
             await load()
+            await loadModels()
           } else if (body.status.state === 'error') {
             setError(body.status.message)
           } else if (body.status.state === 'closed' || body.status.state === 'timeout') {
@@ -499,7 +569,7 @@ export function ApixdPage() {
       })()
     }, 1_500)
     return () => clearInterval(timer)
-  }, [loginActive, load])
+  }, [loginActive, load, loadModels])
 
   const createInGroup = useCallback(async (group: ApixdCatalogGroup): Promise<void> => {
     const existing = snapshot?.keys.find(key => key.groupId === group.id)
@@ -525,6 +595,10 @@ export function ApixdPage() {
         setPickerOpen(false)
         setNotice(`已在「${group.name}」创建 Key（••••${body.item.suffix}），并写入本机 XD apixd 供应商配置。`)
         await load()
+        // A new key can carry a whole group's roster, so the model list has to
+        // move with it — otherwise the block would still say `6/6` after a key
+        // that publishes twelve models landed.
+        await loadModels()
       } else {
         setError(body?.error ?? '创建 Key 失败')
       }
@@ -534,31 +608,44 @@ export function ApixdPage() {
     } finally {
       if (mounted.current) setBusy(false)
     }
-  }, [confirmGroup, load, snapshot])
+  }, [confirmGroup, load, loadModels, snapshot])
 
-  const runKeyTest = useCallback(async (key: ApixdKey): Promise<void> => {
-    setBusy(true)
-    setError(undefined)
+  /**
+   * Probe ONE model on ONE group's key, in place.
+   *
+   * The Host picks the key by that group's own tails, so this cannot spend the
+   * free lane's points on a paid row or the reverse. The result lands on the row
+   * that asked for it — a card-wide banner could not say which of twelve models
+   * answered. Kept out of `busy` on purpose: one probe must not disable every
+   * other button on the page while it runs.
+   */
+  const runModelTest = useCallback(async (groupId: number, modelId: string): Promise<void> => {
+    const stateKey = `${String(groupId)}:${modelId}`
+    setModelTests(current => ({ ...current, [stateKey]: { running: true } }))
+    const settle = (result: ModelProbe): void => {
+      if (!mounted.current) return
+      setModelTests(current => ({ ...current, [stateKey]: result }))
+    }
     try {
       const res = await fetch(APIXD_KEYS_TEST_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ id: key.id }),
+        body: JSON.stringify({ groupId, model: modelId }),
       })
-      const body = await res.json().catch(() => undefined) as ApixdKeyTest | undefined
-      if (!mounted.current) return
+      const body = await res.json().catch(() => undefined) as (ApixdModelTest & { error?: string }) | undefined
       if (body === undefined) {
-        setError('连通性测试失败')
-      } else {
-        setKeyTest({ id: key.id, result: body })
-        setNotice(body.message !== '' ? body.message : (body.ok ? '连通正常' : '测试未通过'))
+        settle({ ok: false, latencyMs: 0, model: modelId, message: `测试失败（HTTP ${String(res.status)}）` })
+        return
       }
+      settle({
+        ok: body.ok === true,
+        latencyMs: Number(body.latencyMs) || 0,
+        model: modelId,
+        message: body.error ?? body.message ?? '',
+      })
     } catch (cause: unknown) {
-      if (!mounted.current) return
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      if (mounted.current) setBusy(false)
+      settle({ ok: false, latencyMs: 0, model: modelId, message: cause instanceof Error ? cause.message : String(cause) })
     }
   }, [])
 
@@ -588,8 +675,8 @@ export function ApixdPage() {
             ? `已删除 Key（••••${key.suffix}）；本机未找到对应绑定，供应商配置未改动`
             : `已删除 Key（••••${key.suffix}），并清除本机绑定`,
         )
-        if (keyTest?.id === key.id) setKeyTest(undefined)
         await load()
+        await loadModels()
       }
     } catch (cause: unknown) {
       if (!mounted.current) return
@@ -600,7 +687,7 @@ export function ApixdPage() {
         setArmedDelete(undefined)
       }
     }
-  }, [keyTest, load])
+  }, [load, loadModels])
 
   // Four seconds, then the row forgets it was armed.
   useEffect(() => {
@@ -608,6 +695,83 @@ export function ApixdPage() {
     const timer = setTimeout(() => setArmedDelete(undefined), 4000)
     return () => clearTimeout(timer)
   }, [armedDelete])
+
+  /**
+   * Store the OFF set for one account.
+   *
+   * The Host intersects the list with the published roster before writing, so a
+   * body can only narrow what the picker offers — never add a row the keys do
+   * not serve. Its answer IS the new state, so the rows re-render from what was
+   * actually stored instead of from what was clicked.
+   *
+   * Every toggle saves immediately (`announce: false`): the per-model switch is
+   * the only control now, and a switch that needs a second "完成" click is the
+   * interaction this rewrite removed.
+   */
+  const saveModels = useCallback(async (disabled: readonly string[], announce = true): Promise<void> => {
+    setBusy(true)
+    setError(undefined)
+    try {
+      const res = await fetch(APIXD_MODELS_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ disabled }),
+      })
+      const body = await res.json().catch(() => undefined) as ApixdModelSelection & { error?: string } | undefined
+      if (!mounted.current) return
+      if (body === undefined || body.error !== undefined || !Array.isArray(body.models) || !Array.isArray(body.disabled)) {
+        setError(body?.error ?? '保存模型选择失败')
+        return
+      }
+      const groups = Array.isArray(body.groups) ? body.groups : []
+      setModelList({ models: body.models, disabled: body.disabled, groups, unbound: body.unbound === true })
+      if (announce) {
+        const off = new Set(body.disabled)
+        const total = groups.reduce((sum, group) => sum + group.models.length, 0)
+        const on = groups.reduce(
+          (sum, group) => sum + group.models.filter(model => !off.has(model.key) && !off.has(model.id)).length,
+          0,
+        )
+        setNotice(`已保存模型选择：启用了 ${String(on)}/${String(total)} 个模型。`)
+      }
+    } catch (cause: unknown) {
+      if (!mounted.current) return
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      if (mounted.current) setBusy(false)
+    }
+  }, [])
+
+  /** One row's switch: the stored key is `groupId:modelId`, plus the bare id. */
+  const toggleModel = useCallback(async (
+    entry: { id: string; key: string },
+    active: boolean,
+  ): Promise<void> => {
+    const next = new Set(modelList?.disabled ?? [])
+    if (active) next.add(entry.key)
+    else {
+      next.delete(entry.key)
+      // A pre-split install stored the bare id; clearing only the scoped one
+      // would leave the model off with no visible row still on.
+      next.delete(entry.id)
+    }
+    await saveModels([...next], false)
+  }, [modelList, saveModels])
+
+  /** 全开 / 全关 for one group, in the same `groupId:modelId` spelling. */
+  const setGroupModels = useCallback(async (groupId: number, on: boolean): Promise<void> => {
+    const group = modelList?.groups.find(item => item.id === groupId)
+    if (group === undefined) return
+    const next = new Set(modelList?.disabled ?? [])
+    for (const model of group.models) {
+      if (on) {
+        next.delete(model.key)
+        next.delete(model.id)
+      } else next.add(model.key)
+    }
+    await saveModels([...next], false)
+  }, [modelList, saveModels])
 
   const platforms = useMemo(() => {
     const seen = new Set<string>()
@@ -662,6 +826,22 @@ export function ApixdPage() {
   // Line health is looked up per group: the vendor reports it per (group,
   // model) and `normalizeRouteMetrics` has already rolled it up.
   const routeByGroup = new Map(routeStatus.map(status => [status.groupId, status]))
+  /**
+   * Open the first group ONCE, when the key list first arrives.
+   *
+   * The section IS the model list, so a fully collapsed start shows two headings
+   * and no rows on every visit. The guard is a ref, not `expandedGroup ===
+   * undefined`: after the user collapses the only open card that state IS
+   * `undefined`, and an effect that watched it re-opened the card the user had
+   * just closed — "可以切换但收不起来". One ref, one auto-open, ever.
+   */
+  useEffect(() => {
+    if (autoExpandedFirstGroup.current) return
+    const first = keys[0]
+    if (first === undefined) return
+    autoExpandedFirstGroup.current = true
+    setExpandedGroup(first.groupId)
+  }, [keys])
 
   return (
     <main className="main">
@@ -680,7 +860,14 @@ export function ApixdPage() {
           </span>
         </div>
         <div className="mhead-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => { void load(); void loadCatalog(); void loadRoutes() }}>刷新</button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => { void load(); void loadCatalog(); void loadRoutes(); void loadModels(true) }}
+          >
+            刷新
+          </button>
           <button type="button" className="btn btn-primary" disabled={busy || snapshot?.configured !== true} onClick={() => setPickerOpen(true)}>
             ＋ 创建并绑定 Key
           </button>
@@ -993,10 +1180,10 @@ export function ApixdPage() {
               }}
             >
               <span className="sec-title" style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                已绑定的 Key
+                分组
               </span>
               <span className="sec-actions" style={{ justifySelf: 'end', marginLeft: 0 }}>
-                <span className="badge">{`${String(keys.length)} 把`}</span>
+                <span className="badge">{`${String(keys.length)} 个`}</span>
               </span>
             </div>
             {keys.length === 0
@@ -1010,106 +1197,350 @@ export function ApixdPage() {
                     // its real name instead of a misleading "0 款模型".
                     const missingName = key.groupId === APIXD_FREE_GROUP_ID ? '免费国模体验组' : `分组 #${String(key.groupId)}`
                     const groupName = group?.name ?? missingName
-                    const models = group?.models.length
                     const isFreeLane = group?.subscriptionType === 'subscription' || key.groupId === APIXD_FREE_GROUP_ID
-                    const subline = group === undefined
-                      ? `每日签到免费积分池 · 并发 ${String(key.currentConcurrency)} · 余额接续：${key.walletFallback ? '开' : '关'}`
-                      : `${String(models ?? 0)} 款模型 · 并发 ${String(key.currentConcurrency)} · 余额接续：${key.walletFallback ? '开' : '关'}`
+                    const route = routeByGroup.get(key.groupId)
+                    /**
+                     * The roster this group's lane publishes, plus that lane's
+                     * OFF set. Both are keyed the same way the lane filters
+                     * (`groupId:modelId`), so a switch here IS the picker.
+                     */
+                    const roster = modelList?.groups.find(item => item.id === key.groupId)?.models ?? []
+                    const off = new Set(modelList?.disabled ?? [])
+                    const isOff = (model: { id: string; key: string }): boolean => off.has(model.key) || off.has(model.id)
+                    const onCount = roster.filter(model => !isOff(model)).length
+                    const expanded = expandedGroup === key.groupId
+                    const modelTotal = group?.models.length ?? roster.length
+                    const closing = (event: { stopPropagation: () => void }): void => { event.stopPropagation() }
                     return (
                       <div
                         className="acct"
                         key={key.id}
-                        style={{
-                          width: '100%',
-                          minWidth: 0,
-                          boxSizing: 'border-box',
-                          // Wide: three aligned columns so the group name does
-                          // not float in the middle with a hole to its left.
-                          display: keyRow ? 'grid' : 'flex',
-                          gridTemplateColumns: keyRow ? 'minmax(0, 250px) minmax(0, 1fr) auto' : undefined,
-                          flexDirection: keyRow ? undefined : 'column',
-                          alignItems: keyRow ? 'center' : 'stretch',
-                          gap: 'var(--s2)',
-                        }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}
                       >
-                        <div style={{ flex: keyRow ? '1 1 30%' : undefined, minWidth: 0, display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          <span className="acct-dot" />
-                          <span className="acct-name" style={{ flex: '0 1 auto', whiteSpace: 'normal' }}>{key.name}</span>
-                          <span className="mono">{`••••${key.suffix}`}</span>
-                          {key.status !== 'active' && <span className="pill" data-tone="warn">{key.status || '未知'}</span>}
-                        </div>
-                        <div style={{ flex: keyRow ? '1 1 44%' : undefined, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 }}>
-                            <span style={{ fontSize: 'var(--fs-sm)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {/*
+                          Two lines, no repeated title: line one is "who", line
+                          two is "how it is doing". The whole head toggles, and
+                          every control inside stops the event so a delete or a
+                          switch never collapses the card it sits in.
+                        */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={expanded}
+                          aria-label={`${groupName}，${expanded ? '收起' : '展开'}模型列表`}
+                          onClick={() => { setExpandedGroup(prev => (prev === key.groupId ? undefined : key.groupId)) }}
+                          onKeyDown={event => {
+                            if (event.key !== 'Enter' && event.key !== ' ') return
+                            event.preventDefault()
+                            setExpandedGroup(prev => (prev === key.groupId ? undefined : key.groupId))
+                          }}
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            minWidth: 0,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0 }}>
+                            <span className="acct-dot" style={{ background: key.status === 'active' ? 'var(--ok)' : 'var(--warn)' }} />
+                            <span
+                              className="acct-name"
+                              title={`${groupName} · ${key.name}`}
+                              style={{ fontSize: 'var(--fs-sm)', fontWeight: 600, flex: '0 1 auto', minWidth: 0 }}
+                            >
                               {groupName}
                             </span>
                             <span className="badge" data-kind={isFreeLane ? 'free' : undefined}>
                               {isFreeLane ? '免费积分 1×' : (group === undefined ? '—' : formatMultiplier(group.rateMultiplier))}
                             </span>
+                            <span className="mono" style={{ color: 'var(--faint)', fontSize: 'var(--fs-xs)', flex: '0 0 auto' }}>
+                              {`••••${key.suffix}`}
+                            </span>
+                            {key.status !== 'active' && <span className="pill" data-tone="warn">{key.status || '未知'}</span>}
+                            <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px', flex: '0 0 auto' }}>
+                              {/*
+                                Borderless until hovered: a permanent red label
+                                reads as an already-armed destructive control.
+                              */}
+                              <button
+                                type="button"
+                                className="tiny"
+                                title="先删除 apixd.top 上的这把 Key，再清除本机保存的绑定"
+                                disabled={busy}
+                                onMouseEnter={() => { setHoverDelete(key.id) }}
+                                onMouseLeave={() => { setHoverDelete(current => (current === key.id ? undefined : current)) }}
+                                style={{
+                                  background: 'none',
+                                  border: '1px solid transparent',
+                                  minHeight: '22px',
+                                  padding: '0 6px',
+                                  color: armedDelete === key.id || hoverDelete === key.id ? 'var(--danger)' : 'var(--faint)',
+                                  borderColor: armedDelete === key.id
+                                    ? 'color-mix(in oklch, var(--danger) 42%, transparent)'
+                                    : 'transparent',
+                                }}
+                                onClick={event => {
+                                  closing(event)
+                                  if (armedDelete === key.id) void removeKey(key)
+                                  else setArmedDelete(key.id)
+                                }}
+                              >
+                                {armedDelete === key.id ? '确认删除' : '删除'}
+                              </button>
+                              <svg
+                                width="12"
+                                height="12"
+                                viewBox="0 0 12 12"
+                                aria-hidden="true"
+                                style={{
+                                  color: 'var(--muted)',
+                                  flex: '0 0 auto',
+                                  transform: expanded ? 'rotate(90deg)' : 'none',
+                                  transition: 'transform 160ms ease',
+                                }}
+                              >
+                                <path
+                                  d="M4.5 2.5 L8 6 L4.5 9.5"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </span>
                           </div>
-                          <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {subline}
-                          </span>
-                          <RouteStatus status={routeByGroup.get(key.groupId)} />
+                          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 'var(--s2)', flexWrap: 'wrap', minWidth: 0 }}>
+                            <span
+                              style={{
+                                flex: '1 1 220px',
+                                minWidth: 0,
+                                fontSize: 'var(--fs-xs)',
+                                color: 'var(--faint)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {`${String(modelTotal)} 款模型 · 并发 ${String(key.currentConcurrency)} · 余额接续：${key.walletFallback ? '开' : '关'}`}
+                              {route !== undefined && route.calls > 0
+                                ? ` · 可用率 ${formatAvailability(route.availability)} · 首字 ${formatLatency(route.ttftMs)}`
+                                : ''}
+                            </span>
+                            {/*
+                              The 24h strip, aligned with the metric it belongs to.
+                              A group the feed does not mention renders nothing —
+                              a row of red bars would report an outage that never
+                              happened.
+                            */}
+                            {route !== undefined && (
+                              <span style={{ flex: keyRow ? '0 0 168px' : '1 1 100%', minWidth: 0, display: 'flex' }}>
+                                <RouteBars status={route} height={6} />
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <div
-                          style={{
-                            marginLeft: keyRow ? 'auto' : undefined,
-                            alignSelf: keyRow ? 'center' : 'flex-end',
-                            flex: '0 0 auto',
-                            display: 'flex',
-                            // Two short labels must stay on one line at 390px;
-                            // wrapping them was how the row used to overflow.
-                            flexWrap: 'nowrap',
-                            alignItems: 'center',
-                            justifyContent: 'flex-end',
-                            gap: 'var(--s2)',
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="tiny"
-                            title="调用 /portal-api/keys/test，实测约耗 0.09 国模积分"
-                            disabled={busy}
-                            onClick={() => { void runKeyTest(key) }}
-                          >
-                            {keyTest?.id === key.id ? (keyTest.result.ok ? '连通正常' : '测试未通过') : '测试连通'}
-                          </button>
-                          <button
-                            type="button"
-                            className="tiny"
-                            title="先删除 apixd.top 上的这把 Key，再清除本机保存的绑定"
-                            disabled={busy}
-                            // Inline because the design sheet has no
-                            // `.tiny.btn-danger`: `.tiny` wins on source order,
-                            // so the armed state is coloured here instead of
-                            // adding a page-level class to `src/`.
-                            style={armedDelete === key.id
-                              ? { color: 'var(--danger)', borderColor: 'color-mix(in oklch, var(--danger) 42%, transparent)' }
-                              : undefined}
-                            onClick={() => {
-                              if (armedDelete === key.id) void removeKey(key)
-                              else setArmedDelete(key.id)
+                        {expanded && (
+                          <div
+                            style={{
+                              // Full-bleed to the card's own padding, so the
+                              // divider reads as a seam rather than a boxed-off
+                              // second card.
+                              margin: '2px calc(-1 * var(--s3)) calc(-1 * var(--s3))',
+                              borderTop: '1px solid var(--line)',
+                              background: 'rgba(255, 255, 255, 0.02)',
+                              borderRadius: '0 0 var(--r-lg) var(--r-lg)',
+                              padding: '12px 14px',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '10px',
+                              minWidth: 0,
                             }}
                           >
-                            {armedDelete === key.id ? '确认删除' : '删除'}
-                          </button>
-                        </div>
+                            {roster.length === 0
+                              ? (
+                                <p className="note" style={{ margin: 0 }}>
+                                  {modelList === undefined
+                                    ? '正在读取模型名册…'
+                                    : '这个分组还没有同步到模型名册。点右上角「刷新」重新同步一次。'}
+                                </p>
+                              )
+                              : (
+                                <>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s2)', minWidth: 0 }}>
+                                    <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)' }}>模型</span>
+                                    <span className="sec-n num">{`${String(onCount)}/${String(roster.length)}`}</span>
+                                    <span style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
+                                      {/*
+                                        Deliberately lighter than the rows: these
+                                        are bulk corrections, not the main action.
+                                      */}
+                                      <button
+                                        type="button"
+                                        className="tiny"
+                                        disabled={busy}
+                                        style={{ background: 'none', border: '1px solid transparent', color: 'var(--muted)', minHeight: '22px' }}
+                                        onClick={() => { void setGroupModels(key.groupId, true) }}
+                                      >
+                                        全开
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="tiny"
+                                        disabled={busy}
+                                        style={{ background: 'none', border: '1px solid transparent', color: 'var(--muted)', minHeight: '22px' }}
+                                        onClick={() => { void setGroupModels(key.groupId, false) }}
+                                      >
+                                        全关
+                                      </button>
+                                    </span>
+                                  </div>
+                                  {/*
+                                    Two columns of short bars instead of twelve
+                                    full-width rows: the same information, half
+                                    the height, and the toggle sits where the eye
+                                    already is.
+                                  */}
+                                  <div
+                                    style={{
+                                      display: 'grid',
+                                      // 640, not the card's own 720 breakpoint: two
+                                      // columns of a short bar stay readable well
+                                      // below the width where the header needs to
+                                      // stack.
+                                      gridTemplateColumns: viewportWidth >= 640 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)',
+                                      gap: '8px',
+                                      minWidth: 0,
+                                    }}
+                                  >
+                                    {roster.map(model => {
+                                      const active = !isOff(model)
+                                      const probe = modelTests[`${String(key.groupId)}:${model.id}`]
+                                      const testing = probe !== undefined && 'running' in probe
+                                      // `GLM 5.4 · x0.09` → name + muted rate. The
+                                      // suffix is already display-only; the wire
+                                      // id never carries it.
+                                      const cut = model.label.lastIndexOf(' · ')
+                                      const name = cut > 0 ? model.label.slice(0, cut) : model.label
+                                      const rate = cut > 0 ? model.label.slice(cut + 3) : ''
+                                      return (
+                                        <div
+                                          key={model.key}
+                                          title={model.id}
+                                          style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '8px',
+                                            minWidth: 0,
+                                            padding: '5px 8px',
+                                            borderRadius: 'var(--r-sm)',
+                                            background: 'rgba(255, 255, 255, 0.03)',
+                                          }}
+                                        >
+                                          <span
+                                            style={{
+                                              flex: '1 1 auto',
+                                              minWidth: 0,
+                                              overflow: 'hidden',
+                                              textOverflow: 'ellipsis',
+                                              whiteSpace: 'nowrap',
+                                              fontSize: 'var(--fs-xs)',
+                                              color: active ? 'var(--text)' : 'var(--muted)',
+                                              opacity: active ? 1 : 0.55,
+                                            }}
+                                          >
+                                            {name}
+                                            {rate === ''
+                                              ? ''
+                                              : <span style={{ color: 'var(--faint)', marginLeft: '5px' }}>{`· ${rate}`}</span>}
+                                          </span>
+                                          {probe !== undefined && !testing && !probe.ok && (
+                                            <span
+                                              style={{
+                                                flex: '0 1 auto',
+                                                maxWidth: '40%',
+                                                fontSize: '9px',
+                                                color: 'var(--danger)',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                                whiteSpace: 'nowrap',
+                                              }}
+                                            >
+                                              {probe.message}
+                                            </span>
+                                          )}
+                                          <button
+                                            type="button"
+                                            className="tiny"
+                                            title="用本分组的 Key 对该模型发一次最小请求（max_tokens: 1）"
+                                            disabled={testing}
+                                            style={{
+                                              flex: '0 0 auto',
+                                              background: 'none',
+                                              border: '1px solid transparent',
+                                              minHeight: '20px',
+                                              padding: '0 5px',
+                                              color: probe !== undefined && !testing && probe.ok ? 'var(--ok)' : 'var(--muted)',
+                                              fontVariantNumeric: 'tabular-nums',
+                                            }}
+                                            onClick={() => { void runModelTest(key.groupId, model.id) }}
+                                          >
+                                            {testing
+                                              ? '…'
+                                              : probe !== undefined && probe.ok ? `${String(probe.latencyMs)}ms` : '测试'}
+                                          </button>
+                                          {/*
+                                            A real switch, not a labelled button:
+                                            the row's state should be readable
+                                            without reading a word.
+                                          */}
+                                          <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={active}
+                                            aria-label={`${model.id}${active ? ' 已启用' : ' 已停用'}`}
+                                            disabled={busy}
+                                            onClick={() => { void toggleModel(model, active) }}
+                                            style={{
+                                              position: 'relative',
+                                              flex: '0 0 auto',
+                                              width: '26px',
+                                              height: '15px',
+                                              padding: 0,
+                                              borderRadius: '999px',
+                                              border: `1px solid ${active ? 'var(--accent-line)' : 'var(--line-3)'}`,
+                                              background: active ? 'var(--accent-dim)' : 'var(--surface-2)',
+                                              cursor: busy ? 'default' : 'pointer',
+                                              transition: 'background 140ms ease, border-color 140ms ease',
+                                            }}
+                                          >
+                                            <span
+                                              style={{
+                                                position: 'absolute',
+                                                top: '1px',
+                                                left: active ? '12px' : '1px',
+                                                width: '11px',
+                                                height: '11px',
+                                                borderRadius: '50%',
+                                                background: active ? 'var(--accent)' : 'var(--faint)',
+                                                transition: 'left 140ms ease, background 140ms ease',
+                                              }}
+                                            />
+                                          </button>
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                </>
+                              )}
+                          </div>
+                        )}
                       </div>
                     )
                   })}
                 </div>
               )}
-            {keyTest !== undefined && (
-              <p className="note">
-                {keyTest.result.ok ? '鉴权与连通正常' : '测试未通过'}
-                {keyTest.result.warn ? ` · 提示：${keyTest.result.message}` : ''}
-                {keyTest.result.latencyMs > 0 ? ` · ${keyTest.result.latencyMs}ms` : ''}
-                {keyTest.result.modelsCount > 0 ? ` · ${keyTest.result.modelsCount} 款模型` : ''}
-                {keyTest.result.model !== '' ? ` · ${keyTest.result.model}` : ''}
-                {' '}（测试会消耗少量积分，只在手动点击时执行）
-              </p>
-            )}
             {boundGroup !== undefined && <p className="note">最近创建于分组「{boundGroup.name}」（{formatMultiplier(boundGroup.rateMultiplier)} 倍率）。</p>}
           </section>
         )}

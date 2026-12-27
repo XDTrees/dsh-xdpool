@@ -50,6 +50,8 @@ import {
   type ApixdCatalogGroup,
   type ApixdKey,
   type ApixdKeyTest,
+  type ApixdModelTest,
+  type ApixdModelSelection,
   type ApixdRewards,
   type ApixdRouteStatus,
   type ApixdStats,
@@ -376,6 +378,110 @@ export async function testKey(keyId: number): Promise<ApixdKeyTest> {
   return normalizeKeyTest(await portalRequest(APIXD_KEYS_TEST_PATH, { method: 'POST', body: { id: keyId } }))
 }
 
+const APIXD_MODEL_TEST_TIMEOUT_MS = 30_000
+
+/** The vendor's own short reason, stripped of the credential, if it gave one. */
+function modelTestHint(body: string, key: string): string {
+  const redact = (text: string): string => (key === '' ? text : text.split(key).join('***'))
+  try {
+    const parsed = JSON.parse(body) as { error?: { message?: unknown } | string; message?: unknown }
+    const error = parsed.error
+    const raw = typeof error === 'string'
+      ? error
+      : (typeof error?.message === 'string' ? error.message : (typeof parsed.message === 'string' ? parsed.message : ''))
+    const trimmed = redact(raw).replace(/\s+/gu, ' ').trim()
+    return trimmed === '' ? '' : ` · ${trimmed.slice(0, 120)}`
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Exercise ONE model of ONE selling group with that group's own key.
+ *
+ * WHY THIS IS NOT `testKey`
+ *
+ * `testKey` asks the PORTAL to test a key (`/portal-api/keys/test`), which
+ * spends about 0.09 of the daily free points and never says which model the
+ * answer belongs to. The card now lists models one per row, so the honest
+ * question there is "does THIS model answer on THIS group's key" — which is an
+ * ordinary inference call against `/v1/chat/completions` with `max_tokens: 1`,
+ * exactly the endpoint a real turn uses.
+ *
+ * GROUP ISOLATION IS THE POINT. The key is selected by the group's own tails
+ * (`groupKeys[groupId]`), and the model must be in that group's published
+ * roster, so a paid row cannot be tested with the free key or the reverse. No
+ * key, no roster entry, or a second account's keys → refused before anything is
+ * sent, following the one-account rule the rest of this module enforces.
+ */
+export async function testApixdModel(groupId: number, modelId: string): Promise<ApixdModelTest> {
+  const model = modelId.trim()
+  if (!Number.isSafeInteger(groupId) || groupId <= 0) {
+    throw new ApixdPortalError('bad-group-id', 0, '分组无效')
+  }
+  if (model === '') throw new ApixdPortalError('bad-model', 0, '模型无效')
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  if (setting === undefined) throw new ApixdPortalError('not-configured', 0, '还没有绑定 apixd Key')
+  const owner = parseOwnerMemberId(setting.ownerMemberId)
+  const memberId = readApixdSettingsSync().memberId
+  if (owner > 0 && memberId > 0 && owner !== memberId) {
+    throw new ApixdPortalError('account-mismatch', 0, '本机保存的 apixd Key 属于另一个账号，已拒绝使用')
+  }
+  const groupKey = String(groupId)
+  const roster = setting.groupModels?.[groupKey] ?? []
+  if (!roster.includes(model)) {
+    throw new ApixdPortalError('unknown-model', 0, `分组 #${groupKey} 不提供 ${model}`)
+  }
+  const tails = new Set(
+    (setting.groupKeys?.[groupKey] ?? []).map(tail => tail.trim().toLowerCase()).filter(tail => tail !== ''),
+  )
+  const key = providerApiKeys(setting).find(candidate => tails.has(candidate.slice(-4).toLowerCase()))
+  if (key === undefined) {
+    throw new ApixdPortalError('no-key', 0, `分组 #${groupKey} 在本机没有可用的 Key`)
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), APIXD_MODEL_TEST_TIMEOUT_MS)
+  const started = Date.now()
+  try {
+    const response = await fetch(`${APIXD_INFERENCE_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: 'user', content: 'ping' }],
+        // The smallest call the vendor will accept: this is a liveness probe,
+        // not a chat, and the row reports what it cost in latency only.
+        max_tokens: 1,
+        stream: false,
+      }),
+      redirect: 'error',
+      signal: controller.signal,
+    })
+    const latencyMs = Date.now() - started
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      return { ok: false, latencyMs, model, message: `上游返回 HTTP ${String(response.status)}${modelTestHint(detail, key)}` }
+    }
+    // Drain so the socket is reusable; the body itself is never inspected.
+    await response.text().catch(() => '')
+    return { ok: true, latencyMs, model, message: '模型可用' }
+  } catch {
+    const latencyMs = Date.now() - started
+    return {
+      ok: false,
+      latencyMs,
+      model,
+      message: controller.signal.aborted ? '请求超时（30s）' : '网络请求失败',
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Drop the local binding whose plaintext ends with `suffix`.
  *
@@ -405,7 +511,19 @@ export async function unbindLocalKey(suffix: string): Promise<boolean> {
         // The published roster belonged to the keys that just went away, so it
         // goes with them: a DSH picker still offering a model whose key this
         // machine no longer holds answers 401 on the first turn.
-        ? { enabled: false, ownerMemberId: '', discovered: [], modelLabels: {}, modelKeys: {} }
+        ? {
+          enabled: false,
+          ownerMemberId: '',
+          discovered: [],
+          modelLabels: {},
+          modelKeys: {},
+          disabledModels: [],
+          // The group lanes were built from that key, so they go with it.
+          groupModels: {},
+          groupKeys: {},
+          groupLabels: {},
+          groupNames: {},
+        }
         : {},
   })
   notifyBindingChanged()
@@ -459,6 +577,15 @@ async function dropBoundKeys(): Promise<void> {
     discovered: [],
     modelLabels: {},
     modelKeys: {},
+    // The OFF set described those keys' roster; keeping it would switch models
+    // off for the NEXT account by ids it may well serve.
+    disabledModels: [],
+    // Every per-group lane belonged to those keys: their rosters, tails, labels
+    // and names all go, so no group heading outlives the credential behind it.
+    groupModels: {},
+    groupKeys: {},
+    groupLabels: {},
+    groupNames: {},
   })
   notifyBindingChanged()
 }
@@ -645,8 +772,10 @@ function registryModelLabel(modelId: string): string {
  *    puts a matching key first instead of spending the turn on key 0.
  *
  * A round where EVERY key failed writes nothing: a flaky listing must not delete
- * a roster the user can actually use. A round that answered with an empty
- * listing is authoritative and does clear it.
+ * a roster the user can actually use. A round where SOME keys failed is additive
+ * — the answering keys' ids are unioned onto the published roster, because a key
+ * that did not answer proves nothing about its models. Only a round where every
+ * key answered is authoritative: it replaces, and an empty listing then clears.
  */
 export async function syncApixdModels(): Promise<void> {
   const setting = readAggregateSettingsSync().providers?.['apixd']
@@ -675,12 +804,46 @@ export async function syncApixdModels(): Promise<void> {
   const ids = new Set<string>()
   const ratesByModel = new Map<string, string[]>()
   const tailsByModel = new Map<string, string[]>()
+  /**
+   * The per-group half of the same round.
+   *
+   * `groupOf` is what makes a group lane possible: the vendor issues one key per
+   * selling group, and the `/keys` row is the only place that says which. A key
+   * whose group is unknown cannot form a lane — publishing it under a guessed
+   * group would send a paid request with a free key (or the reverse), which is
+   * exactly the crossing the split exists to prevent.
+   */
+  const groupOf = new Map<string, string>()
+  const boundGroups = new Set<string>()
+  const answeredGroups = new Set<string>()
+  const failedGroups = new Set<string>()
+  const groupRoster = new Map<string, Set<string>>()
+  const groupTails = new Map<string, Set<string>>()
+  for (const key of keys) {
+    const groupId = groupOfKey.get(keyTail(key))
+    if (groupId === undefined) continue
+    groupOf.set(key, String(groupId))
+    boundGroups.add(String(groupId))
+  }
   let answered = 0
   for (const key of keys) {
     const listed = await listModelIdsForKey(key)
-    if (listed === null) continue
+    const groupKey = groupOf.get(key)
+    if (listed === null) {
+      if (groupKey !== undefined) failedGroups.add(groupKey)
+      continue
+    }
     answered += 1
     const tail = keyTail(key)
+    if (groupKey !== undefined) {
+      answeredGroups.add(groupKey)
+      const roster = groupRoster.get(groupKey) ?? new Set<string>()
+      for (const modelId of listed) roster.add(modelId)
+      groupRoster.set(groupKey, roster)
+      const tails = groupTails.get(groupKey) ?? new Set<string>()
+      tails.add(tail)
+      groupTails.set(groupKey, tails)
+    }
     // No group id means the `/keys` read failed. Leaving the rate off is the
     // honest answer; assuming #91 would label a paid line as free.
     const groupId = groupOfKey.get(tail)
@@ -698,20 +861,99 @@ export async function syncApixdModels(): Promise<void> {
     }
   }
   if (answered === 0) return
+  /**
+   * A PARTIAL round must not prune.
+   *
+   * `answered === 0` already returns above, so "every key failed" keeps the
+   * previous roster. This is the middle case: some keys answered, some did not.
+   * Taking only the answering keys' union would silently RETRACT the models
+   * served exclusively by a key that just got a 502 or a timeout — they leave
+   * the picker on a round that proved nothing about them, and only come back
+   * when that key happens to answer next time.
+   *
+   * So a partial round is additive: the new ids are unioned onto what is already
+   * published, and the stored label / key tails are kept for every id this round
+   * did not re-describe. A FULL round stays authoritative and replaces, which is
+   * what makes a deleted key's models disappear.
+   */
+  const partial = answered < keys.length
+  const previousIds = setting.discovered ?? []
+  const ordered = partial ? [...new Set([...previousIds, ...ids])] : [...ids]
   const modelLabels: Record<string, string> = {}
-  for (const modelId of ids) {
-    const rates = ratesByModel.get(modelId) ?? []
+  const modelKeys: Record<string, string[]> = {}
+  for (const modelId of ordered) {
+    const rates = ratesByModel.get(modelId)
     const name = registryModelLabel(modelId)
     // A label is written even when no rate is known: the pretty name is the
     // whole point, and `· x?` would be a wrong claim where the bare name is not.
-    modelLabels[modelId] = rates.length === 0 ? name : `${name} · ${rates.join(' / ')}`
+    const declaredLabel = setting.modelLabels?.[modelId]
+    const keptLabel = typeof declaredLabel === 'string' ? declaredLabel.trim() : ''
+    if (rates === undefined || rates.length === 0) {
+      // Retained from the previous round, or listed by a group with no rate:
+      // the stored label is the only one that can still be true.
+      modelLabels[modelId] = partial && keptLabel !== '' ? keptLabel : name
+    } else {
+      modelLabels[modelId] = `${name} · ${rates.join(' / ')}`
+    }
+    const tails = tailsByModel.get(modelId)
+    const keptTails = partial ? setting.modelKeys?.[modelId] : undefined
+    const merged = tails ?? keptTails
+    // An id nobody described cannot claim a key; it is dropped rather than
+    // stored as an empty list the picker would read as "served by nobody".
+    if (merged !== undefined && merged.length > 0) modelKeys[modelId] = [...merged]
   }
-  const modelKeys: Record<string, string[]> = {}
-  for (const [modelId, tails] of tailsByModel) modelKeys[modelId] = tails
+  /**
+   * One roster per selling group, published alongside the union.
+   *
+   * A group is a lane now, so its roster follows the same two rules the union
+   * does: a group whose keys all answered is replaced (that is how a deleted
+   * key's models leave), and a group with a failed key is unioned onto what it
+   * had (a 502 proved nothing about that group's other models either). A group
+   * with no bound key any more is dropped outright — its lane must disappear.
+   */
+  const previousGroups = setting.groupModels ?? {}
+  const groupModels: Record<string, string[]> = {}
+  const groupKeysOut: Record<string, string[]> = {}
+  const groupLabelsOut: Record<string, Record<string, string>> = {}
+  const groupNamesOut: Record<string, string> = { ...setting.groupNames }
+  const catalogName = new Map(groups.map(group => [String(group.id), group.name]))
+  for (const groupKey of new Set([...boundGroups, ...answeredGroups])) {
+    const fresh = groupRoster.get(groupKey)
+    const previously = [...(previousGroups[groupKey] ?? [])]
+    const roster = fresh === undefined
+      ? previously
+      : failedGroups.has(groupKey) ? [...new Set([...previously, ...fresh])] : [...fresh]
+    if (roster.length === 0) continue
+    groupModels[groupKey] = roster
+    const freshTails = groupTails.get(groupKey)
+    const keptTails = setting.groupKeys?.[groupKey] ?? []
+    const tails = freshTails === undefined || freshTails.size === 0 ? [...keptTails] : [...freshTails]
+    if (tails.length > 0) groupKeysOut[groupKey] = tails
+    const name = catalogName.get(groupKey) ?? setting.groupNames?.[groupKey] ?? ''
+    if (name.trim() !== '') groupNamesOut[groupKey] = name.trim()
+    // The rate is a property of the group, which is why each lane labels its own
+    // rows: `#91` prints the bare name (it costs daily points, not ¥) while `#92`
+    // prints `· x0.09`. `groupRateLabel` already owns that rule.
+    const numeric = Number.parseInt(groupKey, 10)
+    const rate = Number.isSafeInteger(numeric) ? groupRateLabel(numeric, groups) : ''
+    const previousLabels = setting.groupLabels?.[groupKey] ?? {}
+    const labels: Record<string, string> = {}
+    for (const modelId of roster) {
+      const pretty = registryModelLabel(modelId)
+      const described = fresh !== undefined && fresh.has(modelId)
+      const next = rate === '' ? pretty : `${pretty} · ${rate}`
+      labels[modelId] = described ? next : previousLabels[modelId] ?? next
+    }
+    groupLabelsOut[groupKey] = labels
+  }
   await updateProviderSetting('apixd', {
-    discovered: [...ids],
+    discovered: ordered,
     modelLabels,
     modelKeys,
+    groupModels,
+    groupKeys: groupKeysOut,
+    groupLabels: groupLabelsOut,
+    groupNames: groupNamesOut,
   })
   notifyBindingChanged()
 }
@@ -724,12 +966,133 @@ export async function syncApixdModels(): Promise<void> {
  * nothing would ever ask the vendor and the picker would keep showing the
  * registry's seeds. Startup calls this and refreshes once; every later change
  * comes from the adoption/removal paths, so no timer is needed.
+ *
+ * TWO SHAPES COUNT AS STALE, and the second one is the upgrade this exists for.
+ * The obvious one is "bound a key, never listed" (`discovered` empty). The other
+ * is a roster published BEFORE the per-group split: it has `discovered` — so the
+ * old check called it done — but no `groupModels`, which left every group lane
+ * unregistered and the card stuck on the anonymous `未分组` fallback forever.
+ * Anything that can publish groups clears both, so "no groups" is the honest
+ * read of "the file predates the split, or the last round never landed".
  */
 export function apixdModelsStale(): boolean {
   const setting = readAggregateSettingsSync().providers?.['apixd']
   if (setting === undefined) return false
   if (providerApiKeys(setting).length === 0) return false
-  return (setting.discovered?.length ?? 0) === 0
+  return Object.keys(setting.groupModels ?? {}).length === 0
+}
+
+/**
+ * The card's "编辑模型" list: every id the bound keys serve, plus the OFF set.
+ *
+ * READ FROM `aggregate.json`, not from the vendor: the roster was published by
+ * the last sync round, and this card is showing what the PICKER is serving right
+ * now. Asking upstream here would let the card and the picker disagree whenever
+ * a listing round failed.
+ *
+ * `disabled` is intersected with the roster on the way out, so a stale id left
+ * behind by a deleted key cannot make the count read `7/8` on a list of six.
+ *
+ * The GROUP half is what the card actually draws. Two groups sell the same
+ * twelve ids, so a flat list cannot say which copy the user switched off, nor
+ * which copy a picker heading will charge for — both questions are answered per
+ * group here, and the flat `models` / `disabled` pair stays as the union view.
+ */
+export function readApixdModelSelection(): ApixdModelSelection {
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  const off = new Set([...new Set((setting?.disabledModels ?? []).map(id => id.trim()))].filter(id => id !== ''))
+  const unionLabel = (id: string): string => {
+    const label = setting?.modelLabels?.[id]
+    return typeof label === 'string' && label.trim() !== '' ? label.trim() : registryModelLabel(id)
+  }
+  const models = (setting?.discovered ?? []).map(id => ({
+    id,
+    label: unionLabel(id),
+    // A bare entry still switches the id off everywhere — the spelling older
+    // installs wrote, and the only one a pre-split roster can understand.
+    enabled: !off.has(id),
+    key: id,
+  }))
+  const known = new Set(models.map(model => model.id))
+  const groupEntries = Object.entries(setting?.groupModels ?? {})
+    .map(([key, roster]) => ({ key, id: Number.parseInt(key, 10), roster }))
+    .filter(entry => Number.isSafeInteger(entry.id) && entry.roster.length > 0)
+    .sort((left, right) => left.id - right.id)
+  const groups = groupEntries.map(entry => ({
+    id: entry.id,
+    name: setting?.groupNames?.[entry.key] ?? '',
+    models: entry.roster.map(modelId => {
+      const scoped = `${entry.key}:${modelId}`
+      const label = setting?.groupLabels?.[entry.key]?.[modelId]
+      return {
+        id: modelId,
+        label: typeof label === 'string' && label.trim() !== '' ? label.trim() : registryModelLabel(modelId),
+        // Either spelling switches it off: the group-scoped one is what this card
+        // writes, the bare one is what an older install left behind.
+        enabled: !off.has(scoped) && !off.has(modelId),
+        key: scoped,
+      }
+    }),
+  }))
+  // Pre-split installs have no group map; one anonymous group keeps the card
+  // usable instead of hiding the roster it can still see.
+  const visibleGroups = groups.length > 0
+    ? groups
+    : models.length === 0 ? [] : [{ id: 0, name: '', models }]
+  const disabled = [...off].filter(id => known.has(id) || groupEntries.some(entry => id.startsWith(`${entry.key}:`)))
+  return {
+    models,
+    disabled,
+    groups: visibleGroups,
+    unbound: setting === undefined || providerApiKeys(setting).length === 0,
+  }
+}
+
+/**
+ * Store the ids the user switched OFF in the card's "编辑模型" list.
+ *
+ * KEPT ON DISK, NOT IN THE ROSTER. `discovered` is what the vendor answered and
+ * is rewritten by every sync; this is the user's own choice and must survive
+ * those rewrites, which is the whole reason it is a separate field. A sync that
+ * comes back with a new model therefore leaves the OFF set alone and the new
+ * model simply appears enabled — what someone who just bound a key for a new
+ * group is asking to see.
+ *
+ * Entries are intersected with the current roster and stored in roster order: an
+ * id the keys do not serve can never be "switched off" into a state nothing can
+ * act on, and the file does not churn between two saves of the same set.
+ *
+ * TWO SPELLINGS, ONE STORE. `"91:deepseek-v4.1-flash"` switches the model off in
+ * that group only — what the per-group card writes, and the only spelling that
+ * can express "keep the free copy, drop the paid one". A bare
+ * `"deepseek-v4.1-flash"` still means "off everywhere", which is what a
+ * pre-split install left on disk and cannot be told apart from a deliberate
+ * global choice, so it keeps working.
+ */
+export async function saveApixdDisabledModels(ids: readonly string[]): Promise<string[]> {
+  const setting = readAggregateSettingsSync().providers?.['apixd']
+  if (setting === undefined) return []
+  const requested = new Set(ids.map(id => id.trim()).filter(id => id !== ''))
+  const union = setting.discovered ?? []
+  const groups = Object.entries(setting.groupModels ?? {})
+    .filter(([, roster]) => roster.length > 0)
+    .sort(([left], [right]) => (Number.parseInt(left, 10) || 0) - (Number.parseInt(right, 10) || 0))
+  const disabled: string[] = []
+  for (const [key, roster] of groups) {
+    for (const modelId of roster) {
+      const scoped = `${key}:${modelId}`
+      if (requested.has(scoped)) disabled.push(scoped)
+    }
+  }
+  for (const modelId of union) {
+    if (requested.has(modelId)) disabled.push(modelId)
+  }
+  await updateProviderSetting('apixd', { disabledModels: disabled })
+  // The picker is rebuilt from `aggregate.json`, so the new OFF set has to reach
+  // the host the same way a new key does — otherwise "编辑模型" would appear to
+  // do nothing until the next restart.
+  notifyBindingChanged()
+  return [...disabled]
 }
 
 /**

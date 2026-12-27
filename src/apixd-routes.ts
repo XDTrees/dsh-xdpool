@@ -29,6 +29,7 @@ import {
   APIXD_KEYS_PATH,
   APIXD_KEYS_TEST_PATH,
   APIXD_LOGIN_PATH,
+  APIXD_MODELS_PATH,
   APIXD_REWARDS_PATH,
   APIXD_ROUTE_METRICS_PATH,
   APIXD_SESSION_PATH,
@@ -38,18 +39,22 @@ import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
 import {
   ApixdPortalError,
+  apixdModelsStale,
   createKeyForGroup,
   deleteKey,
   readAccountSnapshot,
   readBootstrap,
   readCatalog,
   readKeysSection,
+  readApixdModelSelection,
   readRewardsSection,
   readRouteStatus,
   readStatsSection,
   reconcileKeyOwnership,
+  saveApixdDisabledModels,
   signOutApixd,
   syncApixdModels,
+  testApixdModel,
   testKey,
 } from './apixd-portal.ts'
 import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from './apixd-login.ts'
@@ -302,8 +307,66 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
           if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
           if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
           void readJsonBody(req).then(async body => {
+            /**
+             * TWO SHAPES, ONE PATH.
+             *
+             * `{ id }` is the vendor's own key test (portal side, ~0.09 free
+             * points). `{ groupId, model }` is the card's per-model row: one
+             * `max_tokens: 1` inference call on that group's own key, which is
+             * the only way to say whether THIS model answers on THIS group.
+             */
+            const model = typeof body['model'] === 'string' ? body['model'] : ''
+            if (model !== '') {
+              return json(res, 200, await testApixdModel(Number(body['groupId'] ?? 0), model))
+            }
             const id = Number(body['id'] ?? 0)
             return json(res, 200, await testKey(id))
+          }).catch(error => failure(res, error))
+          return
+        },
+      })
+      /**
+       * The card's "编辑模型" list.
+       *
+       * `GET` is a local read — the roster and the OFF set both live in
+       * `aggregate.json`, so this route touches no credential and no upstream.
+       * `POST` accepts ONLY ids the published roster already contains
+       * (`saveApixdDisabledModels` intersects), so a body cannot widen what the
+       * picker offers, only narrow it.
+       */
+      register({
+        kind: 'exact',
+        path: APIXD_MODELS_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          if (req.method === 'GET') {
+            /**
+             * `sync=1` is the card's 刷新 button, and it is the ONLY caller.
+             *
+             * An install written before the per-group split has `discovered` but
+             * no `groupModels`: it neither adopts nor deletes a key, so no other
+             * path would ever rebuild its groups and every heading would stay on
+             * the anonymous `未分组` fallback. Kept off the plain GET on purpose —
+             * a mount must stay a read, or an expired cookie would turn every
+             * page visit into an upstream round.
+             */
+            if (!(req.url ?? '').includes('sync=1') || !apixdModelsStale()) {
+              return json(res, 200, readApixdModelSelection())
+            }
+            void syncApixdModels()
+              .catch(() => { /* the roster is a cache, never a gate */ })
+              .then(() => { json(res, 200, readApixdModelSelection()) })
+            return
+          }
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          void readJsonBody(req).then(async body => {
+            const raw = body['disabled']
+            if (!Array.isArray(raw)) return json(res, 400, { error: 'disabled must be an array' })
+            if (!raw.every(entry => typeof entry === 'string')) {
+              return json(res, 400, { error: 'disabled must contain only strings' })
+            }
+            const disabled = await saveApixdDisabledModels(raw as string[])
+            return json(res, 200, { ...readApixdModelSelection(), disabled })
           }).catch(error => failure(res, error))
           return
         },
