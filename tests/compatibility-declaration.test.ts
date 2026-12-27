@@ -9,10 +9,25 @@
  *
  * These tests keep the stated range and the documented entry point honest, since
  * both are cheap to let rot.
+ *
+ * WHY REAL `semver` AND NOT A HAND-WRITTEN EVALUATOR
+ *
+ * The first version of this file shipped its own parser/comparator, on the
+ * theory that a test-only dependency was not worth a lockfile change. That
+ * evaluator was a second implementation of the one rule that decides whether a
+ * host loads this bundle at all, and a review found it had drifted: it read as
+ * "faithful" in the prose while nothing verified that against the library the
+ * DSH host actually gates on. `semver` is now a devDependency and every
+ * expectation below is produced by `semver.satisfies()` itself — semver@7.8.6,
+ * the copy the host uses for `engines.dsh`.
+ *
+ * NO `includePrerelease`. npm's default is what decides; see the last test in
+ * the engines block for the rule that keeps `0.3.1-rc.1` out.
  */
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { satisfies } from 'semver'
 import { describe, expect, it } from 'vitest'
 
 const ROOT = join(import.meta.dirname, '..')
@@ -22,141 +37,6 @@ const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
   version?: string
 }
 const readme = readFileSync(join(ROOT, 'README.md'), 'utf8')
-
-/* -------------------------------------------------------------------------- *
- * A faithful `semver.satisfies()` for the range shapes this package declares.
- *
- * WHY NOT JUST `import { satisfies } from 'semver'`
- *
- * `semver` is not a dependency of this package — not direct, not dev, and not
- * reachable transitively (`node_modules/.pnpm` holds no copy of it at all).
- * Adding it would rewrite `pnpm-lock.yaml` for a test-only import.
- *
- * WHY THE PREVIOUS HAND-ROLLED VERSION WAS WORSE THAN NO TEST
- *
- * It evaluated `>= lower < upper` with plain SemVer precedence, which is NOT
- * what npm does. npm adds a second rule: a version carrying a prerelease only
- * satisfies a comparator SET if some comparator in that same set names the
- * identical `major.minor.patch` AND itself carries a prerelease. Under the old
- * evaluator `>=0.1.5-rc.1 <0.4.0` "admitted" `0.4.0-rc.1`; under npm's real
- * rules it does NOT — which is exactly why the host skipped this bundle on the
- * build it had been verified against, while the test agreed with the wrong
- * answer.
- *
- * So both npm rules are implemented explicitly below (comparator maths, then
- * the prerelease admission rule; `^` expands the 0.x way), and EVERY expectation
- * in the tables was produced by real `semver@7.8.6` — the copy the DSH host
- * itself uses to gate `engines.dsh`.
- * -------------------------------------------------------------------------- */
-
-type ParsedVersion = { core: [number, number, number]; pre: Array<string | number> }
-
-const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u
-
-function parseVersion(value: string): ParsedVersion | undefined {
-  const match = VERSION_PATTERN.exec(value.trim())
-  if (match === null) return undefined
-  const prerelease = match[4]
-  return {
-    core: [Number(match[1]), Number(match[2]), Number(match[3])],
-    pre: prerelease === undefined
-      ? []
-      : prerelease.split('.').map(id => (/^\d+$/u.test(id) ? Number(id) : id)),
-  }
-}
-
-/** SemVer 2.0.0 precedence: a prerelease sorts below the release it qualifies. */
-function compareVersions(left: string, right: string): number {
-  const a = parseVersion(left)
-  const b = parseVersion(right)
-  if (a === undefined || b === undefined) throw new Error(`not a version: ${left} / ${right}`)
-  for (let index = 0; index < 3; index += 1) {
-    const difference = a.core[index]! - b.core[index]!
-    if (difference !== 0) return difference
-  }
-  if (a.pre.length === 0 && b.pre.length === 0) return 0
-  if (a.pre.length === 0) return 1
-  if (b.pre.length === 0) return -1
-  for (let index = 0; index < Math.max(a.pre.length, b.pre.length); index += 1) {
-    const x = a.pre[index]
-    const y = b.pre[index]
-    if (x === undefined) return -1
-    if (y === undefined) return 1
-    if (x === y) continue
-    const xNumeric = typeof x === 'number'
-    const yNumeric = typeof y === 'number'
-    if (xNumeric && yNumeric) return x - y
-    // A numeric identifier always has lower precedence than an alphanumeric one.
-    if (xNumeric) return -1
-    if (yNumeric) return 1
-    return x < y ? -1 : 1
-  }
-  return 0
-}
-
-interface Comparator {
-  op: '>=' | '<' | '>' | '<=' | '='
-  version: string
-}
-
-/**
- * Expand one arm of a range into comparators, the way npm does.
- *
- * The `^` rule is the 0.x one: the MINOR is the compatibility unit, so
- * `^0.4.0-rc.1` becomes `>=0.4.0-rc.1 <0.5.0-0`. The `-0` upper bound is what
- * stops the range short of the next line's prereleases — `0.5.0-rc.1` sorts
- * below `0.5.0`, so a plain `<0.5.0` would have admitted it.
- */
-function comparatorsOf(arm: string): Comparator[] {
-  return arm.trim().split(/\s+/u).flatMap((token): Comparator[] => {
-    if (token.startsWith('^')) {
-      const base = parseVersion(token.slice(1))
-      if (base === undefined) throw new Error(`unsupported caret range: ${token}`)
-      const [major, minor, patch] = base.core
-      const upper = major > 0
-        ? `${String(major + 1)}.0.0-0`
-        : minor > 0
-          ? `0.${String(minor + 1)}.0-0`
-          : `0.0.${String(patch + 1)}-0`
-      return [{ op: '>=', version: token.slice(1) }, { op: '<', version: upper }]
-    }
-    const prefixed = /^(>=|<=|>|<|=)(.+)$/u.exec(token)
-    if (prefixed !== null) return [{ op: prefixed[1] as Comparator['op'], version: prefixed[2]! }]
-    return [{ op: '=', version: token }]
-  })
-}
-
-function testComparator(comparator: Comparator, version: string): boolean {
-  const difference = compareVersions(version, comparator.version)
-  switch (comparator.op) {
-    case '>=': return difference >= 0
-    case '<': return difference < 0
-    case '>': return difference > 0
-    case '<=': return difference <= 0
-    default: return difference === 0
-  }
-}
-
-/** `semver.satisfies(version, range)`, without the `includePrerelease` escape. */
-function satisfies(version: string, range: string): boolean {
-  const target = parseVersion(version)
-  if (target === undefined) throw new Error(`not a version: ${version}`)
-  return range.split('||').some((arm) => {
-    const comparators = comparatorsOf(arm)
-    if (!comparators.every(comparator => testComparator(comparator, version))) return false
-    if (target.pre.length === 0) return true
-    // npm's prerelease admission rule, verbatim: only a comparator that names
-    // this exact tuple AND carries a prerelease may admit a prerelease version.
-    return comparators.some((comparator) => {
-      const bound = parseVersion(comparator.version)
-      return bound !== undefined
-        && bound.pre.length > 0
-        && bound.core[0] === target.core[0]
-        && bound.core[1] === target.core[1]
-        && bound.core[2] === target.core[2]
-    })
-  })
-}
 
 /**
  * The four host packages whose version follows the DSH host's own version.
@@ -195,17 +75,39 @@ describe('engines.dsh admits the hosts the plugin is known to run on', () => {
     expect(satisfies('0.4.0', range())).toBe(true)
   })
 
+  it('stops at the 0.5 line, prereleases included', () => {
+    // The upper bound the caret arm expands to is `<0.5.0-0`, which is what
+    // keeps the NEXT line's prereleases out; a plain `<0.5.0` would admit them.
+    expect(satisfies('0.5.0-rc.1', range())).toBe(false)
+    expect(satisfies('0.5.0', range())).toBe(false)
+    expect(satisfies('1.0.0', range())).toBe(false)
+  })
+
   it('keeps the floor, and tolerates a patch of a line that works', () => {
     expect(satisfies('0.1.5-rc.1', range())).toBe(true)
     expect(satisfies('0.1.5', range())).toBe(true)
     expect(satisfies('0.1.4', range())).toBe(false)
     expect(satisfies('0.4.1', range())).toBe(true)
+    // .4.0-0 is the caret arm's own upper-bound sentinel for the 0.3 line and
+    // sorts below .4.0-rc.1, so it is out — verified against semver@7.8.6.
+    expect(satisfies('0.4.0-0', range())).toBe(false)
   })
 
   it('still refuses untested lines and unrelated prereleases', () => {
     for (const version of ['0.5.0', '0.5.0-rc.1', '1.0.0', '0.3.1-rc.1', '0.4.1-rc.1', '0.4.0-beta.1']) {
       expect(satisfies(version, range()), `${version} must stay out of range`).toBe(false)
     }
+  })
+
+  it('relies on the DEFAULT prerelease rule, not `includePrerelease`', () => {
+    // npm admits a prerelease only when a comparator in the SAME set names its
+    // exact major.minor.patch and itself carries a prerelease. `0.3.1-rc.1` is
+    // numerically inside the caret arm's bounds but nothing names the 0.3.1
+    // tuple, so it is out — and this is the rule the hand-rolled evaluator kept
+    // getting wrong in reviews. The `includePrerelease` escape would admit it,
+    // which is exactly why the assertions above must never pass that option.
+    expect(satisfies('0.3.1-rc.1', range())).toBe(false)
+    expect(satisfies('0.3.1-rc.1', range(), { includePrerelease: true })).toBe(true)
   })
 })
 
