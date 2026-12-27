@@ -97,6 +97,7 @@ import {
   type RelaySetting,
 } from './store.ts'
 import { aggregateStatusOf, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
+import { registerApixdRoutes } from './apixd-routes.ts'
 import type {
   PoolWebAggregatePatch,
   PoolWebAggregateProbe,
@@ -2401,6 +2402,19 @@ function canonicalJson(value: unknown): string {
     // 说「HTTP 404」。这一条 note 让 startup.log 能回答「到底注册到哪一步」。
     recordStartupNote('routes: doubao + channel-usage registered; registering the rest')
     recordStartupNote('routes: status + checkin + models routes registering')
+    /*
+     * XD apixd（apixd.top）的 `/portal-api/*` 适配层。
+     *
+     * 独立 try：这套路由读的是外部站点的会话，失败的形态（未绑定会话、
+     * 站长改了字段）与账号池无关，不能把它和池子的注册绑在一个 catch 里 ——
+     * 那样一次外站 502 会让 startup.log 说「status 路由失败」，把排查方向带偏。
+     */
+    try {
+      registerApixdRoutes(webCtx, { trustedHosts })
+      recordStartupNote('routes: apixd portal ok')
+    } catch (error: unknown) {
+      recordStartupNote(`routes: apixd portal FAILED: ${describeError(error)}`)
+    }
     try {
       // `registerPoolStatusRoute` 自己用 ctx.effect 管生命周期，返回 void。
       registerPoolStatusRoute(webCtx, {

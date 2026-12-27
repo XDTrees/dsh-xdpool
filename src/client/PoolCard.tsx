@@ -53,6 +53,7 @@ import { PoolShell, PageHero, initialShellTab, rememberedShellTab } from './shel
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
 import { MagpieFusionPage } from './MagpieFusionPage.tsx'
+import { ApixdPage } from './ApixdPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
 import { REGION_CHANNEL_BY_REGION, REGION_CARD_ORDER, RegionCardPane, RegionCardTile, RegionCardTrigger, regionCardStyle } from './region-card.tsx'
@@ -582,6 +583,8 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
    */
   const shellTabs = [
     { id: 'pool', label: t?.('shell.tabPool') ?? 'Account pool' },
+    // 产品名，不参与翻译：站长改域名时这里跟着常量走的是文案，不是词条。
+    { id: 'apixd', label: 'XD apixd' },
     { id: 'magpie', label: t?.('shell.tabMagpie') ?? 'Magpie Fusion' },
     { id: 'aggregate', label: t?.('shell.tabAggregate') ?? 'Providers' },
     { id: 'ledger', label: t?.('shell.tabLedger') ?? 'Dashboard' },
@@ -1669,6 +1672,7 @@ export function PoolCard({ t, settingsScope, modeControl }: PoolCardProps) {
       /* 设计稿里没有页面级 hero：标题在中栏的 list-head 里 */
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
+        : page === 'apixd' ? <ApixdPage />
         : page === 'magpie' ? <MagpieFusionPage t={t} />
         : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />

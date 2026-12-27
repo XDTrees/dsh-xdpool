@@ -132,6 +132,59 @@
     "source": "fcc"
   },
   {
+    "id": "apixd",
+    "name": "XD apixd",
+    "category": "apikey",
+    "auth": {
+      "kind": "apiKey",
+      "env": "APIXD_API_KEY",
+      "url": "https://apixd.top/sign-up?promo=XDPOOL"
+    },
+    "baseUrl": "https://api.apixd.top/v1",
+    "format": "openai-chat",
+    "models": [
+      {
+        "id": "DeepSeek-V4-Pro",
+        "name": "DeepSeek V4 Pro",
+        "contextWindow": null,
+        "vision": null,
+        "reasoning": null
+      },
+      {
+        "id": "GLM-5.4",
+        "name": "GLM 5.4",
+        "contextWindow": null,
+        "vision": null,
+        "reasoning": null
+      },
+      {
+        "id": "kimi-k3.1-pro",
+        "name": "Kimi K3.1 Pro",
+        "contextWindow": null,
+        "vision": null,
+        "reasoning": null
+      },
+      {
+        "id": "qwen3.8-max",
+        "name": "Qwen 3.8 Max",
+        "contextWindow": null,
+        "vision": null,
+        "reasoning": null
+      },
+      {
+        "id": "MiniMax-M3.1-Flash",
+        "name": "MiniMax M3.1 Flash",
+        "contextWindow": null,
+        "vision": null,
+        "reasoning": null
+      }
+    ],
+    "notes": "XD apixd (apixd.top). Keys are created by this plugin's own portal card and written straight into this provider's settings; the portal session cookie never reaches the browser or the logs. Model list is the free 国模 group and is a seed — use the provider's live listing to pick the rest.",
+    "website": "https://apixd.top",
+    "local": false,
+    "source": "manual"
+  },
+  {
     "id": "azure_openai",
     "name": "Azure OpenAI",
     "category": "apikey",

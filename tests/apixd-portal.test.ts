@@ -1,0 +1,535 @@
+/**
+ * XD apixd 的适配层：字段映射、请求头、缓存，以及「明文不外泄」这条红线。
+ *
+ * The last group is the one that matters most: the portal returns `issued` once
+ * and never again, so a mapping bug that passes it through would put a live key
+ * into the browser document, the DOM and any screenshot of the card.
+ */
+
+import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  normalizeBootstrap,
+  normalizeCatalog,
+  normalizeKeys,
+  normalizeRewards,
+  normalizeRouteMetrics,
+  normalizeStats,
+  unwrapData,
+  formatAvailability,
+  formatLatency,
+} from '../src/apixd.ts'
+import { readApixdSettingsSync, saveApixdSession } from '../src/apixd-store.ts'
+import {
+  ApixdPortalError,
+  adoptIssuedKey,
+  createKeyForGroup,
+  deleteKey,
+  portalHeaders,
+  readAccountSnapshot,
+  readCatalog,
+  readKeysSection,
+  readRewardsSection,
+  readRouteStatus,
+  resetRouteStatusCache,
+  readStatsSection,
+} from '../src/apixd-portal.ts'
+
+const BOOTSTRAP = {
+  data: {
+    member: { id: 283, balance: 1.5, frozen_balance: 0, concurrency: 5, rpm_limit: 60, status: 'active' },
+    features: { payment_enabled: true, turnstile_enabled: true },
+    site: { site_name: 'apixd', api_base_url: 'https://api.apixd.top' },
+    fx: 7.2,
+    fxKind: 'USD/CNY',
+  },
+}
+const REWARDS = {
+  data: {
+    tiers: [{ tier: 'gold', name: '黄金', threshold: 20, cash_mult: 1.2, status: 'active' }],
+    streak: { current: 4, total: 4, checked_today: true, ladder: [0.5, 0.5, 0.5, 0.5, 1.05, 1.05, 2] },
+    group91: { active: true, daily_cap: 5, remaining: 0.9, expires_at: '2026-12-28T00:00:00Z' },
+    next_reset_at: '2026-12-28T16:00:00Z',
+  },
+}
+const STATS = {
+  data: {
+    total_requests: 80,
+    total_tokens: 9581606,
+    today_actual_cost: 0,
+    today_free_points: 0.09,
+    total_free_points: 751.31,
+    report: {
+      start: '2026-12-22',
+      end: '2026-12-28',
+      trend: [
+        { date: '2026-12-26', requests: 1, total_tokens: 204, actual_cost: 0 },
+        { date: '2026-12-27', requests: 79, total_tokens: 9581402, actual_cost: 0.12 },
+      ],
+    },
+  },
+}
+const CATALOG = [
+  {
+    id: 91,
+    name: '国模 · 新人免费体验',
+    platform: 'openai',
+    rate_multiplier: 1,
+    is_exclusive: false,
+    subscription_type: 'subscription',
+    models: [{ name: 'deepseek-v4.1-flash', platform: 'openai', pricing: { billing_mode: 'per-token', intervals: [{ min_tokens: 0, max_tokens: 1000, tier_label: '≤1k', input_price: 0.000002, output_price: 0.000008 }] } }],
+    storefront: { intro: '新用户免费额度', tag: '免费' },
+  },
+  {
+    id: 92,
+    name: 'Claude 稳定',
+    platform: 'anthropic',
+    rate_multiplier: 0.09,
+    is_exclusive: true,
+    subscription_type: 'pay-as-you-go',
+    models: [{ name: 'claude-sonnet-4', platform: 'anthropic', pricing: { billing_mode: 'per-token' } }],
+    storefront: { intro: '轻量', tag: '常用' },
+  },
+]
+
+let home = ''
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'xd-apixd-'))
+  mkdirSync(join(home, '.xdpool'), { recursive: true })
+  process.env['DSH_HOME'] = home
+  resetRouteStatusCache()
+})
+
+afterEach(() => {
+  delete process.env['DSH_HOME']
+  vi.unstubAllGlobals()
+})
+
+describe('request headers', () => {
+  it('adds Origin/Referer only on POST, and carries the session cookie', () => {
+    const get = portalHeaders({ method: 'GET', session: 'sid=abc' })
+    expect(get['X-XD-Web']).toBe('1')
+    expect(get['Content-Type']).toBe('application/json')
+    expect(get['Cookie']).toBe('sid=abc')
+    expect(get['Origin']).toBeUndefined()
+    expect(get['Referer']).toBeUndefined()
+
+    const post = portalHeaders({ method: 'POST', session: 'sid=abc' })
+    expect(post['Origin']).toBe('https://apixd.top')
+    expect(post['Referer']).toBe('https://apixd.top/')
+  })
+
+  it('omits the cookie header when no session is stored', () => {
+    expect(portalHeaders({ method: 'GET' })['Cookie']).toBeUndefined()
+  })
+})
+
+describe('field mapping', () => {
+  it('unwraps `data` and survives a bare payload', () => {
+    expect(unwrapData(BOOTSTRAP)).toBe(BOOTSTRAP.data)
+    expect(unwrapData({ member: {} })).toEqual({ member: {} })
+  })
+
+  it('reads the wallet half', () => {
+    const bootstrap = normalizeBootstrap(BOOTSTRAP)
+    expect(bootstrap.balance).toBe(1.5)
+    expect(bootstrap.concurrency).toBe(5)
+    expect(bootstrap.rpmLimit).toBe(60)
+    expect(bootstrap.fx).toBe(7.2)
+    expect(bootstrap.apiBaseUrl).toBe('https://api.apixd.top')
+  })
+
+  it('reads the usage half without inventing numbers', () => {
+    const stats = normalizeStats({ data: { total_requests: 80, today_free_points: 0.09 } }, 7)
+    expect(stats.requests).toBe(80)
+    expect(stats.todayFreePoints).toBe(0.09)
+    expect(stats.cacheReadTokens).toBe(0)
+    expect(stats.days).toBe(7)
+  })
+
+  it('reads the free-points block', () => {
+    const rewards = normalizeRewards(REWARDS)
+    expect(rewards.remaining).toBe(0.9)
+    expect(rewards.dailyCap).toBe(5)
+    expect(rewards.streakCurrent).toBe(4)
+    expect(rewards.checkedToday).toBe(true)
+    expect(rewards.nextResetAt).toBe('2026-12-28T16:00:00Z')
+    expect(rewards.tiers[0]?.cashMultiplier).toBe(1.2)
+    // The 7-day ladder comes from `streak.ladder`, never from `tiers`, and is
+    // always exactly seven entries so the card can draw D1–D7.
+    expect(rewards.ladder).toHaveLength(7)
+    expect(rewards.ladder[4]).toBe(1.05)
+    expect(rewards.ladder[6]).toBe(2)
+  })
+
+  it('keeps the per-day `report.trend` series', () => {
+    const stats = normalizeStats(STATS, 7)
+    expect(stats.totalFreePoints).toBe(751.31)
+    expect(stats.trendEnd).toBe('2026-12-28')
+    expect(stats.trend).toHaveLength(2)
+    expect(stats.trend[0]).toMatchObject({ date: '2026-12-26', requests: 1, tokens: 204, cost: 0 })
+    expect(stats.trend[1]).toMatchObject({ date: '2026-12-27', tokens: 9581402, cost: 0.12 })
+  })
+
+  it('pads a short ladder to seven days instead of shrinking it', () => {
+    const rewards = normalizeRewards({ data: { streak: { current: 2, ladder: [0.5, 0.5] } } })
+    expect(rewards.ladder).toHaveLength(7)
+    expect(rewards.ladder.slice(2)).toEqual([0, 0, 0, 0, 0])
+  })
+
+  it('sorts groups by multiplier and keeps the storefront intro', () => {
+    const groups = normalizeCatalog(CATALOG)
+    expect(groups.map(group => group.id)).toEqual([92, 91])
+    expect(groups[1]?.intro).toBe('新用户免费额度')
+    expect(groups[1]?.models[0]?.tiers[0]?.maxTokens).toBe(1000)
+  })
+})
+
+describe('redaction', () => {
+  it('drops any plaintext key the upstream might include', () => {
+    const keys = normalizeKeys({ data: { items: [{ id: 1, name: 'k', suffix: 'wxyz', key: 'sk-leaked', group_id: 91, status: 'active' }] } })
+    expect(keys[0]?.suffix).toBe('wxyz')
+    expect(JSON.stringify(keys)).not.toContain('sk-leaked')
+  })
+})
+
+describe('catalog cache', () => {
+  it('reuses a fresh read and refetches when forced', async () => {
+    const fetchStub = vi.fn(async () => new Response(JSON.stringify(CATALOG), { status: 200 }))
+    vi.stubGlobal('fetch', fetchStub)
+
+    const first = await readCatalog()
+    expect(first.cached).toBe(false)
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+
+    const second = await readCatalog()
+    expect(second.cached).toBe(true)
+    expect(fetchStub).toHaveBeenCalledTimes(1)
+
+    const third = await readCatalog({ force: true })
+    expect(third.cached).toBe(false)
+    expect(fetchStub).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('key creation', () => {
+  it('binds the issued key to the aggregate provider and returns only the suffix', async () => {
+    await saveApixdSession('sid=abc')
+    const fetchStub = vi.fn(async () => new Response(JSON.stringify({
+      data: { issued: 'sk-issued-xyz', id: 7, name: 'XD Pool', suffix: 'wxyz', group_id: 91, status: 'active' },
+    }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchStub)
+
+    const row = await createKeyForGroup(91, 'XD Pool')
+    expect(row.suffix).toBe('wxyz')
+    expect(JSON.stringify(row)).not.toContain('sk-issued-xyz')
+
+    const settings = JSON.parse(readFileSync(join(home, '.xdpool', 'aggregate.json'), 'utf8')) as {
+      providers?: Record<string, { apiKey?: string; apiKeys?: string[]; enabled?: boolean }>
+    }
+    expect(settings.providers?.['apixd']?.apiKey).toBe('sk-issued-xyz')
+    expect(settings.providers?.['apixd']?.apiKeys).toEqual(['sk-issued-xyz'])
+    expect(settings.providers?.['apixd']?.enabled).toBe(true)
+  })
+
+  it('never calls the reveal endpoint', async () => {
+    await saveApixdSession('sid=abc')
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({ data: { issued: 'sk-x', id: 1, suffix: 'abcd' } }), { status: 200 })
+    }))
+    await createKeyForGroup(92, '')
+    expect(urls.every(url => !url.includes('reveal'))).toBe(true)
+  })
+
+  it('writes the key even when adoption is called directly', async () => {
+    await adoptIssuedKey('sk-direct')
+    const settings = JSON.parse(readFileSync(join(home, '.xdpool', 'aggregate.json'), 'utf8')) as {
+      providers?: Record<string, { apiKey?: string }>
+    }
+    expect(settings.providers?.['apixd']?.apiKey).toBe('sk-direct')
+  })
+})
+
+/**
+ * Deleting is the only path that makes the pool LOSE a credential, so the two
+ * halves are asserted separately: the upstream call must happen exactly once
+ * and carry the vendor's own contract (`DELETE /portal-api/keys` + `{id}`), and
+ * the local binding must follow it — but only when it succeeded.
+ */
+describe('key deletion', () => {
+  function readBound(): { apiKey?: string; apiKeys?: string[]; enabled?: boolean } {
+    const settings = JSON.parse(readFileSync(join(home, '.xdpool', 'aggregate.json'), 'utf8')) as {
+      providers?: Record<string, { apiKey?: string; apiKeys?: string[]; enabled?: boolean }>
+    }
+    return settings.providers?.['apixd'] ?? {}
+  }
+
+  it('deletes upstream, then clears the binding that owned that suffix', async () => {
+    await saveApixdSession('sid=abc')
+    await adoptIssuedKey('sk-live-9f2c')
+    const calls: { url: string; init?: RequestInit }[] = []
+    // An empty 200 is one of the vendor's shapes; it must still count as done.
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init })
+      return new Response('', { status: 200 })
+    }))
+
+    await expect(deleteKey(42, '9f2c')).resolves.toEqual({ id: 42, unbound: true })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.url).toContain('/portal-api/keys')
+    expect(calls[0]?.init?.method).toBe('DELETE')
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ id: 42 })
+    const headers = calls[0]?.init?.headers as Record<string, string>
+    expect(headers['X-XD-Web']).toBe('1')
+    expect(headers['Origin']).toBe('https://apixd.top')
+    expect(headers['Referer']).toBe('https://apixd.top/')
+
+    expect(readBound().apiKey).toBeUndefined()
+    expect(readBound().apiKeys).toBeUndefined()
+    // Off, not "on with no key": that row would be a guaranteed 401.
+    expect(readBound().enabled).toBe(false)
+  })
+
+  it('keeps the local binding when the vendor refuses', async () => {
+    await saveApixdSession('sid=abc')
+    await adoptIssuedKey('sk-live-9f2c')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'KEY_NOT_FOUND' }), { status: 404 })))
+
+    await expect(deleteKey(42, '9f2c')).rejects.toBeInstanceOf(ApixdPortalError)
+    expect(readBound().apiKey).toBe('sk-live-9f2c')
+    expect(readBound().enabled).toBe(true)
+  })
+
+  it('looks the suffix up when the caller only knows the id', async () => {
+    await saveApixdSession('sid=abc')
+    await adoptIssuedKey('sk-live-9f2c')
+    const methods: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      methods.push(`${method} ${String(input)}`)
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ data: { items: [{ id: 42, name: 'k', suffix: '9f2c', group_id: 91, status: 'active' }] } }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ success: true }), { status: 200 })
+    }))
+
+    await expect(deleteKey(42)).resolves.toEqual({ id: 42, unbound: true })
+    expect(methods[0]?.startsWith('GET ')).toBe(true)
+    expect(methods[0]).toContain('/portal-api/keys')
+    expect(methods[1]?.startsWith('DELETE ')).toBe(true)
+    expect(methods[1]).toContain('/portal-api/keys')
+    expect(readBound().apiKey).toBeUndefined()
+  })
+
+  it('leaves a different binding alone', async () => {
+    await saveApixdSession('sid=abc')
+    await adoptIssuedKey('sk-other-1111')
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ success: true }), { status: 200 })))
+
+    await expect(deleteKey(7, '9f2c')).resolves.toEqual({ id: 7, unbound: false })
+    expect(readBound().apiKey).toBe('sk-other-1111')
+  })
+})
+
+describe('account snapshot', () => {
+  it('reports "not configured" without touching the network', async () => {
+    const fetchStub = vi.fn()
+    vi.stubGlobal('fetch', fetchStub)
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.configured).toBe(false)
+    expect(fetchStub).not.toHaveBeenCalled()
+  })
+
+  it('keeps the parts that answered when one read fails', async () => {
+    await saveApixdSession('sid=abc')
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/bootstrap')) return new Response(JSON.stringify(BOOTSTRAP), { status: 200 })
+      if (url.includes('/rewards')) return new Response(JSON.stringify(REWARDS), { status: 200 })
+      return new Response(JSON.stringify({ error: 'INTERNAL' }), { status: 500 })
+    }))
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.configured).toBe(true)
+    expect(snapshot.bootstrap?.balance).toBe(1.5)
+    expect(snapshot.rewards?.dailyCap).toBe(5)
+    expect(snapshot.stats).toBeNull()
+    expect(snapshot.error).toContain('500')
+    expect(JSON.stringify(snapshot)).not.toContain('sid=abc')
+  })
+
+  it('stores the session only in the secret file', async () => {
+    await saveApixdSession('sid=abc')
+    expect(readApixdSettingsSync().session).toBe('sid=abc')
+  })
+
+  it('treats an anonymous 200 as a dead session instead of a ¥0 wallet', async () => {
+    await saveApixdSession('sid=expired')
+    const anonymous = {
+      data: {
+        member: { id: null, balance: 0, concurrency: 0, rpm_limit: 0, status: null },
+        site: { site_name: 'apixd' },
+        fx: 7,
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(anonymous), { status: 200 })))
+    const snapshot = await readAccountSnapshot()
+    expect(snapshot.configured).toBe(true)
+    expect(snapshot.bootstrap).toBeNull()
+    expect(snapshot.stats).toBeNull()
+    expect(snapshot.rewards).toBeNull()
+    expect(snapshot.keys).toEqual([])
+    expect(snapshot.error).toContain('会话已失效')
+  })
+})
+
+describe('section reads', () => {
+  it('hits exactly one upstream endpoint per section route', async () => {
+    await saveApixdSession('sid=abc')
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.includes('/stats')) return new Response(JSON.stringify({ data: { total_requests: 3 } }), { status: 200 })
+      if (url.includes('/rewards')) return new Response(JSON.stringify(REWARDS), { status: 200 })
+      return new Response(JSON.stringify({ data: { items: [] } }), { status: 200 })
+    }))
+
+    const stats = await readStatsSection(7)
+    expect(stats.configured).toBe(true)
+    expect(stats.value?.requests).toBe(3)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('/stats')
+
+    const rewards = await readRewardsSection()
+    expect(rewards.value?.dailyCap).toBe(5)
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain('/rewards')
+
+    const keys = await readKeysSection()
+    expect(keys.value).toEqual([])
+    expect(calls).toHaveLength(3)
+    expect(calls[2]).toContain('/keys')
+  })
+})
+
+/**
+ * 线路状态. The upstream sends one row per (group, MODEL) as a positional array,
+ * and its `hours` list is indexed by "hours ago" (0 = the last hour) — both are
+ * easy to get subtly wrong, so they are pinned here.
+ */
+const ROUTE_METRICS = {
+  at: Date.parse('2026-12-27T16:57:02Z'),
+  version: 2,
+  windowHours: 24,
+  stepMinutes: 60,
+  rows: [
+    [92, 'claude-sonnet-4', 100, 99, 100, 800, 90, 40, [[0, 10, 10], [1, 20, 19]], { pictures: 0, completed: 0, meanMs: null, p50Ms: null, limited: 0, timedOut: 0 }],
+    [92, 'kimi-k3.2-flash', 50, 45, 4, 500, 3, 30, [[1, 5, 4]], { pictures: 0, completed: 0, meanMs: null, p50Ms: null, limited: 0, timedOut: 0 }],
+    [91, 'glm-5.4', 4, 4, 4, 709, 4, 63.3, [[0, 4, 4]], { pictures: 0, completed: 0, meanMs: null, p50Ms: null, limited: 0, timedOut: 0 }],
+  ],
+}
+
+describe('line status', () => {
+  it('rolls every model of one group into a single row', () => {
+    const groups = normalizeRouteMetrics(ROUTE_METRICS)
+    expect(groups.map(group => group.groupId)).toEqual([91, 92])
+
+    const paid = groups[1]
+    expect(paid?.calls).toBe(150)
+    expect(paid?.ok).toBe(144)
+    // 144/150 = 96% — amber, not green: the vendor cuts at 99% and 95%.
+    expect(paid?.availability).toBe(96)
+    expect(paid?.state).toBe('warn')
+    // First token comes from the model with the most samples (100 vs 4), never
+    // from averaging two means.
+    expect(paid?.ttftMs).toBe(800)
+
+    const free = groups[0]
+    expect(free?.availability).toBe(100)
+    expect(free?.state).toBe('ok')
+    expect(free?.ttftMs).toBe(709)
+  })
+
+  it('flips the vendor hour indexing into oldest → newest and fills the gaps', () => {
+    const [free, paid] = normalizeRouteMetrics(ROUTE_METRICS)
+    expect(free?.hours).toHaveLength(24)
+    expect(paid?.hours).toHaveLength(24)
+
+    // Upstream slot 0 is the LAST hour, so it must land at the right edge.
+    expect(paid?.hours[23]).toMatchObject({ calls: 10, ok: 10, state: 'ok' })
+    // Slot 1 is the hour before it: 20+5 calls, 19+4 ok = 92%.
+    expect(paid?.hours[22]).toMatchObject({ calls: 25, ok: 23, state: 'low' })
+    // Every untouched slot is a present, grey "no calls" bucket, not a hole.
+    expect(paid?.hours[0]).toMatchObject({ calls: 0, ok: 0, state: 'empty' })
+    // Hover labels come from `at`, snapped to the hour, so the oldest slot ends
+    // exactly 24 hourly buckets before the newest one.
+    const hour = 60 * 60 * 1000
+    const newest = Math.floor(ROUTE_METRICS.at / hour) * hour
+    expect(paid?.hours[23]?.at).toBe(newest)
+    expect(paid?.hours[0]?.at).toBe(newest - 23 * hour)
+  })
+
+  it('reports an all-quiet group without inventing a 0% outage', () => {
+    const quiet = normalizeRouteMetrics({
+      data: { at: ROUTE_METRICS.at, version: 2, rows: [[91, 'glm-5.4', 0, 0, 0, 0, 0, 0, [], {}]] },
+    })
+    expect(quiet[0]?.availability).toBeNull()
+    expect(quiet[0]?.state).toBe('empty')
+    expect(quiet[0]?.ttftMs).toBeNull()
+  })
+
+  it('drops rows it cannot read, and answers "no data" with an empty list', () => {
+    expect(normalizeRouteMetrics({ data: { rows: [] } })).toEqual([])
+    expect(normalizeRouteMetrics(null)).toEqual([])
+    // A truncated row and a row without a usable group id are both ignored.
+    expect(normalizeRouteMetrics({ rows: [[92, 'x']] })).toEqual([])
+    expect(normalizeRouteMetrics({ rows: [[0, 'x', 1, 1, 1, 1, 1, 1, []]] })).toEqual([])
+  })
+
+  it('formats the two readouts the strip prints', () => {
+    expect(formatAvailability(99.8)).toBe('99.8%')
+    expect(formatAvailability(100)).toBe('100%')
+    expect(formatAvailability(null)).toBe('暂无调用')
+    expect(formatLatency(709)).toBe('709 ms')
+    expect(formatLatency(1240)).toBe('1.24 s')
+    expect(formatLatency(null)).toBe('—')
+  })
+
+  it('reads the public feed once per TTL and never attaches the session', async () => {
+    await saveApixdSession('sid=secret')
+    const calls: { url: string; headers: Record<string, string> }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string> })
+      return new Response(JSON.stringify(ROUTE_METRICS), { status: 200 })
+    }))
+
+    const first = await readRouteStatus()
+    expect(first.cached).toBe(false)
+    expect(first.groups).toHaveLength(2)
+    const second = await readRouteStatus()
+    expect(second.cached).toBe(true)
+    expect(calls).toHaveLength(1)
+
+    expect(calls[0]?.url).toContain('/portal-api/route-metrics')
+    // The vendor serves this signed-out; sending the cookie would be a leak
+    // with no upside.
+    expect(calls[0]?.headers['Cookie']).toBeUndefined()
+    expect(JSON.stringify(first)).not.toContain('sid=secret')
+  })
+
+  it('does not cache an empty answer', async () => {
+    const fetchStub = vi.fn(async () => new Response(JSON.stringify({ data: { at: Date.now(), rows: [] } }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchStub)
+
+    expect((await readRouteStatus()).groups).toEqual([])
+    // A transient empty read must not hide every strip for the next 90s.
+    expect((await readRouteStatus()).groups).toEqual([])
+    expect(fetchStub).toHaveBeenCalledTimes(2)
+  })
+})

@@ -1,0 +1,282 @@
+/**
+ * The `/portal-api/*` routes the settings card calls.
+ *
+ * WHY THESE ROUTES EXIST AT ALL
+ *
+ * The browser cannot talk to apixd.top: the portal is a different origin with a
+ * cookie the browser will not attach cross-site, and the key endpoints are
+ * `POST`/`DELETE`. So the Host proxies the reads/writes the card needs, from ONE
+ * file, on top of {@link ./apixd-portal.ts}. When the operator moves an upstream
+ * path, this file does not change — the portal module does.
+ *
+ * SECURITY POSTURE
+ *
+ *  - Same origin gate as the rest of the pool (`originTrusted`), so another
+ *    site cannot drive a key creation through the user's Host.
+ *  - `Cache-Control: no-store` everywhere: a session-derived balance must never
+ *    be served from a browser cache.
+ *  - The session POST takes the cookie IN and returns only a boolean; the GET
+ *    never returns it. Nothing here echoes a credential, and no error message
+ *    is built from a response body.
+ *
+ * @module dsh-xdpool/apixd-routes
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Context } from '@deepseek-ai/cordis'
+import {
+  APIXD_BOOTSTRAP_PATH,
+  APIXD_CATALOG_PATH,
+  APIXD_KEYS_PATH,
+  APIXD_KEYS_TEST_PATH,
+  APIXD_LOGIN_PATH,
+  APIXD_REWARDS_PATH,
+  APIXD_ROUTE_METRICS_PATH,
+  APIXD_SESSION_PATH,
+  APIXD_STATS_PATH,
+} from './apixd.ts'
+import { originTrusted, type TrustedHosts } from './origin-trust.ts'
+import { clearApixdSession, readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
+import {
+  ApixdPortalError,
+  createKeyForGroup,
+  deleteKey,
+  readAccountSnapshot,
+  readCatalog,
+  readKeysSection,
+  readRewardsSection,
+  readRouteStatus,
+  readStatsSection,
+  testKey,
+} from './apixd-portal.ts'
+import { cancelApixdLogin, readApixdLoginStatus, startApixdLogin } from './apixd-login.ts'
+
+export interface ApixdRouteOptions {
+  trustedHosts?: () => TrustedHosts
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  })
+  res.end(payload)
+}
+
+/** Smallest possible body reader, capped so a hung request cannot pin memory. */
+function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size > 64 * 1024) {
+        reject(new Error('body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8').trim()
+      if (raw === '') {
+        resolve({})
+        return
+      }
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        resolve(typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {})
+      } catch {
+        reject(new Error('invalid json'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** Map a portal failure onto an HTTP answer without leaking a body. */
+function failure(res: ServerResponse, error: unknown): void {
+  if (error instanceof ApixdPortalError) {
+    const status = error.code === 'not-configured' ? 409 : error.status >= 400 && error.status < 600 ? error.status : 502
+    json(res, status, { error: error.message, code: error.code })
+    return
+  }
+  const message = error instanceof Error ? error.message : 'unknown error'
+  json(res, 500, { error: message.slice(0, 120) })
+}
+
+export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}): void {
+  ctx.effect(() => {
+    const registered: (() => void)[] = []
+    const register = (entry: Parameters<typeof ctx.webServer.register>[0]): (() => void) => {
+      const dispose = ctx.webServer.register(entry)
+      registered.push(dispose)
+      return dispose
+    }
+    const trusted = (req: IncomingMessage): boolean => originTrusted(req, deps.trustedHosts?.() ?? [])
+    try {
+      register({
+        kind: 'exact',
+        path: APIXD_SESSION_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          if (req.method === 'GET') {
+            return json(res, 200, { configured: readApixdSettingsSync().session.trim() !== '' })
+          }
+          if (req.method === 'DELETE') {
+            void clearApixdSession().then(() => json(res, 200, { configured: false })).catch(error => failure(res, error))
+            return
+          }
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          void readJsonBody(req).then(async body => {
+            const cookie = typeof body['cookie'] === 'string' ? body['cookie'] : ''
+            if (cookie.trim() === '') return json(res, 400, { error: 'cookie required' })
+            await saveApixdSession(cookie)
+            // The answer is a boolean on purpose: the card must be able to tell
+            // "saved" from "saved wrong" without ever holding the value again.
+            return json(res, 200, { configured: true })
+          }).catch(error => failure(res, error))
+          return
+        },
+      })
+      // One-click sign-in. `POST` opens the window and returns the first status,
+      // `GET` is what the card polls, `DELETE` closes the window early. The
+      // credential never travels through this route in either direction.
+      register({
+        kind: 'exact',
+        path: APIXD_LOGIN_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          if (req.method === 'GET') return json(res, 200, { status: readApixdLoginStatus() })
+          if (req.method === 'DELETE') {
+            void cancelApixdLogin().then(status => json(res, 200, { status })).catch(error => failure(res, error))
+            return
+          }
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          void startApixdLogin().then(status => json(res, 200, { status })).catch(error => failure(res, error))
+          return
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_BOOTSTRAP_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          void readAccountSnapshot().then(snapshot => json(res, 200, snapshot)).catch(error => failure(res, error))
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_STATS_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          const days = Math.max(1, Math.min(90, Number(new URL(req.url ?? '/', 'http://x').searchParams.get('days') ?? 7) || 7))
+          void readStatsSection(days).then(section => json(res, 200, {
+            configured: section.configured,
+            days,
+            stats: section.value,
+            ...(section.error === undefined ? {} : { error: section.error }),
+          })).catch(error => failure(res, error))
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_REWARDS_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          void readRewardsSection().then(section => json(res, 200, {
+            configured: section.configured,
+            rewards: section.value,
+            ...(section.error === undefined ? {} : { error: section.error }),
+          })).catch(error => failure(res, error))
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_CATALOG_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          const force = (req.url ?? '').includes('refresh=1')
+          void readCatalog({ force }).then(result => json(res, 200, result)).catch(error => failure(res, error))
+        },
+      })
+      // Line health is public upstream and cached in process, so this route is
+      // a read like the catalog: one upstream GET per 90s at most, never a
+      // timer, and a failure is reported as an error the card simply hides.
+      register({
+        kind: 'exact',
+        path: APIXD_ROUTE_METRICS_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (req.method !== 'GET') return json(res, 405, { error: 'method not allowed' })
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          const force = (req.url ?? '').includes('refresh=1')
+          void readRouteStatus({ force }).then(result => json(res, 200, result)).catch(error => failure(res, error))
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_KEYS_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          if (req.method === 'GET') {
+            void readKeysSection().then(section => json(res, 200, {
+              configured: section.configured,
+              items: section.value ?? [],
+              ...(section.error === undefined ? {} : { error: section.error }),
+            })).catch(error => failure(res, error))
+            return
+          }
+          // Deleting a key is the second — and last — write this card performs.
+          // It is bound to a per-row two-step confirm in the UI, because the
+          // vendor's own console deletes without a modal either.
+          if (req.method === 'DELETE') {
+            void readJsonBody(req).then(async body => {
+              const id = Number(body['id'] ?? 0)
+              const suffix = typeof body['suffix'] === 'string' ? body['suffix'] : ''
+              // The upstream call is made first inside `deleteKey`: a refusal
+              // leaves the local binding untouched.
+              return json(res, 200, await deleteKey(id, suffix))
+            }).catch(error => failure(res, error))
+            return
+          }
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          void readJsonBody(req).then(async body => {
+            const groupId = Number(body['groupId'] ?? body['group_id'] ?? 0)
+            const name = typeof body['name'] === 'string' ? body['name'] : ''
+            const row = await createKeyForGroup(groupId, name)
+            return json(res, 200, { item: row, bound: true })
+          }).catch(error => failure(res, error))
+          return
+        },
+      })
+      register({
+        kind: 'exact',
+        path: APIXD_KEYS_TEST_PATH,
+        handler: (req: IncomingMessage, res: ServerResponse) => {
+          if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          void readJsonBody(req).then(async body => {
+            const id = Number(body['id'] ?? 0)
+            return json(res, 200, await testKey(id))
+          }).catch(error => failure(res, error))
+          return
+        },
+      })
+    } catch (error) {
+      for (const dispose of registered.splice(0).reverse()) {
+        try { dispose() } catch { /* one failed release must not hide the others */ }
+      }
+      throw error
+    }
+    return () => {
+      for (const dispose of registered.splice(0).reverse()) {
+        try { dispose() } catch { /* ignore */ }
+      }
+    }
+  })
+}
