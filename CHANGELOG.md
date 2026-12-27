@@ -1,6 +1,28 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.7.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.6.0...dsh-xdpool-v3.7.0) (2026-12-27)
+
+
+### Features
+
+* **marvis:** 开放模型编辑，并把设备冷却说成整机等待 ([5e514ca](https://github.com/XDTrees/dsh-xdpool/commit/5e514ca21261e25f99a9ec503b26d694a1d3fb79))
+* **workbuddy:** 「已移出」墓碑随重启生效，并允许显式重新登录解封 ([04e3419](https://github.com/XDTrees/dsh-xdpool/commit/04e341941167c96fb5a49168f0c793f52f991dca))
+* **workbuddy:** 「已移出」支持彻底删除（本地墓碑 + 清凭据） ([fec3faa](https://github.com/XDTrees/dsh-xdpool/commit/fec3faa843af13f49ade485e41c5c35339e8fdb3))
+
+
+### Bug Fixes
+
+* **catalog:** 图像能力改成「显式开 + 显式关」，新模型继承上游 ([#355](https://github.com/XDTrees/dsh-xdpool/issues/355)) ([6ad90c5](https://github.com/XDTrees/dsh-xdpool/commit/6ad90c5a947c6bb52bc5ecd85d69cafa7edb4981))
+* **fetch:** safeFetch 补默认 User-Agent，别再裸发 node:https 请求 ([#333](https://github.com/XDTrees/dsh-xdpool/issues/333)) ([40c6ffb](https://github.com/XDTrees/dsh-xdpool/commit/40c6ffbe20ff09df97d2f131f97a99c2ec5d9642))
+* **pool:** 图像三档口径前后端对齐，/models/save 去冲突 ([#355](https://github.com/XDTrees/dsh-xdpool/issues/355)) ([31dd223](https://github.com/XDTrees/dsh-xdpool/commit/31dd2231ad568c439571e614225b58b7962224c4))
+* **pool:** 账号列表按 id 去重，脱敏昵称不再合并不同账号 ([#331](https://github.com/XDTrees/dsh-xdpool/issues/331)) ([bd29462](https://github.com/XDTrees/dsh-xdpool/commit/bd29462b50d8ce5adaf9bf03ec269b91abbfe81c))
+
+
+### Performance Improvements
+
+* **context:** 压缩长对话改成线性扣减，去掉 O(n²) 全量估算 ([#330](https://github.com/XDTrees/dsh-xdpool/issues/330)) ([6c9097d](https://github.com/XDTrees/dsh-xdpool/commit/6c9097d9b369098d74ffbd1f259bec85e957b094))
+
 ## [3.6.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.5.9...dsh-xdpool-v3.6.0) (2026-12-26)
 
 
