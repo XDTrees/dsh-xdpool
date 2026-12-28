@@ -39,6 +39,31 @@ import { bareModelId } from '../model-visibility.ts'
 /** 用户的图像三态答案。`default` 是「收回我的意见」。 */
 type ImageAnswer = 'on' | 'off' | 'default'
 
+/** 模型区的两个视角：全量目录、只要已勾选的那些。 */
+export type ModelFilter = 'all' | 'on'
+
+/**
+ * 这个渠道第一次打开时该停在哪个视角。
+ *
+ * 有勾选就只看已选：Trae 那种六十个模型的渠道，一上来全铺开会把整块内容推到
+ * 屏幕外，而这一页九成的访问是「看一眼我开着哪些」。一个都没勾时反过来 ——
+ * 那时用户要做的第一件事就是从全部里挑，给他一个空列表等于让他多点一次。
+ */
+export function defaultModelFilter(enabledCount: number): ModelFilter {
+  return enabledCount > 0 ? 'on' : 'all'
+}
+
+/**
+ * 用户点过就用他的，没点过就按当前目录算默认。
+ *
+ * 「没点过」必须能和「点回了 all」区分开：目录是异步到的，挂载时
+ * `enabledCount` 还是 0，等胶囊回来才变成 12，那时候默认应当跟着变成
+ * `on`。把两者压成一个 `'all'` 字面量就做不到这件事。
+ */
+export function resolveModelFilter(chosen: ModelFilter | null, enabledCount: number): ModelFilter {
+  return chosen ?? defaultModelFilter(enabledCount)
+}
+
 /** One model's display facts, computed the same way every page computes them. */
 interface ModelView {
   vision: boolean
@@ -135,7 +160,14 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
     t, providerId, models, facts, enabledIds, modelImages, busy, catalogBusy,
     query, onToggle, onAll, onRefresh, onBudget, onImage,
   } = props
-  const [filter, setFilter] = useState<'all' | 'on'>('all')
+  /*
+   * 默认视角跟着「这个渠道有没有勾选模型」走，而不是钉死 `'all'`。选择连同
+   * 渠道 id 一起存：换渠道时旧的选择自动失效（按新渠道的默认重来），不需要
+   * 再用一个 effect 复位，也就没有「先渲染旧筛选、再纠正」的那一帧。
+   */
+  const [choice, setChoice] = useState<{ provider: string, filter: ModelFilter | null }>(
+    { provider: providerId, filter: null },
+  )
   const [menu, setMenu] = useState<{ modelId: string, left: number, top: number } | null>(null)
   const [dialogId, setDialogId] = useState<string | null>(null)
   const [probes, setProbes] = useState<ReadonlyMap<string, ChannelModelProbe>>(new Map())
@@ -158,9 +190,10 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   }, [menu])
 
   const enabledCount = models.filter(model => enabledIds.has(model.id)).length
+  const filter = resolveModelFilter(choice.provider === providerId ? choice.filter : null, enabledCount)
+  const choose = (next: ModelFilter): void => { setChoice({ provider: providerId, filter: next }) }
   const needle = query.trim().toLowerCase()
-  const listed = models.filter(model => {
-    if (filter === 'on' && !enabledIds.has(model.id)) return false
+  const matchesQuery = (model: ChannelModel): boolean => {
     if (needle === '') return true
     const fact = facts.get(model.id)
     return [
@@ -170,7 +203,13 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
       fact?.description ?? '',
       ...(fact?.inputModalities ?? []),
     ].join(' ').toLowerCase().includes(needle)
-  })
+  }
+  /*
+   * `matchedAll` 先算一遍再按视角收窄：搜索时如果「仅所选」里没有命中，需要
+   * 知道全部里有没有 —— 有就值得给一个一键切过去的按钮，没有就只该说没有。
+   */
+  const matchedAll = models.filter(matchesQuery)
+  const listed = filter === 'on' ? matchedAll.filter(model => enabledIds.has(model.id)) : matchedAll
 
   const openMenu = (modelId: string, event: ReactMouseEvent): void => {
     event.preventDefault()
@@ -206,11 +245,11 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
           */}
           <span className="ic-models-tabs" role="group" aria-label={t?.('channelpool.modelsTitle') ?? '模型'}>
             <button type="button" className="ic-models-tab" aria-pressed={filter === 'all'}
-              onClick={() => { setFilter('all') }}>
+              onClick={() => { choose('all') }}>
               全部
             </button>
             <button type="button" className="ic-models-tab" aria-pressed={filter === 'on'}
-              onClick={() => { setFilter('on') }}>
+              onClick={() => { choose('on') }}>
               {`仅所选 ${String(enabledCount)}`}
             </button>
           </span>
@@ -273,11 +312,27 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
             </button>
           </div>
           {listed.length === 0 ? (
-            <p className="hint">
-              {filter === 'on' && needle === ''
-                ? '这个渠道还没有启用任何模型。点下面的「全部」开始挑选。'
-                : `没有匹配「${query.trim()}」的模型。`}
-            </p>
+            filter === 'on' && needle === '' ? (
+              <p className="hint">
+                <span>这个渠道还没有启用任何模型。</span>
+                <button type="button" className="ic-btn" onClick={() => { choose('all') }}>
+                  切到「全部」开始挑选
+                </button>
+              </p>
+            ) : filter === 'on' && matchedAll.length > 0 ? (
+              /*
+               * 搜索词在「仅所选」里没命中、但全部目录里有：直接把人送过去，
+               * 比让他自己意识到「哦我还在筛选视角」快一步。
+               */
+              <p className="hint">
+                <span>{`「仅所选」里没有匹配「${query.trim()}」的模型，全部里还有 ${String(matchedAll.length)} 个。`}</span>
+                <button type="button" className="ic-btn" onClick={() => { choose('all') }}>
+                  在全部中搜索
+                </button>
+              </p>
+            ) : (
+              <p className="hint">{`没有匹配「${query.trim()}」的模型。`}</p>
+            )
           ) : (
             <div className="ic-model-chips">
               {listed.map(model => {
