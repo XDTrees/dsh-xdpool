@@ -91,6 +91,34 @@ describe('菜单与弹窗走 body portal', () => {
     expect(css).toContain('.app.ic-portal > *{pointer-events:auto}')
   })
 
+  it('portal 层不许把整页盖住：背景与盒模型必须显式复位', () => {
+    const start = css.indexOf('.app.ic-portal{')
+    const rule = css.slice(start, css.indexOf('}', start))
+    /*
+      `.app[data-theme="host"]{background:var(--bg)}` 与本规则权重相同，且在
+      HOST_THEME_CSS 里更晚注入：不加 !important 时右键菜单一打开，整页就被
+      --bg（亮色宿主里是纯白）盖住，只剩浮在上面的一小块菜单。
+    */
+    expect(rule).toContain('background:transparent !important')
+    expect(rule).toContain('padding:0')
+    expect(rule).toContain('border:0')
+    expect(rule).toContain('box-shadow:none')
+    expect(rule).toContain('min-height:0')
+    expect(rule).toContain('overflow:visible')
+  })
+
+  it('单选项的勾位固定，不与文字分居两端', () => {
+    const item = css.slice(
+      css.indexOf('.app .ic-model-menu-item{'),
+      css.indexOf('.app .ic-model-menu-item:hover'),
+    )
+    expect(item).toContain('justify-content:flex-start')
+    expect(item).not.toContain('space-between')
+    /* 勾位（空 / ✓）固定 10px，选中与未选中的文字左沿一致。 */
+    expect(css).toContain('.app .ic-model-menu-item[role="menuitemradio"]::before{')
+    expect(css).toContain('content:"";flex:0 0 10px')
+  })
+
   it('窄屏规则不再用 !important 顶掉内联位置', () => {
     expect(css).not.toContain('left:8px !important')
   })
