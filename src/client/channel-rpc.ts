@@ -853,13 +853,7 @@ export async function fetchChannelModels(
   const table2 = (body as { imageOverrides?: unknown } | undefined)?.imageOverrides
   if (table2 !== null && typeof table2 === 'object') {
     for (const [provider, value] of Object.entries(table2 as Record<string, unknown>)) {
-      if (value === null || typeof value !== 'object') continue
-      const on = (value as { on?: unknown }).on
-      const off = (value as { off?: unknown }).off
-      images[provider] = {
-        on: Array.isArray(on) ? on.filter((id): id is string => typeof id === 'string') : [],
-        off: Array.isArray(off) ? off.filter((id): id is string => typeof id === 'string') : [],
-      }
+      images[provider] = readImageOverride(value)
     }
   }
   const table = (body as { models?: unknown } | undefined)?.models
@@ -869,6 +863,49 @@ export async function fetchChannelModels(
     models.set(provider, rows as readonly PoolWebChannelModel[])
   }
   return { facts: models, images }
+}
+
+/**
+ * Read one channel's `{on, off}` answer out of the models response.
+ *
+ * Anything that is not a string array is dropped rather than coerced: a bad
+ * entry here would make the card claim the user switched a model on when the
+ * settings document never said so.
+ */
+function readImageOverride(value: unknown): { on: readonly string[], off: readonly string[] } {
+  const read = (list: unknown): readonly string[] =>
+    Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []
+  if (value === null || typeof value !== 'object') return { on: [], off: [] }
+  return { on: read((value as { on?: unknown }).on), off: read((value as { off?: unknown }).off) }
+}
+
+/**
+ * The per-model image answers for one channel, without its catalogue rows.
+ *
+ * The APIXD page draws a tri-state badge per model and has no use for the host
+ * facts (`/portal-api/models` already carries the roster). This asks the same
+ * route the pool cards use and keeps only `imageOverrides` — one read, no
+ * upstream call, no write. A build without the settings service answers empty,
+ * which reads as "跟随默认", exactly the state before the user touches anything.
+ */
+export async function fetchModelImages(
+  provider: string,
+): Promise<{ on: readonly string[], off: readonly string[] }> {
+  try {
+    const response = await fetch(POOL_CHANNEL_MODELS_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ providers: [provider] }),
+    })
+    if (!response.ok) return { on: [], off: [] }
+    const body = await response.json().catch(() => undefined) as { imageOverrides?: unknown } | undefined
+    const table = body?.imageOverrides
+    if (table === null || typeof table !== 'object') return { on: [], off: [] }
+    return readImageOverride((table as Record<string, unknown>)[provider])
+  } catch {
+    return { on: [], off: [] }
+  }
 }
 
 /** One `credits.claimAll` run, summarised the way the card reports it. */
