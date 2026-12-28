@@ -10,7 +10,9 @@
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { defaultModelFilter, resolveModelFilter } from '../src/client/ModelArea.tsx'
+/* 规则住在无 React 依赖的模块里：`ModelArea` 必须 import `react-dom`（portal），
+   而那份依赖由宿主提供，node 下解析不到。 */
+import { defaultModelFilter, resolveModelFilter } from '../src/client/model-area-view.ts'
 
 const source = readFileSync(new URL('../src/client/ModelArea.tsx', import.meta.url), 'utf8')
 

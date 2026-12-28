@@ -413,9 +413,25 @@ export const INFO_CENTER_CSS = `
 /* 窄屏：胶囊保持一行一个的呼吸感，菜单与弹窗都不许出视口。 */
 .app[data-w="phone"] .ic-models .sec-head,
 .app[data-w="narrow"] .ic-models .sec-head{flex-wrap:wrap}
-.app[data-w="phone"] .ic-model-menu{min-width:0;left:8px !important;right:8px;max-width:none}
+/*
+   窄屏只放宽上限，不再用 !important 顶掉内联定位：
+   位置现在由 JS 按视口量过再给，!important 会把它按回左上角。
+*/
+.app[data-w="phone"] .ic-model-menu{min-width:0;max-width:calc(100vw - 16px)}
 .app[data-w="phone"] .ic-model-dialog{padding:12px;border-radius:10px}
 .app[data-w="phone"] .ic-model-dialog-row{flex-direction:column;align-items:flex-start}
+
+/*
+   Portal 层：菜单与弹窗挂到 body 之后，需要一层「仍然是 .app」的容器来继承
+   主题变量与 .app 后代选择器（见 ModelArea 的 portalLayer）。它本身不画东西、
+   不吃点击 —— 真正可交互的是里面的菜单 / 弹窗。
+*/
+.app.ic-portal{
+  position:fixed;inset:0;display:block;
+  width:auto;height:auto;background:transparent;overflow:visible;
+  pointer-events:none;z-index:9999;
+}
+.app.ic-portal > *{pointer-events:auto}
 
 /* 收进分组卡展开区（APIXD）：外面已经有一层边框与内边距，这里只保留段内间距。 */
 .app .ic-models-compact{gap:10px}

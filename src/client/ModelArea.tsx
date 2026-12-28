@@ -23,9 +23,11 @@
  * @module dsh-xdpool/client/ModelArea
  */
 
-import { useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import type { PoolWebChannelModel } from '../status-paths.ts'
 import { probeChannelModel, type ChannelModel, type ChannelModelProbe } from './channel-rpc.ts'
+import { clampMenuPosition, resolveModelFilter, type ModelFilter } from './model-area-view.ts'
 import type { Translate } from './ChannelPoolSection.tsx'
 import {
   CONTEXT_BUDGET_DEFAULT,
@@ -38,31 +40,6 @@ import { bareModelId } from '../model-visibility.ts'
 
 /** 用户的图像三态答案。`default` 是「收回我的意见」。 */
 type ImageAnswer = 'on' | 'off' | 'default'
-
-/** 模型区的两个视角：全量目录、只要已勾选的那些。 */
-export type ModelFilter = 'all' | 'on'
-
-/**
- * 这个渠道第一次打开时该停在哪个视角。
- *
- * 有勾选就只看已选：Trae 那种六十个模型的渠道，一上来全铺开会把整块内容推到
- * 屏幕外，而这一页九成的访问是「看一眼我开着哪些」。一个都没勾时反过来 ——
- * 那时用户要做的第一件事就是从全部里挑，给他一个空列表等于让他多点一次。
- */
-export function defaultModelFilter(enabledCount: number): ModelFilter {
-  return enabledCount > 0 ? 'on' : 'all'
-}
-
-/**
- * 用户点过就用他的，没点过就按当前目录算默认。
- *
- * 「没点过」必须能和「点回了 all」区分开：目录是异步到的，挂载时
- * `enabledCount` 还是 0，等胶囊回来才变成 12，那时候默认应当跟着变成
- * `on`。把两者压成一个 `'all'` 字面量就做不到这件事。
- */
-export function resolveModelFilter(chosen: ModelFilter | null, enabledCount: number): ModelFilter {
-  return chosen ?? defaultModelFilter(enabledCount)
-}
 
 /** One model's display facts, computed the same way every page computes them. */
 interface ModelView {
@@ -189,7 +166,16 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const [choice, setChoice] = useState<{ provider: string, filter: ModelFilter | null }>(
     { provider: providerId, filter: null },
   )
-  const [menu, setMenu] = useState<{ modelId: string, left: number, top: number } | null>(null)
+  /*
+   * 菜单只记「谁」和「锚点」，位置另算。
+   *
+   * `x/y` 是视口坐标（右键点，或 ⋯ 按钮的底边）；`aboveY` 是菜单往上翻转时
+   * 应该贴的边（右键就是光标本身，按钮是它的顶边再减一点）。分开存是因为
+   * 翻转不是镜像：菜单要落在触发点上方，而不是从触发点向上长出去。
+   */
+  const [menu, setMenu] = useState<{ modelId: string, x: number, y: number, aboveY: number } | null>(null)
+  const [menuAt, setMenuAt] = useState<{ left: number, top: number } | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
   const [dialogId, setDialogId] = useState<string | null>(null)
   const [probes, setProbes] = useState<ReadonlyMap<string, ChannelModelProbe>>(new Map())
   const [probing, setProbing] = useState<string | null>(null)
@@ -232,12 +218,38 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const matchedAll = models.filter(matchesQuery)
   const listed = filter === 'on' ? matchedAll.filter(model => enabledIds.has(model.id)) : matchedAll
 
-  const openMenu = (modelId: string, event: ReactMouseEvent): void => {
-    event.preventDefault()
-    event.stopPropagation()
-    const rect = event.currentTarget.getBoundingClientRect()
-    setMenu({ modelId, left: Math.round(rect.left), top: Math.round(rect.bottom + 6) })
+  const openMenuAt = (modelId: string, x: number, y: number, aboveY: number): void => {
+    /* 上一份位置必须清掉：菜单尺寸按行数不同，沿用它一定会歪。 */
+    setMenuAt(null)
+    setMenu({ modelId, x, y, aboveY })
   }
+
+  /*
+   * 把菜单收进视口。
+   *
+   * 这里必须量过再定位：菜单高度取决于模型名换行与否、有没有探活结果那一行，
+   * 用估算值做边界判断在 390px 上会差出两行。测量放在 useLayoutEffect 里，
+   * 绘制前就定好位置，用户看不到「先出现在错的地方再跳一下」。
+   */
+  useLayoutEffect(() => {
+    if (menu === null) { setMenuAt(null); return }
+    const node = menuRef.current
+    if (node === null) return
+    const rect = node.getBoundingClientRect()
+    setMenuAt(clampMenuPosition({
+      anchorX: menu.x,
+      anchorY: menu.y,
+      aboveY: menu.aboveY,
+      width: rect.width,
+      height: rect.height,
+      viewWidth: window.innerWidth,
+      viewHeight: window.innerHeight,
+    }))
+    /*
+     * 探活结果会多出一行，尺寸变了就得重新收一次。
+     * 依赖 `probes` 而不是某一项读数：菜单里那一行来自这张表。
+     */
+  }, [menu, probing, probes])
 
   const runProbe = (modelId: string): void => {
     if (probing !== null) return
@@ -387,7 +399,12 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       disabled={busy}
                       title={model.id}
                       onClick={() => { onToggle(model.id, !on) }}
-                      onContextMenu={(event) => { openMenu(model.id, event) }}
+                      onContextMenu={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        /* 右键用光标本身：菜单从指针处展开，是这一动作的习惯位置。 */
+                        openMenuAt(model.id, event.clientX, event.clientY, event.clientY)
+                      }}
                     >
                       <span className="ic-model-chip-name">{baseName(model.name)}</span>
                       {rate === undefined || view.free ? null : (
@@ -420,7 +437,12 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       aria-label={`${baseName(model.name)} 更多操作`}
                       aria-haspopup="menu"
                       aria-expanded={menu?.modelId === model.id}
-                      onClick={(event) => { openMenu(model.id, event) }}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        const rect = event.currentTarget.getBoundingClientRect()
+                        /* 从按钮底边展开；向上翻转时贴它的顶边。 */
+                        openMenuAt(model.id, rect.left, rect.bottom + 6, rect.top - 6)
+                      }}
                     >
                       ⋯
                     </button>
@@ -446,9 +468,25 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
           </span>
         </div>
       )}
-      {menu !== null && menuModel !== undefined ? (
-        <div className="ic-model-menu" role="menu" style={{ left: `${String(menu.left)}px`, top: `${String(menu.top)}px` }}
-          onClick={event => { event.stopPropagation() }}>
+      {menu !== null && menuModel !== undefined ? portalLayer(
+        /*
+         * 菜单与弹窗都挂到 body 上（见 `portalLayer`）：账号池的卡片和 APIXD
+         * 的分组卡都会裁剪溢出，宿主设置页外面还可能套着一层做入场动画的
+         * transform 容器 —— 那两者都会把 `position: fixed` 的包含块从视口改写成
+         * 最近的那个祖先，菜单就在「相对卡片」与「相对视口」之间错位。
+         */
+        <div
+          ref={menuRef}
+          className="ic-model-menu"
+          role="menu"
+          style={{
+            left: `${String(menuAt?.left ?? menu.x)}px`,
+            top: `${String(menuAt?.top ?? menu.y)}px`,
+            /* 尺寸量完再显形，避免先画在默认位置再跳一下。 */
+            visibility: menuAt === null ? 'hidden' : 'visible',
+          }}
+          onClick={event => { event.stopPropagation() }}
+        >
           <div className="ic-model-menu-head">
             <span className="ic-model-menu-title">{baseName(menuModel.name)}</span>
             <span className="ic-model-menu-sub num">{menuModel.id}</span>
@@ -517,9 +555,9 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
             onClick={() => { setDialogId(menuModel.id); setMenu(null) }}>
             模型设置...
           </button>
-        </div>
+        </div>,
       ) : null}
-      {dialogModel === undefined ? null : (
+      {dialogModel === undefined ? null : portalLayer(
         <ModelSettingsDialog
           t={t}
           providerId={providerId}
@@ -534,9 +572,37 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
             if (budget !== view.budget) onBudget(dialogModel.id, budget)
             setDialogId(null)
           }}
-        />
+        />,
       )}
     </section>
+  )
+}
+
+/**
+ * 把菜单 / 弹窗挂到 `document.body` 上。
+ *
+ * WHY NOT PLAIN `createPortal` TO BODY
+ *
+ * 这一套样式与主题变量都定义在 `.app` 上：`.app .ic-model-menu` 是选择器的一部分，
+ * `--surface` / `--line-2` / `--fs-xs` 是它的自定义属性，亮色主题则是
+ * `.app[data-theme="light"]` 覆盖。直接挂到 body，那个祖先就没了 —— 菜单会掉回
+ * 宿主的默认字体、没有背景色、亮色主题也不再生效。
+ *
+ * 所以 portal 的容器同时带 `.app` 与 `.ic-portal`：前者拿到全部变量与选择器，
+ * 后者（见 `info-center-css.ts`）把它压成一层透明的、不吃点击的全屏层。
+ * `data-theme` / `data-w` 从源 `.app` 镜像过来，亮色与窄屏规则继续成立。
+ *
+ * 定位不受这一层影响：菜单与弹窗自己带 `position: fixed`，参照的仍是视口 ——
+ * 这正是要脱离卡片 `overflow` 与宿主 transform 容器的原因。
+ */
+export function portalLayer(content: ReactElement): ReactElement {
+  if (typeof document === 'undefined' || document.body === null) return content
+  const app = document.querySelector('.app')
+  const theme = app?.getAttribute('data-theme') ?? undefined
+  const width = app?.getAttribute('data-w') ?? undefined
+  return createPortal(
+    <div className="app ic-portal" data-theme={theme} data-w={width}>{content}</div>,
+    document.body,
   )
 }
 

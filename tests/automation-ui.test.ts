@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AUTOMATION_JOB_KINDS } from '../src/scheduler.ts'
 import { POOL_AUTOMATION_JOB_KINDS } from '../src/status-paths.ts'
 import {
@@ -9,6 +9,12 @@ import {
   automationScheduleText,
 } from '../src/client/ChannelPoolSection.tsx'
 import { AUTOMATION_JOBS } from '../src/client/PoolCard.tsx'
+
+/*
+ * 模型区用 portal 渲染菜单（`ModelArea` → `react-dom`），而宿主才提供那份包。
+ * 这个文件只驱动纯函数与源码断言，不渲染，所以替身只要原样返回节点。
+ */
+vi.mock('react-dom', () => ({ createPortal: (node: unknown) => node }))
 
 /**
  * The automation task panel (#222 UI).
