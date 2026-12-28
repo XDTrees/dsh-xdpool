@@ -25,7 +25,7 @@
 | GET | `/usage` | — | `UsageSummary`（计数、耗时、token-free） | web-status.ts:1121-1136 |
 | GET | `/credits/spend?days=N` | `days` 可选，非有限数忽略 | 每渠道估算消耗（纯账本算术，无上游请求） | web-status.ts:1646-1666 |
 | GET | `/relay` | — | `PoolWebRelayStatus`：`enabled, listening, host, port, endpoint, key, modelsMode?, stats?, candidates[]`；key 是 relay 自己的 key（卡片要用来复制），不是 shim 进程密钥 | web-status.ts:1718-1740 |
-| POST | `/channels/models` | `{providers:string[] ≤32, ids?:Record<provider,string[]>}` | `{models:Record<provider,PoolWebChannelModel[]>}`；从宿主 adapter registry 读模型事实，不发上游网络 | web-status.ts:1573-1591 |
+| POST | `/channels/models` | `{providers:string[] ≤32, ids?:Record<provider,string[]>}` | `{models:Record<provider,PoolWebChannelModel[]>, imageOverrides:Record<provider,{on:string[],off:string[]}>}`；从宿主 adapter registry 读模型事实，不发上游网络；`imageOverrides` 是用户给出的答案（不是解析后的能力） | web-status.ts:2572-2599 |
 | GET | `/credits/today` | — | 当天渠道消耗估算；未记录时 `{available:false}`，构建不含记账时 503 | web-status.ts（`POOL_CREDITS_TODAY_PATH`） |
 | GET | `/spend/report?days=N&refresh=1` | `days`、`refresh` 可选 | 额度面板的积分历史；`refresh=1` 绕过缓存直接问计费接口；构建不含时 503 | web-status.ts（`POOL_SPEND_REPORT_PATH`） |
 | GET | `/route-trace?limit=N` | `limit` 默认 8 | `{seq, routes[]}`：最近的路由决策（模型 id、失败类型、状态码），不含凭据 | web-status.ts（`POOL_ROUTE_TRACE_PATH`） |
@@ -42,6 +42,7 @@
 | POST | `/models/refresh` | — | `{ok:true, regions:{cn,global:{source,models,error?}}}`；抓上游目录写缓存 | web-status.ts:1149-1165 |
 | POST | `/cooldowns/reset` | — | `{ok:true}`；清所有 429 冷却 | web-status.ts:1180-1189 |
 | POST | `/models/save` | `{enabledModelIds?, imageModelIds?, imageOffModelIds?, contextBudgets?:Record<string,int≥1000>, region?:'cn'|'global'}`；空 id 数组有效；图像能力三档为「显式开 → 显式关 → 上游 `supportsImages`」，只提交一侧时另一侧保留，同一 id 出现在两侧时按「开」归一 | `{ok:true,region,selection}`；写 settings，分区域隔离 | web-status.ts:1251-1273 |
+| POST | `/model/image` | `{provider:string, modelId:string, images:'on'|'off'|'default'}`；`default` 是有效答案（收回意见），不是缺省 | `{ok:true,provider,modelId,images}`；按渠道分流持久化：`buddy`/`workbuddy` 转写该区域选择的 `imageModelIds` / `imageOffModelIds`（同一 id 永不同时留在两张表），其余渠道写插件级 `channelImageOn` / `channelImageOff`；`trae` 额外经 `syncTraeVisionEnv()` 落成 `DSH_XDPOOL_TRAE_VISION_ON` / `_OFF` 供 channel-pack 的附件闸门读取。写成功即 `invalidatePoolStatus()`，下一次 `/status` 与 `/channels/models` 反映新能力 | web-status.ts:2064-2084（`POOL_MODEL_IMAGE_PATH`） |
 | POST | `/accounts/disabled` | `{accountId, disabled:boolean}` | `{ok:true,accountId,disabled}`；影响轮换 | web-status.ts:1276-1296 |
 | POST | `/accounts/ignored` | `{accountId, ignored:boolean}` | `{ok:true,accountId,ignored}`；永久忽略（保留凭据文件） | web-status.ts:1310-1335 |
 | POST | `/accounts/purge` | `{accountId}` | `{ok:true,accountId,purged:true,note,rewritten?,deleted?,unresolved?}`；彻底删除：清本机凭据（`accounts.json` 各世代 + 插件快照副本）并留 `purgedAt` 墓碑阻断回扫；不动桌面端 live 凭据、不撤销上游登录态 | web-status.ts |

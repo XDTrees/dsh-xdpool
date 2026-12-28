@@ -34,6 +34,7 @@ import {
   type MarvisUskeyMode,
 } from './marvis-protocol.ts'
 import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
+import { resolveImageCapability, type ImageOverride } from './model-visibility.ts'
 import {
   MarvisError,
   marvisChat,
@@ -111,6 +112,13 @@ export interface MarvisHostAdapterOptions {
    * `stream()` 也据此拒绝 —— 旧对话里残留的选择绕过了卡片，但它不能被放行。
    */
   disabled?: () => readonly string[]
+  /**
+   * 卡片上逐模型设定的图像开关（与其它渠道同一份设置）。
+   *
+   * `describe()` 是选择器与附件准入共同读的那一处，所以覆写只在这里生效一次；
+   * 以 getter 传入，卡片改完立刻可见。缺省返回 undefined 就沿用模型的 `vision`。
+   */
+  imageOverride?: (modelId: string) => ImageOverride | undefined
   /** 诊断日志：原生签名失败时调用，由宿主接到自己的 logger。 */
   log?: (message: string) => void
 }
@@ -801,13 +809,26 @@ export class MarvisHostAdapter extends LlmAdapter {
   /** Everything the picker shows for one model. */
   private describe(model: { id: string; name: string; contextWindow: number; efforts?: readonly string[]; vision?: boolean }): LlmResolvedModelInfo {
     const efforts = model.efforts ?? []
+    /*
+     * 三档优先级：卡片手动开 / 手动关 / 模型自己的 `vision`。
+     * 这一处同时喂给选择器和附件准入（没有 `image` 时图片在入库阶段就被拒），
+     * 所以覆写只需要在这里做一次。
+     */
+    const override = this.options.imageOverride?.(model.id)
     return {
       provider: MARVIS_PROVIDER_ID,
       id: model.id,
       // The REAL model, not the slot: the service routes per account, and the slot name says
       // nothing about what actually answered.
       name: model.name,
-      inputModalities: model.vision === true ? ['text', 'image'] : ['text'],
+      inputModalities: resolveImageCapability({
+        modelId: model.id,
+        on: override?.on,
+        off: override?.off,
+        upstream: model.vision === true,
+      })
+        ? ['text', 'image']
+        : ['text'],
       defaultMaxTokens: MAX_OUTPUT_TOKENS,
       context: { contextWindow: model.contextWindow },
       ...(efforts.length === 0

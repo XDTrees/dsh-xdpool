@@ -41223,9 +41223,18 @@ function traeModelListed(model, ids) {
 // 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，
 // 否则上游恢复视觉后用户没有任何办法改回来。
 function traeModalityOverride(model) {
+  // [xdpool-local] 2026-12-29：五档优先级（运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端），
+  // 卡片的两个变量由 src/index.ts 的 syncTraeVisionEnv 写进同一个进程的环境。
+  // 1) 运维环境变量：显式 ON 压过显式 OFF（设了 ON 就是要开）。
   if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";
-  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];
-  if (traeModelListed(model, off)) return "off";
+  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_TEXT_ONLY"))) return "off";
+  // 2) 卡片上的逐模型开关（插件写进同一个进程的环境变量，见 src/index.ts
+  //    syncTraeVisionEnv）。手动开启必须能压过下面的默认表，否则上游恢复视觉后
+  //    用户没有任何办法改回来。
+  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_ON"))) return "on";
+  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_OFF"))) return "off";
+  // 3) 默认覆盖表：远端 multimodal 不可信（见 TRAE_TEXT_ONLY_MODELS）。
+  if (traeModelListed(model, TRAE_TEXT_ONLY_MODELS)) return "off";
   return void 0;
 }
 function traeMaxModeFields(maxContext, outputMax) {

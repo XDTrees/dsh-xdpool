@@ -458,7 +458,14 @@ describe('the per-model routes', () => {
     await handler(postReq({ providers: ['gemini', 'codearts'] }), res)
     expect(read().status).toBe(200)
     expect(seen).toEqual([['gemini', 'codearts']])
-    expect(read().body).toEqual({ models: { gemini: [{ id: 'gemini-3', name: 'Gemini 3' }] } })
+    /*
+     * `imageOverrides` 与 `models` 同一个响应：模型行既画「最终能力位」也画
+     * 「用户给的答案」，一次往返取齐（2026-12-29）。
+     */
+    expect(read().body).toEqual({
+      models: { gemini: [{ id: 'gemini-3', name: 'Gemini 3' }] },
+      imageOverrides: {},
+    })
   })
 
   it('collapses a repeated provider rather than asking about it twice', async () => {
@@ -483,7 +490,7 @@ describe('the per-model routes', () => {
     const { res, read } = fakeRes()
     await handler(postReq({ providers: [] }), res)
     expect(read().status).toBe(200)
-    expect(read().body).toEqual({ models: {} })
+    expect(read().body).toEqual({ models: {}, imageOverrides: {} })
   })
 
   it('refuses a roster long enough to be an amplifier', async () => {

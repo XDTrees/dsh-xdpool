@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3155702 | `5800bd348aa04758233c69044b290c04d02ccd92212630189f83318d9c49b22d` |
+| `pack.js` | 3156546 | `fd543b2ae7838e639b1bfd94cbaea0de718a82abc0592ba3c1bc59c8f490e892` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -23,7 +23,7 @@
 
 ## 本地补丁
 
-`pack.js` 中带 `[xdpool-local]` 标记的位置共 107 处（当前文件实测）= 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处（`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处）+ 2026-12-26 `access_rejected [U002]` 由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）+ Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处 + 2026-12-26 代码审查返工由 `patch-pack-trae-v3.mjs` 追加的 2 处（`Task` 参数 fail-closed、凭据脱敏 scrubber）+ 2026-12-27 `access_rejected` 换号重试由 `patch-pack-trae-v3.mjs` 追加的 2 处（换号开关、403 分支重试块）+ 2026-12-28 图片能力纠偏由 `patch-pack-trae-v3.mjs` 追加的 4 处（纯文本覆盖表、`inputModalitiesFor` 覆盖分支、历史图占位、最后一条 user 消息定位）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。TRAE 专项与 Qoder 专项改的是互不重叠的区域，两支合流后按各自脚本重跑都不会互相覆盖（各自仍有唯一锚点断言）。按用途分组：
+`pack.js` 中带 `[xdpool-local]` 标记的位置共 108 处（当前文件实测）= 既有 72 处 + 2026-12 那一轮 **五个**脚本写入的 14 处（`patch-pack-store-selection.mjs` 1 处、`patch-pack-buddy-refresh.mjs` 1 处、`patch-pack-trae-4011.mjs` 4 处、`patch-pack-trae-v3.mjs` 6 处、`patch-pack-buddy-refresh-token-guard.mjs` 2 处）+ 2026-12-26 `access_rejected [U002]` 由 `patch-pack-trae-v3.mjs` 追加的 5 处（准入常量、端点级拒绝分类、stream 分支、403 刷新守卫、排查开关）+ Qoder 专项（3.5.9 隔离分支）`patch-pack-qoder-transport-errors.mjs` 写入的 8 处 + 2026-12-26 代码审查返工由 `patch-pack-trae-v3.mjs` 追加的 2 处（`Task` 参数 fail-closed、凭据脱敏 scrubber）+ 2026-12-27 `access_rejected` 换号重试由 `patch-pack-trae-v3.mjs` 追加的 2 处（换号开关、403 分支重试块）+ 2026-12-28 图片能力纠偏由 `patch-pack-trae-v3.mjs` 追加的 4 处（纯文本覆盖表、`inputModalitiesFor` 覆盖分支、历史图占位、最后一条 user 消息定位）。历史标记由 `tools/patch-pack-*.mjs` 写入与直接修改两部分组成（PR #296、PR #317、PR #318 等，见下）。`collectOrphanAccounts` 僵尸会话去重（#308）同为原地补丁，未使用 `[xdpool-local]` 标记，不计入上述总数。TRAE 专项与 Qoder 专项改的是互不重叠的区域，两支合流后按各自脚本重跑都不会互相覆盖（各自仍有唯一锚点断言）。按用途分组：
 
 > 2026-12-26 补充：`tools/patch-pack-*.mjs` 曾被 `730095d`（清理临时与历史过程文件）一并删除，而 `tests/patch-pack-scripts.test.ts`、`tests/trae-agent-v3.test.ts`、`tests/pack-refresh-token-guard-359.test.ts` 仍直接复跑它们 —— 那一版有 9 条用例因此失败。本次按测试引用的清单从 `730095d^` 原样恢复这 4 个脚本（`trae-v3` / `buddy-refresh` / `store-selection` / `buddy-refresh-token-guard`），未改动其既有逻辑，只在 `trae-v3` 末尾追加本轮补丁。其余被删的 `patch-pack-*` 仍按「不可重建」处理，见文末。
 
@@ -254,6 +254,23 @@ camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与
 回归在 `tests/trae-agent-v3.test.ts`：覆盖表命中（远端 `multimodal: true` 也返回
 `['text']`）、`DSH_TRAE_TEXT_ONLY` 追加与大小写/前缀容错、多轮含图时仅最后一条 user
 消息保留 `image_url`、更早轮次变成占位文本。
+
+### 2026-12-29 卡片逐模型视觉开关透传（1 处新增 `[xdpool-local]` 标记）
+
+由 `tools/patch-pack-trae-v3.mjs` 第 31 步追加（幂等 + 锚点唯一，回跑输出
+`already applied` / `nothing to do`）。
+
+`inputModalitiesFor()` 是**宿主的附件准入闸门**：不声明 `image` 时图片在入库阶段就
+被拒，请求根本到不了上游。这个判定住在 channel-pack 的 bundle 里，插件设置传不进来，
+唯一的同进程通道是 `process.env`。因此新增两个只由插件写入的变量：
+
+- `DSH_XDPOOL_TRAE_VISION_ON` —— 卡片上「手动开启」的模型；
+- `DSH_XDPOOL_TRAE_VISION_OFF` —— 卡片上「手动关闭」的模型。
+
+`traeModalityOverride()` 改为五档优先级，与 `src/model-visibility.ts` 完全一致：
+运维环境变量（`DSH_TRAE_VISION_MODELS` > `DSH_TRAE_TEXT_ONLY`）> 卡片手动开启 >
+卡片手动关闭 > 默认覆盖表 `TRAE_TEXT_ONLY_MODELS` > 远端 `multimodal`。刻意不复用
+运维那两个变量：它们的优先级必须高于卡片，把 UI 的值写进去等于悄悄覆盖用户的设置。
 
 ### Issue #336 / #344 账号状态后端选择（1 处新增 `[xdpool-local]` 标记）
 

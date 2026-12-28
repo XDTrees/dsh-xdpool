@@ -1731,6 +1731,8 @@ describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
   afterEach(() => {
     delete process.env.DSH_TRAE_TEXT_ONLY
     delete process.env.DSH_TRAE_VISION_MODELS
+    delete process.env.DSH_XDPOOL_TRAE_VISION_ON
+    delete process.env.DSH_XDPOOL_TRAE_VISION_OFF
   })
 
   it('默认表同时钉住带后缀与不带后缀的 id：远端 multimodal: true 也只报纯文本', () => {
@@ -1768,6 +1770,31 @@ describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
     process.env.DSH_TRAE_TEXT_ONLY = 'deepseek-v4.1-flash'
     process.env.DSH_TRAE_VISION_MODELS = 'TRAE/DeepSeek-V4.1-Flash'
     expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('on')
+  })
+
+  /**
+   * 2026-12-29：卡片上的逐模型开关。
+   *
+   * 插件把 UI 答案写进 `DSH_XDPOOL_TRAE_VISION_ON` / `_OFF`（同一个进程的环境
+   * 变量），bundle 在 `traeModalityOverride` 里读。五档顺序必须与
+   * `src/model-visibility.ts` 一致：运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端。
+   */
+  it('卡片的逐模型开关：压过默认表，但压不过运维环境变量', () => {
+    // 默认表仍然钉着这两个 id（没有卡片意见时就是纯文本）。
+    expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('off')
+    // 卡片「手动开启」压过默认表 —— 上游恢复视觉后用户得能自己开回来。
+    process.env.DSH_XDPOOL_TRAE_VISION_ON = 'trae/DeepSeek-V4.1-Flash'
+    expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('on')
+    expect(traeModalityOverride('deepseek-v4.1-flash-1214')).toBe('off')
+    // 卡片「手动关闭」对目录里没有的模型同样生效。
+    process.env.DSH_XDPOOL_TRAE_VISION_OFF = 'glm-5.2'
+    expect(traeModalityOverride('glm-5.2')).toBe('off')
+    // 运维把它写进 DSH_TRAE_TEXT_ONLY 时，优先级高于卡片的「开」。
+    process.env.DSH_TRAE_TEXT_ONLY = 'deepseek-v4.1-flash'
+    expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('off')
+    // 运维的 ON 永远第一。
+    process.env.DSH_TRAE_VISION_MODELS = 'glm-5.2'
+    expect(traeModalityOverride('glm-5.2')).toBe('on')
   })
 
   it('多轮含图：只有最后一条人类 user 消息保留图片，更早轮次换成占位文本', () => {

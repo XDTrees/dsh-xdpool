@@ -22,6 +22,7 @@ import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import { isAggregateCatalog, type AggregateCatalog, type AggregateModelRow } from './aggregate.ts'
 import type { ComboModelRow } from './combos.ts'
 import { isComboRow } from './combos.ts'
+import { resolveImageCapability, type ImageOverride } from './model-visibility.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { FreeModelRow } from './free-catalog.ts'
 /** Provider route this bundle owns. */
@@ -218,6 +219,16 @@ export interface WorkBuddyAdapterOptions {
    * distinguishing two identically named rows.
    */
   bareVendorName?: boolean
+  /**
+   * The card's per-model image switch, read at BUILD time.
+   *
+   * Injected as a getter rather than captured so a click in the card is visible
+   * on the next catalogue build (`invalidateCatalog` rebuilds it), which is the
+   * only moment the host re-reads `input`. Returning `undefined` — the default
+   * when nobody passes one — means "no override", which every row already
+   * handles by falling back to the vendor flag.
+   */
+  imageOverride?: ((providerId: string, modelId: string) => ImageOverride | undefined) | undefined
 }
 /** What {@link createWorkBuddyAdapter} hands back. */
 export interface WorkBuddyAdapter {
@@ -241,8 +252,8 @@ export interface WorkBuddyAdapter {
  * exactly the "model list is frozen" complaint.
  */
 export type AdapterHandle = (() => void) & { replace: (providers: string[]) => void }/** pi-ai input modalities: images only when the catalog advertises them. */
-function modelInput(info: WorkBuddyModelInfo): ('text' | 'image')[] {
-  return info.supportsImages ? ['text', 'image'] : ['text']
+function modelInput(supportsImages: boolean): ('text' | 'image')[] {
+  return supportsImages ? ['text', 'image'] : ['text']
 }
 /** Map only levels the catalog advertises; undeclared DSH levels stay off. */
 function thinkingLevelMap(info: WorkBuddyModelInfo): Record<string, string | null> | undefined {
@@ -340,7 +351,12 @@ const LOOPBACK_COMPAT = {
   sessionAffinityFormat: 'openai',
 } as const
 /** Build one pi-ai model descriptor pointing at the loopback shim. */
-function toPiModel(info: WorkBuddyModelInfo, baseUrl: string, providerId: string): Model<Api> {
+function toPiModel(
+  info: WorkBuddyModelInfo,
+  baseUrl: string,
+  providerId: string,
+  supportsImages = info.supportsImages,
+): Model<Api> {
   const map = thinkingLevelMap(info)
   return {
     id: info.id,
@@ -348,7 +364,7 @@ function toPiModel(info: WorkBuddyModelInfo, baseUrl: string, providerId: string
     api: 'openai-completions',
     provider: providerId,
     baseUrl,
-    input: modelInput(info),
+    input: modelInput(supportsImages),
     cost: NO_COST,
     contextWindow: info.contextWindow,
     maxTokens: info.maxOutputTokens,
@@ -372,6 +388,7 @@ function toAggregateModel(
   baseUrl: string,
   providerId: string,
   bare = false,
+  supportsImages = row.supportsImages,
 ): Model<Api> {
   return {
     id: row.id,
@@ -382,7 +399,7 @@ function toAggregateModel(
     api: 'openai-completions',
     provider: providerId,
     baseUrl,
-    input: row.supportsImages ? ['text', 'image'] : ['text'],
+    input: modelInput(supportsImages),
     cost: NO_COST,
     contextWindow: row.contextWindow,
     maxTokens: row.maxOutputTokens,
@@ -402,14 +419,19 @@ function toAggregateModel(
  * computed, so pi-ai compacts early enough for the weakest member instead of
  * letting the turn run past it.
  */
-function toComboModel(row: ComboModelRow, baseUrl: string, providerId: string): Model<Api> {
+function toComboModel(
+  row: ComboModelRow,
+  baseUrl: string,
+  providerId: string,
+  supportsImages = row.supportsImages,
+): Model<Api> {
   return {
     id: row.id,
     name: row.name,
     api: 'openai-completions',
     provider: providerId,
     baseUrl,
-    input: row.supportsImages ? ['text', 'image'] : ['text'],
+    input: modelInput(supportsImages),
     cost: NO_COST,
     contextWindow: row.contextWindow,
     maxTokens: row.maxOutputTokens,
@@ -429,7 +451,12 @@ function toComboModel(row: ComboModelRow, baseUrl: string, providerId: string): 
  * rather than a model card, because the table is what the lane was probed
  * against.
  */
-function toExtraLaneModel(row: FreeModelRow, baseUrl: string, providerId: string): Model<Api> {
+function toExtraLaneModel(
+  row: FreeModelRow,
+  baseUrl: string,
+  providerId: string,
+  supportsImages = row.vision,
+): Model<Api> {
   const efforts = 'efforts' in row && Array.isArray(row.efforts) && row.efforts.length > 0 ? row.efforts : undefined
   const map = efforts === undefined ? undefined : thinkingLevelMap({
     id: row.id,
@@ -445,7 +472,7 @@ function toExtraLaneModel(row: FreeModelRow, baseUrl: string, providerId: string
     api: 'openai-completions',
     provider: providerId,
     baseUrl,
-    input: row.vision ? ['text', 'image'] : ['text'],
+    input: modelInput(supportsImages),
     cost: NO_COST,
     contextWindow: row.contextWindow,
     maxTokens: row.maxOutput,
@@ -469,6 +496,20 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
   const displayName = options.displayName ?? 'XD Pool'
   const aggregateCatalog = isAggregateCatalog(catalog)
   const extraRows = options.extraRows
+  /**
+   * One row's effective image capability.
+   *
+   * The card's ON / OFF lists are read here, per build, because this array is
+   * exactly what the host turns into the attachment gate: a model published
+   * without `'image'` has its images rejected at ingest, long before anything
+   * reaches a vendor. Rows whose vendor id is not in either list keep the
+   * vendor's own answer, which is what stops a newly released model from being
+   * downgraded to text-only the day it appears.
+   */
+  const imagesFor = (vendorId: string, modelId: string, upstream: boolean): boolean => {
+    const override = options.imageOverride?.(vendorId, modelId)
+    return resolveImageCapability({ modelId, on: override?.on, off: override?.off, upstream })
+  }
   const buildModels = (): Model<Api>[] => {
     /**
      * No account, no catalogue — issue #204. Answered before anything else so a
@@ -478,7 +519,10 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
     if (options.hasAccounts?.() === false) return []
     const baseUrl = `${shim.baseUrl()}/v1`
     if (extraRows !== undefined) {
-      return (extraRows() ?? []).map(row => toExtraLaneModel(row, baseUrl, providerId))
+      return (extraRows() ?? []).map(row => toExtraLaneModel(
+        row, baseUrl, providerId,
+        imagesFor(providerId, row.modelId, row.vision),
+      ))
     }
     if (aggregateCatalog) {
       // Narrowed per set on purpose: a third-party row and a chain row are
@@ -494,8 +538,17 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
         : options.aggregateRows(catalog)
       const bare = options.bareVendorName === true
       return rows.map(row => (isComboRow(row)
-        ? toComboModel(row, baseUrl, providerId)
-        : toAggregateModel(row, baseUrl, providerId, bare)))
+        /*
+         * A chain belongs to no vendor, so it has no card row of its own and
+         * therefore no override entry either: its capability is the intersection
+         * the chain builder computed from its members, which already includes
+         * whatever each member resolved to.
+         */
+        ? toComboModel(row, baseUrl, providerId, imagesFor('', row.id, row.supportsImages))
+        : toAggregateModel(
+            row, baseUrl, providerId, bare,
+            imagesFor(row.providerId, row.modelId, row.supportsImages),
+          )))
     }
     /**
      * The models this provider LISTS — the user's tick boxes, nothing else.
@@ -511,7 +564,10 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
      * the tick boxes; a model they cannot see but can still call by id is the correct
      * compromise, and it is what `catalog.current()` is kept for.
      */
-    const withSelection = (): Model<Api>[] => catalog.visible().map(info => toPiModel(info, baseUrl, providerId))
+    const withSelection = (): Model<Api>[] => catalog.visible().map(info => toPiModel(
+      info, baseUrl, providerId,
+      imagesFor(providerId, info.id, info.supportsImages),
+    ))
     return withSelection()
   }
   /**

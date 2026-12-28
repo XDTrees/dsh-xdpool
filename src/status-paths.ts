@@ -299,6 +299,23 @@ export const POOL_AGGREGATE_TEST_PATH = '/dsh-xdpool/aggregate/test'
  */
 export const POOL_MODEL_PROBE_PATH = '/dsh-xdpool/model/test'
 /**
+ * POST-only: set one model's image answer for one channel.
+ *
+ * The card's model menu offers three answers (switched on / switched off /
+ * follow the channel), and all three have to land somewhere the attachment gate
+ * reads. Two of the thirteen channels keep theirs in the region selection
+ * (`imageModelIds` / `imageOffModelIds`); the rest use the plugin's own
+ * per-channel dictionaries. The card does not know that split — it names a
+ * channel, a model and one of the three answers, and this route decides.
+ *
+ * POST rather than a settings-form field for the same reason as the probe: the
+ * write has to take effect without a restart, and the settings service's write
+ * notification is not guaranteed on every host line.
+ */
+export const POOL_MODEL_IMAGE_PATH = '/dsh-xdpool/model/image'
+/** The three answers a model's image switch accepts. */
+export type PoolWebImageOverride = 'on' | 'off' | 'default'
+/**
  * POST-only: ask what models several login channels contribute right now.
  *
  * A route rather than more fields on {@link POOL_CHANNELS_PATH} because the
@@ -1533,6 +1550,16 @@ export interface PoolWebStatus {
   models: readonly PoolWebModel[]
   /** The saved selection the card diffs its draft against. */
   selection: PoolWebModelSelection
+  /**
+   * Every channel's per-model image answers, keyed by channel id.
+   *
+   * Separate from `selection` because most channels have no region selection at
+   * all: Trae's models come from the vendored pack, Doubao and Marvis from their
+   * own lanes. The card reads this to show WHICH answer the user gave — an
+   * explicit OFF and a vendor that never advertised the flag resolve to the same
+   * capability but must not read the same on screen.
+   */
+  modelImages?: Readonly<Record<string, { on: readonly string[]; off: readonly string[] }>>
   /**
    * How the pool spreads requests: `priority` drains one account before
    * moving on, `round-robin` splits the spend evenly.

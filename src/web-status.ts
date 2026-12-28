@@ -65,6 +65,7 @@ import {
   POOL_RELAY_PATH,
   POOL_MODELS_SAVE_PATH,
   POOL_MODEL_PROBE_PATH,
+  POOL_MODEL_IMAGE_PATH,
   POOL_RESET_COOLDOWN_PATH,
   POOL_RESCAN_PATH,
   POOL_STATUS_PATH,
@@ -98,6 +99,7 @@ import {
   type PoolWebCombosStatus,
   type PoolWebModelProbe,
   type PoolWebModelProbeResult,
+  type PoolWebImageOverride,
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
@@ -116,7 +118,7 @@ import { validateComboSubmission } from './combos.ts'
  * a new field added to the aggregate row has to appear in one place.
  */
 type PoolWebAggregateModelRow = PoolWebAggregateStatus['models'][number]
-export { POOL_ACCOUNT_DISABLE_PATH, POOL_ACCOUNT_REFRESH_PATH, POOL_CHECKIN_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
+export { POOL_ACCOUNT_DISABLE_PATH, POOL_ACCOUNT_REFRESH_PATH, POOL_CHECKIN_PATH, POOL_MODEL_IMAGE_PATH, POOL_MODELS_SAVE_PATH, POOL_RESET_COOLDOWN_PATH, POOL_RESCAN_PATH, POOL_STATUS_PATH }
 export type { PoolWebStatus }
 /** Constructor dependencies — a narrow slice of the pool runtime. */
 export interface PoolStatusRouteOptions {
@@ -319,6 +321,22 @@ export interface PoolStatusRouteOptions {
    * a given provider id ends up using.
    */
   probeModel?: (provider: string, model: string, signal?: AbortSignal) => Promise<PoolWebModelProbeResult>
+  /**
+   * Set one model's image answer for one channel (`on` / `off` / `default`).
+   *
+   * The host half owns the routing: two channels keep theirs in the region
+   * selection and the rest in the plugin's per-channel dictionaries, and the
+   * card names only a channel and a model.
+   */
+  setModelImageOverride?: (provider: string, modelId: string, state: PoolWebImageOverride) => Promise<void>
+  /**
+   * Every channel's two image lists, for the card's tri-state menu.
+   *
+   * Optional for the same reason as the writers above: a build without the
+   * settings service cannot answer, and the menu then falls back to showing the
+   * resolved capability alone.
+   */
+  modelImages?: () => Readonly<Record<string, { on: readonly string[]; off: readonly string[] }>>
   /**
    * What models each login channel contributes, as the host's catalogue spells it.
    *
@@ -641,6 +659,23 @@ function parseModelProbe(body: Record<string, unknown>): PoolWebModelProbe | und
   const model = typeof body['model'] === 'string' ? body['model'].trim() : ''
   if (provider === '' || model === '') return undefined
   return { provider, model }
+}
+/**
+ * Validate one model-image request.
+ *
+ * `images` must be one of the three answers the menu offers. `default` is a
+ * real answer, not an absence: it is how a user takes back an opinion, and
+ * leaving it out would make the tri-state a two-state with a reload.
+ */
+function parseModelImage(
+  body: Record<string, unknown>,
+): { provider: string; modelId: string; images: PoolWebImageOverride } | undefined {
+  const provider = typeof body['provider'] === 'string' ? body['provider'].trim() : ''
+  const modelId = typeof body['modelId'] === 'string' ? body['modelId'].trim() : ''
+  const images = body['images']
+  if (provider === '' || modelId === '') return undefined
+  if (images !== 'on' && images !== 'off' && images !== 'default') return undefined
+  return { provider, modelId, images }
 }
 /**
  * Read the provider list out of a channel-models request.
@@ -1647,6 +1682,8 @@ function assemblePoolWebStatus(
       supportsImages: model.supportsImages,
     }, selection)),
     selection,
+    /* 逐模型的图像开关：设置页改完立刻反映到菜单的三态上。 */
+    modelImages: deps.modelImages?.() ?? {},
     region,
     distribution: deps.pool.currentDistribution(),
     regions,
@@ -2011,6 +2048,35 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           await deps.saveSelection(region, selection)
           invalidatePoolStatus(region)
           json(res, 200, { ok: true, region, selection })
+        } catch (error: unknown) {
+          json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+    /**
+     * Set one model's image answer for one channel.
+     *
+     * Same guards as the selection route next door — POST only, loopback origin
+     * only, shape validated here rather than trusted — because this write moves
+     * the host's attachment gate: publishing `image` for a model that cannot read
+     * images sends the user's pictures to a vendor that will reject the turn.
+     */
+    const disposeModelImage = register({
+      kind: 'exact',
+      path: POOL_MODEL_IMAGE_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) return json(res, 403, { error: 'origin-not-trusted' })
+        if (deps.setModelImageOverride === undefined) {
+          return json(res, 503, { error: 'settings service unavailable; the image switch cannot be saved' })
+        }
+        try {
+          const body = await readJsonBody(req)
+          const patch = parseModelImage(body)
+          if (patch === undefined) return json(res, 400, { error: 'invalid model image payload' })
+          await deps.setModelImageOverride(patch.provider, patch.modelId, patch.images)
+          invalidatePoolStatus()
+          json(res, 200, { ok: true, ...patch })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -2516,7 +2582,16 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const body = await readJsonBody(req)
           const providers = parseProviderList(body)
           if (providers === undefined) return json(res, 400, { error: 'invalid channel models payload' })
-          json(res, 200, { models: await deps.channelModels(providers, parseChannelModelIds(body)) })
+          /*
+           * `imageOverrides` rides along with the facts because the card draws
+           * both on the same model row and this is already one round trip per
+           * page load. It is the answer the user GAVE (on / off), not the
+           * capability that came out of it — the capability is in `models`.
+           */
+          json(res, 200, {
+            models: await deps.channelModels(providers, parseChannelModelIds(body)),
+            imageOverrides: deps.modelImages?.() ?? {},
+          })
         } catch (error: unknown) {
           json(res, 500, { error: safeMessage(error) })
         }
@@ -2860,6 +2935,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeCheckin()
       disposeAccountDisable()
       disposeModelsSave()
+      disposeModelImage()
       disposeReset()
       disposeRescan()
       disposeStatus()

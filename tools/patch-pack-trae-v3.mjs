@@ -2515,6 +2515,51 @@ replaceOnce(
   'if (override === "on") return ["text", "image"];',
 )
 
+// 31. 2026-12-29：卡片上的逐模型视觉开关要能透到这里。
+//
+//     `inputModalitiesFor()` 是**宿主的附件准入闸门**：不声明 `image`，图片在
+//     入库阶段就被拒，请求根本不会到上游。而这个判定住在 channel-pack 的 bundle
+//     里，插件设置传不进来 —— 唯一的同进程通道是 `process.env`，插件侧写、这里
+//     读，因此新增两个只有插件会写的变量：
+//
+//       DSH_XDPOOL_TRAE_VISION_ON   卡片上「手动开启」的模型
+//       DSH_XDPOOL_TRAE_VISION_OFF  卡片上「手动关闭」的模型
+//
+//     五档优先级（与 `src/model-visibility.ts` 一字不差）：
+//       运维环境变量（ON 后 OFF）> 卡片手动开启 > 卡片手动关闭 > 默认覆盖表 > 远端
+//
+//     刻意不复用 `DSH_TRAE_VISION_MODELS` / `DSH_TRAE_TEXT_ONLY`：那两个是给运维
+//     留的手动开关，优先级必须高于卡片 —— 把 UI 的值写进去等于悄悄覆盖用户的设置。
+replaceOnce(
+  [
+    'function traeModalityOverride(model) {',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];',
+    '  if (traeModelListed(model, off)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  [
+    'function traeModalityOverride(model) {',
+    '  // [xdpool-local] 2026-12-29：五档优先级（运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端），',
+    '  // 卡片的两个变量由 src/index.ts 的 syncTraeVisionEnv 写进同一个进程的环境。',
+    '  // 1) 运维环境变量：显式 ON 压过显式 OFF（设了 ON 就是要开）。',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_TEXT_ONLY"))) return "off";',
+    '  // 2) 卡片上的逐模型开关（插件写进同一个进程的环境变量，见 src/index.ts',
+    '  //    syncTraeVisionEnv）。手动开启必须能压过下面的默认表，否则上游恢复视觉后',
+    '  //    用户没有任何办法改回来。',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_ON"))) return "on";',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_OFF"))) return "off";',
+    '  // 3) 默认覆盖表：远端 multimodal 不可信（见 TRAE_TEXT_ONLY_MODELS）。',
+    '  if (traeModelListed(model, TRAE_TEXT_ONLY_MODELS)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  'trae modality override reads the card',
+  'DSH_XDPOOL_TRAE_VISION_ON',
+)
+
 if (!changed) {
   console.log('already patched — nothing to do')
   process.exit(0)

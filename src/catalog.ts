@@ -9,6 +9,7 @@
  */
 
 import { BADGE_TAG_PREFIX, sortFreeFirst } from './badges.ts'
+import { resolveImageCapability } from './model-visibility.ts'
 import type { WorkBuddyUpstreamModel } from './upstream.ts'
 import type { PoolWebCatalogSource } from './status-paths.ts'
 
@@ -258,16 +259,23 @@ export class WorkBuddyCatalog {
      * `supportsImages: false` now; everything else follows the vendor.
      */
     const images = this.selection.imageModelIds
-    const imageSet = images === undefined ? undefined : new Set(images)
     const offList = this.selection.imageOffModelIds
-    const imageOffSet = offList === undefined ? undefined : new Set(offList)
     const budgets = this.selection.contextBudgets
     return sortFreeFirst(this.models
       .filter(model => allow === undefined || allow.has(model.id))
       .map(model => {
         const next = { ...model }
-        if (imageSet?.has(model.id) === true) next.supportsImages = true
-        else if (imageOffSet?.has(model.id) === true) next.supportsImages = false
+        /*
+         * 三档判定（显式开 → 显式关 → 上游能力位）收口到 `model-visibility.ts`：
+         * 这张表是五个渠道共用的那一份，自己再写一遍顺序迟早又会分叉。
+         * 这里不带环境变量与默认覆盖表 —— 那两档属于各渠道自己的上游层。
+         */
+        next.supportsImages = resolveImageCapability({
+          modelId: model.id,
+          on: images,
+          off: offList,
+          upstream: model.supportsImages,
+        })
         const budget = budgets?.[model.id]
         if (budget !== undefined && budget > 0 && budget < next.contextWindow) next.contextWindow = budget
         return next
