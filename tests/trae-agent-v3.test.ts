@@ -20,9 +20,14 @@
  *      1 小时内直走 V3；task 请求级拒绝 → 保留粘性、原错误抛出、不冷却；task
  *      账号级 4011 → 清粘性并回到既有轮换。
  *   7. 2026-12-26 准入：`X-Helios` / `X-Medusa` 必须同时非空（否则 HTTP 403
- *      `access_rejected [U002]`），且这类端点级拒绝不换号、不写冷却、不刷新 token；
+ *      `access_rejected [U002]`），且这类拒绝不写冷却、不刷新 token；
  *      **顺序**是 chat 被拒后先试一次 agent task，task 也拒绝 / 回退不可用才收口 ——
  *      chat 与 task 是两条各自校验请求头与工具槽的路径，前者 403 不代表后者也 403。
+ *   8. 2026-12-27：`access_rejected` 允许**换号重试一次** —— 同一报文既可能是端点侧
+ *      请求形状不符，也可能是账号侧被判死（响应上无法区分）。只换一次、仍不写冷却，
+ *      备号也拒才抛出并带上各账号原因；另外只在模型**声明过**的档位集合内发
+ *      `reasoning_effort`（实测 `deepseek-v4.1-flash-1214` 声明的是 `light` / `high` /
+ *      `extra_high`，没有 `low`）。
  *
  * 全部使用假凭据（`device_id` / `machine_id` 都是明显的测试值），不联网、不读写
  * 用户数据。
@@ -526,6 +531,8 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     const Adapter = adapterClass()
     const fetched: Array<{ url: string, headers: Record<string, string>, body: string }> = []
     const sent: number[] = []
+    /** 每次 chat 请求实际发出去的 body（字符串，未解析）—— 档位校验按它断言。 */
+    const bodies: string[] = []
     const rateLimited: string[] = []
     const refreshed: number[] = []
     const accounts: Record<string, Record<string, unknown>> = {
@@ -562,8 +569,9 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
         },
         accountPool: pool,
       },
-      async send() {
+      async send(_credential: unknown, body: string) {
         sent.push(Date.now())
+        bodies.push(body)
         const next = scenario.chatResponses.shift()
         if (next === undefined) throw new Error("unexpected chat request")
         return next.clone()
@@ -587,7 +595,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
         return { credential: id.credential, accountId: id.entry.id }
       },
     }) as unknown as Record<string, unknown>, { remoteMeta: new Map(), fallbackIndex: new Map() })
-    return { host, fetched, sent, rateLimited, refreshed }
+    return { host, fetched, sent, bodies, rateLimited, refreshed }
   }
 
   const chat4011 = () => response(429, '{"code":4011,"message":"exceeded the rate limit"}')
@@ -862,7 +870,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     expect(fetched).toHaveLength(2)
   })
 
-  it('chat 403 access_rejected 且回退被关闭：直接收口为端点拒绝，并遵守上游 Retry-After', async () => {
+  it('chat 403 access_rejected 且回退被关闭：换号重试一次后收口，并遵守上游 Retry-After', async () => {
     const previous = process.env.DSH_TRAE_AGENT_V3
     process.env.DSH_TRAE_AGENT_V3 = '0'
     try {
@@ -875,7 +883,11 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
       expect(error?.message).toContain('access_rejected')
       expect(error?.message).toContain('30 秒')
       expect((error as unknown as { retryAfterMs?: number }).retryAfterMs).toBe(30_000)
-      expect(sent).toHaveLength(1)
+      // 2026-12-27：备号也拒 → 只换一次（chat 被打了两次），错误里带上「已换号重试一次」
+      // 与各账号原因；冷却与 token 刷新仍然不发生。
+      expect(sent).toHaveLength(2)
+      expect(error?.message).toContain('已换号重试一次')
+      expect(error?.message).toContain('（已尝试')
       expect(fetched).toHaveLength(0)
       expect(rateLimited).toEqual([])
       expect(refreshed).toEqual([])
@@ -915,6 +927,55 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
     })
     expect(String(digest?.body)).toContain('access_rejected')
     expect(JSON.stringify(digest)).not.toContain('fake-token-not-a-real-credential')
+  })
+
+  // 2026-12-27：403 + `access_rejected` 也可能来自**账号侧**（该账号在上游被单独判死），
+  // 与端点侧请求形状不符在响应上无法区分。所以允许换号重试一次：备号 200 即整体成功，
+  // 备号也拒才按端点拒绝抛出。只换一次、仍不写冷却、不刷新 token。
+  // 这里关掉 Agent V3（`DSH_TRAE_AGENT_V3=0`）把断言收在换号分支本身：task 那一层
+  // 「先试一次再收口」由上面的用例覆盖。
+  const withoutAgentV3 = async (body: () => Promise<void>) => {
+    const previous = process.env.DSH_TRAE_AGENT_V3
+    process.env.DSH_TRAE_AGENT_V3 = '0'
+    try {
+      await body()
+    } finally {
+      if (previous === undefined) delete process.env.DSH_TRAE_AGENT_V3
+      else process.env.DSH_TRAE_AGENT_V3 = previous
+    }
+  }
+
+  it('chat 403 access_rejected：换号一次后备用账号 200 → 整体成功，且不写冷却', async () => {
+    await withoutAgentV3(async () => {
+      const scenario: Scenario = { chatResponses: [u002(), chatOK()], v3Responses: [] }
+      const { host, sent, rateLimited, refreshed } = makeAdapter(scenario)
+
+      const { chunks, error } = await drain(streamOf(host))
+      expect(error).toBeUndefined()
+      expect(sent).toHaveLength(2)
+      expect(chunks.find(chunk => chunk.type === 'text-delta')?.text).toBe('chat')
+      // access-rejected 仍是「不写冷却」的类别：换号只是把本次请求交给下一个账号。
+      expect(rateLimited).toEqual([])
+      expect(refreshed).toEqual([])
+    })
+  })
+
+  it('chat 403 access_rejected：所有账号都拒 → 抛原错误并带上已试账号的原因', async () => {
+    await withoutAgentV3(async () => {
+      const scenario: Scenario = { chatResponses: [u002(), u002()], v3Responses: [] }
+      const { host, sent, rateLimited, refreshed } = makeAdapter(scenario)
+
+      const { error } = await drain(streamOf(host))
+      expect(error?.code).toBe('INVALID_REQUEST')
+      expect((error?.extra as { status?: number }).status).toBe(422)
+      expect(error?.message).toContain('可能是账号侧')
+      expect(error?.message).toContain('已换号重试一次')
+      expect(error?.message).toContain('（已尝试 1 个账号：acc-1')
+      // 池里只有两个账号：换一次就停，不会继续找第三个。
+      expect(sent).toHaveLength(2)
+      expect(rateLimited).toEqual([])
+      expect(refreshed).toEqual([])
+    })
   })
 })
 
@@ -1531,5 +1592,198 @@ describe('补丁脚本幂等性', () => {
     expect(second).toContain('already patched')
     expect(middle.equals(before)).toBe(true)
     expect(after.equals(before)).toBe(true)
+  })
+})
+
+/**
+ * 2026-12-27：`reasoning_effort` 只在模型**声明过**的档位集合内才发。
+ *
+ * `deepseek-v4.1-flash-1214` 实测声明的是 `light / high / extra_high`（没有 `low`），
+ * 宿主带一个没声明的档位上来时网关会按请求形状拒掉整个请求。声明取不到（远端元数据
+ * 还没加载）时保持原行为，不擅自省略用户选的档位。
+ */
+describe('TRAE 档位防御性校验（只发声明过的 reasoning_effort）', () => {
+  const declared = () => ({
+    efforts: [
+      { id: 'light', name: 'Light' },
+      { id: 'high', name: 'High' },
+      { id: 'extra_high', name: 'Extra High' },
+    ],
+    defaultEffort: 'high',
+  })
+
+  /** 最小宿主：chat 直接 200，只为拿到真正发出去的 body。 */
+  function effortHost(reasoningFor?: () => unknown) {
+    const Adapter = adapterClass()
+    const bodies: string[] = []
+    const host = new Adapter({
+      product: { id: 'trae', agentHost: 'https://trae-api-cn.mchost.guru', appId: 'test-app' },
+      remoteMeta: new Map(),
+      fallbackIndex: new Map(),
+      ensureRemoteModels: async () => undefined,
+      inputModalitiesFor: () => ['text'],
+      channelFor: () => 'solo_work_lite',
+      maxModeFor: () => false,
+      reasoningFor,
+      options: {
+        model: 'deepseek-v4.1-flash-1214',
+        messages: [{ role: 'user', content: [{ type: 'text', text: '你好' }] }],
+        resolveCredential: async () => fakeCredential(),
+        refresh: async () => undefined,
+      },
+      async send(_credential: unknown, body: string) {
+        bodies.push(body)
+        return response(200, sse([['output', { response: 'ok' }], ['done', { finish_reason: 'stop' }]]), 'text/event-stream')
+      },
+      async *consumeSse() {
+        yield { type: 'text-delta', index: 0, text: 'ok' }
+      },
+    }) as unknown as Record<string, unknown>
+    return { host, bodies }
+  }
+
+  async function sentBody(reasoningFor: (() => unknown) | undefined, effort: string) {
+    const { host, bodies } = effortHost(reasoningFor)
+    const options = (host as { options: Record<string, unknown> }).options
+    options.reasoningEffort = effort
+    const { error } = await drain(
+      (host as { stream: (o: unknown) => AsyncGenerator<Record<string, unknown>> }).stream(options),
+    )
+    expect(error).toBeUndefined()
+    expect(bodies).toHaveLength(1)
+    return JSON.parse(bodies[0] ?? '{}') as Record<string, unknown>
+  }
+
+  it('未声明的档位（low）不发', async () => {
+    const body = await sentBody(declared, 'low')
+    expect(body).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('声明过的档位原样发出', async () => {
+    const body = await sentBody(declared, 'extra_high')
+    expect(body.reasoning_effort).toBe('extra_high')
+  })
+
+  it('声明未知（远端元数据未加载）时不省略', async () => {
+    const body = await sentBody(undefined, 'low')
+    expect(body.reasoning_effort).toBe('low')
+  })
+})
+
+/**
+ * 2026-12-28：图片能力纠偏。
+ *
+ * 本机回环网关实测（`trae/deepseek-v4.1-flash-1214`）：单轮纯文字 200，**当前轮**带任意
+ * PNG 必 422 / 上游 `403 code=4011 access_rejected [U002]`；同一张图放在更早轮次（后面隔着
+ * 一条 assistant）则 200。也就是远端 `display_config.multimodal` 对该模型说了谎，而失败的
+ * 一轮没有 assistant 收尾，老图会一直算「当前轮」，于是之后每条纯文字都继续 403。
+ *
+ * 这里切 bundle 里的真实实现，只把 harness 侧的四个辅助函数换成桩：
+ *  1. 覆盖表命中即纯文本（即使远端 `multimodal: true`）；
+ *  2. `DSH_TRAE_TEXT_ONLY` 追加，大小写与 provider 前缀都容错；
+ *  3. `serializeTraeMessages` 只保留最后一条人类 user 消息的图，更早轮次换占位文本。
+ */
+describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
+  const traeTextOnlyModel = new Function(
+    `${sliceBetween(pack, 'var TRAE_TEXT_ONLY_MODELS = [', 'function traeMaxModeFields(')}
+     return traeTextOnlyModel;`,
+  )() as (model: string) => boolean
+
+  /** `inputModalitiesFor` 是类方法：按 `traeTextOnlyModel` 定位 Trae 的那一份再切方法体。 */
+  const inputModalitiesFor = (() => {
+    const anchor = '  inputModalitiesFor(model) {\n    // [xdpool-local] 2026-12-28：覆盖表优先'
+    const at = pack.indexOf(anchor)
+    if (at < 0) throw new Error('pack.js: Trae 的 inputModalitiesFor 覆盖分支不见了')
+    const end = pack.indexOf('\n  }\n', at)
+    if (end < 0) throw new Error('pack.js: inputModalitiesFor 没有收尾')
+    const body = pack.slice(at + '  inputModalitiesFor(model) {'.length, end)
+    return new Function('traeTextOnlyModel', `return function (model) {${body}\n};`)(traeTextOnlyModel) as (
+      model: string,
+    ) => string[]
+  })()
+
+  const oldImageText = /var TRAE_AGENT_V3_OLD_IMAGE = "([^"]*)";/u.exec(pack)?.[1]
+  if (oldImageText === undefined) throw new Error('pack.js: TRAE_AGENT_V3_OLD_IMAGE 不见了')
+
+  const serializeTraeMessages = new Function(
+    'normalizeHarnessMessages',
+    'resolveToolPairing',
+    'stripCourseLeakFromHistoryContent',
+    'normalizeToolArguments',
+    'TRAE_AGENT_V3_OLD_IMAGE',
+    `${sliceBetween(pack, 'function contentToText6(content) {', 'function errorDetail5(body) {')}
+     return serializeTraeMessages;`,
+  )(
+    (messages: unknown) => messages,
+    () => ({ keepCallIds: new Set<string>(), keepResultIds: new Set<string>() }),
+    (_role: string, content: unknown) => content,
+    (raw: string) => raw,
+    oldImageText,
+  ) as (
+    messages: unknown[],
+    imageUrls?: Map<string, string>,
+  ) => Array<{ role: string, content: unknown }>
+
+  const imageBlock = { type: 'image', attachment: { attachmentId: 'img-1' } }
+  const imageUrls = () => new Map([['img-1', 'data:image/png;base64,AAAA']])
+  const asJson = (wire: Array<{ role: string, content: unknown }>) => JSON.stringify(wire)
+
+  afterEach(() => {
+    delete process.env.DSH_TRAE_TEXT_ONLY
+  })
+
+  it('1214 在覆盖表里：远端 multimodal: true 也只报纯文本', () => {
+    const host = { remoteMeta: new Map([['deepseek-v4.1-flash-1214', { multimodal: true }]]) }
+    expect(inputModalitiesFor.call(host, 'deepseek-v4.1-flash-1214')).toEqual(['text'])
+    // 同一个宿主上的其它模型不受影响，仍然按远端声明走。
+    expect(inputModalitiesFor.call({ remoteMeta: new Map([['glm-5.2', { multimodal: true }]]) }, 'glm-5.2'))
+      .toEqual(['text', 'image'])
+  })
+
+  it('DSH_TRAE_TEXT_ONLY 追加生效（大小写 / provider 前缀 / 空白都容错）', () => {
+    expect(traeTextOnlyModel('deepseek-v4.1-flash-1214')).toBe(true)
+    expect(traeTextOnlyModel('glm-5.2')).toBe(false)
+    process.env.DSH_TRAE_TEXT_ONLY = ' Qwen-3.7-Plus , trae/deepseek-v4.1-flash-1214 ,, '
+    expect(traeTextOnlyModel('qwen-3.7-plus')).toBe(true)
+    expect(traeTextOnlyModel('trae/qwen-3.7-plus')).toBe(true)
+    expect(traeTextOnlyModel('')).toBe(false)
+    expect(traeTextOnlyModel('glm-5.2')).toBe(false)
+  })
+
+  it('多轮含图：只有最后一条人类 user 消息保留图片，更早轮次换成占位文本', () => {
+    const wire = serializeTraeMessages(
+      [
+        { role: 'user', content: [{ type: 'text', text: 'look' }, imageBlock] },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'hi' },
+      ],
+      imageUrls(),
+    )
+    const json = asJson(wire)
+    expect(json).not.toContain('image_url')
+    expect(json).toContain(oldImageText)
+    expect(wire.at(-1)).toEqual({ role: 'user', content: 'hi' })
+  })
+
+  it('图片就在最后一条人类 user 消息里：原样保留 image_url', () => {
+    const wire = serializeTraeMessages(
+      [
+        { role: 'user', content: 'q' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }, imageBlock] },
+      ],
+      imageUrls(),
+    )
+    expect(asJson(wire)).toContain('"type":"image_url"')
+    expect(asJson(wire)).not.toContain(oldImageText)
+  })
+
+  it('单轮即带图：这是「当前轮」，不能被当成历史图剥掉', () => {
+    const wire = serializeTraeMessages(
+      [{ role: 'user', content: [{ type: 'text', text: 'look' }, imageBlock] }],
+      imageUrls(),
+    )
+    expect(asJson(wire)).toContain('"type":"image_url"')
+    expect(asJson(wire)).not.toContain(oldImageText)
   })
 })
