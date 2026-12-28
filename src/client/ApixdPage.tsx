@@ -310,6 +310,14 @@ export function ApixdPage() {
    * Separate from `expandedGroup` on purpose — see the effect that reads it.
    */
   const autoExpandedFirstGroup = useRef(false)
+  /**
+   * Groups whose empty roster this mount has already tried to repair.
+   *
+   * A repair that fails leaves the roster empty, so an effect that only watched
+   * "is the open group empty" would fire again on every re-render and turn a
+   * broken listing into an upstream loop. One attempt per group per mount.
+   */
+  const repairedGroups = useRef<Set<number>>(new Set())
   const pickerRef = useRef<HTMLElement | null>(null)
   // Layout switches are driven by the viewport width and applied as inline
   // styles scoped to this page: the shared .acct / .accts rules stay untouched
@@ -842,6 +850,29 @@ export function ApixdPage() {
     autoExpandedFirstGroup.current = true
     setExpandedGroup(first.groupId)
   }, [keys])
+
+  /**
+   * Repair an empty group roster once, when its card is opened.
+   *
+   * The group headings come from the vendor's key list, but the rows under them
+   * come from the published roster. A key whose `/v1/models` listing failed has
+   * a heading and no rows — the card then says "还没有同步到模型名册" and, before
+   * this, stayed that way until a restart because nothing else asked the vendor.
+   * One forced round here closes that gap without the user having to read the
+   * hint. `repairedGroups` bounds it: a repair that also fails leaves the roster
+   * empty, and re-firing on every render would hammer the vendor.
+   *
+   * Waits for `modelList` to arrive before deciding — `undefined` means the first
+   * read is still in flight, which is not the same thing as an empty roster.
+   */
+  useEffect(() => {
+    if (expandedGroup === undefined || modelList === undefined) return
+    if (repairedGroups.current.has(expandedGroup)) return
+    const roster = modelList.groups.find(group => group.id === expandedGroup)?.models ?? []
+    if (roster.length > 0) return
+    repairedGroups.current.add(expandedGroup)
+    void loadModels(true)
+  }, [expandedGroup, modelList, loadModels])
 
   return (
     <main className="main">

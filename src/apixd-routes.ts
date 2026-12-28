@@ -39,7 +39,6 @@ import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import { readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
 import {
   ApixdPortalError,
-  apixdModelsStale,
   createKeyForGroup,
   deleteKey,
   readAccountSnapshot,
@@ -341,16 +340,19 @@ export function registerApixdRoutes(ctx: Context, deps: ApixdRouteOptions = {}):
           if (!trusted(req)) return json(res, 403, { error: 'origin-not-trusted' })
           if (req.method === 'GET') {
             /**
-             * `sync=1` is the card's 刷新 button, and it is the ONLY caller.
+             * `sync=1` is the card's 刷新 button (and its empty-group repair),
+             * and it is the ONLY caller.
              *
-             * An install written before the per-group split has `discovered` but
-             * no `groupModels`: it neither adopts nor deletes a key, so no other
-             * path would ever rebuild its groups and every heading would stay on
-             * the anonymous `未分组` fallback. Kept off the plain GET on purpose —
-             * a mount must stay a read, or an expired cookie would turn every
-             * page visit into an upstream round.
+             * Kept off the plain GET on purpose — a mount must stay a read, or an
+             * expired cookie would turn every page visit into an upstream round.
+             * But the explicit action must actually sync: this used to be gated on
+             * `apixdModelsStale()`, which is false as soon as ANY group has a
+             * roster. A user who bound a second group whose listing failed was
+             * then told by the card to press 刷新, and 刷新 did nothing — the
+             * empty group stayed empty until a restart. The round is cheap (one
+             * listing per key) and concurrent calls coalesce inside the sync.
              */
-            if (!(req.url ?? '').includes('sync=1') || !apixdModelsStale()) {
+            if (!(req.url ?? '').includes('sync=1')) {
               return json(res, 200, readApixdModelSelection())
             }
             void syncApixdModels()

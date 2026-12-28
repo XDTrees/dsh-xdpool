@@ -1270,6 +1270,54 @@ describe('one roster, one lane per selling group', () => {
     // …while the group that answered is still authoritative for its own roster.
     expect(binding.groupModels?.['91']).toEqual(FREE_MODELS)
   })
+
+  /**
+   * 首次 listing 偶发失败 → 同一轮里的那次重试把它补齐。
+   *
+   * 实机故障（v3.8.0）：绑定 #91 后卡片展开显示「这个分组还没有同步到模型名册」。
+   * 根因不是「没重试」这么简单——那一刻之后**没有任何路径**会为这一组再跑一轮：
+   * `syncApixdModels()` 只在绑定/删除时触发，而「刷新」按钮当时要求整份名册为空
+   * （`apixdModelsStale()`），兄弟组已有名册时它什么都不做。所以这里断言的是
+   * 「一次失败不必让用户再点一次」：同一轮内的单次重试就该补出该组名册。
+   */
+  it('repairs a group whose first listing failed, on the retry inside the round', async () => {
+    await cacheApixdCatalog(normalizeCatalog(CATALOG), Date.now())
+    await saveApixdSession('sid=secret', 283)
+    await adoptIssuedKey(FREE, 283)
+    await adoptIssuedKey(PAID, 283)
+    let paidListings = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      if (url.endsWith('/v1/models')) {
+        const key = (headers['authorization'] ?? '').replace(/^Bearer /u, '')
+        if (key === PAID) {
+          paidListings += 1
+          // One transient refusal — the shape a key often gets right after it
+          // is issued. The retry below is what has to absorb it.
+          if (paidListings === 1) return new Response('', { status: 502 })
+        }
+        const ids = key === FREE ? FREE_MODELS : PAID_MODELS
+        return new Response(JSON.stringify({ data: ids.map(id => ({ id })) }), { status: 200 })
+      }
+      return new Response(JSON.stringify({
+        items: [
+          { id: 1, name: 'free', suffix: freeTail, group_id: 91, status: 'active' },
+          { id: 2, name: 'paid', suffix: paidTail, group_id: 92, status: 'active' },
+        ],
+      }), { status: 200 })
+    }))
+
+    await syncApixdModels()
+
+    // Asked twice: the refusal, then the retry.
+    expect(paidListings).toBe(2)
+    const binding = readApixdBinding()
+    expect(binding.groupModels?.['92']).toEqual(PAID_MODELS)
+    expect(binding.groupModels?.['91']).toEqual(FREE_MODELS)
+    // Both lanes exist, which is what the card's two headings are drawn from.
+    expect(readApixdModelSelection().groups.map(group => group.id)).toEqual([91, 92])
+  })
 })
 
 /**
