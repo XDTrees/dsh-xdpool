@@ -1,6 +1,28 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.9.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.8.0...dsh-xdpool-v3.9.0) (2026-12-28)
+
+
+### Features
+
+* **apixd:** 分组模型区复用 ModelArea，去掉两列「测试 + 开关」 ([2e33a6a](https://github.com/XDTrees/dsh-xdpool/commit/2e33a6a42411e4b83a5d82fcd5fd1b2d22c58eb7))
+* **models:** 模型区支持紧凑嵌入、未知视觉状态与注入式探活 ([fa5346f](https://github.com/XDTrees/dsh-xdpool/commit/fa5346fe90bb62eb9093e397f2de4cbe7aab2289))
+* **models:** 模型区改为扁平胶囊 + 右键菜单 + 逐模型设置 ([f47acee](https://github.com/XDTrees/dsh-xdpool/commit/f47acee98aa774a5bb04f113e41b7aebb6bed521))
+* **models:** 统一全渠道逐模型图像开关与五档优先级 ([818c630](https://github.com/XDTrees/dsh-xdpool/commit/818c630069dafa03d2fc90d68e524d15efa05f2c))
+* **ui:** 模型菜单精简为动作列表，徽标去掉「跟随默认」 ([da7e08b](https://github.com/XDTrees/dsh-xdpool/commit/da7e08bf7cd582c51794160df1e091971104e065))
+
+
+### Bug Fixes
+
+* **apixd:** 首个 listing 失败后重试一次，「刷新」改为真同步 ([62c2a6a](https://github.com/XDTrees/dsh-xdpool/commit/62c2a6a93cd26d587fe0a6ee365d12098fe5f706))
+* **trae:** cover the bare flash id, restore manual vision override, and add a channel tip ([0843c2b](https://github.com/XDTrees/dsh-xdpool/commit/0843c2bba4dd7c1b8d4aad3d9d68b8ca865a0b76))
+* **trae:** mark flash-1214 text-only, strip stale images, rotate once on access_rejected ([b58a4a5](https://github.com/XDTrees/dsh-xdpool/commit/b58a4a543bda2f37a5bc70dc12bdb4e07b6a5d5b))
+* **ui:** portal 层不再盖住整页，模型菜单单选项勾位固定 ([947326f](https://github.com/XDTrees/dsh-xdpool/commit/947326fe0881f61900f61265e5c9b026041f3e07))
+* **ui:** 模型区菜单与设置弹窗改用 body portal 并做视口钳制 ([43cef8f](https://github.com/XDTrees/dsh-xdpool/commit/43cef8ffccdd05dc2d4edd7f3e424966a941154b))
+* **ui:** 模型区默认停在「仅所选」，搜索无果时给一键切回 ([6fddd39](https://github.com/XDTrees/dsh-xdpool/commit/6fddd391404019d0eb449a8eca94526a0bd8173e))
+* **ui:** 让 Marvis 渠道页与 Trae 共用同一套信息中心骨架 ([a0f7c10](https://github.com/XDTrees/dsh-xdpool/commit/a0f7c105cbc27f6f547b8a287288a8349e192b8b))
+
 ## [3.8.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.7.0...dsh-xdpool-v3.8.0) (2026-12-27)
 
 
