@@ -101,6 +101,12 @@
  *      `TRAE_AGENT_V3_OLD_IMAGE` 占位文本。上游只认当前轮的图，而失败轮没有 assistant
  *      收尾，老图会一直算「当前轮」，让之后每条纯文字都继续 403。
  *
+ * 2026-12-28 补刀（第 30 步）：
+ *
+ *  22. 默认表补上不带 `-1214` 后缀的 `deepseek-v4.1-flash`（真实报障用的就是它），并把
+ *      优先级改回三档：`DSH_TRAE_VISION_MODELS`（显式开）> `DSH_TRAE_TEXT_ONLY` +
+ *      默认表（显式/默认关）> 远端 `multimodal`。只钉不放开等于把用户锁死在纯文本。
+ *
  * Idempotent: 每处替换先看目标文本是否已存在；全部已应用时不改文件。
  *
  * 换行：`pack.js` 同时含 CRLF 与 LF，本脚本只替换命中的锚点区域并保留该区域原有
@@ -2320,7 +2326,9 @@ replaceOnce(
     '    return this.remoteMeta.get(model)?.multimodal === true ? ["text", "image"] : ["text"];',
   ].join('\n'),
   'trae modality text only override',
-  'if (traeTextOnlyModel(model)) return ["text"];',
+  // 第 30 步会把这段换成三档 `traeModalityOverride`，届时 `traeTextOnlyModel` 那行不在了；
+  // 用最终态那一行做已应用判据，回跑才不会误报锚点丢失。
+  'if (override === "on") return ["text", "image"];',
 )
 
 // 29. 2026-12-28：历史图剥离。上游只认**当前轮**（最后一条 assistant 之后）的图；
@@ -2437,6 +2445,74 @@ replaceOnce(
   '      const innerParts = imageUrls === void 0 ? void 0 : Array.isArray(result.content) ? userContentParts4(result.content, imageUrls, messageIndex === lastUserIndex) : void 0;',
   'trae serialize tool parts keep flag',
   'userContentParts4(result.content, imageUrls, messageIndex === lastUserIndex)',
+)
+
+// 30. 2026-12-28 补刀：默认表补上**不带 `-1214` 后缀**的 `deepseek-v4.1-flash`
+//     （真实报障用的就是这个 id，只钉 `-1214` 等于没钉），并把「手动开启」提到最高
+//     优先级：`DSH_TRAE_VISION_MODELS`（显式 ON）> `DSH_TRAE_TEXT_ONLY` + 默认表
+//     （显式/默认 OFF）> 远端 `multimodal`。与 `src/catalog.ts` 里 WorkBuddy 的口径
+//     一致（开着优先于关掉，关掉优先于上游声明），这样上游恢复后用户能自己开回来。
+replaceOnce(
+  [
+    'var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash-1214"];',
+    'function traeTextOnlyModel(model) {',
+    '  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";',
+    '  if (raw.length === 0) return false;',
+    '  const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;',
+    '  const extra = typeof process.env.DSH_TRAE_TEXT_ONLY === "string" ? process.env.DSH_TRAE_TEXT_ONLY : "";',
+    '  return [...TRAE_TEXT_ONLY_MODELS, ...extra.split(",")].some((entry) => {',
+    '    const id = String(entry).trim().toLowerCase();',
+    '    if (id.length === 0) return false;',
+    '    const idBare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;',
+    '    return idBare === bare;',
+    '  });',
+    '}',
+  ].join('\n'),
+  [
+    '// 实测报障用的是不带 -1214 后缀的 id，两个都要钉。',
+    'var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"];',
+    'function traeEnvModelList(name) {',
+    '  const raw = typeof process.env[name] === "string" ? process.env[name] : "";',
+    '  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);',
+    '}',
+    '// provider 前缀（`trae/xxx`）与大小写都不参与比较。',
+    'function traeBareModelId(model) {',
+    '  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";',
+    '  return raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;',
+    '}',
+    'function traeModelListed(model, ids) {',
+    '  const bare = traeBareModelId(model);',
+    '  if (bare.length === 0) return false;',
+    '  return ids.some((entry) => traeBareModelId(entry) === bare);',
+    '}',
+    '// 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，',
+    '// 否则上游恢复视觉后用户没有任何办法改回来。',
+    'function traeModalityOverride(model) {',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];',
+    '  if (traeModelListed(model, off)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  'trae modality override three tiers',
+  'function traeModalityOverride(model) {',
+)
+
+replaceOnce(
+  [
+    '    // [xdpool-local] 2026-12-28：覆盖表优先 —— 远端的 multimodal 声明不可信（见',
+    '    // TRAE_TEXT_ONLY_MODELS）。命中即纯文本，图在附件准入阶段就被换成占位文本。',
+    '    if (traeTextOnlyModel(model)) return ["text"];',
+  ].join('\n'),
+  [
+    '    // [xdpool-local] 2026-12-28：手动开关优先于默认表和远端声明（见 traeModalityOverride）。',
+    '    // 「关」的时候图在附件准入阶段就被换成占位文本，不会走到上游。',
+    '    const override = traeModalityOverride(model);',
+    '    if (override === "on") return ["text", "image"];',
+    '    if (override === "off") return ["text"];',
+  ].join('\n'),
+  'trae modality override applied',
+  'if (override === "on") return ["text", "image"];',
 )
 
 if (!changed) {

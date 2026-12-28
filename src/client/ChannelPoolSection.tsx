@@ -6003,6 +6003,26 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               </button>
             </span>
           </div>
+          {/*
+            Trae 的视觉能力提示（2026-12-28）。
+
+            上游目录把 `deepseek-v4.1-flash` 系列标成多模态，但转发实测带图必被
+            `403 / code=4011 access_rejected [U002]` 拒掉，而且失败的一轮没有 assistant
+            收尾，那张图会一直算「当前轮」，之后每条纯文字都继续报错。所以插件把它钉成
+            纯文本（`TRAE_TEXT_ONLY_MODELS`），这里必须明说，否则用户只会看到「这个模型
+            不支持图片」却不知道为什么。
+
+            恢复入口写成环境变量而不是按钮：`inputModalitiesFor` 在 channel-pack 的
+            bundle 里，插件设置传不进去，`DSH_TRAE_VISION_MODELS` 是唯一能在不重打包
+            的前提下把视觉开回来的开关（优先级高于默认表）。
+          */}
+          {channel.id === 'trae' ? (
+            <p className="hint">
+              提示：Trae 上游目录把 deepseek-v4.1-flash 系列标为多模态，但当前转发实测带图会报
+              403/4011（且可能导致同会话后续纯文字连续报错）。已默认按纯文本处理；如确认上游恢复，
+              可用环境变量 DSH_TRAE_VISION_MODELS=deepseek-v4.1-flash 手动开启视觉能力。
+            </p>
+          ) : null}
           {chosenEntry.missingSelectedIds?.length ? (
             <p className="hint" role="status">
               {t?.('channelpool.missingSelected', { count: String(chosenEntry.missingSelectedIds.length) })

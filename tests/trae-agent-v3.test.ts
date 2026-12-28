@@ -1684,20 +1684,20 @@ describe('TRAE 档位防御性校验（只发声明过的 reasoning_effort）', 
  *  3. `serializeTraeMessages` 只保留最后一条人类 user 消息的图，更早轮次换占位文本。
  */
 describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
-  const traeTextOnlyModel = new Function(
+  const { traeModalityOverride } = new Function(
     `${sliceBetween(pack, 'var TRAE_TEXT_ONLY_MODELS = [', 'function traeMaxModeFields(')}
-     return traeTextOnlyModel;`,
-  )() as (model: string) => boolean
+     return { traeModalityOverride };`,
+  )() as { traeModalityOverride: (model: string) => 'on' | 'off' | undefined }
 
   /** `inputModalitiesFor` 是类方法：按 `traeTextOnlyModel` 定位 Trae 的那一份再切方法体。 */
   const inputModalitiesFor = (() => {
-    const anchor = '  inputModalitiesFor(model) {\n    // [xdpool-local] 2026-12-28：覆盖表优先'
+    const anchor = '  inputModalitiesFor(model) {\n    // [xdpool-local] 2026-12-28：手动开关优先'
     const at = pack.indexOf(anchor)
     if (at < 0) throw new Error('pack.js: Trae 的 inputModalitiesFor 覆盖分支不见了')
     const end = pack.indexOf('\n  }\n', at)
     if (end < 0) throw new Error('pack.js: inputModalitiesFor 没有收尾')
     const body = pack.slice(at + '  inputModalitiesFor(model) {'.length, end)
-    return new Function('traeTextOnlyModel', `return function (model) {${body}\n};`)(traeTextOnlyModel) as (
+    return new Function('traeModalityOverride', `return function (model) {${body}\n};`)(traeModalityOverride) as (
       model: string,
     ) => string[]
   })()
@@ -1730,24 +1730,44 @@ describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
 
   afterEach(() => {
     delete process.env.DSH_TRAE_TEXT_ONLY
+    delete process.env.DSH_TRAE_VISION_MODELS
   })
 
-  it('1214 在覆盖表里：远端 multimodal: true 也只报纯文本', () => {
-    const host = { remoteMeta: new Map([['deepseek-v4.1-flash-1214', { multimodal: true }]]) }
+  it('默认表同时钉住带后缀与不带后缀的 id：远端 multimodal: true 也只报纯文本', () => {
+    const host = {
+      remoteMeta: new Map([
+        ['deepseek-v4.1-flash', { multimodal: true }],
+        ['deepseek-v4.1-flash-1214', { multimodal: true }],
+      ]),
+    }
+    expect(inputModalitiesFor.call(host, 'deepseek-v4.1-flash')).toEqual(['text'])
     expect(inputModalitiesFor.call(host, 'deepseek-v4.1-flash-1214')).toEqual(['text'])
     // 同一个宿主上的其它模型不受影响，仍然按远端声明走。
     expect(inputModalitiesFor.call({ remoteMeta: new Map([['glm-5.2', { multimodal: true }]]) }, 'glm-5.2'))
       .toEqual(['text', 'image'])
   })
 
-  it('DSH_TRAE_TEXT_ONLY 追加生效（大小写 / provider 前缀 / 空白都容错）', () => {
-    expect(traeTextOnlyModel('deepseek-v4.1-flash-1214')).toBe(true)
-    expect(traeTextOnlyModel('glm-5.2')).toBe(false)
+  it('手动开启（DSH_TRAE_VISION_MODELS）压过默认表，视觉能力能开回来', () => {
+    const host = { remoteMeta: new Map([['deepseek-v4.1-flash', { multimodal: true }]]) }
+    expect(inputModalitiesFor.call(host, 'deepseek-v4.1-flash')).toEqual(['text'])
+    process.env.DSH_TRAE_VISION_MODELS = 'deepseek-v4.1-flash'
+    expect(inputModalitiesFor.call(host, 'deepseek-v4.1-flash')).toEqual(['text', 'image'])
+    // 没被手动开启的同族 id 仍然按默认表走纯文本。
+    expect(traeModalityOverride('deepseek-v4.1-flash-1214')).toBe('off')
+  })
+
+  it('三档优先级：手动开启 > 手动关掉 > 默认表 > 远端', () => {
+    expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('off')
+    expect(traeModalityOverride('glm-5.2')).toBeUndefined()
     process.env.DSH_TRAE_TEXT_ONLY = ' Qwen-3.7-Plus , trae/deepseek-v4.1-flash-1214 ,, '
-    expect(traeTextOnlyModel('qwen-3.7-plus')).toBe(true)
-    expect(traeTextOnlyModel('trae/qwen-3.7-plus')).toBe(true)
-    expect(traeTextOnlyModel('')).toBe(false)
-    expect(traeTextOnlyModel('glm-5.2')).toBe(false)
+    expect(traeModalityOverride('qwen-3.7-plus')).toBe('off')
+    expect(traeModalityOverride('trae/qwen-3.7-plus')).toBe('off')
+    expect(traeModalityOverride('')).toBeUndefined()
+    expect(traeModalityOverride('glm-5.2')).toBeUndefined()
+    // 同一个 id 两边都写了：开着的赢。
+    process.env.DSH_TRAE_TEXT_ONLY = 'deepseek-v4.1-flash'
+    process.env.DSH_TRAE_VISION_MODELS = 'TRAE/DeepSeek-V4.1-Flash'
+    expect(traeModalityOverride('deepseek-v4.1-flash')).toBe('on')
   })
 
   it('多轮含图：只有最后一条人类 user 消息保留图片，更早轮次换成占位文本', () => {
@@ -1785,5 +1805,21 @@ describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
     )
     expect(asJson(wire)).toContain('"type":"image_url"')
     expect(asJson(wire)).not.toContain(oldImageText)
+  })
+
+  it('失败后补发纯文字（没有 assistant 分隔）：旧图照样被剥掉', () => {
+    // 这正是实测里那股「越拖越长」的 403：发图那轮没有 assistant 收尾，
+    // 用户接着补的 `ok` 与它同属一轮，老图不剥就会一直算「当前轮」。
+    const wire = serializeTraeMessages(
+      [
+        { role: 'user', content: [{ type: 'text', text: 'look' }, imageBlock] },
+        { role: 'user', content: 'ok' },
+      ],
+      imageUrls(),
+    )
+    const json = asJson(wire)
+    expect(json).not.toContain('image_url')
+    expect(json).toContain(oldImageText)
+    expect(wire.at(-1)).toEqual({ role: 'user', content: 'ok' })
   })
 })

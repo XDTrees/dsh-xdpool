@@ -41204,18 +41204,29 @@ var TRAE_MAX_OUTPUT_TOKENS = 64e3;
 var TRAE_MAX_MODE_TYPE = 1;
 // [xdpool-local] 2026-12-28 能力覆盖表：远端 multimodal 声明不可信时以这里为准。
 // 实测：deepseek-v4.1-flash-1214 声明多模态，带图必被上游 403 access_rejected [U002]。
-var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash-1214"];
-function traeTextOnlyModel(model) {
+// 实测报障用的是不带 -1214 后缀的 id，两个都要钉。
+var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"];
+function traeEnvModelList(name) {
+  const raw = typeof process.env[name] === "string" ? process.env[name] : "";
+  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);
+}
+// provider 前缀（`trae/xxx`）与大小写都不参与比较。
+function traeBareModelId(model) {
   const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
-  if (raw.length === 0) return false;
-  const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-  const extra = typeof process.env.DSH_TRAE_TEXT_ONLY === "string" ? process.env.DSH_TRAE_TEXT_ONLY : "";
-  return [...TRAE_TEXT_ONLY_MODELS, ...extra.split(",")].some((entry) => {
-    const id = String(entry).trim().toLowerCase();
-    if (id.length === 0) return false;
-    const idBare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
-    return idBare === bare;
-  });
+  return raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+}
+function traeModelListed(model, ids) {
+  const bare = traeBareModelId(model);
+  if (bare.length === 0) return false;
+  return ids.some((entry) => traeBareModelId(entry) === bare);
+}
+// 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，
+// 否则上游恢复视觉后用户没有任何办法改回来。
+function traeModalityOverride(model) {
+  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";
+  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];
+  if (traeModelListed(model, off)) return "off";
+  return void 0;
 }
 function traeMaxModeFields(maxContext, outputMax) {
   const context = maxContext > 0 ? maxContext : TRAE_MAX_CONTEXT_TOKENS;
@@ -42561,9 +42572,11 @@ var TraeAdapter = class extends LlmAdapter5 {
    * 远端一直在目录里声明该能力，且直发图片后模型真的看得见。
    */
   inputModalitiesFor(model) {
-    // [xdpool-local] 2026-12-28：覆盖表优先 —— 远端的 multimodal 声明不可信（见
-    // TRAE_TEXT_ONLY_MODELS）。命中即纯文本，图在附件准入阶段就被换成占位文本。
-    if (traeTextOnlyModel(model)) return ["text"];
+    // [xdpool-local] 2026-12-28：手动开关优先于默认表和远端声明（见 traeModalityOverride）。
+    // 「关」的时候图在附件准入阶段就被换成占位文本，不会走到上游。
+    const override = traeModalityOverride(model);
+    if (override === "on") return ["text", "image"];
+    if (override === "off") return ["text"];
     return this.remoteMeta.get(model)?.multimodal === true ? ["text", "image"] : ["text"];
   }
   /**

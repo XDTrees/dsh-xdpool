@@ -14,7 +14,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3155002 | `4ddf40377b2af402b92754c9eb365bc05c627daa5b876d9e20adc2d66ab3c0f6` |
+| `pack.js` | 3155702 | `5800bd348aa04758233c69044b290c04d02ccd92212630189f83318d9c49b22d` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 4385 | `a3cfd53dde32eb54bd4063e2e4889da5c14ab37fb81536c3e8f50a1464ab5141` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -237,10 +237,14 @@ camelCase / snake_case 凭据、`Authorization` 值、裸 JWT 在失败摘要与
   了真图，也只有 1214 被上游拒**。结论：`display_config.multimodal` 对 1214 说了谎，
   不是 `pack.js` 拼装 `image_url` 的形状问题（同一段装配代码在其它模型上不报错）。
 
-- **纯文本覆盖表**：`TRAE_TEXT_ONLY_MODELS` 默认含 `deepseek-v4.1-flash-1214`，
-  `traeTextOnlyModel()` 大小写不敏感、取 id 最后一段比较，`DSH_TRAE_TEXT_ONLY=a,b`
-  可追加。`inputModalitiesFor()` 先查覆盖表，命中即 `['text']` —— DSH 在附件准入阶段
-  把图换成占位文本，用户看到「当前模型不支持图片」，而不是整轮 403。
+- **纯文本覆盖表**：`TRAE_TEXT_ONLY_MODELS` 默认含 `deepseek-v4.1-flash` 与
+  `deepseek-v4.1-flash-1214`（真实报障用的是不带后缀的那个 id，只钉一个等于没钉）。
+  `traeBareModelId()` 大小写不敏感、取 id 最后一段比较，`DSH_TRAE_TEXT_ONLY=a,b` 可追加。
+  **优先级三档**（第 30 步补刀）：`DSH_TRAE_VISION_MODELS=a,b`（显式开）>
+  `DSH_TRAE_TEXT_ONLY` + 默认表（显式/默认关）> 远端 `multimodal`。`inputModalitiesFor()`
+  先查 `traeModalityOverride()`；`off` 时 DSH 在附件准入阶段把图换成占位文本，用户看到
+  「当前模型不支持图片」，而不是整轮 403；`on` 时即使命中了默认表也照样发图 ——
+  上游恢复视觉后必须有办法开回来。
 - **历史图剥离**：`userContentParts4` 增加 `keepImages`，`serializeTraeMessages` 只对
   **最后一条人类 user 消息**（tool 结果转换出来的 user 不算）保留图片块，更早轮次的图
   替换为 `TRAE_AGENT_V3_OLD_IMAGE` 占位文本。这治的是「会话中毒」：失败的一轮没有
