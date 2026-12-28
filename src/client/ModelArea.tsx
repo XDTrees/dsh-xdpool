@@ -67,6 +67,19 @@ function viewOf(model: ChannelModel, facts: ReadonlyMap<string, PoolWebChannelMo
 }
 
 /**
+ * 这个模型现在到底认不认图。
+ *
+ * 三态答案优先（手动开 = 开、手动关 = 关），没写过答案时看上游。上游也说不清
+ * （APIXD 的 `/portal-api/models` 不带视觉位）时按「认图」处理 —— 胶囊徽标和
+ * 右键菜单必须用同一个判断，否则会出现「徽标写图像、菜单却让你开启图片输入」。
+ */
+function effectiveVision(view: ModelView, answer: ImageAnswer, unknown: boolean): boolean {
+  if (answer === 'on') return true
+  if (answer === 'off') return false
+  return view.vision || unknown
+}
+
+/**
  * The answer the user gave for one model, if any.
  *
  * Prefixes and case do not participate: the two pool lanes persist ids exactly
@@ -134,8 +147,9 @@ export interface ModelAreaProps {
   /**
    * 卡片无从得知上游是否认图时置 true。
    *
-   * APIXD 的 `/portal-api/models` 不带视觉位，把「跟随默认」画成「纯文本」
-   * 是在替上游下一个它没下的结论；改成「跟随默认」就是如实说「不知道」。
+   * APIXD 的 `/portal-api/models` 不带视觉位。徽标只有「图像 / 纯文本」两种
+   * 写法，这里把「不知道」按「认图」展示（用户手动关掉才会变纯文本），
+   * 免得默认多出一个「跟随默认」标签把自己和实际状态绕晕。
    */
   visionUnknown?: boolean | undefined
   /**
@@ -271,6 +285,10 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   }
 
   const menuModel = menu === null ? undefined : models.find(model => model.id === menu.modelId)
+  const menuView = menuModel === undefined ? undefined : viewOf(menuModel, facts)
+  /* 菜单那一行写「开启」还是「关闭」：与胶囊徽标同一个判断，两处不许分叉。 */
+  const menuVisual = menuModel !== undefined && menuView !== undefined
+    && effectiveVision(menuView, answerFor(modelImages, menuModel.id), props.visionUnknown === true)
   const dialogModel = dialogId === null ? undefined : models.find(model => model.id === dialogId)
   const menuProbe = menu === null ? undefined : probes.get(menu.modelId)
 
@@ -385,6 +403,7 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                 const view = viewOf(model, facts)
                 const on = enabledIds.has(model.id)
                 const answer = answerFor(modelImages, model.id)
+                const visual = effectiveVision(view, answer, props.visionUnknown === true)
                 const rate = rateText(view.mult)
                 const probe = probes.get(model.id)
                 const capacity = view.native === undefined ? undefined : formatModelCapacity(view.native)
@@ -413,14 +432,13 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       {capacity === undefined ? null : (
                         <span className="ic-model-chip-tag num">{capacity}</span>
                       )}
-                      <span className="ic-model-chip-tag" data-vision={answer}>
-                        {answer === 'on'
-                          ? '图像·开'
-                          : answer === 'off'
-                            ? '纯文本'
-                            : view.vision
-                              ? '图像'
-                              : props.visionUnknown === true ? '跟随默认' : '纯文本'}
+                      {/*
+                        只有两种写法：认图就是「图像」（含默认认图与手动开启），
+                        不认就是「纯文本」。「跟随默认」是内部三态，不该出现在徽标上。
+                      */}
+                      <span className="ic-model-chip-tag"
+                        data-vision={visual ? 'on' : 'off'}>
+                        {visual ? '图像' : '纯文本'}
                       </span>
                       {probe === undefined ? null : (
                         <span className="ic-model-chip-tag" data-probe={probe.ok ? 'ok' : 'bad'}>
@@ -487,10 +505,10 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
           }}
           onClick={event => { event.stopPropagation() }}
         >
-          <div className="ic-model-menu-head">
-            <span className="ic-model-menu-title">{baseName(menuModel.name)}</span>
-            <span className="ic-model-menu-sub num">{menuModel.id}</span>
-          </div>
+          {/*
+            不再有标题区：右键/⋯ 是从某颗胶囊上点开的，模型名与 ID 只是把
+            同一句话再说一遍。ID 仍能通过「复制模型 ID」拿到。
+          */}
           <button type="button" className="ic-model-menu-item" role="menuitem"
             disabled={probing !== null}
             onClick={() => { runProbe(menuModel.id) }}>
@@ -512,44 +530,40 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
             复制完整 ID
           </button>
           <div className="ic-model-menu-split" role="separator" />
-          <span className="ic-model-menu-label">图片输入</span>
-          {(['default', 'on', 'off'] as const).map(answer => (
-            <button key={answer} type="button" className="ic-model-menu-item" role="menuitemradio"
-              aria-checked={answerFor(modelImages, menuModel.id) === answer}
-              data-checked={answerFor(modelImages, menuModel.id) === answer}
-              onClick={() => { onImage(menuModel.id, answer); setMenu(null) }}>
-              {answer === 'default' ? '跟随渠道默认' : answer === 'on' ? '手动开启' : '手动关闭'}
-            </button>
-          ))}
-          <div className="ic-model-menu-split" role="separator" />
-          <span className="ic-model-menu-label">上下文窗口</span>
-          {(() => {
-            const view = viewOf(menuModel, facts)
-            if (view.native === undefined) {
-              return <span className="ic-model-menu-note">上游没有公布这个模型的窗口</span>
-            }
-            if (!view.capped && view.native === CONTEXT_BUDGET_DEFAULT) {
-              return <span className="ic-model-menu-note">{`${formatModelCapacity(view.native)}（无档位）`}</span>
-            }
-            return (
-              <>
-                <button type="button" className="ic-model-menu-item" role="menuitemradio"
-                  aria-checked={view.budget !== CONTEXT_BUDGET_DEFAULT}
-                  data-checked={view.budget !== CONTEXT_BUDGET_DEFAULT}
-                  onClick={() => { onBudget(menuModel.id, undefined); setMenu(null) }}>
-                  {`原生 ${formatModelCapacity(view.native)}`}
-                </button>
-                {view.capped ? (
-                  <button type="button" className="ic-model-menu-item" role="menuitemradio"
-                    aria-checked={view.budget === CONTEXT_BUDGET_DEFAULT}
-                    data-checked={view.budget === CONTEXT_BUDGET_DEFAULT}
-                    onClick={() => { onBudget(menuModel.id, CONTEXT_BUDGET_DEFAULT); setMenu(null) }}>
-                    {`压到 ${formatModelCapacity(CONTEXT_BUDGET_DEFAULT)}`}
-                  </button>
-                ) : null}
-              </>
-            )
-          })()}
+          {/*
+            图片输入只用一行开关表达「下一步做什么」：现在是认图的 → 「关闭图片输入」
+            写 off；现在不认（含上游没说明）→ 「开启图片输入」写 on。完整三态
+            （含收回意见）留在「模型设置...」弹窗里。
+          */}
+          <button type="button" className="ic-model-menu-item" role="menuitem"
+            onClick={() => {
+              onImage(menuModel.id, menuVisual ? 'off' : 'on')
+              setMenu(null)
+            }}>
+            {menuVisual ? '关闭图片输入' : '开启图片输入'}
+          </button>
+          {/*
+            上下文窗口只在真有档位可切时出现：上游没公布窗口、或原生窗口本来
+            就不超过默认档，这一整行（含标题）都不占菜单位置。
+          */}
+          {menuView === undefined || menuView.native === undefined || !menuView.capped ? null : (
+            <>
+              <div className="ic-model-menu-split" role="separator" />
+              <span className="ic-model-menu-label">上下文窗口</span>
+              <button type="button" className="ic-model-menu-item" role="menuitemradio"
+                aria-checked={menuView.budget !== CONTEXT_BUDGET_DEFAULT}
+                data-checked={menuView.budget !== CONTEXT_BUDGET_DEFAULT}
+                onClick={() => { onBudget(menuModel.id, undefined); setMenu(null) }}>
+                {`原生 ${formatModelCapacity(menuView.native)}`}
+              </button>
+              <button type="button" className="ic-model-menu-item" role="menuitemradio"
+                aria-checked={menuView.budget === CONTEXT_BUDGET_DEFAULT}
+                data-checked={menuView.budget === CONTEXT_BUDGET_DEFAULT}
+                onClick={() => { onBudget(menuModel.id, CONTEXT_BUDGET_DEFAULT); setMenu(null) }}>
+                {`压到 ${formatModelCapacity(CONTEXT_BUDGET_DEFAULT)}`}
+              </button>
+            </>
+          )}
           <div className="ic-model-menu-split" role="separator" />
           <button type="button" className="ic-model-menu-item" role="menuitem"
             onClick={() => { setDialogId(menuModel.id); setMenu(null) }}>

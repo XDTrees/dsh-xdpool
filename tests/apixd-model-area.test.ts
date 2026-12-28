@@ -41,7 +41,10 @@ describe('APIXD 分组模型区', () => {
   it('分组卡改用 ModelArea，provider 固定 apixd，探活带分组 id', () => {
     expect(page).toContain('<ModelArea')
     expect(page).toContain('providerId="apixd"')
-    /* 目录没有视觉位，徽标只能说「跟随默认」而不是武断的「纯文本」。 */
+    /*
+      目录没有视觉位：页面声明 visionUnknown，徽标按「不知道 = 认图」默认展示，
+      不会把整排模型武断地画成「纯文本」。
+    */
     expect(page).toContain('visionUnknown')
     /* APIXD 的测活要分组作用域，通用 provider/model 路由不适用。 */
     expect(page).toContain('onProbe={modelId => probeGroupModel(key.groupId, modelId)}')
@@ -90,7 +93,7 @@ describe('APIXD 分组模型区', () => {
     expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ providers: ['apixd'] })
   })
 
-  it('读不到设置服务时按「跟随默认」处理，不抛错', async () => {
+  it('读不到设置服务时按「没人表过态」处理，不抛错', async () => {
     stubFetch(() => ({ ok: false, status: 503, body: { error: 'no settings' } }))
     await expect(fetchModelImages('apixd')).resolves.toEqual({ on: [], off: [] })
   })

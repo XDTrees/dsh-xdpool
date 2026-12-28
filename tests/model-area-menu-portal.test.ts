@@ -123,3 +123,46 @@ describe('菜单与弹窗走 body portal', () => {
     expect(css).not.toContain('left:8px !important')
   })
 })
+
+describe('模型菜单精简（对齐胶囊本身）', () => {
+  /** 只看菜单那一段 JSX：弹窗里的三态选项仍然存在，不能拿全文当证据。 */
+  const menu = source.slice(
+    source.indexOf('className="ic-model-menu"'),
+    /* 模块头注释里也提过「模型设置...」，取最后一处（菜单里的那个按钮）。 */
+    source.lastIndexOf('模型设置...'),
+  )
+
+  it('没有标题区，第一项就是「测试此模型」', () => {
+    expect(menu).not.toBe('')
+    expect(menu).not.toContain('ic-model-menu-head')
+    expect(menu).not.toContain('ic-model-menu-title')
+    expect(menu).not.toContain('ic-model-menu-sub')
+    // 第一项动作是探活，两个「复制」排在它后面。
+    expect(menu.indexOf('runProbe(menuModel.id)')).toBeLessThan(menu.indexOf('copyText('))
+    expect(menu.indexOf('测试此模型')).toBeGreaterThan(0)
+  })
+
+  it('图片输入是一行开关，不再是三选一', () => {
+    expect(menu).toContain("menuVisual ? '关闭图片输入' : '开启图片输入'")
+    expect(menu).not.toContain('手动开启')
+    expect(menu).not.toContain('手动关闭')
+    expect(menu).not.toContain('跟随渠道默认')
+    // 只有一行：不再有「图片输入」分组标题。
+    expect(menu).not.toContain('>图片输入<')
+  })
+
+  it('上游没公布窗口时整块（标题 + 提示）都不出现', () => {
+    expect(menu).not.toContain('上游没有公布这个模型的窗口')
+    expect(menu).toContain('!menuView.capped ? null')
+  })
+
+  it('胶囊徽标只有「图像 / 纯文本」两种写法', () => {
+    expect(source).not.toContain('图像·开')
+    expect(source).toContain("visual ? '图像' : '纯文本'")
+    expect(source).toContain('data-vision={visual ?')
+    /* 已经被隐藏的旧默认标签不再出现在徽标里。 */
+    expect(source).not.toContain(': props.visionUnknown === true ?')
+    /* 三态只留在「模型设置...」弹窗里。 */
+    expect(source).toContain("['default', '跟随默认']")
+  })
+})

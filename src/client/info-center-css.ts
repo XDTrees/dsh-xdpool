@@ -367,9 +367,6 @@ export const INFO_CENTER_CSS = `
   border:1px solid var(--line-2);border-radius:10px;
   background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.32);
 }
-.app .ic-model-menu-head{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px;min-width:0}
-.app .ic-model-menu-title{font-size:var(--fs-xs);color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.app .ic-model-menu-sub{font-size:10px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app .ic-model-menu-label{padding:4px 8px 2px;font-size:10px;color:var(--faint);letter-spacing:.04em}
 .app .ic-model-menu-item{
   display:flex;align-items:center;gap:8px;justify-content:flex-start;

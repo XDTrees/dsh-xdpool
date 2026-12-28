@@ -63,7 +63,8 @@ import type { PoolWebChannelModel } from '../status-paths.ts'
  * `/portal-api/models` carries an id and a display label, nothing the pool cards
  * would read from `/channels/models` (no window, no vendor description, no
  * modality). The rows still render; the only thing that changes is that the
- * vision badge says "跟随默认" instead of guessing.
+ * page says `visionUnknown`, so the badge follows the "unknown means it takes
+ * images" default instead of calling every model text-only.
  */
 const NO_MODEL_FACTS: ReadonlyMap<string, PoolWebChannelModel> = new Map()
 
@@ -444,7 +445,7 @@ export function ApixdPage() {
    *
    * Read from the same route the pool cards use (only the `imageOverrides` half
    * is kept). A build without the settings service answers empty — which reads
-   * as 跟随默认, the state before anyone touches a switch — so this never throws.
+   * as 「没人表过态」, the state before anyone touches a switch — so this never throws.
    */
   const loadModelImages = useCallback(async (): Promise<void> => {
     const images = await fetchModelImages('apixd')
@@ -522,7 +523,7 @@ export function ApixdPage() {
       // The OFF set belonged to that account's roster and is dropped with it.
       setModelList(undefined)
       // The image answers were that account's opinions; a blank slate reads as
-      // 跟随默认 instead of carrying the old owner's switches to the next login.
+      // 「没人表过态」 instead of carrying the old owner's switches to the next login.
       setModelImages({ on: [], off: [] })
       await loadModels()
     } finally {
