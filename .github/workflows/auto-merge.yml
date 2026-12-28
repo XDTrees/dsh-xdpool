@@ -75,7 +75,7 @@ jobs:
       - name: Read the Dependabot update type
         id: dep
         if: steps.gate.outputs.is_dependabot == 'true'
-        uses: dependabot/fetch-metadata@v2
+        uses: dependabot/fetch-metadata@v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
