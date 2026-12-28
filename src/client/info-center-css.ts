@@ -417,6 +417,33 @@ export const INFO_CENTER_CSS = `
 .app[data-w="phone"] .ic-model-dialog{padding:12px;border-radius:10px}
 .app[data-w="phone"] .ic-model-dialog-row{flex-direction:column;align-items:flex-start}
 
+/* 收进分组卡展开区（APIXD）：外面已经有一层边框与内边距，这里只保留段内间距。 */
+.app .ic-models-compact{gap:10px}
+.app .ic-models-compact .sec-title{font-size:var(--fs-sm)}
+
+/* 胶囊的 hover 反馈不依赖动效，减少动态偏好下也保留。 */
+.app .ic-model-pill:hover:not(:disabled){border-color:var(--line-3)}
+
+/*
+   动效：只做「进来了」「开了/关了」两件事的过渡，不复用任何外部动画库。
+   全部关在 prefers-reduced-motion: no-preference 之内 —— 用户要求减少动态时，
+   下面那段 reduce 规则会把它们一并关掉，而不是靠每个选择器自己记得。
+*/
+@media (prefers-reduced-motion: no-preference){
+  .app .ic-model-chips{animation:ic-model-fade 160ms ease both}
+  .app .ic-model-pill{transition:border-color 140ms ease, color 140ms ease, opacity 140ms ease, background 140ms ease}
+  .app .ic-model-pill[data-on="false"] .ic-model-chip-name{transition:opacity 140ms ease}
+  .app .ic-model-pill-more{transition:color 140ms ease, background 140ms ease}
+  .app .ic-model-menu{transform-origin:top left;animation:ic-model-pop 120ms cubic-bezier(.2,.7,.3,1) both}
+  .app .ic-model-dialog-backdrop{animation:ic-model-fade 140ms ease both}
+  .app .ic-model-dialog{animation:ic-model-pop 150ms cubic-bezier(.2,.7,.3,1) both}
+}
+@keyframes ic-model-fade{from{opacity:0}to{opacity:1}}
+@keyframes ic-model-pop{from{opacity:0;transform:scale(.97) translateY(-2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .app .ic-models,.app .ic-models *{animation:none !important;transition:none !important}
+}
+
 /* ============================================================
    7. 没有已登录渠道时的空态
    ============================================================ */

@@ -147,6 +147,27 @@ export interface ModelAreaProps {
   /** pack 的 `closed`：这个渠道有模型，但全被关掉了。 */
   allClosed?: boolean
   modelsTotal?: number | undefined
+  /**
+   * 收进分组卡的展开区时用：外侧不再套 `.ic-sec` 的间距，也不重复底部「提示」。
+   *
+   * APIXD 的分组卡已经有一层边框与内边距，再来一个 section 会把模型区读成
+   * 「卡片里的第二个卡片」。
+   */
+  compact?: boolean | undefined
+  /**
+   * 卡片无从得知上游是否认图时置 true。
+   *
+   * APIXD 的 `/portal-api/models` 不带视觉位，把「跟随默认」画成「纯文本」
+   * 是在替上游下一个它没下的结论；改成「跟随默认」就是如实说「不知道」。
+   */
+  visionUnknown?: boolean | undefined
+  /**
+   * 覆盖探活实现。
+   *
+   * APIXD 的测活要带分组 id（同一模型在不同分组用不同 Key），通用路由只认
+   * provider + model，所以由页面注入自己那一条；其余渠道不传，走默认。
+   */
+  onProbe?: ((modelId: string) => Promise<ChannelModelProbe>) | undefined
 }
 
 /**
@@ -221,9 +242,18 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const runProbe = (modelId: string): void => {
     if (probing !== null) return
     setProbing(modelId)
-    void probeChannelModel(probeProviderOf(providerId), modelId)
+    /* 页面注入的实现优先；它自己保证「失败也是一条读数」，这里再兜一次底。 */
+    const ask = props.onProbe ?? ((id: string): Promise<ChannelModelProbe> => probeChannelModel(probeProviderOf(providerId), id))
+    void ask(modelId)
       .then(reading => {
         setProbes(previous => new Map(previous).set(modelId, reading))
+      })
+      .catch((cause: unknown) => {
+        setProbes(previous => new Map(previous).set(modelId, {
+          ok: false,
+          outputChars: 0,
+          error: cause instanceof Error ? cause.message : String(cause),
+        }))
       })
       .finally(() => { setProbing(current => current === modelId ? null : current) })
   }
@@ -233,7 +263,7 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const menuProbe = menu === null ? undefined : probes.get(menu.modelId)
 
   return (
-    <section className="sec ic-sec ic-models">
+    <section className={props.compact === true ? 'sec ic-models ic-models-compact' : 'sec ic-sec ic-models'}>
       <div className="sec-head">
         <span className="sec-title">{t?.('channelpool.modelsTitle') ?? '模型'}</span>
         <span className="sec-n num">{`${String(enabledCount)}/${String(models.length)}`}</span>
@@ -334,7 +364,11 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
               <p className="hint">{`没有匹配「${query.trim()}」的模型。`}</p>
             )
           ) : (
-            <div className="ic-model-chips">
+            /*
+              以当前视角为 key：切换「全部 / 仅所选」时让容器重挂一次，
+              淡入动画才会重新播 —— 否则 React 只换子节点，动画不会触发。
+            */
+            <div className="ic-model-chips" key={filter}>
               {listed.map(model => {
                 const view = viewOf(model, facts)
                 const on = enabledIds.has(model.id)
@@ -363,7 +397,13 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                         <span className="ic-model-chip-tag num">{capacity}</span>
                       )}
                       <span className="ic-model-chip-tag" data-vision={answer}>
-                        {answer === 'on' ? '图像·开' : answer === 'off' ? '纯文本' : view.vision ? '图像' : '纯文本'}
+                        {answer === 'on'
+                          ? '图像·开'
+                          : answer === 'off'
+                            ? '纯文本'
+                            : view.vision
+                              ? '图像'
+                              : props.visionUnknown === true ? '跟随默认' : '纯文本'}
                       </span>
                       {probe === undefined ? null : (
                         <span className="ic-model-chip-tag" data-probe={probe.ok ? 'ok' : 'bad'}>
@@ -397,13 +437,15 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
             ?? `全部 ${String(props.modelsTotal ?? models.length)} 个模型都已关闭。`}
         </p>
       ) : null}
-      <div className="hint">
-        <b>提示</b>
-        <span>
-          点胶囊开/关，右键（或 `⋯`）打开模型菜单。倍率是相对积分消耗，越小越省；
-          框里数字是该模型的原生上下文窗口。
-        </span>
-      </div>
+      {props.compact === true ? null : (
+        <div className="hint">
+          <b>提示</b>
+          <span>
+            点胶囊开/关，右键（或 ⋯）打开模型菜单。倍率是相对积分消耗，越小越省；
+            框里数字是该模型的原生上下文窗口。
+          </span>
+        </div>
+      )}
       {menu !== null && menuModel !== undefined ? (
         <div className="ic-model-menu" role="menu" style={{ left: `${String(menu.left)}px`, top: `${String(menu.top)}px` }}
           onClick={event => { event.stopPropagation() }}>
