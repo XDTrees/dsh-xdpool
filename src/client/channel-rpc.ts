@@ -13,7 +13,8 @@
  *
  * @module dsh-xdpool/client/channel-rpc
  */
-import { CHANNEL_PACK_RPC_PATH, POOL_CHANNEL_MODELS_PATH, POOL_CHANNELS_PATH } from '../status-paths.ts'
+import { CHANNEL_PACK_RPC_PATH, POOL_CHANNEL_MODELS_PATH, POOL_CHANNELS_PATH, POOL_MODEL_IMAGE_PATH, POOL_MODEL_PROBE_PATH } from '../status-paths.ts'
+import type { PoolWebModelProbeResult } from '../status-paths.ts'
 import type { PoolWebChannel, PoolWebChannelModel } from '../status-paths.ts'
 import { freeBadgeKind } from '../badges.ts'
 import { localDateKey } from './pool-health.ts'
@@ -826,9 +827,13 @@ export function providerStatusesFrom(
 export async function fetchChannelModels(
   providers: readonly string[],
   ids?: Readonly<Record<string, readonly string[]>>,
-): Promise<ReadonlyMap<string, readonly PoolWebChannelModel[]>> {
+): Promise<{
+  facts: ReadonlyMap<string, readonly PoolWebChannelModel[]>
+  /** The per-model image answers the user gave, per channel. */
+  images: Readonly<Record<string, { on: readonly string[], off: readonly string[] }>>
+}> {
   const models = new Map<string, readonly PoolWebChannelModel[]>()
-  if (providers.length === 0) return models
+  if (providers.length === 0) return { facts: models, images: {} }
   const response = await fetch(POOL_CHANNEL_MODELS_PATH, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -839,13 +844,68 @@ export async function fetchChannelModels(
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const body: unknown = await response.json().catch(() => undefined)
+  /*
+   * `imageOverrides` comes back beside `models` — the settings document is the
+   * only place that knows whether an answer was explicit or inherited, and the
+   * model row draws that as a badge.
+   */
+  const images: Record<string, { on: readonly string[], off: readonly string[] }> = {}
+  const table2 = (body as { imageOverrides?: unknown } | undefined)?.imageOverrides
+  if (table2 !== null && typeof table2 === 'object') {
+    for (const [provider, value] of Object.entries(table2 as Record<string, unknown>)) {
+      images[provider] = readImageOverride(value)
+    }
+  }
   const table = (body as { models?: unknown } | undefined)?.models
-  if (table === null || typeof table !== 'object') return models
+  if (table === null || typeof table !== 'object') return { facts: models, images }
   for (const [provider, rows] of Object.entries(table as Record<string, unknown>)) {
     if (!Array.isArray(rows)) continue
     models.set(provider, rows as readonly PoolWebChannelModel[])
   }
-  return models
+  return { facts: models, images }
+}
+
+/**
+ * Read one channel's `{on, off}` answer out of the models response.
+ *
+ * Anything that is not a string array is dropped rather than coerced: a bad
+ * entry here would make the card claim the user switched a model on when the
+ * settings document never said so.
+ */
+function readImageOverride(value: unknown): { on: readonly string[], off: readonly string[] } {
+  const read = (list: unknown): readonly string[] =>
+    Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : []
+  if (value === null || typeof value !== 'object') return { on: [], off: [] }
+  return { on: read((value as { on?: unknown }).on), off: read((value as { off?: unknown }).off) }
+}
+
+/**
+ * The per-model image answers for one channel, without its catalogue rows.
+ *
+ * The APIXD page draws a tri-state badge per model and has no use for the host
+ * facts (`/portal-api/models` already carries the roster). This asks the same
+ * route the pool cards use and keeps only `imageOverrides` — one read, no
+ * upstream call, no write. A build without the settings service answers empty,
+ * which reads as "跟随默认", exactly the state before the user touches anything.
+ */
+export async function fetchModelImages(
+  provider: string,
+): Promise<{ on: readonly string[], off: readonly string[] }> {
+  try {
+    const response = await fetch(POOL_CHANNEL_MODELS_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ providers: [provider] }),
+    })
+    if (!response.ok) return { on: [], off: [] }
+    const body = await response.json().catch(() => undefined) as { imageOverrides?: unknown } | undefined
+    const table = body?.imageOverrides
+    if (table === null || typeof table !== 'object') return { on: [], off: [] }
+    return readImageOverride((table as Record<string, unknown>)[provider])
+  } catch {
+    return { on: [], off: [] }
+  }
 }
 
 /** One `credits.claimAll` run, summarised the way the card reports it. */
@@ -965,6 +1025,84 @@ export function balancesTotal(balances: readonly ChannelBalance[]): number | und
     any = true
   }
   return any ? total : undefined
+}
+
+/**
+ * One connectivity reading, as the model menu and the settings dialog show it.
+ *
+ * Only three facts are ever reported: whether anything came back, how long the
+ * wait was, and how many characters arrived. This plugin cannot tokenize for a
+ * model it does not own, so a "tokens" figure would be a guess with a number
+ * attached (`src/model-probe.ts` is the host half of the same contract).
+ */
+export type ChannelModelProbe = PoolWebModelProbeResult
+
+/**
+ * Set one model's image answer for one channel.
+ *
+ * The three answers are the whole vocabulary: `on` / `off` are the user's
+ * opinion, `default` takes it back. The host decides where each one lands
+ * (region selection for the two pool lanes, the per-channel dictionaries for
+ * everything else) — the card must not know that split.
+ */
+export async function setChannelModelImage(
+  provider: string,
+  modelId: string,
+  images: 'on' | 'off' | 'default',
+): Promise<ChannelRpcEnvelope> {
+  const response = await fetch(POOL_MODEL_IMAGE_PATH, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify({ provider, modelId, images }),
+  })
+  const body = await response.json().catch(() => undefined) as { error?: unknown } | undefined
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: {
+        code: 'http',
+        message: typeof body?.error === 'string' ? body.error : `HTTP ${String(response.status)}`,
+      },
+    }
+  }
+  return { ok: true, value: body }
+}
+
+/**
+ * One real request to one model, measured.
+ *
+ * Same route the providers page uses. A transport failure is turned into a
+ * reading rather than thrown: the button exists to answer "can this model
+ * answer", and an exception would leave it spinning without an answer.
+ */
+export async function probeChannelModel(provider: string, model: string): Promise<PoolWebModelProbeResult> {
+  try {
+    const response = await fetch(POOL_MODEL_PROBE_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ provider, model }),
+    })
+    const body = await response.json().catch(() => undefined) as
+      | { ok?: unknown, firstFrameMs?: unknown, outputChars?: unknown, error?: unknown }
+      | undefined
+    if (response.ok && body?.ok === true) {
+      return {
+        ok: true,
+        outputChars: typeof body.outputChars === 'number' ? body.outputChars : 0,
+        ...typeof body.firstFrameMs === 'number' ? { firstFrameMs: body.firstFrameMs } : {},
+      }
+    }
+    const said = body?.error
+    return {
+      ok: false,
+      outputChars: 0,
+      error: typeof said === 'string' && said !== '' ? said : `HTTP ${String(response.status)}`,
+    }
+  } catch (cause: unknown) {
+    return { ok: false, outputChars: 0, error: cause instanceof Error ? cause.message : String(cause) }
+  }
 }
 
 /**

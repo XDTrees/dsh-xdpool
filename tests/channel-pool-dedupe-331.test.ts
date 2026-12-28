@@ -7,8 +7,11 @@
  * dedupe used to key on it and dropped the earlier row from the card while the
  * account kept serving turns.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { dedupeAccounts } from '../src/client/ChannelPoolSection.tsx'
+
+/* 账号池页现在会引入 `ModelArea`（portal 需要 `react-dom`，宿主才提供）。 */
+vi.mock('react-dom', () => ({ createPortal: (node: unknown) => node }))
 
 const account = (id: string, nickname: string): { id: string; nickname: string } => ({ id, nickname })
 

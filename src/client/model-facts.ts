@@ -112,6 +112,15 @@ export interface ModelFacts {
  * the browser half must not pull in `node:fs`.
  */
 export const MODEL_CONTEXT_CAP = 131_072
+/**
+ * The window a channel model is capped to when the user does not ask for more.
+ *
+ * Same number as the region cards' `DEFAULT_CONTEXT_BUDGET`, and for the same
+ * reason: a published window is a ceiling the vendor supports, not a size every
+ * request can carry, so the picker offers a conservative default next to the
+ * native figure instead of presenting the maximum as the everyday choice.
+ */
+export const CONTEXT_BUDGET_DEFAULT = 200_000
 
 /** A raw number a model row may carry, narrowed to something printable. */
 function capacityOf(value: unknown): number | undefined {

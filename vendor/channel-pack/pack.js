@@ -41202,6 +41202,41 @@ var TRAE_MAX_CONTEXT_TOKENS = 1e6;
 var TRAE_MAX_PROMPT_TOKENS = 936e3;
 var TRAE_MAX_OUTPUT_TOKENS = 64e3;
 var TRAE_MAX_MODE_TYPE = 1;
+// [xdpool-local] 2026-12-28 能力覆盖表：远端 multimodal 声明不可信时以这里为准。
+// 实测：deepseek-v4.1-flash-1214 声明多模态，带图必被上游 403 access_rejected [U002]。
+// 实测报障用的是不带 -1214 后缀的 id，两个都要钉。
+var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"];
+function traeEnvModelList(name) {
+  const raw = typeof process.env[name] === "string" ? process.env[name] : "";
+  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);
+}
+// provider 前缀（`trae/xxx`）与大小写都不参与比较。
+function traeBareModelId(model) {
+  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
+  return raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+}
+function traeModelListed(model, ids) {
+  const bare = traeBareModelId(model);
+  if (bare.length === 0) return false;
+  return ids.some((entry) => traeBareModelId(entry) === bare);
+}
+// 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，
+// 否则上游恢复视觉后用户没有任何办法改回来。
+function traeModalityOverride(model) {
+  // [xdpool-local] 2026-12-29：五档优先级（运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端），
+  // 卡片的两个变量由 src/index.ts 的 syncTraeVisionEnv 写进同一个进程的环境。
+  // 1) 运维环境变量：显式 ON 压过显式 OFF（设了 ON 就是要开）。
+  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";
+  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_TEXT_ONLY"))) return "off";
+  // 2) 卡片上的逐模型开关（插件写进同一个进程的环境变量，见 src/index.ts
+  //    syncTraeVisionEnv）。手动开启必须能压过下面的默认表，否则上游恢复视觉后
+  //    用户没有任何办法改回来。
+  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_ON"))) return "on";
+  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_OFF"))) return "off";
+  // 3) 默认覆盖表：远端 multimodal 不可信（见 TRAE_TEXT_ONLY_MODELS）。
+  if (traeModelListed(model, TRAE_TEXT_ONLY_MODELS)) return "off";
+  return void 0;
+}
 function traeMaxModeFields(maxContext, outputMax) {
   const context = maxContext > 0 ? maxContext : TRAE_MAX_CONTEXT_TOKENS;
   return {
@@ -41445,14 +41480,14 @@ function traeRetryAfterMs(headers) {
   if (Number.isNaN(at)) return void 0;
   return Math.max(0, at - Date.now());
 }
-// 端点级拒绝的统一错误：不换号、不写冷却、不刷新 token。码不能用 AUTH（宿主 UI
+// 端点级拒绝的统一错误：不写冷却、不刷新 token、至多换号重试一次（封顶在 stream 分支）。码不能用 AUTH（宿主 UI
 // 会替换成「请登录」），也不能用 RATE_LIMIT / QUOTA_EXCEEDED（会触发自动续跑与
 // 限额徽章）：INVALID_REQUEST + status 422 不在宿主默认重试表内。
-function traeAccessRejectedError(model, body, headers) {
+function traeAccessRejectedError(model, body, headers, note = "") {
   const retryAfterMs = traeRetryAfterMs(headers);
   const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;
   const error = new LlmError8(
-    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——这是上游网关的请求形状校验，不是凭证失效，刷新或重新登录不会恢复${retryAfter}。若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,
+    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——可能是账号侧（该账号被上游判为 access_rejected）也可能是端点侧（请求形状不符）拒绝，两者在响应上无法区分；不是凭证失效，刷新或重新登录不会恢复${retryAfter}。${note}若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,
     "INVALID_REQUEST",
     { status: 422 }
   );
@@ -41490,8 +41525,9 @@ function classifyTraeError(status, body) {
   return "none";
 }
 function shouldRotateTraeAccount(kind) {
-  // access-rejected 是端点级拒绝而非账号级限流：换号只会把请求放大到全池，
-  // 最终错误还会变成误导性的「所有账号均不可用」。
+  // access-rejected 不走这条**无限轮换**：它可能只是端点级请求形状问题，全池轮转还会
+  // 把最终错误变成误导性的「所有账号均不可用」。账号侧那种可能由 stream 分支自己
+  // 换号重试一次（`accessRejectedRotated`），那里有明确上限，不经过这里。
   return kind !== "none" && kind !== "access-rejected";
 }
 function recordsTraeRateLimit(kind) {
@@ -42302,7 +42338,7 @@ function contentToText6(content) {
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
 var TOOL_RESULT_IMAGE_TEXT4 = "Attached image(s) from tool result:";
-function userContentParts4(content, imageUrls) {
+function userContentParts4(content, imageUrls, keepImages = true) {
   const parts = [];
   let hasImage = false;
   for (const raw of content) {
@@ -42315,12 +42351,17 @@ function userContentParts4(content, imageUrls) {
     }
     if (block.type === "image") {
       hasImage = true;
+      // [xdpool-local] 2026-12-28：非当前轮的图换成占位文本，不发给上游。
+      if (!keepImages) {
+        parts.push({ type: "text", text: TRAE_AGENT_V3_OLD_IMAGE });
+        continue;
+      }
       const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));
       parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });
       continue;
     }
     if (block.type === "tool-result" && Array.isArray(block.content)) {
-      const inner = userContentParts4(block.content, imageUrls);
+      const inner = userContentParts4(block.content, imageUrls, keepImages);
       if (inner !== void 0) {
         hasImage = true;
         parts.push(...inner);
@@ -42356,7 +42397,19 @@ function serializeTraeMessages(messages, imageUrls) {
     });
     pendingToolImages = [];
   };
-  for (const message2 of normalized) {
+  // [xdpool-local] 2026-12-28：最后一条**人类** user 消息的下标 —— 只有它的图发给上游，
+  // 其余换成占位文本（tool 结果转换出来的 user 消息不算「人类」，否则一张图配一次工具调用
+  // 就会把当前轮的图判成历史图）。
+  let lastUserIndex = -1;
+  for (let index = 0; index < normalized.length; index += 1) {
+    const candidate = normalized[index];
+    if (candidate.role !== "user") continue;
+    const blocks = Array.isArray(candidate.content) ? candidate.content : [];
+    const onlyToolResults = blocks.length > 0 && blocks.every((block) => typeof block === "object" && block !== null && block.type === "tool-result");
+    if (!onlyToolResults) lastUserIndex = index;
+  }
+  for (let messageIndex = 0; messageIndex < normalized.length; messageIndex += 1) {
+    const message2 = normalized[messageIndex];
     if (message2.role === "assistant") {
       const content2 = stripCourseLeakFromHistoryContent(
         message2.role,
@@ -42390,7 +42443,7 @@ function serializeTraeMessages(messages, imageUrls) {
     const outerContent = content.filter(
       (block) => !(typeof block === "object" && block !== null && block.type === "tool-result")
     );
-    const parts = imageUrls === void 0 ? void 0 : userContentParts4(outerContent, imageUrls);
+    const parts = imageUrls === void 0 ? void 0 : userContentParts4(outerContent, imageUrls, messageIndex === lastUserIndex);
     const deferred = toolResults.length > 0;
     if (!deferred) {
       if (parts !== void 0) {
@@ -42402,7 +42455,7 @@ function serializeTraeMessages(messages, imageUrls) {
     }
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
-      const innerParts = imageUrls === void 0 ? void 0 : Array.isArray(result.content) ? userContentParts4(result.content, imageUrls) : void 0;
+      const innerParts = imageUrls === void 0 ? void 0 : Array.isArray(result.content) ? userContentParts4(result.content, imageUrls, messageIndex === lastUserIndex) : void 0;
       if (innerParts !== void 0) {
         pendingToolImages.push(...innerParts.filter((part) => part.type === "image_url"));
       }
@@ -42528,6 +42581,11 @@ var TraeAdapter = class extends LlmAdapter5 {
    * 远端一直在目录里声明该能力，且直发图片后模型真的看得见。
    */
   inputModalitiesFor(model) {
+    // [xdpool-local] 2026-12-28：手动开关优先于默认表和远端声明（见 traeModalityOverride）。
+    // 「关」的时候图在附件准入阶段就被换成占位文本，不会走到上游。
+    const override = traeModalityOverride(model);
+    if (override === "on") return ["text", "image"];
+    if (override === "off") return ["text"];
     return this.remoteMeta.get(model)?.multimodal === true ? ["text", "image"] : ["text"];
   }
   /**
@@ -42763,7 +42821,8 @@ var TraeAdapter = class extends LlmAdapter5 {
     const maxTokens = clampTraeMaxTokens(options.maxTokens);
     if (maxTokens !== void 0) openaiBody.max_tokens = maxTokens;
     if (options.stop !== void 0 && options.stop.length > 0) openaiBody.stop = options.stop;
-    if (options.reasoningEffort !== void 0) {
+    const declaredEfforts = this.reasoningFor?.(options.model)?.efforts?.map((effort) => effort.id) ?? [];
+    if (options.reasoningEffort !== void 0 && (declaredEfforts.length === 0 || declaredEfforts.includes(options.reasoningEffort))) {
       openaiBody.reasoning_effort = options.reasoningEffort;
     }
     if (this.maxModeFor(options.model)) {
@@ -42836,6 +42895,8 @@ var TraeAdapter = class extends LlmAdapter5 {
     let rotations = 0;
     const canRotate = () => rotateLimit === void 0 || rotations < rotateLimit;
     let emptyRetried = false;
+    // [xdpool-local] access_rejected 只换号重试一次（见下面的分支），不是无限轮。
+    let accessRejectedRotated = false;
     let lastStatus = response.status;
     let lastErrorText = "";
     let lastKind = "none";
@@ -42869,7 +42930,25 @@ var TraeAdapter = class extends LlmAdapter5 {
               }
             }
           }
-          throw traeAccessRejectedError(options.model, lastErrorText, response.headers);
+          // [xdpool-local] 2026-12-27：403 + access_rejected 也可能是账号侧拒绝（该账号在上游
+          // 被单独判死），与端点侧请求形状不符在响应上无法区分。池里还有未试过的账号、
+          // 未达 DSH_TRAE_MAX_ROTATE 时先换一个号重发一次；备号也拒（或无备号）才抛出。
+          // 只换一次、不写冷却：这不是账号级限流，不该把请求放大到全池，判错的代价只是
+          // 一次多余请求。换号成功即 continue，本轮由新账号继续走上面的 HTTP/SSE 判定。
+          if (!accessRejectedRotated && this.options.accountPool !== void 0 && canRotate()) {
+            accessRejectedRotated = true;
+            failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));
+            const retried = await this.rotateTraeAccount(options, triedAccounts, currentAccountId, false);
+            if (retried !== void 0) {
+              rotations += 1;
+              credential = retried.credential;
+              currentAccountId = retried.accountId;
+              response = await this.send(credential, body, options);
+              continue;
+            }
+          }
+          const accessRejectedNote = accessRejectedRotated ? `已换号重试一次，备号同样被拒${traeRotateFailureSuffix(failures)}。` : "";
+          throw traeAccessRejectedError(options.model, lastErrorText, response.headers, accessRejectedNote);
         }
         // [xdpool-local] traeAgentV3: chat 以业务码 4011 拒绝这个账号时，先问一次
         // agent task 再判定账号 —— 否则账号会在 task 还能答的时候被写进 4011 冷却。

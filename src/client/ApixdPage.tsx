@@ -53,14 +53,20 @@ import {
   type ApixdRouteStatus,
   type ApixdStats,
 } from '../apixd.ts'
+import { ModelArea } from './ModelArea.tsx'
+import { fetchModelImages, setChannelModelImage, type ChannelModel, type ChannelModelProbe } from './channel-rpc.ts'
+import type { PoolWebChannelModel } from '../status-paths.ts'
 
 /**
- * One model row's probe state.
+ * No catalogue facts for this page's model rows.
  *
- * `running` is its own shape rather than a boolean beside the result, so a row
- * cannot accidentally render a stale latency next to "测试中…".
+ * `/portal-api/models` carries an id and a display label, nothing the pool cards
+ * would read from `/channels/models` (no window, no vendor description, no
+ * modality). The rows still render; the only thing that changes is that the
+ * page says `visionUnknown`, so the badge follows the "unknown means it takes
+ * images" default instead of calling every model text-only.
  */
-type ModelProbe = { running: true } | ApixdModelTest
+const NO_MODEL_FACTS: ReadonlyMap<string, PoolWebChannelModel> = new Map()
 
 /** Common groups first: the cheap free lanes are what a new user wants. */
 const PINNED_GROUPS = [APIXD_FREE_GROUP_ID]
@@ -281,9 +287,14 @@ export function ApixdPage() {
   // Which group card is open. One at a time: each open card carries twelve model
   // rows, and two of those push the second group's heading off a 1280 viewport.
   const [expandedGroup, setExpandedGroup] = useState<number | undefined>(undefined)
-  // Per-model probe results, keyed `groupId:modelId`. A missing entry means
-  // "never tested here", which is different from "tested and failed".
-  const [modelTests, setModelTests] = useState<Record<string, ModelProbe>>({})
+  // Per-model image answers, one list pair for the whole `apixd` provider: the
+  // same twelve ids are sold by #91 and #92, and image capability is a property
+  // of the MODEL, not of the group it was bought in.
+  const [modelImages, setModelImages] = useState<{ on: readonly string[], off: readonly string[] }>({ on: [], off: [] })
+  // What the reader typed into each group card's model search box.
+  const [groupQueries, setGroupQueries] = useState<Record<number, string>>({})
+  // A roster round is in flight (the "重新加载模型" button).
+  const [rosterSyncing, setRosterSyncing] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -310,6 +321,14 @@ export function ApixdPage() {
    * Separate from `expandedGroup` on purpose — see the effect that reads it.
    */
   const autoExpandedFirstGroup = useRef(false)
+  /**
+   * Groups whose empty roster this mount has already tried to repair.
+   *
+   * A repair that fails leaves the roster empty, so an effect that only watched
+   * "is the open group empty" would fire again on every re-render and turn a
+   * broken listing into an upstream loop. One attempt per group per mount.
+   */
+  const repairedGroups = useRef<Set<number>>(new Set())
   const pickerRef = useRef<HTMLElement | null>(null)
   // Layout switches are driven by the viewport width and applied as inline
   // styles scoped to this page: the shared .acct / .accts rules stay untouched
@@ -400,6 +419,7 @@ export function ApixdPage() {
    * a broken session cannot turn every page visit into an upstream round.
    */
   const loadModels = useCallback(async (sync = false): Promise<void> => {
+    if (sync) setRosterSyncing(true)
     try {
       const url = sync ? `${APIXD_MODELS_PATH}?sync=1` : APIXD_MODELS_PATH
       const res = await fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } })
@@ -415,7 +435,21 @@ export function ApixdPage() {
       }
     } catch {
       // Keeping the previous list is the honest answer: the picker still serves it.
+    } finally {
+      if (mounted.current) setRosterSyncing(false)
     }
+  }, [])
+
+  /**
+   * The user's per-model image answers for the `apixd` provider.
+   *
+   * Read from the same route the pool cards use (only the `imageOverrides` half
+   * is kept). A build without the settings service answers empty — which reads
+   * as 「没人表过态」, the state before anyone touches a switch — so this never throws.
+   */
+  const loadModelImages = useCallback(async (): Promise<void> => {
+    const images = await fetchModelImages('apixd')
+    if (mounted.current) setModelImages(images)
   }, [])
 
   useEffect(() => {
@@ -424,8 +458,9 @@ export function ApixdPage() {
     void loadCatalog()
     void loadRoutes()
     void loadModels()
+    void loadModelImages()
     return () => { mounted.current = false }
-  }, [load, loadCatalog, loadRoutes, loadModels])
+  }, [load, loadCatalog, loadRoutes, loadModels, loadModelImages])
 
   const resetAt = snapshot?.rewards?.nextResetAt ?? ''
   useEffect(() => {
@@ -487,7 +522,9 @@ export function ApixdPage() {
       await load()
       // The OFF set belonged to that account's roster and is dropped with it.
       setModelList(undefined)
-      setModelTests({})
+      // The image answers were that account's opinions; a blank slate reads as
+      // 「没人表过态」 instead of carrying the old owner's switches to the next login.
+      setModelImages({ on: [], off: [] })
       await loadModels()
     } finally {
       if (mounted.current) setBusy(false)
@@ -619,13 +656,7 @@ export function ApixdPage() {
    * answered. Kept out of `busy` on purpose: one probe must not disable every
    * other button on the page while it runs.
    */
-  const runModelTest = useCallback(async (groupId: number, modelId: string): Promise<void> => {
-    const stateKey = `${String(groupId)}:${modelId}`
-    setModelTests(current => ({ ...current, [stateKey]: { running: true } }))
-    const settle = (result: ModelProbe): void => {
-      if (!mounted.current) return
-      setModelTests(current => ({ ...current, [stateKey]: result }))
-    }
+  const probeGroupModel = useCallback(async (groupId: number, modelId: string): Promise<ChannelModelProbe> => {
     try {
       const res = await fetch(APIXD_KEYS_TEST_PATH, {
         method: 'POST',
@@ -634,20 +665,42 @@ export function ApixdPage() {
         body: JSON.stringify({ groupId, model: modelId }),
       })
       const body = await res.json().catch(() => undefined) as (ApixdModelTest & { error?: string }) | undefined
-      if (body === undefined) {
-        settle({ ok: false, latencyMs: 0, model: modelId, message: `测试失败（HTTP ${String(res.status)}）` })
-        return
+      if (body === undefined) return { ok: false, outputChars: 0, error: `测试失败（HTTP ${String(res.status)}）` }
+      const ok = body.ok === true
+      const latency = Number(body.latencyMs)
+      return {
+        ok,
+        outputChars: 0,
+        ...ok && Number.isFinite(latency) ? { firstFrameMs: latency } : {},
+        ...ok ? {} : { error: body.error ?? body.message ?? '上游拒绝' },
       }
-      settle({
-        ok: body.ok === true,
-        latencyMs: Number(body.latencyMs) || 0,
-        model: modelId,
-        message: body.error ?? body.message ?? '',
-      })
     } catch (cause: unknown) {
-      settle({ ok: false, latencyMs: 0, model: modelId, message: cause instanceof Error ? cause.message : String(cause) })
+      return { ok: false, outputChars: 0, error: cause instanceof Error ? cause.message : String(cause) }
     }
   }, [])
+
+  /**
+   * Set one model's image answer (`on` / `off` / `default`) for the `apixd` lane.
+   *
+   * The Host writes it into the same `channelImageOn` / `channelImageOff`
+   * dictionaries every other single-provider channel uses, so the five-tier
+   * resolver in `model-visibility.ts` (and the group lanes built from it) see
+   * the change on the next catalogue build — no restart, no per-group copy.
+   */
+  const saveModelImage = useCallback(async (modelId: string, answer: 'on' | 'off' | 'default'): Promise<void> => {
+    try {
+      const envelope = await setChannelModelImage('apixd', modelId, answer)
+      if (!envelope.ok) throw new Error(envelope.error?.message ?? '图像开关保存失败')
+      await loadModelImages()
+      if (!mounted.current) return
+      setNotice(answer === 'default'
+        ? '已恢复为跟随渠道默认'
+        : answer === 'on' ? '已手动开启图片输入' : '已手动关闭图片输入')
+    } catch (cause: unknown) {
+      if (!mounted.current) return
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [loadModelImages])
 
   /**
    * Delete one key upstream and un-bind it locally.
@@ -842,6 +895,29 @@ export function ApixdPage() {
     autoExpandedFirstGroup.current = true
     setExpandedGroup(first.groupId)
   }, [keys])
+
+  /**
+   * Repair an empty group roster once, when its card is opened.
+   *
+   * The group headings come from the vendor's key list, but the rows under them
+   * come from the published roster. A key whose `/v1/models` listing failed has
+   * a heading and no rows — the card then says "还没有同步到模型名册" and, before
+   * this, stayed that way until a restart because nothing else asked the vendor.
+   * One forced round here closes that gap without the user having to read the
+   * hint. `repairedGroups` bounds it: a repair that also fails leaves the roster
+   * empty, and re-firing on every render would hammer the vendor.
+   *
+   * Waits for `modelList` to arrive before deciding — `undefined` means the first
+   * read is still in flight, which is not the same thing as an empty roster.
+   */
+  useEffect(() => {
+    if (expandedGroup === undefined || modelList === undefined) return
+    if (repairedGroups.current.has(expandedGroup)) return
+    const roster = modelList.groups.find(group => group.id === expandedGroup)?.models ?? []
+    if (roster.length > 0) return
+    repairedGroups.current.add(expandedGroup)
+    void loadModels(true)
+  }, [expandedGroup, modelList, loadModels])
 
   return (
     <main className="main">
@@ -1207,7 +1283,15 @@ export function ApixdPage() {
                     const roster = modelList?.groups.find(item => item.id === key.groupId)?.models ?? []
                     const off = new Set(modelList?.disabled ?? [])
                     const isOff = (model: { id: string; key: string }): boolean => off.has(model.key) || off.has(model.id)
-                    const onCount = roster.filter(model => !isOff(model)).length
+                    /*
+                     * The model area wants the host's row shape, but this page's
+                     * roster only carries an id and a display label. The label
+                     * already ends in `· x0.09` where the group charges one, so
+                     * the pill prints the pretty name and the rate without a
+                     * second mapping table.
+                     */
+                    const rosterModels: ChannelModel[] = roster.map(model => ({ id: model.id, name: model.label }))
+                    const rosterEnabled = new Set(roster.filter(model => !isOff(model)).map(model => model.id))
                     const expanded = expandedGroup === key.groupId
                     const modelTotal = group?.models.length ?? roster.length
                     const closing = (event: { stopPropagation: () => void }): void => { event.stopPropagation() }
@@ -1363,176 +1447,34 @@ export function ApixdPage() {
                                 <p className="note" style={{ margin: 0 }}>
                                   {modelList === undefined
                                     ? '正在读取模型名册…'
-                                    : '这个分组还没有同步到模型名册。点右上角「刷新」重新同步一次。'}
+                                    : '这个分组还没有同步到模型名册。点「重新加载模型」再试一次。'}
                                 </p>
                               )
                               : (
-                                <>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s2)', minWidth: 0 }}>
-                                    <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--muted)' }}>模型</span>
-                                    <span className="sec-n num">{`${String(onCount)}/${String(roster.length)}`}</span>
-                                    <span style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
-                                      {/*
-                                        Deliberately lighter than the rows: these
-                                        are bulk corrections, not the main action.
-                                      */}
-                                      <button
-                                        type="button"
-                                        className="tiny"
-                                        disabled={busy}
-                                        style={{ background: 'none', border: '1px solid transparent', color: 'var(--muted)', minHeight: '22px' }}
-                                        onClick={() => { void setGroupModels(key.groupId, true) }}
-                                      >
-                                        全开
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="tiny"
-                                        disabled={busy}
-                                        style={{ background: 'none', border: '1px solid transparent', color: 'var(--muted)', minHeight: '22px' }}
-                                        onClick={() => { void setGroupModels(key.groupId, false) }}
-                                      >
-                                        全关
-                                      </button>
-                                    </span>
-                                  </div>
-                                  {/*
-                                    Two columns of short bars instead of twelve
-                                    full-width rows: the same information, half
-                                    the height, and the toggle sits where the eye
-                                    already is.
-                                  */}
-                                  <div
-                                    style={{
-                                      display: 'grid',
-                                      // 640, not the card's own 720 breakpoint: two
-                                      // columns of a short bar stay readable well
-                                      // below the width where the header needs to
-                                      // stack.
-                                      gridTemplateColumns: viewportWidth >= 640 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)',
-                                      gap: '8px',
-                                      minWidth: 0,
-                                    }}
-                                  >
-                                    {roster.map(model => {
-                                      const active = !isOff(model)
-                                      const probe = modelTests[`${String(key.groupId)}:${model.id}`]
-                                      const testing = probe !== undefined && 'running' in probe
-                                      // `GLM 5.4 · x0.09` → name + muted rate. The
-                                      // suffix is already display-only; the wire
-                                      // id never carries it.
-                                      const cut = model.label.lastIndexOf(' · ')
-                                      const name = cut > 0 ? model.label.slice(0, cut) : model.label
-                                      const rate = cut > 0 ? model.label.slice(cut + 3) : ''
-                                      return (
-                                        <div
-                                          key={model.key}
-                                          title={model.id}
-                                          style={{
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '8px',
-                                            minWidth: 0,
-                                            padding: '5px 8px',
-                                            borderRadius: 'var(--r-sm)',
-                                            background: 'rgba(255, 255, 255, 0.03)',
-                                          }}
-                                        >
-                                          <span
-                                            style={{
-                                              flex: '1 1 auto',
-                                              minWidth: 0,
-                                              overflow: 'hidden',
-                                              textOverflow: 'ellipsis',
-                                              whiteSpace: 'nowrap',
-                                              fontSize: 'var(--fs-xs)',
-                                              color: active ? 'var(--text)' : 'var(--muted)',
-                                              opacity: active ? 1 : 0.55,
-                                            }}
-                                          >
-                                            {name}
-                                            {rate === ''
-                                              ? ''
-                                              : <span style={{ color: 'var(--faint)', marginLeft: '5px' }}>{`· ${rate}`}</span>}
-                                          </span>
-                                          {probe !== undefined && !testing && !probe.ok && (
-                                            <span
-                                              style={{
-                                                flex: '0 1 auto',
-                                                maxWidth: '40%',
-                                                fontSize: '9px',
-                                                color: 'var(--danger)',
-                                                overflow: 'hidden',
-                                                textOverflow: 'ellipsis',
-                                                whiteSpace: 'nowrap',
-                                              }}
-                                            >
-                                              {probe.message}
-                                            </span>
-                                          )}
-                                          <button
-                                            type="button"
-                                            className="tiny"
-                                            title="用本分组的 Key 对该模型发一次最小请求（max_tokens: 1）"
-                                            disabled={testing}
-                                            style={{
-                                              flex: '0 0 auto',
-                                              background: 'none',
-                                              border: '1px solid transparent',
-                                              minHeight: '20px',
-                                              padding: '0 5px',
-                                              color: probe !== undefined && !testing && probe.ok ? 'var(--ok)' : 'var(--muted)',
-                                              fontVariantNumeric: 'tabular-nums',
-                                            }}
-                                            onClick={() => { void runModelTest(key.groupId, model.id) }}
-                                          >
-                                            {testing
-                                              ? '…'
-                                              : probe !== undefined && probe.ok ? `${String(probe.latencyMs)}ms` : '测试'}
-                                          </button>
-                                          {/*
-                                            A real switch, not a labelled button:
-                                            the row's state should be readable
-                                            without reading a word.
-                                          */}
-                                          <button
-                                            type="button"
-                                            role="switch"
-                                            aria-checked={active}
-                                            aria-label={`${model.id}${active ? ' 已启用' : ' 已停用'}`}
-                                            disabled={busy}
-                                            onClick={() => { void toggleModel(model, active) }}
-                                            style={{
-                                              position: 'relative',
-                                              flex: '0 0 auto',
-                                              width: '26px',
-                                              height: '15px',
-                                              padding: 0,
-                                              borderRadius: '999px',
-                                              border: `1px solid ${active ? 'var(--accent-line)' : 'var(--line-3)'}`,
-                                              background: active ? 'var(--accent-dim)' : 'var(--surface-2)',
-                                              cursor: busy ? 'default' : 'pointer',
-                                              transition: 'background 140ms ease, border-color 140ms ease',
-                                            }}
-                                          >
-                                            <span
-                                              style={{
-                                                position: 'absolute',
-                                                top: '1px',
-                                                left: active ? '12px' : '1px',
-                                                width: '11px',
-                                                height: '11px',
-                                                borderRadius: '50%',
-                                                background: active ? 'var(--accent)' : 'var(--faint)',
-                                                transition: 'left 140ms ease, background 140ms ease',
-                                              }}
-                                            />
-                                          </button>
-                                        </div>
-                                      )
-                                    })}
-                                  </div>
-                                </>
+                                <ModelArea
+                                  compact
+                                  visionUnknown
+                                  providerId="apixd"
+                                  models={rosterModels}
+                                  facts={NO_MODEL_FACTS}
+                                  enabledIds={rosterEnabled}
+                                  modelImages={modelImages}
+                                  busy={busy}
+                                  catalogBusy={rosterSyncing}
+                                  query={groupQueries[key.groupId] ?? ''}
+                                  onQuery={value => {
+                                    setGroupQueries(current => ({ ...current, [key.groupId]: value }))
+                                  }}
+                                  onToggle={(modelId, want) => {
+                                    const entry = roster.find(model => model.id === modelId)
+                                    if (entry !== undefined) void toggleModel(entry, !want)
+                                  }}
+                                  onAll={on => { void setGroupModels(key.groupId, on) }}
+                                  onRefresh={() => { void loadModels(true) }}
+                                  onBudget={() => {}}
+                                  onImage={(modelId, answer) => { void saveModelImage(modelId, answer) }}
+                                  onProbe={modelId => probeGroupModel(key.groupId, modelId)}
+                                />
                               )}
                           </div>
                         )}

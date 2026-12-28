@@ -9,8 +9,10 @@
  *   ⋯ 操作        refresh balances / claim everything / add account
  *   + 添加渠道     the unbound channels, searchable
  *
- * The models list follows the same rule: enabled models on the face, the full
- * picker behind 编辑模型.
+ * The models list does not follow that rule, and deliberately so: there is no
+ * second door. Every model is a pill that toggles on click, with the rest of
+ * its state behind a right-click menu — the two things people come here for
+ * (turn one off, read its window) must not cost an extra click to reach.
  *
  * Every rule here is scoped to `.app` and, where the layout changes with the
  * panel width, keyed on `.app[data-w]` — never on the browser viewport. That is
@@ -329,6 +331,153 @@ export const INFO_CENTER_CSS = `
 .app .ic-model-search:focus{outline:2px solid var(--line-3);outline-offset:-1px;border-color:transparent}
 
 /* ============================================================
+   6b. 模型区（2026-12-29）：扁平胶囊 + 右键菜单 + 逐模型弹窗
+
+   全部挂在 .ic-models 之下，或本身就是 ic- 前缀的新类 —— 不碰
+   .models / .model / .kpis / .accts 这些设计稿类，免得改一处动到别的页。
+   ============================================================ */
+.app .ic-models-tabs{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface-2)}
+.app .ic-models-tab{
+  padding:2px 8px;border:0;border-radius:6px;background:transparent;
+  color:var(--muted);font-size:var(--fs-xs);line-height:18px;white-space:nowrap;
+}
+.app .ic-models-tab[aria-pressed="true"]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.app .ic-models-tab:hover{color:var(--text)}
+
+.app .ic-model-pill-wrap{display:inline-flex;align-items:stretch;min-width:0;max-width:100%}
+.app .ic-model-pill{border-top-right-radius:0;border-bottom-right-radius:0;border-right-width:0}
+.app .ic-model-pill[data-on="false"]{opacity:.62;border-style:dashed;color:var(--muted)}
+.app .ic-model-pill[data-on="false"] .ic-model-chip-name{text-decoration:line-through;text-decoration-thickness:1px}
+.app .ic-model-pill[data-answer="on"]{border-color:color-mix(in oklab, var(--ok, #3fa96a) 55%, var(--line-2))}
+.app .ic-model-pill[data-answer="off"]{border-color:color-mix(in oklab, var(--warn, #c98a2e) 45%, var(--line-2))}
+.app .ic-model-pill-more{
+  flex:0 0 auto;padding:0 6px;min-width:22px;
+  border:1px solid var(--line-2);border-left:0;
+  border-top-right-radius:999px;border-bottom-right-radius:999px;
+  background:var(--surface);color:var(--faint);
+  font-size:var(--fs-xs);line-height:1;
+}
+.app .ic-model-pill-more:hover{color:var(--text);background:var(--surface-2)}
+.app .ic-model-chip-tag[data-probe="ok"]{color:var(--ok, #3fa96a);border-color:color-mix(in oklab, var(--ok, #3fa96a) 45%, var(--line))}
+.app .ic-model-chip-tag[data-probe="bad"]{color:var(--danger);border-color:color-mix(in oklab, var(--danger) 45%, var(--line))}
+
+.app .ic-model-menu{
+  position:fixed;z-index:60;min-width:220px;max-width:min(320px, calc(100vw - 16px));
+  display:flex;flex-direction:column;gap:1px;padding:6px;
+  border:1px solid var(--line-2);border-radius:10px;
+  background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.32);
+}
+.app .ic-model-menu-label{padding:4px 8px 2px;font-size:10px;color:var(--faint);letter-spacing:.04em}
+.app .ic-model-menu-item{
+  display:flex;align-items:center;gap:8px;justify-content:flex-start;
+  width:100%;padding:5px 8px;border:0;border-radius:6px;
+  background:transparent;color:var(--text);font-size:var(--fs-xs);text-align:left;
+}
+.app .ic-model-menu-item:hover:not(:disabled){background:var(--surface-2)}
+.app .ic-model-menu-item:disabled{color:var(--faint)}
+/*
+  单选项留一个固定 10px 的勾位：以前用 justify-content:space-between，
+  那个 ::before 勾会被推到最左、文字被推到最右，中间空出一大截
+  （「图片输入」三项就是这样裂开的）。勾位固定后选中与未选中的文字左沿一致。
+*/
+.app .ic-model-menu-item[role="menuitemradio"]::before{
+  content:"";flex:0 0 10px;text-align:center;font-size:10px;
+}
+.app .ic-model-menu-item[data-checked="true"]::before{content:"✓";color:var(--ok, #3fa96a)}
+.app .ic-model-menu-item[data-checked="true"]{color:var(--text)}
+/* 探活结果仍靠右：位置由 margin 抢，不再靠 justify-content。 */
+.app .ic-model-menu-note{max-width:180px;margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--faint)}
+.app .ic-model-menu-note[data-probe="ok"]{color:var(--ok, #3fa96a)}
+.app .ic-model-menu-note[data-probe="bad"]{color:var(--danger)}
+.app .ic-model-menu-split{height:1px;margin:4px 2px;background:var(--line-2)}
+
+.app .ic-model-dialog-backdrop{
+  position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;
+  padding:16px;background:rgba(0,0,0,.45);
+}
+.app .ic-model-dialog{
+  display:flex;flex-direction:column;gap:10px;
+  width:min(420px, 100%);max-height:calc(100vh - 32px);overflow:auto;
+  padding:14px;border:1px solid var(--line-2);border-radius:12px;
+  background:var(--surface);box-shadow:0 18px 48px rgba(0,0,0,.4);
+}
+.app .ic-model-dialog-head{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.app .ic-model-dialog-title{font-size:var(--fs-sm, 13px);font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .ic-model-dialog-id{
+  margin:0;font-size:10px;color:var(--faint);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.app .ic-model-dialog-row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--muted)}
+.app .ic-model-dialog-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface-2)}
+.app .ic-model-dialog-note{margin:0;font-size:10px;line-height:1.6;color:var(--faint)}
+.app .ic-model-dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:2px}
+.app .ic-model-dialog-actions .ic-btn[data-primary="true"]{
+  border-color:color-mix(in oklab, var(--line-3) 70%, var(--text));
+  color:var(--text);background:var(--surface-2);
+}
+
+/* 窄屏：胶囊保持一行一个的呼吸感，菜单与弹窗都不许出视口。 */
+.app[data-w="phone"] .ic-models .sec-head,
+.app[data-w="narrow"] .ic-models .sec-head{flex-wrap:wrap}
+/*
+   窄屏只放宽上限，不再用 !important 顶掉内联定位：
+   位置现在由 JS 按视口量过再给，!important 会把它按回左上角。
+*/
+.app[data-w="phone"] .ic-model-menu{min-width:0;max-width:calc(100vw - 16px)}
+.app[data-w="phone"] .ic-model-dialog{padding:12px;border-radius:10px}
+.app[data-w="phone"] .ic-model-dialog-row{flex-direction:column;align-items:flex-start}
+
+/*
+   Portal 层：菜单与弹窗挂到 body 之后，需要一层「仍然是 .app」的容器来继承
+   主题变量与 .app 后代选择器（见 ModelArea 的 portalLayer）。它本身不画东西、
+   不吃点击 —— 真正可交互的是里面的菜单 / 弹窗。
+
+  这一层是 fixed + inset:0 的全屏盒子，.app 上任何「画给自己看」的样式漏
+  下来都会变成事故：background 必须 !important —— HOST_THEME_CSS 里的
+  .app[data-theme="host"] 的 background:var(--bg) 与本规则权重相同（都是两个
+  类/属性），却更晚注入；它一赢，右键菜单刚打开整页就被 --bg（亮色宿主里是
+  纯白）盖住，只剩浮在上面的一小块菜单。格栅、100vh、裁切、窄屏 padding
+  也一并复位：底色与投影只画在菜单 / 弹窗节点自己身上。
+*/
+.app.ic-portal{
+  position:fixed;inset:0;display:block;
+  grid-template-columns:none;
+  width:auto;height:auto;min-width:0;min-height:0;max-width:none;max-height:none;
+  padding:0;border:0;box-shadow:none;
+  background:transparent !important;background-image:none !important;
+  overflow:visible;
+  pointer-events:none;z-index:9999;
+}
+.app.ic-portal > *{pointer-events:auto}
+
+/* 收进分组卡展开区（APIXD）：外面已经有一层边框与内边距，这里只保留段内间距。 */
+.app .ic-models-compact{gap:10px}
+.app .ic-models-compact .sec-title{font-size:var(--fs-sm)}
+
+/* 胶囊的 hover 反馈不依赖动效，减少动态偏好下也保留。 */
+.app .ic-model-pill:hover:not(:disabled){border-color:var(--line-3)}
+
+/*
+   动效：只做「进来了」「开了/关了」两件事的过渡，不复用任何外部动画库。
+   全部关在 prefers-reduced-motion: no-preference 之内 —— 用户要求减少动态时，
+   下面那段 reduce 规则会把它们一并关掉，而不是靠每个选择器自己记得。
+*/
+@media (prefers-reduced-motion: no-preference){
+  .app .ic-model-chips{animation:ic-model-fade 160ms ease both}
+  .app .ic-model-pill{transition:border-color 140ms ease, color 140ms ease, opacity 140ms ease, background 140ms ease}
+  .app .ic-model-pill[data-on="false"] .ic-model-chip-name{transition:opacity 140ms ease}
+  .app .ic-model-pill-more{transition:color 140ms ease, background 140ms ease}
+  .app .ic-model-menu{transform-origin:top left;animation:ic-model-pop 120ms cubic-bezier(.2,.7,.3,1) both}
+  .app .ic-model-dialog-backdrop{animation:ic-model-fade 140ms ease both}
+  .app .ic-model-dialog{animation:ic-model-pop 150ms cubic-bezier(.2,.7,.3,1) both}
+}
+@keyframes ic-model-fade{from{opacity:0}to{opacity:1}}
+@keyframes ic-model-pop{from{opacity:0;transform:scale(.97) translateY(-2px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){
+  .app .ic-models,.app .ic-models *{animation:none !important;transition:none !important}
+}
+
+/* ============================================================
    7. 没有已登录渠道时的空态
    ============================================================ */
 .app .ic-empty{
@@ -494,6 +643,9 @@ export const INFO_CENTER_CSS = `
 }
 .app .ic-asset-head:hover{background:var(--surface-2)}
 .app .ic-asset-head:disabled{cursor:default;opacity:1}
+/* 静态横幅（Marvis 的 token 资产）：没有展开表，就别给 hover 高亮假装能点。 */
+.app .ic-asset[data-static="true"] .ic-asset-head,
+.app .ic-asset[data-static="true"] .ic-asset-head:hover{background:transparent;cursor:default}
 .app .ic-asset-main{display:flex;align-items:baseline;gap:6px;flex:0 0 auto;min-width:0}
 .app .ic-asset-k{font-size:var(--fs-xs);color:var(--muted);white-space:nowrap}
 .app .ic-asset-total{font-size:26px;line-height:1.1;font-weight:700;letter-spacing:-.02em}

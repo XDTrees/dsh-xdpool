@@ -117,6 +117,11 @@ import type {
 } from './status-paths.ts'
 import { describeError, recordStartupNote } from './diagnostics.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
+import {
+  bareModelId,
+  withImageOverride,
+  type ImageOverride,
+} from './model-visibility.ts'
 import { probeModelConnectivity } from './model-probe.ts'
 import { applyMagpieMode } from './backend/magpie-mode.ts'
 import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
@@ -588,6 +593,15 @@ export interface Config {
    */
   marvisDisabledModels?: string[]
   /**
+   * 逐模型的图像开关（`provider` → 裸模型 id）。
+   *
+   * `on` 是「用户明确开了」，`off` 是「用户明确关了」，两者都不含的模型
+   * 跟随渠道自己的能力位。与 `ModelSelectionConfig` 里那两个同义字段的分工见
+   * `Config.channelImageOn` 的注释。
+   */
+  channelImageOn?: Record<string, string[]>
+  channelImageOff?: Record<string, string[]>
+  /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and
    * serves models only through Magpie's Gateway. The token is not stored in
@@ -874,6 +888,26 @@ export const Config: z<Config> = z.object({
   marvisDisabledModels: asVolatile(
     z.array(z.string()).default([])
       .description('Marvis model ids switched off in the picker (mirrored from the Marvis card; empty shows the whole roster)'),
+  ),
+  /**
+   * 逐模型的图像开关 —— 全渠道共用的一份。
+   *
+   * 两个字典（开 / 关）而不是一个三态映射：没被点过的渠道就不在字典里，
+   * 「跟随上游」于是不需要任何默认值来占位。值里的 id 存的是**裸模型 id**
+   * （不带 `provider/` 前缀、小写），比较统一走 `model-visibility.ts`。
+   *
+   * 两条 WorkBuddy lane 的图像开关仍在 `modelSelectionCn/Global` 里
+   * （`imageModelIds` / `imageOffModelIds`，见 #355）—— 那是按区域存的，
+   * 页面照旧走 `/dsh-xdpool/models/save`；这里补的是其余渠道：Trae 这类由
+   * channel-pack 提供模型的渠道，以及 Doubao / Marvis 这两条插件自己的 lane。
+   */
+  channelImageOn: asVolatile(
+    z.dict(z.array(z.string())).default({})
+      .description('Per-channel model ids switched ON for image input (`provider` -> ids)'),
+  ),
+  channelImageOff: asVolatile(
+    z.dict(z.array(z.string())).default({})
+      .description('Per-channel model ids switched OFF for image input (`provider` -> ids)'),
   ),
   /**
    * Magpie-enhanced mode. Stored here so the host can select it before the
@@ -1185,6 +1219,13 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
   /** The domestic adapter, published for the CLI after registration. */
   let builtAdapter: WorkBuddyAdapter | undefined
   let invalidateCatalog = (): void => {}
+  /**
+   * 把逐模型的视觉开关送到 channel-pack 的判定层（见 `syncTraeVisionEnv`）。
+   *
+   * 与 `invalidateCatalog` 同一个理由：`applyConfigFromSource` 定义在它们之前，
+   * 必须在真正装配好之后才可能调到，所以先放一个空实现占位，晚些再赋值。
+   */
+  let publishImageOverrides = (): void => {}
   // Effective config: the plugin config, then the settings-scope value once
   // the XD Pool settings section joins (so edits made on the card's
   // Models settings page stay authoritative). A dedicated section is also what
@@ -1314,6 +1355,11 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
       core.catalogs.cn.currentSelection().enabledModelIds,
       core.catalogs.global.currentSelection().enabledModelIds,
     ))
+    /*
+     * 逐模型的视觉开关：两条 pool lane 由上面的 `applySelection` 已经生效
+     * （`catalog.visible()` 现读），其余渠道要经过这里才到得了 pack。
+     */
+    publishImageOverrides()
     // The automation reads the same settings document, so a save on the card
     // re-arms it without a host restart. An absent block means off, which is why
     // this passes `enabled: false` explicitly rather than leaving it undefined.
@@ -1555,6 +1601,63 @@ function canonicalJson(value: unknown): string {
       }
     }
   }
+  /**
+   * `trae` 在 channel-pack 里的渠道 id。
+   *
+   * 写死一个字符串而不是从名册里查：这里要做的事情是「把插件设置里的视觉
+   * 开关送到 pack 的判定函数里」，而那个函数只认模型 id，不认名册。
+   */
+  const TRAE_CHANNEL_ID = 'trae'
+  /**
+   * The card's per-model image switch, in the shape the adapters consume.
+   *
+   * `undefined` when this channel has no opinion at all, which is the common
+   * case and must not be confused with "explicitly empty": every adapter reads
+   * the missing answer as "follow the vendor", and returning `{on:[],off:[]}`
+   * would be the same answer spelled more expensively.
+   */
+  const imageOverrideForProvider = (providerId: string): ImageOverride | undefined => {
+    const config = current()
+    const on = config.channelImageOn?.[providerId]
+    const off = config.channelImageOff?.[providerId]
+    if ((on === undefined || on.length === 0) && (off === undefined || off.length === 0)) return undefined
+    return { on: on ?? [], off: off ?? [] }
+  }
+  /**
+   * Publish Trae's image switch where the channel pack can read it.
+   *
+   * WHY AN ENVIRONMENT VARIABLE, OF ALL THINGS
+   *
+   * Trae's models are served by the vendored `channel-pack` bundle, and that
+   * bundle decides the HOST'S ATTACHMENT GATE itself: `inputModalitiesFor()`
+   * answers `['text']` and an image is then rejected at ingest, before any
+   * request exists. The plugin cannot reach that object — a `LlmAdapter` is not
+   * an extension point — so the only channels between the two are the ones the
+   * pack already consults: `process.env`, which is one process and therefore
+   * one shared value, and its own settings file, which it does not expose.
+   *
+   * `DSH_XDPOOL_TRAE_VISION_ON` / `_OFF` are the two names the `[xdpool-local]`
+   * patch in `vendor/channel-pack/pack.js` reads. They are deliberately NOT the
+   * operator's `DSH_TRAE_VISION_MODELS` / `DSH_TRAE_TEXT_ONLY`: those keep their
+   * precedence over the card (see `tests/model-visibility.test.ts`), and writing
+   * a UI value into them would silently overwrite whatever the operator set.
+   *
+   * Not Trae-specific by accident: the same function would carry any other pack
+   * channel the day that bundle learns to read these two names.
+   */
+  const syncTraeVisionEnv = (): void => {
+    const config = current()
+    const publish = (name: string, ids: readonly string[] | undefined): void => {
+      const list = (ids ?? []).map(id => id.trim()).filter(id => id !== '')
+      if (list.length === 0) delete process.env[name]
+      else process.env[name] = list.join(',')
+    }
+    publish('DSH_XDPOOL_TRAE_VISION_ON', config.channelImageOn?.[TRAE_CHANNEL_ID])
+    publish('DSH_XDPOOL_TRAE_VISION_OFF', config.channelImageOff?.[TRAE_CHANNEL_ID])
+  }
+  publishImageOverrides = syncTraeVisionEnv
+  // 首帧就要生效：设置在重启前可能已经存过了。
+  syncTraeVisionEnv()
   // Persist the automation's daily earnings ledger through the same settings
   // path everything else uses. Without this the ledger lives only in memory, so
   // a host restart mid-day would show nothing for rewards the automation had
@@ -2560,6 +2663,82 @@ function canonicalJson(value: unknown): string {
       core.catalogs[region].applySelection(normalizeModelSelection(payload))
       invalidateCatalog()
     },
+    /**
+     * 逐模型的图像开关 —— 全渠道。
+     *
+     * 两条 WorkBuddy lane 的开关仍然存在区域选择里（`imageModelIds` /
+     * `imageOffModelIds`，见 #355），所以这里按区域翻译一次；其余渠道写的是
+     * `channelImageOn` / `channelImageOff` 两个字典。客户端不需要知道这个分叉：
+     * 它只发「哪个渠道、哪个模型、开 / 关 / 跟随默认」。
+     *
+     * Trae 的那一半要额外送进 channel-pack（`publishImageOverrides`）：它的
+     * 模型由那边提供，附件准入也在那边判定，插件设置传不进那个 bundle。
+     */
+    setModelImageOverride: async (provider, modelId, state) => {
+      const bare = bareModelId(modelId)
+      if (bare === '') throw new Error('modelId 必填')
+      /*
+       * 卡片上的渠道 id 与 lane 注册的 provider id 不是同一个词：
+       * 卡片叫 `buddy` / `workbuddy`（扫码登录页的叫法），注册的是
+       * `xdpool` / `xdpool-global`（宿主持久化选择用的 id）。旧映射只在这一处。
+       */
+      const region: 'cn' | 'global' | undefined =
+        provider === 'buddy' ? 'cn' : provider === 'workbuddy' ? 'global' : undefined
+      if (region !== undefined) {
+        const held = (current() as Record<string, unknown>)[modelSelectionKeyFor(region)] as ModelSelection | undefined ?? {}
+        const stepped = withImageOverride(
+          {
+            on: { [provider]: held.imageModelIds ?? [] },
+            off: { [provider]: held.imageOffModelIds ?? [] },
+          },
+          provider, bare, state,
+        )
+        const payload = mergeModelSelection(held, {
+          imageModelIds: stepped.on[provider] ?? [],
+          imageOffModelIds: stepped.off[provider] ?? [],
+        })
+        await setSetting(modelSelectionKeyFor(region), payload, payload)
+        core.catalogs[region].applySelection(normalizeModelSelection(payload))
+      } else {
+        const config = current()
+        const next = withImageOverride(
+          { on: config.channelImageOn, off: config.channelImageOff },
+          provider, bare, state,
+        )
+        await setSetting('channelImageOn', next.on, next.on)
+        await setSetting('channelImageOff', next.off, next.off)
+        syncTraeVisionEnv()
+      }
+      invalidateCatalog()
+    },
+    /**
+     * Every channel's two image lists, for the card's per-model tri-state.
+     *
+     * Read on the status document rather than derived from the resolved
+     * capability, because the card has to show which of the three answers the
+     * user GAVE, not only what came out of it.
+     */
+    modelImages: () => {
+      const config = current()
+      const out: Record<string, { on: string[], off: string[] }> = {}
+      for (const [provider, ids] of Object.entries(config.channelImageOn ?? {})) {
+        if (!out[provider]) out[provider] = { on: [], off: [] }
+        out[provider].on = [...ids]
+      }
+      for (const [provider, ids] of Object.entries(config.channelImageOff ?? {})) {
+        if (!out[provider]) out[provider] = { on: [], off: [] }
+        out[provider].off = [...ids]
+      }
+      // 两条 pool lane 的开关存在区域选择里，这里补成同一形状。
+      for (const [provider, lane] of [['buddy', 'cn'], ['workbuddy', 'global']] as const) {
+        const selection = (current() as Record<string, unknown>)[modelSelectionKeyFor(lane)] as ModelSelection | undefined
+        out[provider] = {
+          on: [...selection?.imageModelIds ?? []],
+          off: [...selection?.imageOffModelIds ?? []],
+        }
+      }
+      return out
+    },
     // Flip one account in or out of the pool. Read-modify-write rather than a
     // full overwrite: the card sends one account per request, so two tabs
     // toggling different accounts cannot clobber each other.
@@ -3170,6 +3349,9 @@ function canonicalJson(value: unknown): string {
              * 选号逻辑用同一个函数。
              */
             hasAccounts: () => core.pool.list('cn').length > 0,
+            /* 两条 pool lane 的图像开关走区域选择（见 `catalog.visible()`），
+               这里传的是同一份 getter：字典为空时它返回 undefined，行为不变。 */
+            imageOverride: imageOverrideForProvider,
           }),
           global: createWorkBuddyAdapter({
             ctx,
@@ -3185,6 +3367,7 @@ function canonicalJson(value: unknown): string {
              * 选号逻辑用同一个函数。
              */
             hasAccounts: () => core.pool.list('global').length > 0,
+            imageOverride: imageOverrideForProvider,
           }),
           // The third lane: providers the user holds a key for. It reuses the CN
           // shim's loopback (the composite model id in the request is what
@@ -3204,6 +3387,7 @@ function canonicalJson(value: unknown): string {
               ...catalog.rowsExceptVendor(APIXD_PROVIDER_ID),
               ...catalog.comboRows(),
             ],
+            imageOverride: imageOverrideForProvider,
           }),
           /**
            * `XD apixd`, as its own picker group.
@@ -3237,6 +3421,7 @@ function canonicalJson(value: unknown): string {
              * that never bound an apixd key is NOT in.
              */
             hasAccounts: () => aggregateCatalog.rowsOfVendor(APIXD_PROVIDER_ID).length > 0,
+            imageOverride: imageOverrideForProvider,
           }),
           // The免密 lane: a pooled gateway credential with a per-session quota.
           // Its own provider id keeps that shared quota out of the pool's cooldown
@@ -3248,6 +3433,7 @@ function canonicalJson(value: unknown): string {
             providerId: XDPOOL_FREE_PROVIDER,
             displayName: EXTRA_LANE_NAMES.free,
             extraRows: () => freeCatalog.current(),
+            imageOverride: imageOverrideForProvider,
           }),
         } as const
         // The disposer the host hands back from `registerAdapter` also carries
@@ -3350,6 +3536,8 @@ function canonicalJson(value: unknown): string {
               disabled: () => current().doubaoDisabledModels,
               /** 「全关」 — an explicit state, not a long disable-list. */
               hideAll: () => current().doubaoHideAllModels === true,
+              /** 逐模型的图像开关（与其它渠道同一份设置）。 */
+              imageOverride: () => imageOverrideForProvider(DOUBAO_PROVIDER_ID),
             }),
           )
           /**
@@ -3377,6 +3565,8 @@ function canonicalJson(value: unknown): string {
                * 以 getter 传入的理由同 `uskeyMode` —— 卡片改完不必重启宿主。
                */
               disabled: () => current().marvisDisabledModels ?? [],
+              /** 逐模型的图像开关；`describe()` 是选择器与附件准入共用的那一处。 */
+              imageOverride: () => imageOverrideForProvider(MARVIS_PROVIDER_ID),
               /** 原生签名失败的诊断日志。 */
               log: (message: string) => { ctx.logger.warn(`dsh-xdpool: ${message}`) },
               /**
@@ -3780,6 +3970,7 @@ function canonicalJson(value: unknown): string {
                   // The heading already says `APIXD · <group>`, so the row name is
                   // the label alone — no vendor prefix, no ` · apixd` suffix.
                   bareVendorName: true,
+                  imageOverride: imageOverrideForProvider,
                   hasAccounts: () => aggregateCatalog.groupRows(groupId).length > 0,
                 })
                 handle = ctx.llm.registerAdapter([routeId], lane.adapter)

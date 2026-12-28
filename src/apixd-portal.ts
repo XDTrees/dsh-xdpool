@@ -691,6 +691,17 @@ function listingIds(payload: unknown): string[] | null {
 }
 
 const APIXD_MODELS_TIMEOUT_MS = 15_000
+/**
+ * The pause before the single retry a failed listing round gets.
+ *
+ * `GET /v1/models` is the one call a fresh binding cannot skip: without it the
+ * group's lane stays empty and the card says so. The failures worth covering are
+ * the transient ones — a 429 as the vendor settles after a key was issued, a
+ * proxy hiccup, a socket that died mid-response — and those are usually gone by
+ * the time a request has been re-signed and re-sent. Long enough to be a
+ * different moment, short enough that the adopt click still feels immediate.
+ */
+const APIXD_MODELS_RETRY_MS = 300
 
 /**
  * One key's live model listing, or `null` when the round failed.
@@ -777,7 +788,7 @@ function registryModelLabel(modelId: string): string {
  * that did not answer proves nothing about its models. Only a round where every
  * key answered is authoritative: it replaces, and an empty listing then clears.
  */
-export async function syncApixdModels(): Promise<void> {
+async function runApixdModelSync(): Promise<void> {
   const setting = readAggregateSettingsSync().providers?.['apixd']
   if (setting === undefined) return
   const keys = providerApiKeys(setting)
@@ -825,15 +836,9 @@ export async function syncApixdModels(): Promise<void> {
     groupOf.set(key, String(groupId))
     boundGroups.add(String(groupId))
   }
-  let answered = 0
-  for (const key of keys) {
-    const listed = await listModelIdsForKey(key)
+  /** Fold one answering key's listing into this round's accumulators. */
+  const record = (key: string, listed: readonly string[]): void => {
     const groupKey = groupOf.get(key)
-    if (listed === null) {
-      if (groupKey !== undefined) failedGroups.add(groupKey)
-      continue
-    }
-    answered += 1
     const tail = keyTail(key)
     if (groupKey !== undefined) {
       answeredGroups.add(groupKey)
@@ -860,7 +865,46 @@ export async function syncApixdModels(): Promise<void> {
       tailsByModel.set(modelId, tails)
     }
   }
-  if (answered === 0) return
+  const answered = new Set<string>()
+  const failed = new Set<string>()
+  for (const key of keys) {
+    const listed = await listModelIdsForKey(key)
+    if (listed === null) {
+      failed.add(key)
+      continue
+    }
+    answered.add(key)
+    record(key, listed)
+  }
+  /**
+   * ONE RETRY, FOR THE KEYS THAT FAILED — the fix for "bound a key, got no models".
+   *
+   * A group's lane is built from its key's listing, so a listing that failed
+   * leaves that group with no roster at all: the card draws its heading from the
+   * vendor's key list, finds nothing under it, and prints "还没有同步到模型名册".
+   * Previously the only way out was a round that happened to run later — and for
+   * a group whose siblings already had a roster, nothing ever ran one.
+   *
+   * Retrying here, once, is the cheapest honest repair: the failures that matter
+   * are transient by nature, and a key that still fails keeps its group in
+   * `failedGroups`, so the previous roster is unioned rather than replaced. No
+   * timer, no scheduled round — one extra pass, only when something failed.
+   */
+  if (failed.size > 0) {
+    await new Promise<void>((resolve) => { setTimeout(resolve, APIXD_MODELS_RETRY_MS) })
+    for (const key of [...failed]) {
+      const listed = await listModelIdsForKey(key)
+      if (listed === null) continue
+      failed.delete(key)
+      answered.add(key)
+      record(key, listed)
+    }
+  }
+  for (const key of failed) {
+    const groupKey = groupOf.get(key)
+    if (groupKey !== undefined) failedGroups.add(groupKey)
+  }
+  if (answered.size === 0) return
   /**
    * A PARTIAL round must not prune.
    *
@@ -876,7 +920,7 @@ export async function syncApixdModels(): Promise<void> {
    * did not re-describe. A FULL round stays authoritative and replaces, which is
    * what makes a deleted key's models disappear.
    */
-  const partial = answered < keys.length
+  const partial = answered.size < keys.length
   const previousIds = setting.discovered ?? []
   const ordered = partial ? [...new Set([...previousIds, ...ids])] : [...ids]
   const modelLabels: Record<string, string> = {}
@@ -956,6 +1000,25 @@ export async function syncApixdModels(): Promise<void> {
     groupNames: groupNamesOut,
   })
   notifyBindingChanged()
+}
+
+/**
+ * Coalesce concurrent sync rounds into one.
+ *
+ * Two callers legitimately ask at the same moment: the adopt path publishes as
+ * the key lands, and the card repairs an empty group the instant it is expanded.
+ * Letting both run would spend two rounds of upstream listings for one answer,
+ * and the second would write from a disk state the first is still replacing. A
+ * caller arriving mid-round waits for that round instead of starting another.
+ */
+let apixdSyncInFlight: Promise<void> | undefined
+export function syncApixdModels(): Promise<void> {
+  if (apixdSyncInFlight !== undefined) return apixdSyncInFlight
+  const run: Promise<void> = runApixdModelSync().finally(() => {
+    if (apixdSyncInFlight === run) apixdSyncInFlight = undefined
+  })
+  apixdSyncInFlight = run
+  return run
 }
 
 /**

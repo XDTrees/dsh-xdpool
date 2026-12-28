@@ -2258,6 +2258,8 @@ export declare const POOL_ACCOUNT_IGNORE_PATH = "/dsh-xdpool/accounts/ignored";
 export declare const POOL_AUTOMATION_RUN_PATH = "/dsh-xdpool/automation/run";
 /** Set or clear one account's reserved-credit floor. */
 export declare const POOL_CREDIT_RESERVE_PATH = "/dsh-xdpool/accounts/credit-reserve";
+/** The three answers a model's image switch accepts. */
+type PoolWebImageOverride = 'on' | 'off' | 'default';
 /**
  * One model's facts, exactly as the host's catalogue spells them.
  *
@@ -3089,6 +3091,19 @@ interface PoolWebStatus {
   models: readonly PoolWebModel[];
   /** The saved selection the card diffs its draft against. */
   selection: PoolWebModelSelection;
+  /**
+   * Every channel's per-model image answers, keyed by channel id.
+   *
+   * Separate from `selection` because most channels have no region selection at
+   * all: Trae's models come from the vendored pack, Doubao and Marvis from their
+   * own lanes. The card reads this to show WHICH answer the user gave — an
+   * explicit OFF and a vendor that never advertised the flag resolve to the same
+   * capability but must not read the same on screen.
+   */
+  modelImages?: Readonly<Record<string, {
+    on: readonly string[];
+    off: readonly string[];
+  }>>;
   /**
    * How the pool spreads requests: `priority` drains one account before
    * moving on, `round-robin` splits the spend evenly.
@@ -4300,6 +4315,44 @@ declare class AggregateCatalog {
   hasRows(): boolean;
 }
 //#endregion
+//#region src/model-visibility.d.ts
+/**
+ * Who decides whether a model accepts image input.
+ *
+ * One rule, five tiers, in this order:
+ *
+ *   1. a **environment variable** naming the model (`DSH_TRAE_VISION_MODELS`,
+ *      `DSH_TRAE_TEXT_ONLY`) — the last resort an operator has when the UI is
+ *      wrong about a vendor;
+ *   2. the user switched image input **ON** for that model in the card;
+ *   3. the user switched image input **OFF** for that model in the card;
+ *   4. the **channel's own default table** (Trae's `deepseek-v4.1-flash*` rows,
+ *      which advertise `multimodal: true` upstream and reject every image with
+ *      `403 / code=4011`);
+ *   5. whatever the vendor's catalogue says (`upstream`), which is the only
+ *      tier that knows about a model released after the user last saved.
+ *
+ * Two earlier readings existed in this repo and both were wrong in the same
+ * direction — they collapsed tiers. `supportsImages || on.has(id)` could only
+ * turn the flag on, so unticking did nothing; `on.has(id)` alone made a saved
+ * snapshot authoritative, so a model that appeared upstream afterwards was
+ * silently published as text-only (issue #355). The split ON / OFF pair with
+ * the vendor flag as the fallback is the only arrangement where every tier can
+ * be observed by the tier above it and "absent" never means "off".
+ *
+ * The Trae half of this rule is mirrored inside `vendor/channel-pack/pack.js`
+ * (`traeModalityOverride`), because that bundle decides the host's attachment
+ * gate itself and cannot import this module. `tests/model-visibility.test.ts`
+ * pins the order here; the pack patch script pins the same order there.
+ *
+ * @module dsh-xdpool/model-visibility
+ */
+/** The two card-owned lists for one channel. */
+interface ImageOverride {
+  on?: readonly string[];
+  off?: readonly string[];
+}
+//#endregion
 //#region src/channel-lane.d.ts
 /** One model as the gateway lists and routes it. */
 interface ChannelLaneRow {
@@ -4759,6 +4812,16 @@ interface WorkBuddyAdapterOptions {
    * distinguishing two identically named rows.
    */
   bareVendorName?: boolean;
+  /**
+   * The card's per-model image switch, read at BUILD time.
+   *
+   * Injected as a getter rather than captured so a click in the card is visible
+   * on the next catalogue build (`invalidateCatalog` rebuilds it), which is the
+   * only moment the host re-reads `input`. Returning `undefined` — the default
+   * when nobody passes one — means "no override", which every row already
+   * handles by falling back to the vendor flag.
+   */
+  imageOverride?: ((providerId: string, modelId: string) => ImageOverride | undefined) | undefined;
 }
 /** What {@link createWorkBuddyAdapter} hands back. */
 interface WorkBuddyAdapter {
@@ -5807,6 +5870,25 @@ interface PoolStatusRouteOptions {
    */
   probeModel?: (provider: string, model: string, signal?: AbortSignal) => Promise<PoolWebModelProbeResult>;
   /**
+   * Set one model's image answer for one channel (`on` / `off` / `default`).
+   *
+   * The host half owns the routing: two channels keep theirs in the region
+   * selection and the rest in the plugin's per-channel dictionaries, and the
+   * card names only a channel and a model.
+   */
+  setModelImageOverride?: (provider: string, modelId: string, state: PoolWebImageOverride) => Promise<void>;
+  /**
+   * Every channel's two image lists, for the card's tri-state menu.
+   *
+   * Optional for the same reason as the writers above: a build without the
+   * settings service cannot answer, and the menu then falls back to showing the
+   * resolved capability alone.
+   */
+  modelImages?: () => Readonly<Record<string, {
+    on: readonly string[];
+    off: readonly string[];
+  }>>;
+  /**
    * What models each login channel contributes, as the host's catalogue spells it.
    *
    * Optional because a build without a login-channel pack genuinely cannot answer
@@ -6094,6 +6176,15 @@ export interface Config {
    * `listModels()` 过滤、`stream()` 拒绝；卡片上的「编辑模型」写的就是这一份。
    */
   marvisDisabledModels?: string[];
+  /**
+   * 逐模型的图像开关（`provider` → 裸模型 id）。
+   *
+   * `on` 是「用户明确开了」，`off` 是「用户明确关了」，两者都不含的模型
+   * 跟随渠道自己的能力位。与 `ModelSelectionConfig` 里那两个同义字段的分工见
+   * `Config.channelImageOn` 的注释。
+   */
+  channelImageOn?: Record<string, string[]>;
+  channelImageOff?: Record<string, string[]>;
   /**
    * Magpie-enhanced mode. When true the plugin deliberately skips the local
    * Node lane (account pool, shims, local providers, local scheduler) and

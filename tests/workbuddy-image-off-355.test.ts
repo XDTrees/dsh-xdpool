@@ -7,7 +7,7 @@
  * Only `imageOffModelIds` may force `supportsImages: false`; everything else
  * follows the vendor row.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   FALLBACK_WORKBUDDY_MODELS,
   fallbackModelsFor,
@@ -18,6 +18,9 @@ import {
 } from '../src/catalog.ts'
 import { draftFromStatus, draftIsDirty } from '../src/client/PoolCard.tsx'
 import type { PoolWebModelSelection, PoolWebStatus } from '../src/status-paths.ts'
+
+/* 卡片现在经 PoolCard → ApixdPage → ModelArea 用到 portal（`react-dom` 由宿主提供）。 */
+vi.mock('react-dom', () => ({ createPortal: (node: unknown) => node }))
 
 /**
  * The stale list from the issue report, restricted to ids this roster knows

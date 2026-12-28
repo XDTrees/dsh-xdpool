@@ -40,6 +40,7 @@ import { DOUBAO_MODELS, type DoubaoModelInfo } from './doubao-models.ts'
 import { fetchLiveModels } from './doubao-catalog-live.ts'
 import { chat, type DoubaoImage } from './doubao-upstream.ts'
 import { DOUBAO_REASONING_LEVELS } from './doubao-catalog.ts'
+import { resolveImageCapability } from './model-visibility.ts'
 
 /** The provider id the picker groups by. */
 export const DOUBAO_PROVIDER_ID = 'doubao'
@@ -154,6 +155,15 @@ export interface DoubaoHostAdapterOptions {
    * flag exists for.
    */
   hideAll?: (() => boolean) | undefined
+  /**
+   * The card's per-model image switch, read per describe.
+   *
+   * This lane declares `['text','image']` for every row because Doubao's chat
+   * does accept images — but the user is the one paying, and a model that keeps
+   * failing on attachments needs a way to be marked text-only without editing
+   * code. Returned `undefined` (or no hook at all) keeps today's behaviour.
+   */
+  imageOverride?: ((modelId: string) => { on?: readonly string[]; off?: readonly string[] } | undefined) | undefined
   /** Called when the upstream reports its conversation id. */
   onConversationId?: ((id: string) => void) | undefined
 }
@@ -181,7 +191,34 @@ export function visibleDoubaoModels<T extends { id: string }>(
 }
 
 /**
+ * The `inputModalities` one Doubao row publishes.
+ *
+ * Exported for the same reason as the roster helper: this is the whole rule —
+ * the card's explicit answer, else the lane's own capability — and a rule that
+ * decides whether an image is even accepted at ingest deserves a test without a
+ * session.
+ */
+export function imageModalities(
+  override: { on?: readonly string[]; off?: readonly string[] } | undefined,
+  modelId: string,
+  upstream: boolean,
+): ['text', 'image'] | ['text'] {
+  return resolveImageCapability({
+    modelId,
+    on: override?.on,
+    off: override?.off,
+    upstream,
+  })
+    ? ['text', 'image']
+    : ['text']
+}
+
+/**
  * The adapter.
+ *
+ * `imageModalities` is the one place this lane turns an override into the
+ * host's attachment gate; kept beside the module-level roster helper for the
+ * same reason — it is a rule, not plumbing.
  *
  * `listModels` reads the account's live roster through `fetchLiveModels`, which merges the
  * measured six with whatever `brief_list` returns and whatever the desktop client's cache holds —
@@ -355,8 +392,9 @@ export class DoubaoHostAdapter extends LlmAdapter {
       id: model.id,
       name: bareName(model.name),
       // Doubao's chat accepts images; the task models do too. Declaring it keeps the composer
-      // from refusing an attachment the model could have read.
-      inputModalities: ['text', 'image'],
+      // from refusing an attachment the model could have read. The card's own switch wins when
+      // it has an opinion — see `imageOverride` above.
+      inputModalities: imageModalities(this.options.imageOverride?.(model.id), model.id, true),
       defaultMaxTokens: MAX_OUTPUT_TOKENS,
       context: { contextWindow: model.contextWindow ?? CONTEXT_WINDOW },
       /**

@@ -310,17 +310,28 @@ describe('info-center wiring', () => {
   it('moves management behind the three doors', () => {
     expect(section).toContain('manageOpen')
     expect(section).toContain('actionsOpen')
-    expect(section).toContain('modelsEditing')
+    /*
+      模型区不再是「管理面板后面的一颗开关」：2026-12-29 起它是常驻的扁平区块
+      （`ModelArea`），筛选 / 菜单 / 逐模型弹窗都在组件自己手里。
+    */
+    expect(section).toContain('<ModelArea')
+    // 注释里仍会提到这个已删除的按钮；要断言的是它不再是可渲染的文案。
+    expect(section).not.toContain("'编辑模型'")
     expect(section).toContain('ic-manage')
     expect(section).toContain('ic-menu-item')
     // 管理是详情列子视图，不再在资产卡/账号列表下面内联展开。
     expect(section).not.toContain('{!manageOpen || isMarvis ? null : (')
     expect(section).toContain('const managementView')
-    expect(section).toContain('if (manageOpen && !isMarvis)')
+    /*
+      Marvis 以前是唯一跳过管理子视图的渠道（`manageOpen && !isMarvis`）：它的
+      签名组件 / 首行改写 / uskey / 软上限平铺在正文里。现在所有渠道统一。
+    */
+    expect(section).not.toContain('manageOpen && !isMarvis')
+    expect(section).toContain('if (manageOpen) {')
     expect(section).toContain('ic-manage-page')
     const management = section.slice(
       section.indexOf('const managementView'),
-      section.indexOf('if (manageOpen && !isMarvis)'),
+      section.indexOf('if (manageOpen) {'),
     )
     expect(management).toContain('channel.note')
     expect(management).toContain('regionCards?.(chosen)')
@@ -329,7 +340,7 @@ describe('info-center wiring', () => {
     // 返回/切渠道都会复位。
     expect(section).toContain('setManageOpen(false)')
     // 管理分支在资产卡/账号列表之前 return，绝不与它们同屏。
-    const manageBranch = section.indexOf('if (manageOpen && !isMarvis)')
+    const manageBranch = section.indexOf('if (manageOpen) {')
     expect(section.indexOf('ic-asset')).toBeGreaterThan(manageBranch)
     expect(section.indexOf('channelpool.accountsTitle')).toBeGreaterThan(manageBranch)
   })
@@ -444,6 +455,25 @@ describe('info-center wiring', () => {
     expect(section).toContain("const isMarvis = channel.id === 'marvis'")
     expect(section).toContain('Marvis 令牌')
     expect(section).toContain('marvisResetText')
+  })
+
+  it('gives Marvis the same header / asset banner / account card skeleton', () => {
+    /*
+      Marvis 以前是三处例外：顶栏摘掉 ⚙ 管理、概览用三格 .ic-metrics、
+      账号卡是整行大卡 + 平铺的「刷新用量 / 刷新登录态 / 删除」。
+      现在它读同一套骨架，低频设置只在管理页出现。
+    */
+    expect(section).not.toContain('manageOpen && !isMarvis')
+    expect(section).not.toContain('ic-metric-v')
+    // 静态资产横幅（token）：与 .ic-asset 同骨架，但没有逐账号展开表。
+    expect(section).toContain('data-static="true"')
+    expect(css).toContain('.app .ic-asset[data-static="true"] .ic-asset-head')
+    // 账号卡：液位条 + 状态 pill + ⋯ 菜单，平铺按钮组退场。
+    expect(section).toMatch(/className=\{low \? 'ic-acct-gauge-exp' : 'ic-acct-gauge-perm'\}/u)
+    expect(section).not.toContain('acct-more')
+    expect(section).not.toContain('login-kind')
+    // 低频设置搬进管理页（Marvis 专属面板仍按 isMarvis 收口）。
+    expect(section).toContain('marvisNativeChecking')
   })
 
   it('is injected through design-style, before the theme layers', () => {

@@ -79,6 +79,34 @@
  *      （`pattern` / `format` / `minimum` / `$ref` …）都直接判为不兼容，不再有任何
  *      「默认放行」分支；对象 / 数组按 `properties` / `items` 递归校验。
  *
+ * 2026-12-27 追加（第 24~26 步，`deepseek-v4.1-flash-1214` 报 403 U002 的排查结论）：
+ *
+ *  17. `access_rejected` 的文案不再断言「一定是请求形状问题」—— 同一报文也可能来自
+ *      账号侧，响应上没有可区分字段；
+ *  18. `access_rejected` 允许**换号重试一次**（不写冷却、不刷新 token、只换一次）：
+ *      池里还有未试过的账号时先换号重发，备号也拒才按端点拒绝抛出，并把各账号的
+ *      失败原因带进消息。`shouldRotateTraeAccount` 的既有判定**不变**（该类别仍然是
+ *      「不该无限轮」），重试由分支自己控制；
+ *  19. 档位防御：`options.reasoningEffort` 只在该模型**声明过**的档位集合内才发
+ *      （实测 `deepseek-v4.1-flash-1214` 是 `light / high / extra_high`，没有 `low`）；
+ *      声明未知时保持原行为。
+ *
+ * 2026-12-28 追加（第 28~29 步，带图 403 的复现结论）：
+ *
+ *  20. 能力覆盖表：`TRAE_TEXT_ONLY_MODELS`（默认 `deepseek-v4.1-flash-1214`）+
+ *      `DSH_TRAE_TEXT_ONLY` 追加，命中即 `['text']`。远端 `display_config.multimodal`
+ *      对该模型说了谎 —— 带图必被上游 403 `access_rejected [U002]`，同一段 `image_url`
+ *      装配在别的模型上不报错；
+ *  21. 历史图剥离：只把**最后一条人类 user 消息**里的图发给上游，更早轮次换成
+ *      `TRAE_AGENT_V3_OLD_IMAGE` 占位文本。上游只认当前轮的图，而失败轮没有 assistant
+ *      收尾，老图会一直算「当前轮」，让之后每条纯文字都继续 403。
+ *
+ * 2026-12-28 补刀（第 30 步）：
+ *
+ *  22. 默认表补上不带 `-1214` 后缀的 `deepseek-v4.1-flash`（真实报障用的就是它），并把
+ *      优先级改回三档：`DSH_TRAE_VISION_MODELS`（显式开）> `DSH_TRAE_TEXT_ONLY` +
+ *      默认表（显式/默认关）> 远端 `multimodal`。只钉不放开等于把用户锁死在纯文本。
+ *
  * Idempotent: 每处替换先看目标文本是否已存在；全部已应用时不改文件。
  *
  * 换行：`pack.js` 同时含 CRLF 与 LF，本脚本只替换命中的锚点区域并保留该区域原有
@@ -1544,6 +1572,9 @@ replaceOnce(
     '}',
   ].join('\n'),
   'trae rotate excludes access rejected',
+  // 第 27 步会重写这段注释（access_rejected 现在允许分支内换号重试一次），届时整段
+  // `to` 不再原样存在；用块内独有的一句做已应用判据。
+  '账号侧那种可能由 stream 分支自己',
 )
 
 // 14. HTTP 分支：端点级拒绝不换号、不冷却、不刷新 token，但**先让 agent task 试一次**
@@ -1587,6 +1618,9 @@ replaceOnce(
     '        // [xdpool-local] traeAgentV3: chat 以业务码 4011 拒绝这个账号时，先问一次',
   ].join('\n'),
   'trae stream access rejected',
+  // 第 25 步会把这块末尾的 `throw` 换成「先换号重试一次」，届时整段 `to` 不再原样
+  // 存在；用块内一句独有的注释做已应用判据，回跑才不会误报锚点丢失。
+  '// 但 chat 被拒不代表 agent task 也被拒',
 )
 
 // 15. 模块作用域的端点级拒绝错误（chat 与 agent task 共用同一套语义）。
@@ -2117,6 +2151,413 @@ replaceOnce(
   if (value === null && schema.nullable === true) return true;`,
   'trae agent v3 required declared before nullable',
   '// 对象类 schema 的 required 声明检查必须在 nullable 之前',
+)
+
+// 24. 2026-12-27：`access_rejected` 的文案不再断言「一定是请求形状问题」。
+//     同一个 403 报文也可能是**账号侧**拒绝（该账号在上游被单独判死），响应上没有可
+//     区分字段。第 25 步的换号重试会把结论带进消息，所以这里加一个可选的 `note`
+//     参数：缺省时与旧调用完全一致（宿主拿到的仍是 INVALID_REQUEST + status 422）。
+replaceOnce(
+  [
+    'function traeAccessRejectedError(model, body, headers) {',
+    '  const retryAfterMs = traeRetryAfterMs(headers);',
+    '  const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;',
+    '  const error = new LlmError8(',
+    '    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——这是上游网关的请求形状校验，不是凭证失效，刷新或重新登录不会恢复${retryAfter}。若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,',
+  ].join('\n'),
+  [
+    'function traeAccessRejectedError(model, body, headers, note = "") {',
+    '  const retryAfterMs = traeRetryAfterMs(headers);',
+    '  const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;',
+    '  const error = new LlmError8(',
+    '    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——可能是账号侧（该账号被上游判为 access_rejected）也可能是端点侧（请求形状不符）拒绝，两者在响应上无法区分；不是凭证失效，刷新或重新登录不会恢复${retryAfter}。${note}若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,',
+  ].join('\n'),
+  'trae access rejected message',
+  '（该账号被上游判为 access_rejected）',
+)
+
+// 25. 2026-12-27：`access_rejected` 允许**换号重试一次**。
+//     403 + `access_rejected [U002]` 原先一律按端点级拒绝收口，理由是「请求形状不对，
+//     换号只会把请求放大到全池」。但 2026-12-27 的实测推翻了单因结论：同一台机器、
+//     同一模型、同一档位（`light` / `high` / `extra_high`）连打 20 余次全部 200，而
+//     报障账号在桌面端稳定 403 —— 同一个报文也可能来自**账号侧**（该账号在上游被
+//     单独拒绝），响应上没有可区分字段。所以：池里还有未试过的账号且未达
+//     `DSH_TRAE_MAX_ROTATE` 时先换一个号重发一次；备号也拒（或无备号）才按端点拒绝
+//     抛出，并把「已换号重试一次」与各账号失败原因写进消息。
+//     **只换一次**、且不写冷却（`recordsTraeRateLimit` 对 access-rejected 为 false）：
+//     判错的代价只是一次多余请求，不会把请求放大到全池，也不会白白丢账号。
+replaceOnce(
+  [
+    '    let emptyRetried = false;',
+    '    let lastStatus = response.status;',
+  ].join('\n'),
+  [
+    '    let emptyRetried = false;',
+    '    // [xdpool-local] access_rejected 只换号重试一次（见下面的分支），不是无限轮。',
+    '    let accessRejectedRotated = false;',
+    '    let lastStatus = response.status;',
+  ].join('\n'),
+  'trae access rejected rotation flag',
+  'let accessRejectedRotated = false;',
+)
+
+replaceOnce(
+  [
+    '          }',
+    '          throw traeAccessRejectedError(options.model, lastErrorText, response.headers);',
+  ].join('\n'),
+  [
+    '          }',
+    '          // [xdpool-local] 2026-12-27：403 + access_rejected 也可能是账号侧拒绝（该账号在上游',
+    '          // 被单独判死），与端点侧请求形状不符在响应上无法区分。池里还有未试过的账号、',
+    '          // 未达 DSH_TRAE_MAX_ROTATE 时先换一个号重发一次；备号也拒（或无备号）才抛出。',
+    '          // 只换一次、不写冷却：这不是账号级限流，不该把请求放大到全池，判错的代价只是',
+    '          // 一次多余请求。换号成功即 continue，本轮由新账号继续走上面的 HTTP/SSE 判定。',
+    '          if (!accessRejectedRotated && this.options.accountPool !== void 0 && canRotate()) {',
+    '            accessRejectedRotated = true;',
+    '            failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));',
+    '            const retried = await this.rotateTraeAccount(options, triedAccounts, currentAccountId, false);',
+    '            if (retried !== void 0) {',
+    '              rotations += 1;',
+    '              credential = retried.credential;',
+    '              currentAccountId = retried.accountId;',
+    '              response = await this.send(credential, body, options);',
+    '              continue;',
+    '            }',
+    '          }',
+    '          const accessRejectedNote = accessRejectedRotated ? `已换号重试一次，备号同样被拒${traeRotateFailureSuffix(failures)}。` : "";',
+    '          throw traeAccessRejectedError(options.model, lastErrorText, response.headers, accessRejectedNote);',
+  ].join('\n'),
+  'trae access rejected rotate once',
+  'accessRejectedNote = accessRejectedRotated ?',
+)
+
+// 26. 2026-12-27：防御性档位校验。`reasoningFor(model).efforts` 是上游声明的可选
+//     档位（实测 `deepseek-v4.1-flash-1214` 是 `light / high / extra_high`，**没有**
+//     `low`）；宿主带一个未声明的档位上来时，网关会按请求形状拒掉整个请求。这里
+//     与 `pack.js` 里另一家适配器的写法对齐（`efforts.includes(...)` 才发），只是
+//     Trae 的声明来自 `reasoningFor`。声明未知（远端元数据没加载）时保持原行为，
+//     不擅自省略 —— 否则会静默丢掉用户选的档位。
+replaceOnce(
+  [
+    '    if (options.reasoningEffort !== void 0) {',
+    '      openaiBody.reasoning_effort = options.reasoningEffort;',
+    '    }',
+  ].join('\n'),
+  [
+    '    const declaredEfforts = this.reasoningFor?.(options.model)?.efforts?.map((effort) => effort.id) ?? [];',
+    '    if (options.reasoningEffort !== void 0 && (declaredEfforts.length === 0 || declaredEfforts.includes(options.reasoningEffort))) {',
+    '      openaiBody.reasoning_effort = options.reasoningEffort;',
+    '    }',
+  ].join('\n'),
+  'trae reasoning effort declared only',
+  'const declaredEfforts = this.reasoningFor?.(',
+)
+
+// 27. 第 25 步改了行为，两处注释必须跟着改，否则下一个人会照着「不换号」维护：
+//     `shouldRotateTraeAccount` 的排除理由，以及 `traeAccessRejectedError` 头上的
+//     「不换号」结论（现在是最多换一次，由 stream 分支自己封顶）。
+replaceOnce(
+  [
+    'function shouldRotateTraeAccount(kind) {',
+    '  // access-rejected 是端点级拒绝而非账号级限流：换号只会把请求放大到全池，',
+    '  // 最终错误还会变成误导性的「所有账号均不可用」。',
+    '  return kind !== "none" && kind !== "access-rejected";',
+  ].join('\n'),
+  [
+    'function shouldRotateTraeAccount(kind) {',
+    '  // access-rejected 不走这条**无限轮换**：它可能只是端点级请求形状问题，全池轮转还会',
+    '  // 把最终错误变成误导性的「所有账号均不可用」。账号侧那种可能由 stream 分支自己',
+    '  // 换号重试一次（`accessRejectedRotated`），那里有明确上限，不经过这里。',
+    '  return kind !== "none" && kind !== "access-rejected";',
+  ].join('\n'),
+  'trae rotate comment after single retry',
+  '不经过这里。',
+)
+
+replaceOnce(
+  '// 端点级拒绝的统一错误：不换号、不写冷却、不刷新 token。码不能用 AUTH（宿主 UI',
+  '// 端点级拒绝的统一错误：不写冷却、不刷新 token、至多换号重试一次（封顶在 stream 分支）。码不能用 AUTH（宿主 UI',
+  'trae access rejected error comment',
+  '至多换号重试一次',
+)
+
+// 28. 2026-12-28：能力覆盖表。远端 `display_config.multimodal` 会骗人 —— 实测
+//     `deepseek-v4.1-flash-1214` 在目录里声明多模态，带图却稳定被上游 403
+//     `access_rejected [U002]`（同一张图在别的模型上不报）。命中覆盖表就直接报纯
+//     文本，DSH 会在附件准入阶段把图换成占位文本，用户看到「当前模型不支持图片」，
+//     而不是整轮对话变成 403。`DSH_TRAE_TEXT_ONLY=id1,id2` 可追加（大小写不敏感，
+//     带 provider 前缀的 id 取最后一段比较）。
+insertOnce(
+  'var TRAE_MAX_MODE_TYPE = 1;',
+  [
+    '',
+    '// [xdpool-local] 2026-12-28 能力覆盖表：远端 multimodal 声明不可信时以这里为准。',
+    '// 实测：deepseek-v4.1-flash-1214 声明多模态，带图必被上游 403 access_rejected [U002]。',
+    'var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash-1214"];',
+    'function traeTextOnlyModel(model) {',
+    '  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";',
+    '  if (raw.length === 0) return false;',
+    '  const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;',
+    '  const extra = typeof process.env.DSH_TRAE_TEXT_ONLY === "string" ? process.env.DSH_TRAE_TEXT_ONLY : "";',
+    '  return [...TRAE_TEXT_ONLY_MODELS, ...extra.split(",")].some((entry) => {',
+    '    const id = String(entry).trim().toLowerCase();',
+    '    if (id.length === 0) return false;',
+    '    const idBare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;',
+    '    return idBare === bare;',
+    '  });',
+    '}',
+  ].join('\n'),
+  '// [xdpool-local] 2026-12-28 能力覆盖表',
+  'trae text only model table',
+  'after',
+)
+
+replaceOnce(
+  [
+    '  inputModalitiesFor(model) {',
+    '    return this.remoteMeta.get(model)?.multimodal === true ? ["text", "image"] : ["text"];',
+  ].join('\n'),
+  [
+    '  inputModalitiesFor(model) {',
+    '    // [xdpool-local] 2026-12-28：覆盖表优先 —— 远端的 multimodal 声明不可信（见',
+    '    // TRAE_TEXT_ONLY_MODELS）。命中即纯文本，图在附件准入阶段就被换成占位文本。',
+    '    if (traeTextOnlyModel(model)) return ["text"];',
+    '    return this.remoteMeta.get(model)?.multimodal === true ? ["text", "image"] : ["text"];',
+  ].join('\n'),
+  'trae modality text only override',
+  // 第 30 步会把这段换成三档 `traeModalityOverride`，届时 `traeTextOnlyModel` 那行不在了；
+  // 用最终态那一行做已应用判据，回跑才不会误报锚点丢失。
+  'if (override === "on") return ["text", "image"];',
+)
+
+// 29. 2026-12-28：历史图剥离。上游只认**当前轮**（最后一条 assistant 之后）的图；
+//     更早轮次的图不仅没用，还是「会话中毒」的成因 —— 失败的一轮没有 assistant 收尾，
+//     之后用户打的字仍属于同一轮，那张老图就一直是「当前轮」的图，于是每条纯文字都
+//     继续 403。所以只把最后一条**人类** user 消息的图发出去（tool 结果转换出来的
+//     user 消息不算），其余换成 `TRAE_AGENT_V3_OLD_IMAGE` 占位文本（V3 通道早就在用
+//     同一句话）。
+replaceOnce(
+  [
+    'function userContentParts4(content, imageUrls) {',
+    '  const parts = [];',
+    '  let hasImage = false;',
+    '  for (const raw of content) {',
+    '    if (typeof raw !== "object" || raw === null) continue;',
+    '    const block = raw;',
+    '    if (block.type === "text") {',
+    '      const text = String(block.text ?? "");',
+    '      if (text.length > 0) parts.push({ type: "text", text });',
+    '      continue;',
+    '    }',
+    '    if (block.type === "image") {',
+    '      hasImage = true;',
+    '      const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));',
+    '      parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });',
+    '      continue;',
+    '    }',
+  ].join('\n'),
+  [
+    'function userContentParts4(content, imageUrls, keepImages = true) {',
+    '  const parts = [];',
+    '  let hasImage = false;',
+    '  for (const raw of content) {',
+    '    if (typeof raw !== "object" || raw === null) continue;',
+    '    const block = raw;',
+    '    if (block.type === "text") {',
+    '      const text = String(block.text ?? "");',
+    '      if (text.length > 0) parts.push({ type: "text", text });',
+    '      continue;',
+    '    }',
+    '    if (block.type === "image") {',
+    '      hasImage = true;',
+    '      // [xdpool-local] 2026-12-28：非当前轮的图换成占位文本，不发给上游。',
+    '      if (!keepImages) {',
+    '        parts.push({ type: "text", text: TRAE_AGENT_V3_OLD_IMAGE });',
+    '        continue;',
+    '      }',
+    '      const url = block.attachment?.attachmentId === void 0 ? void 0 : imageUrls.get(String(block.attachment.attachmentId));',
+    '      parts.push(url === void 0 ? { type: "text", text: "[image unavailable]" } : { type: "image_url", image_url: { url } });',
+    '      continue;',
+    '    }',
+  ].join('\n'),
+  'trae history image placeholder',
+  '// [xdpool-local] 2026-12-28：非当前轮的图换成占位文本，不发给上游。',
+)
+
+replaceOnce(
+  '      const inner = userContentParts4(block.content, imageUrls);',
+  '      const inner = userContentParts4(block.content, imageUrls, keepImages);',
+  'trae tool image keep flag',
+  'userContentParts4(block.content, imageUrls, keepImages)',
+)
+
+replaceOnce(
+  [
+    '  let pendingToolImages = [];',
+    '  const flushToolImages = () => {',
+    '    if (pendingToolImages.length === 0) return;',
+    '    wire.push({',
+    '      role: "user",',
+    '      content: [{ type: "text", text: TOOL_RESULT_IMAGE_TEXT4 }, ...pendingToolImages]',
+    '    });',
+    '    pendingToolImages = [];',
+    '  };',
+    '  for (const message2 of normalized) {',
+  ].join('\n'),
+  [
+    '  let pendingToolImages = [];',
+    '  const flushToolImages = () => {',
+    '    if (pendingToolImages.length === 0) return;',
+    '    wire.push({',
+    '      role: "user",',
+    '      content: [{ type: "text", text: TOOL_RESULT_IMAGE_TEXT4 }, ...pendingToolImages]',
+    '    });',
+    '    pendingToolImages = [];',
+    '  };',
+    '  // [xdpool-local] 2026-12-28：最后一条**人类** user 消息的下标 —— 只有它的图发给上游，',
+    '  // 其余换成占位文本（tool 结果转换出来的 user 消息不算「人类」，否则一张图配一次工具调用',
+    '  // 就会把当前轮的图判成历史图）。',
+    '  let lastUserIndex = -1;',
+    '  for (let index = 0; index < normalized.length; index += 1) {',
+    '    const candidate = normalized[index];',
+    '    if (candidate.role !== "user") continue;',
+    '    const blocks = Array.isArray(candidate.content) ? candidate.content : [];',
+    '    const onlyToolResults = blocks.length > 0 && blocks.every((block) => typeof block === "object" && block !== null && block.type === "tool-result");',
+    '    if (!onlyToolResults) lastUserIndex = index;',
+    '  }',
+    '  for (let messageIndex = 0; messageIndex < normalized.length; messageIndex += 1) {',
+    '    const message2 = normalized[messageIndex];',
+  ].join('\n'),
+  'trae serialize last user index',
+  'let lastUserIndex = -1;',
+)
+
+replaceOnce(
+  '    const parts = imageUrls === void 0 ? void 0 : userContentParts4(outerContent, imageUrls);',
+  '    const parts = imageUrls === void 0 ? void 0 : userContentParts4(outerContent, imageUrls, messageIndex === lastUserIndex);',
+  'trae serialize user parts keep flag',
+  'userContentParts4(outerContent, imageUrls, messageIndex === lastUserIndex)',
+)
+
+replaceOnce(
+  '      const innerParts = imageUrls === void 0 ? void 0 : Array.isArray(result.content) ? userContentParts4(result.content, imageUrls) : void 0;',
+  '      const innerParts = imageUrls === void 0 ? void 0 : Array.isArray(result.content) ? userContentParts4(result.content, imageUrls, messageIndex === lastUserIndex) : void 0;',
+  'trae serialize tool parts keep flag',
+  'userContentParts4(result.content, imageUrls, messageIndex === lastUserIndex)',
+)
+
+// 30. 2026-12-28 补刀：默认表补上**不带 `-1214` 后缀**的 `deepseek-v4.1-flash`
+//     （真实报障用的就是这个 id，只钉 `-1214` 等于没钉），并把「手动开启」提到最高
+//     优先级：`DSH_TRAE_VISION_MODELS`（显式 ON）> `DSH_TRAE_TEXT_ONLY` + 默认表
+//     （显式/默认 OFF）> 远端 `multimodal`。与 `src/catalog.ts` 里 WorkBuddy 的口径
+//     一致（开着优先于关掉，关掉优先于上游声明），这样上游恢复后用户能自己开回来。
+replaceOnce(
+  [
+    'var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash-1214"];',
+    'function traeTextOnlyModel(model) {',
+    '  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";',
+    '  if (raw.length === 0) return false;',
+    '  const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;',
+    '  const extra = typeof process.env.DSH_TRAE_TEXT_ONLY === "string" ? process.env.DSH_TRAE_TEXT_ONLY : "";',
+    '  return [...TRAE_TEXT_ONLY_MODELS, ...extra.split(",")].some((entry) => {',
+    '    const id = String(entry).trim().toLowerCase();',
+    '    if (id.length === 0) return false;',
+    '    const idBare = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;',
+    '    return idBare === bare;',
+    '  });',
+    '}',
+  ].join('\n'),
+  [
+    '// 实测报障用的是不带 -1214 后缀的 id，两个都要钉。',
+    'var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"];',
+    'function traeEnvModelList(name) {',
+    '  const raw = typeof process.env[name] === "string" ? process.env[name] : "";',
+    '  return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);',
+    '}',
+    '// provider 前缀（`trae/xxx`）与大小写都不参与比较。',
+    'function traeBareModelId(model) {',
+    '  const raw = typeof model === "string" ? model.trim().toLowerCase() : "";',
+    '  return raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;',
+    '}',
+    'function traeModelListed(model, ids) {',
+    '  const bare = traeBareModelId(model);',
+    '  if (bare.length === 0) return false;',
+    '  return ids.some((entry) => traeBareModelId(entry) === bare);',
+    '}',
+    '// 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，',
+    '// 否则上游恢复视觉后用户没有任何办法改回来。',
+    'function traeModalityOverride(model) {',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];',
+    '  if (traeModelListed(model, off)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  'trae modality override three tiers',
+  'function traeModalityOverride(model) {',
+)
+
+replaceOnce(
+  [
+    '    // [xdpool-local] 2026-12-28：覆盖表优先 —— 远端的 multimodal 声明不可信（见',
+    '    // TRAE_TEXT_ONLY_MODELS）。命中即纯文本，图在附件准入阶段就被换成占位文本。',
+    '    if (traeTextOnlyModel(model)) return ["text"];',
+  ].join('\n'),
+  [
+    '    // [xdpool-local] 2026-12-28：手动开关优先于默认表和远端声明（见 traeModalityOverride）。',
+    '    // 「关」的时候图在附件准入阶段就被换成占位文本，不会走到上游。',
+    '    const override = traeModalityOverride(model);',
+    '    if (override === "on") return ["text", "image"];',
+    '    if (override === "off") return ["text"];',
+  ].join('\n'),
+  'trae modality override applied',
+  'if (override === "on") return ["text", "image"];',
+)
+
+// 31. 2026-12-29：卡片上的逐模型视觉开关要能透到这里。
+//
+//     `inputModalitiesFor()` 是**宿主的附件准入闸门**：不声明 `image`，图片在
+//     入库阶段就被拒，请求根本不会到上游。而这个判定住在 channel-pack 的 bundle
+//     里，插件设置传不进来 —— 唯一的同进程通道是 `process.env`，插件侧写、这里
+//     读，因此新增两个只有插件会写的变量：
+//
+//       DSH_XDPOOL_TRAE_VISION_ON   卡片上「手动开启」的模型
+//       DSH_XDPOOL_TRAE_VISION_OFF  卡片上「手动关闭」的模型
+//
+//     五档优先级（与 `src/model-visibility.ts` 一字不差）：
+//       运维环境变量（ON 后 OFF）> 卡片手动开启 > 卡片手动关闭 > 默认覆盖表 > 远端
+//
+//     刻意不复用 `DSH_TRAE_VISION_MODELS` / `DSH_TRAE_TEXT_ONLY`：那两个是给运维
+//     留的手动开关，优先级必须高于卡片 —— 把 UI 的值写进去等于悄悄覆盖用户的设置。
+replaceOnce(
+  [
+    'function traeModalityOverride(model) {',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  const off = [...traeEnvModelList("DSH_TRAE_TEXT_ONLY"), ...TRAE_TEXT_ONLY_MODELS];',
+    '  if (traeModelListed(model, off)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  [
+    'function traeModalityOverride(model) {',
+    '  // [xdpool-local] 2026-12-29：五档优先级（运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端），',
+    '  // 卡片的两个变量由 src/index.ts 的 syncTraeVisionEnv 写进同一个进程的环境。',
+    '  // 1) 运维环境变量：显式 ON 压过显式 OFF（设了 ON 就是要开）。',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_TRAE_TEXT_ONLY"))) return "off";',
+    '  // 2) 卡片上的逐模型开关（插件写进同一个进程的环境变量，见 src/index.ts',
+    '  //    syncTraeVisionEnv）。手动开启必须能压过下面的默认表，否则上游恢复视觉后',
+    '  //    用户没有任何办法改回来。',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_ON"))) return "on";',
+    '  if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_OFF"))) return "off";',
+    '  // 3) 默认覆盖表：远端 multimodal 不可信（见 TRAE_TEXT_ONLY_MODELS）。',
+    '  if (traeModelListed(model, TRAE_TEXT_ONLY_MODELS)) return "off";',
+    '  return void 0;',
+    '}',
+  ].join('\n'),
+  'trae modality override reads the card',
+  'DSH_XDPOOL_TRAE_VISION_ON',
 )
 
 if (!changed) {
