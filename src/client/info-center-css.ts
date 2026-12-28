@@ -626,6 +626,9 @@ export const INFO_CENTER_CSS = `
 }
 .app .ic-asset-head:hover{background:var(--surface-2)}
 .app .ic-asset-head:disabled{cursor:default;opacity:1}
+/* 静态横幅（Marvis 的 token 资产）：没有展开表，就别给 hover 高亮假装能点。 */
+.app .ic-asset[data-static="true"] .ic-asset-head,
+.app .ic-asset[data-static="true"] .ic-asset-head:hover{background:transparent;cursor:default}
 .app .ic-asset-main{display:flex;align-items:baseline;gap:6px;flex:0 0 auto;min-width:0}
 .app .ic-asset-k{font-size:var(--fs-xs);color:var(--muted);white-space:nowrap}
 .app .ic-asset-total{font-size:26px;line-height:1.1;font-weight:700;letter-spacing:-.02em}

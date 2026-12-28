@@ -4890,6 +4890,203 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
             收进 ⚙ 管理：前台只留通用的账号信息卡，避免同一账号出现两份。
           */}
           {regionCards?.(chosen)}
+          {/* Marvis 的「资产」是 token，不是积分：口径写一行在管理页顶部，首屏靠标签行说明。 */}
+          {isMarvis ? (
+            <p className="note ic-note">
+              {'这个渠道按 token 计，不是积分：每个账号每天 1,000 万 token，资产横幅与账号卡上的数字都是 token。'}
+            </p>
+          ) : null}
+          {/*
+            本地签名组件：四个文件是腾讯客户端自带的二进制，插件包里不带它们。
+            没装过客户端就给出安装指引；缓存完成后明确告诉用户可以卸载。
+          */}
+          {isMarvis && marvisNative !== undefined ? (
+            <div className="banner">
+              <span className="banner-body">
+                <span className="banner-t">
+                  {marvisNative.ready
+                    ? (marvisNative.source === undefined
+                        ? '签名组件已就绪'
+                        : (t?.('channelpool.marvisNativeReady')
+                          ?? '签名组件已缓存到本地，现在可以卸载 Marvis 客户端。'))
+                    : marvisNative.platform !== 'win32'
+                      ? (marvisNative.reason ?? '腾讯 Marvis 本地签名组件目前仅支持 Windows 端')
+                      : '本地签名组件未就绪'}
+                </span>
+                {marvisNative.ready ? null : (
+                  <span className="banner-d">
+                    {marvisNative.platform !== 'win32'
+                      ? '非 Windows 端没有原生组件：auto / native 会在发出前中止并提示；不会使用随机票。'
+                      : (t?.('channelpool.marvisNativeMissing')
+                        ?? '请先安装一次腾讯 Marvis 客户端（无需打开）。本插件登录并缓存组件后，即可把它卸载。')}
+                  </span>
+                )}
+                {marvisNative.ready || marvisNative.platform !== 'win32' ? null : (
+                  <span
+                    className="banner-d"
+                    style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}
+                  >
+                    <span>
+                      {marvisNative.missing.length === 0 ? '' : `缺少：${marvisNative.missing.join(' / ')}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="tiny"
+                      disabled={marvisNativeChecking}
+                      onClick={() => {
+                        setMarvisNativeChecking(true)
+                        void readMarvisNative(true).then((next) => {
+                          if (!mountedRef.current) return
+                          setMarvisNative(next)
+                          setMarvisNativeChecking(false)
+                        })
+                      }}
+                    >
+                      {marvisNativeChecking
+                        ? (t?.('channelpool.marvisNativeChecking') ?? '检测中…')
+                        : (t?.('channelpool.marvisNativeRecheck') ?? '重新检测')}
+                    </button>
+                  </span>
+                )}
+                {marvisNative.ready && marvisNative.dir !== '' ? (
+                  <span className="banner-d">{`缓存目录：${marvisNative.dir}`}</span>
+                ) : null}
+              </span>
+            </div>
+          ) : null}
+
+          {/*
+            Marvis 首行改写：上游按「身份词」过滤 system 首行，被拦时答 4100406。
+            两个开关与 magpie-marvis 一一对应；文本留空就用内置兜底句。
+          */}
+          {isMarvis && marvisFirstLine !== undefined ? (
+            <div className="banner">
+              <span className="banner-body">
+                <span className="banner-t">
+                  {t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+                </span>
+                <span
+                  className="banner-d"
+                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+                >
+                  <select
+                    className="tiny"
+                    aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+                    value={marvisFirstLine.mode}
+                    disabled={isBusy}
+                    onChange={(event) => {
+                      const mode = event.target.value
+                      if (mode !== 'off' && mode !== 'blocked' && mode !== 'always') return
+                      setMarvisFirstLine({ ...marvisFirstLine, mode })
+                      void saveMarvisFirstLine({ mode }).then((next) => {
+                        if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                      })
+                    }}
+                  >
+                    <option value="off">{t?.('channelpool.marvisFirstLineOff') ?? '不改写'}</option>
+                    <option value="blocked">
+                      {t?.('channelpool.marvisFirstLineBlocked') ?? '被上游拒绝时兜底重发（4100406）'}
+                    </option>
+                    <option value="always">
+                      {t?.('channelpool.marvisFirstLineAlways') ?? '每个请求都改写'}
+                    </option>
+                  </select>
+                  <input
+                    className="tiny"
+                    type="text"
+                    value={marvisFirstLine.text}
+                    placeholder={marvisFirstLine.effective}
+                    aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
+                    style={{ minWidth: 280, flex: '1 1 280px' }}
+                    disabled={isBusy}
+                    onChange={(event) => { setMarvisFirstLine({ ...marvisFirstLine, text: event.target.value }) }}
+                    onBlur={(event) => {
+                      const text = event.target.value
+                      void saveMarvisFirstLine({ text }).then((next) => {
+                        if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                      })
+                    }}
+                  />
+                </span>
+                <span className="banner-d">
+                  {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
+                    ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
+                </span>
+                {/*
+                  uskey 生成方式：auto / native；旧设置里的 local 按 auto 处理。
+                  状态文字来自后端实际探测结果；本地生成会明确提示「上游通常会以 4100404 拒绝」，
+                  不让用户误以为本地票等同于官方 SDK 现签。
+                */}
+                <span
+                  className="banner-d"
+                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+                >
+                  <span>{t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}</span>
+                  <select
+                    className="tiny"
+                    aria-label={t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}
+                    value={marvisFirstLine.uskeyMode}
+                    disabled={isBusy}
+                    onChange={(event) => {
+                      const uskeyMode = event.target.value
+                      if (uskeyMode !== 'auto' && uskeyMode !== 'native') return
+                      setMarvisFirstLine({ ...marvisFirstLine, uskeyMode })
+                      void saveMarvisFirstLine({ uskeyMode }).then((next) => {
+                        if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                      })
+                    }}
+                  >
+                    <option value="auto">
+                      {t?.('channelpool.marvisUskeyAuto') ?? '自动（仅原生组件；缺失时中止并诊断）'}
+                    </option>
+                    <option value="native">{t?.('channelpool.marvisUskeyNative') ?? '仅原生组件'}</option>
+                  </select>
+                  {marvisFirstLine.uskey === undefined ? null : marvisFirstLine.uskey.active === 'native' ? (
+                    <span>
+                      {t?.('channelpool.marvisUskeyActiveNative', { dir: marvisFirstLine.uskey.nativeDir })
+                        ?? `当前：原生组件现签（${marvisFirstLine.uskey.nativeDir}）`}
+                    </span>
+                  ) : (
+                    <span>
+                      {t?.('channelpool.marvisUskeyUnavailable', { reason: marvisFirstLine.uskey.reason })
+                        ?? `当前：无法使用原生出票（${marvisFirstLine.uskey.reason}），请求会在发出前中止`}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className="banner-d"
+                  style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
+                >
+                  <span>单号软上限轮换</span>
+                  <select
+                    className="tiny"
+                    aria-label="Marvis 单号软上限轮换阈值"
+                    value={String(marvisFirstLine.softCapTokens)}
+                    disabled={isBusy}
+                    onChange={(event) => {
+                      const nextCap = Number(event.target.value)
+                      if (!Number.isFinite(nextCap) || nextCap < 0) return
+                      setMarvisFirstLine({ ...marvisFirstLine, softCapTokens: nextCap })
+                      void saveMarvisFirstLine({ softCapTokens: nextCap }).then((next) => {
+                        if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
+                      })
+                    }}
+                  >
+                    <option value="0">关闭（按顺序故障转移）</option>
+                    <option value="2000000">200 万 token 后切换</option>
+                    <option value="4000000">400 万 token 后切换</option>
+                    <option value="6000000">600 万 token 后切换</option>
+                    <option value="8000000">800 万 token 后切换</option>
+                  </select>
+                  <span>
+                    {marvisFirstLine.softCapTokens > 0
+                      ? `单号用满 ${wanDigits(marvisFirstLine.softCapTokens)} 万 token 自动切下一个，全员达标后轮询剩余额度`
+                      : '未设置软上限，多账号按顺序使用并在限流/风控/满额时自动切换'}
+                  </span>
+                </span>
+              </span>
+            </div>
+          ) : null}
           <div className="ic-policies">
           <div className="policy">
             <span className="policy-k">
@@ -5019,8 +5216,15 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           </div>
         </section>
   )
-  /** 管理子视图：详情列整体切换，不与资产卡/账号/模型同屏。 */
-  if (manageOpen && !isMarvis) {
+  /**
+    管理子视图：详情列整体切换，不与资产卡/账号/模型同屏。
+
+    Marvis 以前是唯一的例外（管理开关对它不生效）：签名组件、首行改写、uskey
+    方式、软上限轮换这些极低频设置平铺在正文里，顶栏连 ⚙ 管理 都没有。结果是
+    同一条「渠道详情」在 Marvis 上比 Trae 多出几块常驻大框、顶栏少一颗按钮。
+    现在这些设置搬进管理页，入口与其它渠道一致。
+  */
+  if (manageOpen) {
     return (
       <>
         {list}
@@ -5063,19 +5267,17 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           )}
         </div>
         <div className="mhead-actions ic-mhead-actions">
-          {isMarvis ? null : (
-            <button
-              type="button"
-              className="ic-btn"
-              aria-expanded={manageOpen}
-              onClick={() => {
-                setActionsOpen(false)
-                setManageOpen(open => !open)
-              }}
-            >
-              <span aria-hidden="true">⚙</span>{manageOpen ? '收起管理' : '管理'}
-            </button>
-          )}
+          <button
+            type="button"
+            className="ic-btn"
+            aria-expanded={manageOpen}
+            onClick={() => {
+              setActionsOpen(false)
+              setManageOpen(open => !open)
+            }}
+          >
+            <span aria-hidden="true">⚙</span>{manageOpen ? '收起管理' : '管理'}
+          </button>
           <div className="ic-actions">
             <button
               ref={actionsButtonRef}
@@ -5165,249 +5367,49 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         )}
         {notice === undefined ? null : <p className="hint" role="status"><b>提示</b><span>{notice}</span></p>}
 
-        {isMarvis ? (
-          <div className="banner">
-            <span className="banner-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 3v12M8 11l4 4 4-4" /><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" /></svg>
-            </span>
-            <span className="banner-body">
-              <span className="banner-t">这个渠道按 token 计，不是积分</span>
-              <span className="banner-d">
-                {`每个账号每天 1,000 万 token，${marvisResetText(marvisReset)}。所以卡片上画的是 token 用量条，不是积分数字。`}
-              </span>
-            </span>
-          </div>
-        ) : null}
-
         {/*
-          本地签名组件：四个文件是腾讯客户端自带的二进制，插件包里不带它们。
-          没装过客户端就给出安装指引；缓存完成后明确告诉用户可以卸载。
-        */}
-        {isMarvis && marvisNative !== undefined ? (
-          <div className="banner">
-            <span className="banner-body">
-              <span className="banner-t">
-                {marvisNative.ready
-                  ? (marvisNative.source === undefined
-                      ? '签名组件已就绪'
-                      : (t?.('channelpool.marvisNativeReady')
-                        ?? '签名组件已缓存到本地，现在可以卸载 Marvis 客户端。'))
-                  : marvisNative.platform !== 'win32'
-                    ? (marvisNative.reason ?? '腾讯 Marvis 本地签名组件目前仅支持 Windows 端')
-                    : '本地签名组件未就绪'}
-              </span>
-              {marvisNative.ready ? null : (
-                <span className="banner-d">
-                  {marvisNative.platform !== 'win32'
-                    ? '非 Windows 端没有原生组件：auto / native 会在发出前中止并提示；不会使用随机票。'
-                    : (t?.('channelpool.marvisNativeMissing')
-                      ?? '请先安装一次腾讯 Marvis 客户端（无需打开）。本插件登录并缓存组件后，即可把它卸载。')}
-                </span>
-              )}
-              {marvisNative.ready || marvisNative.platform !== 'win32' ? null : (
-                <span
-                  className="banner-d"
-                  style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}
-                >
-                  <span>
-                    {marvisNative.missing.length === 0 ? '' : `缺少：${marvisNative.missing.join(' / ')}`}
-                  </span>
-                  <button
-                    type="button"
-                    className="tiny"
-                    disabled={marvisNativeChecking}
-                    onClick={() => {
-                      setMarvisNativeChecking(true)
-                      void readMarvisNative(true).then((next) => {
-                        if (!mountedRef.current) return
-                        setMarvisNative(next)
-                        setMarvisNativeChecking(false)
-                      })
-                    }}
-                  >
-                    {marvisNativeChecking
-                      ? (t?.('channelpool.marvisNativeChecking') ?? '检测中…')
-                      : (t?.('channelpool.marvisNativeRecheck') ?? '重新检测')}
-                  </button>
-                </span>
-              )}
-              {marvisNative.ready && marvisNative.dir !== '' ? (
-                <span className="banner-d">{`缓存目录：${marvisNative.dir}`}</span>
-              ) : null}
-            </span>
-          </div>
-        ) : null}
+          信息中心资产横幅：与其它渠道同一骨架（.ic-asset：一个主数字 + 三个指标）。
 
-        {/*
-          Marvis 首行改写：上游按「身份词」过滤 system 首行，被拦时答 4100406。
-          两个开关与 magpie-marvis 一一对应；文本留空就用内置兜底句。
-        */}
-        {isMarvis && marvisFirstLine !== undefined ? (
-          <div className="banner">
-            <span className="banner-body">
-              <span className="banner-t">
-                {t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
-              </span>
-              <span
-                className="banner-d"
-                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
-              >
-                <select
-                  className="tiny"
-                  aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
-                  value={marvisFirstLine.mode}
-                  disabled={isBusy}
-                  onChange={(event) => {
-                    const mode = event.target.value
-                    if (mode !== 'off' && mode !== 'blocked' && mode !== 'always') return
-                    setMarvisFirstLine({ ...marvisFirstLine, mode })
-                    void saveMarvisFirstLine({ mode }).then((next) => {
-                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
-                    })
-                  }}
-                >
-                  <option value="off">{t?.('channelpool.marvisFirstLineOff') ?? '不改写'}</option>
-                  <option value="blocked">
-                    {t?.('channelpool.marvisFirstLineBlocked') ?? '被上游拒绝时兜底重发（4100406）'}
-                  </option>
-                  <option value="always">
-                    {t?.('channelpool.marvisFirstLineAlways') ?? '每个请求都改写'}
-                  </option>
-                </select>
-                <input
-                  className="tiny"
-                  type="text"
-                  value={marvisFirstLine.text}
-                  placeholder={marvisFirstLine.effective}
-                  aria-label={t?.('channelpool.marvisFirstLine') ?? 'Marvis 系统提示首行'}
-                  style={{ minWidth: 280, flex: '1 1 280px' }}
-                  disabled={isBusy}
-                  onChange={(event) => { setMarvisFirstLine({ ...marvisFirstLine, text: event.target.value }) }}
-                  onBlur={(event) => {
-                    const text = event.target.value
-                    void saveMarvisFirstLine({ text }).then((next) => {
-                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
-                    })
-                  }}
-                />
-              </span>
-              <span className="banner-d">
-                {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
-                  ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
-              </span>
-              {/*
-                uskey 生成方式：auto / native；旧设置里的 local 按 auto 处理。
-                状态文字来自后端实际探测结果；本地生成会明确提示「上游通常会以 4100404 拒绝」，
-                不让用户误以为本地票等同于官方 SDK 现签。
-              */}
-              <span
-                className="banner-d"
-                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
-              >
-                <span>{t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}</span>
-                <select
-                  className="tiny"
-                  aria-label={t?.('channelpool.marvisUskeyMode') ?? 'Marvis uskey 生成方式'}
-                  value={marvisFirstLine.uskeyMode}
-                  disabled={isBusy}
-                  onChange={(event) => {
-                    const uskeyMode = event.target.value
-                    if (uskeyMode !== 'auto' && uskeyMode !== 'native') return
-                    setMarvisFirstLine({ ...marvisFirstLine, uskeyMode })
-                    void saveMarvisFirstLine({ uskeyMode }).then((next) => {
-                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
-                    })
-                  }}
-                >
-                  <option value="auto">
-                    {t?.('channelpool.marvisUskeyAuto') ?? '自动（仅原生组件；缺失时中止并诊断）'}
-                  </option>
-                  <option value="native">{t?.('channelpool.marvisUskeyNative') ?? '仅原生组件'}</option>
-                </select>
-                {marvisFirstLine.uskey === undefined ? null : marvisFirstLine.uskey.active === 'native' ? (
-                  <span>
-                    {t?.('channelpool.marvisUskeyActiveNative', { dir: marvisFirstLine.uskey.nativeDir })
-                      ?? `当前：原生组件现签（${marvisFirstLine.uskey.nativeDir}）`}
-                  </span>
-                ) : (
-                  <span>
-                    {t?.('channelpool.marvisUskeyUnavailable', { reason: marvisFirstLine.uskey.reason })
-                      ?? `当前：无法使用原生出票（${marvisFirstLine.uskey.reason}），请求会在发出前中止`}
-                  </span>
-                )}
-              </span>
-              <span
-                className="banner-d"
-                style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}
-              >
-                <span>单号软上限轮换</span>
-                <select
-                  className="tiny"
-                  aria-label="Marvis 单号软上限轮换阈值"
-                  value={String(marvisFirstLine.softCapTokens)}
-                  disabled={isBusy}
-                  onChange={(event) => {
-                    const nextCap = Number(event.target.value)
-                    if (!Number.isFinite(nextCap) || nextCap < 0) return
-                    setMarvisFirstLine({ ...marvisFirstLine, softCapTokens: nextCap })
-                    void saveMarvisFirstLine({ softCapTokens: nextCap }).then((next) => {
-                      if (next !== undefined && mountedRef.current) setMarvisFirstLine(next)
-                    })
-                  }}
-                >
-                  <option value="0">关闭（按顺序故障转移）</option>
-                  <option value="2000000">200 万 token 后切换</option>
-                  <option value="4000000">400 万 token 后切换</option>
-                  <option value="6000000">600 万 token 后切换</option>
-                  <option value="8000000">800 万 token 后切换</option>
-                </select>
-                <span>
-                  {marvisFirstLine.softCapTokens > 0
-                    ? `单号用满 ${wanDigits(marvisFirstLine.softCapTokens)} 万 token 自动切下一个，全员达标后轮询剩余额度`
-                    : '未设置软上限，多账号按顺序使用并在限流/风控/满额时自动切换'}
-                </span>
-              </span>
-            </span>
-          </div>
-        ) : null}
-
-        {/*
-          信息中心状态条：强制单行三列（Marvis 沿用同一骨架）。
-          积分是最大数字；今日领取靠语义色一眼判断"要不要点"；模型只报已开/总数。
+          Marvis 的「资产」是 token：今日可用是主数字，今日用量 / 每日总量 /
+          重置倒计时是三个指标。不画逐账号展开表 —— 每个账号自己的用量条
+          就在下面的账号卡上，重复一份只会让首屏变长。
         */}
         {isMarvis ? (
-          <div className="ic-metrics">
-            <div className="ic-metric">
-              <span className="ic-metric-k">账号</span>
-              <span className="ic-metric-v num">{String(accounts.length)}</span>
-            </div>
-            <div className="ic-metric">
-              <span className="ic-metric-k">今日用量</span>
-              <span className="ic-metric-v num">
-                {marvisPending ? '…' : groupDigits(marvisUsed)}
-                <span className="ic-metric-u">token</span>
-              </span>
-              {marvisPending ? null : (
-                <span className="ic-metric-sub">
-                  {marvisRows.length === 0
-                    ? '用量还没读到'
-                    : marvisUsedCount === 0
-                      ? `${String(marvisRows.length)} 个账号都还没用`
-                      : `${String(marvisUsedCount)}/${String(marvisRows.length)} 个账号已用`}
+          <section className="ic-asset" data-static="true">
+            <div className="ic-asset-head">
+              <span className="ic-asset-main">
+                <span className="ic-asset-k">今日可用</span>
+                <span className="ic-asset-total num">
+                  {marvisPending ? '…' : marvisRows.length === 0 ? '—' : wanDigits(marvisAvailable)}
                 </span>
-              )}
-            </div>
-            <div className="ic-metric">
-              <span className="ic-metric-k">今日可用</span>
-              <span className="ic-metric-v num">
-                {marvisPending ? '…' : marvisRows.length === 0 ? '—' : wanDigits(marvisAvailable)}
-                <span className="ic-metric-u">{`/ ${wanDigits(marvisTotal)} 万`}</span>
+                <span className="ic-asset-unit">{`/ ${wanDigits(marvisTotal)} 万 token`}</span>
               </span>
-              {marvisPending ? null : (
-                <span className="ic-metric-sub" title={marvisResetTitle(marvisReset)}>{marvisResetText(marvisReset)}</span>
-              )}
+              <span className="ic-asset-metrics">
+                <span className="ic-asset-metric">
+                  <span className="ic-asset-mk">今日用量</span>
+                  <b className="ic-asset-mv num">
+                    {marvisPending ? '…' : `${groupDigits(marvisUsed)} token`}
+                  </b>
+                </span>
+                <span className="ic-asset-metric">
+                  <span className="ic-asset-mk">已用账号</span>
+                  <b className="ic-asset-mv num">
+                    {marvisPending
+                      ? '…'
+                      : marvisRows.length === 0
+                        ? '未读到'
+                        : `${String(marvisUsedCount)}/${String(marvisRows.length)}`}
+                  </b>
+                </span>
+                <span className="ic-asset-metric">
+                  <span className="ic-asset-mk">重置</span>
+                  <b className="ic-asset-mv" title={marvisResetTitle(marvisReset)}>
+                    {marvisResetText(marvisReset)}
+                  </b>
+                </span>
+              </span>
             </div>
-          </div>
+          </section>
         ) : (
           /*
             唯一一张通栏资产卡。总积分是主数字；永久/临期/最近过期是
@@ -5474,8 +5476,28 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           </section>
         )}
 
-        {/* 只读策略标签：点任意一枚直接展开 ⚙ 管理，平时不占版面 */}
-        {isMarvis ? null : (
+        {/* 只读标签行：策略 / 自动签 / 今日已签；Marvis 换成口径与软上限说明 */}
+        {isMarvis ? (
+          <div className="ic-chips">
+            <span className="ic-chip">按 token 计，不是积分</span>
+            <span className="ic-chip">{`每账号 ${wanDigits(MARVIS_DAILY_TOKENS)} 万 token / 天`}</span>
+            <span className="ic-chip"
+              data-tone={marvisPending || marvisRows.length === 0 ? 'warn' : undefined}>
+              {marvisRows.length === 0
+                ? (marvisPending ? '正在读取各账号用量…' : '用量还没读到')
+                : marvisUsedCount === 0
+                  ? `${String(marvisRows.length)} 个账号都还没用`
+                  : `${String(marvisUsedCount)}/${String(marvisRows.length)} 个账号今日已用`}
+            </span>
+            {(marvisFirstLine?.softCapTokens ?? 0) > 0 ? (
+              <span className="ic-chip">
+                {`软上限 ${wanDigits(marvisFirstLine?.softCapTokens ?? 0)} 万 / 号`}
+              </span>
+            ) : (
+              <span className="ic-chip">未设软上限</span>
+            )}
+          </div>
+        ) : (
           <div className="ic-chips">
             <span className="ic-chip">
               {`策略：${MODE_LABEL[mode](t)}${modeIsOwn(channel.id) ? '' : '（跟随全局）'}`}
@@ -5551,66 +5573,119 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   /* 剩不到一成就换警示色：今天快用完了 */
                   const low = quota !== undefined && quota.error === undefined && total > 0
                     && quota.available / total < 0.1
+                  /* 软上限：单号用满这么多 token 就轮到下一个号 */
+                  const softCap = marvisFirstLine?.softCapTokens ?? 0
+                  const deleteArmed = armedDelete === deleteKey
+                  const deleting = deletingKey === deleteKey
+                  /*
+                    三态：查询失败 / 今日已满（或已过软上限）/ 正常。
+                    「读取中」只在确实还没读到用量时出现 —— 读不到余额的号
+                    不许画成「正常」，那会让人以为它没事。
+                  */
+                  const stateTone = quota?.error !== undefined || quota === undefined
+                    ? 'off'
+                    : total > 0 && quota.used >= total ? 'err' : 'ok'
+                  const stateText = quota?.error !== undefined
+                    ? '查询失败'
+                    : quota === undefined
+                      ? (marvisPending ? '读取中' : '用量未读到')
+                      : total > 0 && quota.used >= total
+                        ? '今日已满'
+                        : softCap > 0 && quota.used >= softCap ? `已满 ${wanDigits(softCap)} 万` : '正常'
                   return (
-                    <article key={account.id} className="acct">
-                      <div className="acct-head">
-                        <span className="acct-dot" aria-hidden="true"
-                          style={quota?.error === undefined ? undefined : { background: 'var(--warn)' }} />
-                        <span className="acct-name" title={shown.full}>{name}</span>
-                        {shown.tail === undefined ? null : (
-                          <span className="num" style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', flex: '0 0 auto' }}>
-                            {`…${shown.tail}`}
-                          </span>
-                        )}
-                        <span className="login-kind">Marvis 令牌</span>
-                        {quota !== undefined && quota.error === undefined && total > 0 && quota.used >= total ? (
-                          <span className="pill" data-tone="err">今日已满</span>
-                        ) : quota !== undefined && quota.error === undefined && (marvisFirstLine?.softCapTokens ?? 0) > 0 && quota.used >= (marvisFirstLine?.softCapTokens ?? 0) ? (
-                          <span className="pill" data-tone="ok">{`已满 ${wanDigits(marvisFirstLine?.softCapTokens ?? 0)} 万`}</span>
+                    <article key={account.id} className="acct ic-acct"
+                      data-menu={accountMenuKey === deleteKey ? 'true' : undefined}>
+                      {/*
+                        液位条与积分卡同一套骨架，但刻度是「今天已经用掉多少」：
+                        Marvis 的额度每天重新发，用满就没了。剩不到一成换琥珀色。
+                      */}
+                      <span className="ic-acct-gauge" aria-hidden="true">
+                        {usedPct > 0 ? (
+                          <span className={low ? 'ic-acct-gauge-exp' : 'ic-acct-gauge-perm'}
+                            style={{ width: `${String(Math.max(usedPct, 1))}%` }} />
                         ) : null}
-                      </div>
-                      <div className="quota">
-                        <div className="quota-bar" data-low={low ? 'true' : undefined}>
-                          <span style={{ width: `${String(Math.max(usedPct, 1))}%` }} />
-                        </div>
-                        <div className="quota-text">
-                          {quota?.error !== undefined ? (
-                            <span className="acct-k" data-tone="err" title={quota.error}
-                              style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                              {quota.error}
+                      </span>
+                      <div className="ic-acct-body">
+                        <div className="acct-head ic-acct-head">
+                          <span className="acct-dot" aria-hidden="true"
+                            style={quota?.error === undefined
+                              ? (quota !== undefined && total > 0 && quota.used >= total
+                                ? { background: 'var(--danger)' }
+                                : undefined)
+                              : { background: 'var(--warn)' }} />
+                          <span className="acct-name" title={shown.full}>{name}</span>
+                          {shown.tail === undefined ? null : (
+                            <span className="num" style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)', flex: '0 0 auto' }}>
+                              {`…${shown.tail}`}
                             </span>
-                          ) : (
-                            <>
-                              <span className="quota-used" style={{ color: 'var(--text)', fontWeight: 600 }}>
-                                {quota === undefined ? (marvisPending ? '…' : '—') : wanDigits(quota.used)}
-                              </span>
-                              <span className="quota-total">{`/ ${wanDigits(total)} 万 token`}</span>
-                            </>
                           )}
-                          <span className="quota-reset" title={marvisResetTitle(quota?.resetAt)}>
-                            {marvisResetText(quota?.resetAt)}
+                          <span className="ic-acct-state" data-tone={stateTone}
+                            title={quota?.error === undefined ? undefined : quota.error}>
+                            {stateText}
                           </span>
+                          {/* 没有启停开关：⋯ 自己靠右钉住（其它渠道由 .sw 的 margin-left:auto 顶开） */}
+                          <div className="ic-acct-menu-wrap" style={{ marginLeft: 'auto' }}>
+                            <button type="button" className="ic-acct-menu-btn"
+                              aria-haspopup="menu"
+                              aria-expanded={accountMenuKey === deleteKey}
+                              aria-label={`${name} 的操作`}
+                              title="账号操作"
+                              onClick={event => { toggleAccountMenu(event, deleteKey) }}>
+                              ⋯
+                            </button>
+                            {accountMenuKey !== deleteKey ? null : (
+                              <div className="ic-acct-menu" role="menu" data-align={accountMenuAlign}>
+                                {/* 单号刷新只重读这一个账号的 token 钱包，不动其它账号 */}
+                                <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setAccountMenuKey(null)
+                                    void accountAction(channel.id, account.id, 'refresh')
+                                  }}>
+                                  刷新用量
+                                </button>
+                                <button type="button" role="menuitem" className="ic-acct-menu-item"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setAccountMenuKey(null)
+                                    void accountAction(channel.id, account.id, 'refreshToken')
+                                  }}>
+                                  刷新登录态
+                                </button>
+                                <button type="button" role="menuitem"
+                                  className="ic-acct-menu-item ic-acct-menu-danger"
+                                  data-delete-key={deleteKey}
+                                  data-armed={deleteArmed ? 'true' : undefined}
+                                  disabled={isBusy || deleting}
+                                  title="从账号池移出（需要时可以重新登录加回来）"
+                                  onBlur={() => { if (deleteArmed) clearArmedDelete() }}
+                                  onClick={() => {
+                                    const confirming = deleteArmed
+                                    handleDeleteClick(channel.id, account.id)
+                                    if (confirming) setAccountMenuKey(null)
+                                  }}>
+                                  {deleting ? '删除中…' : deleteArmed ? '确认删除' : '删除'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <div className="acct-more">
-                        <button type="button" className="tiny" disabled={isBusy}
-                          onClick={() => { void accountAction(channel.id, account.id, 'refresh') }}>
-                          刷新用量
-                        </button>
-                        <button type="button" className="tiny" disabled={isBusy}
-                          onClick={() => { void accountAction(channel.id, account.id, 'refreshToken') }}>
-                          刷新登录态
-                        </button>
-                        <button type="button" className="tiny ic-delete-btn"
-                          data-delete-key={deleteKey}
-                          data-armed={armedDelete === deleteKey ? 'true' : undefined}
-                          disabled={isBusy || deletingKey === deleteKey}
-                          onBlur={() => { if (armedDelete === deleteKey) clearArmedDelete() }}
-                          onClick={() => { handleDeleteClick(channel.id, account.id) }}>
-                          {deletingKey === deleteKey
-                            ? '删除中…'
-                            : armedDelete === deleteKey ? '确认删除' : '删除'}
-                        </button>
+                        {quota?.error !== undefined ? (
+                          <div className="ic-acct-warn" title={quota.error}>{quota.error}</div>
+                        ) : (
+                          <div className="ic-acct-line2">
+                            <span className="ic-acct-balance num">
+                              {quota === undefined ? (marvisPending ? '…' : '—') : wanDigits(quota.used)}
+                            </span>
+                            <span className="ic-acct-unit">{`/ ${wanDigits(total)} 万 token`}</span>
+                            <span className="ic-acct-sep" aria-hidden="true">·</span>
+                            <span className="ic-acct-expiry" title={marvisResetTitle(quota?.resetAt)}>
+                              {marvisResetText(quota?.resetAt)}
+                            </span>
+                            <span className="ic-acct-sep" aria-hidden="true">·</span>
+                            <span className="ic-acct-expiry">Marvis 令牌</span>
+                          </div>
+                        )}
                       </div>
                     </article>
                   )
