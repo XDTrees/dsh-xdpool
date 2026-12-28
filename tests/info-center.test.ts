@@ -310,7 +310,13 @@ describe('info-center wiring', () => {
   it('moves management behind the three doors', () => {
     expect(section).toContain('manageOpen')
     expect(section).toContain('actionsOpen')
-    expect(section).toContain('modelsEditing')
+    /*
+      模型区不再是「管理面板后面的一颗开关」：2026-12-29 起它是常驻的扁平区块
+      （`ModelArea`），筛选 / 菜单 / 逐模型弹窗都在组件自己手里。
+    */
+    expect(section).toContain('<ModelArea')
+    // 注释里仍会提到这个已删除的按钮；要断言的是它不再是可渲染的文案。
+    expect(section).not.toContain("'编辑模型'")
     expect(section).toContain('ic-manage')
     expect(section).toContain('ic-menu-item')
     // 管理是详情列子视图，不再在资产卡/账号列表下面内联展开。

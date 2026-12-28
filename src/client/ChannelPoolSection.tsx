@@ -39,7 +39,7 @@ import {
 import { BrandTile } from './brand-tile.tsx'
 import { channelIcon, channelInitials } from './channel-icons.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
-import { modelFactsFor, formatModelCapacity, type ModelFacts, baseName, multiplierOf, multiplierTone } from './model-facts.ts'
+import { ModelArea } from './ModelArea.tsx'
 import { recommendUse } from './recommend-use.ts'
 import { REGION_CHANNEL_BY_REGION } from './region-card.tsx'
 import { ChannelsPage } from './ChannelsPage.tsx'
@@ -60,6 +60,7 @@ import {
   pollFrom,
   providerStatusesFrom,
   setChannelModelContextBudget,
+  setChannelModelImage,
   sortChannelModels,
   type ChannelBalance,
   type ChannelClaimOutcome,
@@ -495,16 +496,6 @@ interface ChannelUsageState {
 }
 
 /**
- * The window a channel model is capped to when the user does not ask for more.
- *
- * Same number as the region cards' `DEFAULT_CONTEXT_BUDGET`, and for the same
- * reason: a published window is a ceiling the vendor supports, not a size every
- * request can carry, so the picker offers a conservative default next to the
- * native figure instead of presenting the maximum as the everyday choice.
- */
-const CONTEXT_BUDGET_DEFAULT = 200_000
-
-/**
  * 由区域卡管理的渠道。
  *
  * 曾经这个集合把 buddy / workbuddy 排除在外，因为它们的两张汇总卡
@@ -551,6 +542,14 @@ interface ChannelEntry {
    */
   modelError?: string | undefined
   missingSelectedIds?: readonly string[] | undefined
+  /**
+   * 这个渠道逐模型的图像开关答案（`on` 手动开 / `off` 手动关）。
+   *
+   * 与 `facts` 一起从 `/dsh-xdpool/channel-models` 回来，因为它来自插件设置，
+   * 而 `facts` 来自宿主目录 —— 一个是「用户说了什么」，另一个是「最终能力位」。
+   * 两者都要画：能力位决定是否真的能发图，答案决定徽标写「手动」还是「跟随」。
+   */
+  modelImages?: { on: readonly string[], off: readonly string[] } | undefined
   /** The counts the pack reports, for the numbers row. */
   status?: ChannelProviderStatus | undefined
 }
@@ -2385,7 +2384,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    *   manageOpen    ⚙ 管理 —— 渠道介绍 / 账号使用方式 / 积分自动化
    *   actionsOpen   ⋯ 操作 —— 刷新余额 / 一键全部领取 / 添加账号
    *   addOpen       + 添加渠道 —— 未登录渠道的选择器
-   *   modelsEditing  编辑模型 —— 全量模型勾选、搜索、重新获取
+   *   模型区的筛选、菜单、设置弹窗在 `ModelArea` 自己手里（2026-12-29 起没有
+   *   「编辑模型」二态）。
    */
   const [manageOpen, setManageOpen] = useState(false)
   /** 资产卡展开到账号级；切渠道时收起。 */
@@ -2424,7 +2424,6 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const [accountMenuAlign, setAccountMenuAlign] = useState<'left' | 'right'>('right')
   const [addOpen, setAddOpen] = useState(false)
   const [addQuery, setAddQuery] = useState('')
-  const [modelsEditing, setModelsEditing] = useState(false)
   /** provider → what the reader typed into that card's model search box. */
   const [queries, setQueries] = useState<ReadonlyMap<string, string>>(new Map())
   const entriesRef = useRef(entries)
@@ -2463,17 +2462,17 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     return () => { mountedRef.current = false }
   }, [])
   /**
-   * 换渠道就回到「前台状态视图」：管理面板 / 操作菜单 / 模型编辑态都收起。
+   * 换渠道就回到「前台状态视图」：管理面板 / 操作菜单都收起。
    *
    * 这是信息中心的第一条纪律 —— 切到另一家时，读者首先要看的是它的状态，
-   * 不是上一条渠道留下的半开抽屉。
+   * 不是上一条渠道留下的半开抽屉。模型区的浮动菜单与弹窗由 `ModelArea`
+   * 自己按渠道挂载，切渠道即随组件重建。
    */
   useEffect(() => {
     setManageOpen(false)
     setCreditsOpen(false)
     setActionsOpen(false)
     setAccountMenuKey(null)
-    setModelsEditing(false)
     clearArmedDelete()
   }, [chosen, clearArmedDelete])
   /**
@@ -3069,15 +3068,26 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       for (const [provider, entry] of perProvider) {
         if (entry.models.length > 0) idsByProvider[provider] = entry.models.map(model => model.id)
       }
-      const facts = await fetchChannelModels(generationGuarded.map(entry => entry.channel.id), idsByProvider)
-        .catch((): ReadonlyMap<string, readonly PoolWebChannelModel[]> => new Map())
+      const answer = await fetchChannelModels(generationGuarded.map(entry => entry.channel.id), idsByProvider)
+        .catch(() => ({
+          facts: new Map<string, readonly PoolWebChannelModel[]>(),
+          images: {} as Record<string, { on: readonly string[], off: readonly string[] }>,
+        }))
+      const facts = answer.facts
+      const images = answer.images
       if (!mountedRef.current || loadSeq.current !== seq) return
       // Start from the guarded cards, including any partial updates that
       // landed while the catalogue was in flight. Facts own only their field.
-      if (facts.size > 0) {
+      if (facts.size > 0 || Object.keys(images).length > 0) {
         setEntries(previous => previous.map(entry => {
           const rows = facts.get(entry.channel.id)
-          return rows === undefined ? entry : { ...entry, facts: new Map(rows.map(model => [model.id, model])) }
+          const image = images[entry.channel.id]
+          if (rows === undefined && image === undefined) return entry
+          return {
+            ...entry,
+            ...rows === undefined ? {} : { facts: new Map(rows.map(model => [model.id, model])) },
+            ...image === undefined ? {} : { modelImages: image },
+          }
         }))
       }
       const loaded = entriesRef.current
@@ -3181,31 +3191,6 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       if (query === '') next.delete(provider)
       else next.set(provider, query)
       return next
-    })
-  }
-
-  /**
-   * Narrow one channel's catalogue to whatever the reader typed.
-   *
-   * Matching on the model *name* and *id* is not enough: the descriptors live
-   * in the host catalogue under the same id, and "vision" is exactly the word
-   * somebody hunting for an image-capable model reaches for. So the host row
-   * is joined in and its description and modalities are searched too.
-   */
-  const modelsMatching = (entry: ChannelEntry, query: string): readonly ChannelModel[] => {
-    const needle = query.trim().toLowerCase()
-    if (needle === '') return entry.models
-    return entry.models.filter(model => {
-      const fact = entry.facts.get(model.id)
-      const haystack = [
-        model.id,
-        model.name ?? '',
-        model.description ?? '',
-        fact?.description ?? '',
-        fact?.contextWindow === undefined ? '' : String(fact.contextWindow),
-        ...(fact?.inputModalities ?? []),
-      ].join(' ').toLowerCase()
-      return haystack.includes(needle)
     })
   }
 
@@ -3328,6 +3313,48 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       const envelope = await setChannelModelContextBudget(provider, modelId, budget)
       if (!envelope.ok) {
         throw new Error(envelope.error?.message ?? 'model.setContextBudget refused')
+      }
+    } catch (cause) {
+      setNotice(t?.('channelpool.saveError', {
+        message: cause instanceof Error ? cause.message : String(cause),
+      }) ?? `Could not save: ${cause instanceof Error ? cause.message : String(cause)}`)
+    } finally {
+      markBusy(provider, false)
+      await load()
+    }
+  }
+
+  /**
+   * Set one model's image answer (`on` / `off` / `default`), then re-read.
+   *
+   * NO optimistic state on purpose. The visible consequence of this write is not
+   * a local flag but the host's catalogue: `supportsImages` decides whether an
+   * attachment is accepted at ingest, and that answer comes back through
+   * `fetchChannelModels`. Painting a guess here would show "图像·开" for a model
+   * the picker still refuses; `load()` is the only thing that knows.
+   */
+  const setModelImage = async (provider: string, modelId: string, answer: 'on' | 'off' | 'default'): Promise<void> => {
+    markBusy(provider, true)
+    try {
+      const envelope = await setChannelModelImage(provider, modelId, answer)
+      if (!envelope.ok) throw new Error(envelope.error?.message ?? 'model image refused')
+      setNotice(answer === 'default'
+        ? '已恢复为跟随渠道默认'
+        : answer === 'on' ? '已手动开启图片输入' : '已手动关闭图片输入')
+      /*
+       * Trae's gate lives in the vendored pack and reads an environment variable
+       * the host half keeps in sync. Writing the same disabled-state back makes
+       * that bundle re-announce its adapter, so the picker re-reads the input
+       * modalities instead of holding the old answer until the next restart.
+       * Lanes and the two plugin-owned adapters answer for themselves.
+       */
+      if (laneRegionOf(provider) === undefined && provider !== 'doubao' && provider !== 'marvis') {
+        const entry = entries.find(item => item.channel.id === provider)
+        if (entry?.models.some(row => row.id === modelId) === true) {
+          /* The SAME value it already holds: this is a re-announcement, not a write. */
+          const on = enabledFor(provider, entry.models).has(modelId)
+          void callPack('model.setDisabled', { provider, modelId, disabled: !on })
+        }
       }
     } catch (cause) {
       setNotice(t?.('channelpool.saveError', {
@@ -4605,25 +4632,6 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const lastReadAt = providerStatusCache?.at ?? storedPoolOnce()?.at
   const updatedText = relativeAge(lastReadAt)
   const query = queryFor(channel.id)
-  const visibleModels = modelsMatching(chosenEntry, query)
-  /** 一个模型在「已启用胶囊」与「编辑行」里共用的展示口径。 */
-  const modelView = (model: ChannelModel) => {
-    const fact = facts.get(model.id)
-    const modalities = model.inputModalities ?? fact?.inputModalities
-    const vision = modalities?.includes('image') === true || modalities?.includes('images') === true
-    const mult = multiplierOf(model.name)
-    const free = model.isFree === true || (mult !== undefined && multiplierTone(mult) === 'free')
-    const description = model.description ?? fact?.description
-    /*
-      上下文窗口选择：设计稿是每行右侧一个小下拉。
-      只有原生窗口比默认上限大时才有得选（原生 / 默认上限）；
-      否则就是一个只读的窗口大小。
-    */
-    const native = model.nativeContextWindow ?? model.contextWindow ?? fact?.contextWindow
-    const capped = native !== undefined && native > CONTEXT_BUDGET_DEFAULT
-    const budget = model.contextBudget ?? native
-    return { fact, vision, mult, free, description, native, capped, budget }
-  }
   const mode = modeOf(channel.id)
   /*
     积分自动化：后台调度器（pack 的 autoCheckin）遍历**所有有账号的渠道**，
@@ -5983,202 +5991,33 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           t={t}
         />
 
-        {/* ---------- 模型：前台只列已启用；编辑态才展开全量 ---------- */}
-        <section className="sec ic-sec">
-          <div className="sec-head">
-            <span className="sec-title">{t?.('channelpool.modelsTitle') ?? '模型'}</span>
-            <span className="sec-n num">{`${String(modelsEnabled)}/${String(models.length)}`}</span>
-            {/*
-              Marvis 也走同一颗「编辑模型」。
-
-              它的编目是插件自己的常量、选择存在插件设置里（`marvisDisabledModels`），
-              所以 `toggleModel` / `setAllModels` 对它有自己的分支 —— 不需要在这里
-              再维护一套只读视图。之前这里是 `isMarvis ? null : ...`，按钮被整颗摘掉，
-              用户没有任何入口去关掉一个模型。
-            */}
-            <span className="sec-actions">
-              <button type="button" className="ic-btn" aria-expanded={modelsEditing}
-                onClick={() => { setModelsEditing(editing => !editing) }}>
-                {modelsEditing ? '完成' : '编辑模型'}
-              </button>
-            </span>
-          </div>
-          {/*
-            Trae 的视觉能力提示（2026-12-28）。
-
-            上游目录把 `deepseek-v4.1-flash` 系列标成多模态，但转发实测带图必被
-            `403 / code=4011 access_rejected [U002]` 拒掉，而且失败的一轮没有 assistant
-            收尾，那张图会一直算「当前轮」，之后每条纯文字都继续报错。所以插件把它钉成
-            纯文本（`TRAE_TEXT_ONLY_MODELS`），这里必须明说，否则用户只会看到「这个模型
-            不支持图片」却不知道为什么。
-
-            恢复入口写成环境变量而不是按钮：`inputModalitiesFor` 在 channel-pack 的
-            bundle 里，插件设置传不进去，`DSH_TRAE_VISION_MODELS` 是唯一能在不重打包
-            的前提下把视觉开回来的开关（优先级高于默认表）。
-          */}
-          {channel.id === 'trae' ? (
-            <p className="hint">
-              提示：Trae 上游目录把 deepseek-v4.1-flash 系列标为多模态，但当前转发实测带图会报
-              403/4011（且可能导致同会话后续纯文字连续报错）。已默认按纯文本处理；如确认上游恢复，
-              可用环境变量 DSH_TRAE_VISION_MODELS=deepseek-v4.1-flash 手动开启视觉能力。
-            </p>
-          ) : null}
-          {chosenEntry.missingSelectedIds?.length ? (
-            <p className="hint" role="status">
-              {t?.('channelpool.missingSelected', { count: String(chosenEntry.missingSelectedIds.length) })
-                ?? `当前使用内置目录，${chosenEntry.missingSelectedIds.length} 个已选模型暂不可用。已保留选择，在线目录恢复后自动生效。`}
-            </p>
-          ) : null}
-          {models.length === 0 ? (
-            <p className="hint">
-              {chosenEntry.modelError === undefined
-                ? (t?.('channelpool.noModels') ?? '这个渠道还没有公布模型。')
-                // A refusal and an empty catalogue look identical on the wire,
-                // but only one of them is a bug the user can act on.
-                : (t?.('channelpool.modelError', { message: chosenEntry.modelError })
-                  ?? `Could not list models: ${chosenEntry.modelError}`)}
-            </p>
-          ) : !modelsEditing ? (
-            modelsEnabled === 0 ? (
-              <button type="button" className="ic-models-empty" onClick={() => { setModelsEditing(true) }}>
-                暂未启用模型 · 点击选择
-              </button>
-            ) : (
-              <div className="ic-model-chips">
-                {models.filter(model => enabledIds.has(model.id)).map(model => {
-                  const view = modelView(model)
-                  return (
-                    <span key={model.id} className="ic-model-chip">
-                      <span className="ic-model-chip-name">{baseName(model.name ?? model.id)}</span>
-                      {view.free ? <span className="ic-model-chip-tag">{t?.('channelpool.badgeFree') ?? '免费'}</span> : null}
-                      {view.vision ? <span className="ic-model-chip-tag">{t?.('channelpool.badgeVision') ?? '图像'}</span> : null}
-                      {view.mult === undefined || /免费/u.test(view.mult) ? null : (
-                        <span className="ic-model-chip-mult">{view.mult.replace(/x\s*/giu, '×')}</span>
-                      )}
-                    </span>
-                  )
-                })}
-              </div>
-            )
-          ) : (
-            <>
-              <div className="ic-model-tools">
-                <input
-                  type="search"
-                  className="ic-model-search"
-                  value={query}
-                  placeholder={t?.('channelpool.searchModels') ?? '搜索模型'}
-                  aria-label={t?.('channelpool.searchModels') ?? '搜索模型'}
-                  onChange={event => { setQuery(channel.id, event.target.value) }}
-                />
-                <button type="button" className="ic-btn"
-                  disabled={catalogBusy.has(channel.id)}
-                  title={t?.('channelpool.reloadModelsHint') ?? '从上游重新读取这个渠道的模型列表（含倍率）'}
-                  onClick={() => { void refreshChannelModels(channel.id) }}>
-                  {catalogBusy.has(channel.id)
-                    ? (t?.('channelpool.reloadModelsBusy') ?? '正在读取…')
-                    : (t?.('channelpool.reloadModels') ?? '重新获取模型')}
-                </button>
-                <button type="button" className="ic-btn" disabled={isBusy || models.length === 0}
-                  onClick={() => { void setAllModels(channel.id, true) }}>
-                  {t?.('channelpool.allOn') ?? '全开'}
-                </button>
-                <button type="button" className="ic-btn" disabled={isBusy || models.length === 0}
-                  onClick={() => { void setAllModels(channel.id, false) }}>
-                  {t?.('channelpool.allOff') ?? '全关'}
-                </button>
-              </div>
-              {visibleModels.length === 0 ? (
-                <p className="hint">
-                  {t?.('channelpool.searchNone', { query: query.trim() }) ?? `没有匹配「${query.trim()}」的模型。`}
-                </p>
-              ) : (
-                <div className="models">
-                  {visibleModels.map(model => {
-                    const view = modelView(model)
-                    const on = enabledIds.has(model.id)
-                    return (
-                      <div key={model.id} className="model" data-off={on ? undefined : 'true'}>
-                        <button
-                          type="button"
-                          role="switch"
-                          className="sw"
-                          aria-checked={on}
-                          aria-label={baseName(model.name ?? model.id)}
-                          disabled={isBusy}
-                          onClick={() => { void toggleModel(channel.id, model.id, !on) }}
-                        />
-                        <div className="model-main">
-                          <div className="model-top">
-                            <span className="model-name"
-                              title={view.description === undefined || view.description === ''
-                                ? model.id
-                                : `${model.id}\n${view.description}`}>
-                              {baseName(model.name ?? model.id)}
-                            </span>
-                            {view.free ? <span className="badge" data-kind="free">{t?.('channelpool.badgeFree') ?? '免费'}</span> : null}
-                            {view.vision ? <span className="badge" data-kind="vision">{t?.('channelpool.badgeVision') ?? '图像'}</span> : null}
-                            {model.dead === true ? <span className="badge">{t?.('channelpool.modelDead') ?? '不可用'}</span> : null}
-                          </div>
-                          {view.mult === undefined || /免费/u.test(view.mult) ? null : (
-                            <div className="model-sub">
-                              <span className="model-mult num" data-free={view.free ? 'true' : undefined}>
-                                {view.mult.replace(/x\s*/giu, '×')}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="model-side">
-                          {view.native === undefined ? null : view.capped ? (
-                            <select
-                              className="ctx-select"
-                              aria-label={`${baseName(model.name ?? model.id)} ${t?.('channelpool.modelBudget') ?? '上下文大小'}`}
-                              value={String(view.budget === CONTEXT_BUDGET_DEFAULT ? CONTEXT_BUDGET_DEFAULT : view.native)}
-                              disabled={isBusy || !on}
-                              onChange={event => {
-                                const next = Number(event.target.value)
-                                void setContextBudget(channel.id, model.id,
-                                  next === view.native ? undefined : CONTEXT_BUDGET_DEFAULT)
-                              }}
-                            >
-                              <option value={String(view.native)}>{formatModelCapacity(view.native)}</option>
-                              <option value={String(CONTEXT_BUDGET_DEFAULT)}>{formatModelCapacity(CONTEXT_BUDGET_DEFAULT)}</option>
-                            </select>
-                          ) : (
-                            <span className="model-mult num">{formatModelCapacity(view.native)}</span>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </>
-          )}
-          {/*
-            `closed` is the pack's own word for "this channel has models but
-            every one of them is in the blacklist".
-          */}
-          {/* 只读态已经有「暂未启用模型 · 点击选择」虚线框，不再叠一段旧文案 */}
-          {modelsEditing && status?.closed === true && (
-            <p className="note">
-              {t?.('channelpool.everyModelOff', { total: status.modelsTotal })
-                ?? `All ${status.modelsTotal} models are switched off.`}
-            </p>
-          )}
-          {!modelsEditing ? null : isMarvis ? (
-            /*
-              Marvis 的模型是「槽位」，没有倍率可讲；这里要说的是取消勾选到底做了什么 ——
-              它同时收窄选择器并拒绝直接调用，否则用户会以为只是个显示开关。
-            */
-            <div className="hint">
-              <b>提示</b>
-              <span>取消勾选后，这个模型不会再出现在选择器里，旧对话里残留的选择也会被拒绝（不会消耗额度）。</span>
-            </div>
-          ) : (
-            <div className="hint"><b>提示</b><span>只勾选要用的模型即可。倍率是相对积分消耗，越小越省。</span></div>
-          )}
-        </section>
+        {/*
+          模型区（2026-12-29）：取消「编辑模型」二态，改成 Magpie 的扁平交互 ——
+          工具条 + 可点击胶囊 + 右键菜单 + 逐模型设置弹窗。整块抽到
+          ModelArea：这个函数已经 6000 行，菜单与弹窗状态再留在闭包里就没人能改了。
+          写入仍然全部走这里的回调（pack RPC / lane 选择 / 图像三态路由）。
+        */}
+        <ModelArea
+          t={t}
+          providerId={channel.id}
+          models={models}
+          facts={facts}
+          enabledIds={enabledIds}
+          modelImages={chosenEntry.modelImages}
+          busy={isBusy}
+          catalogBusy={catalogBusy.has(channel.id)}
+          query={query}
+          onQuery={(value) => { setQuery(channel.id, value) }}
+          onToggle={(modelId, on) => { void toggleModel(channel.id, modelId, on) }}
+          onAll={(on) => { void setAllModels(channel.id, on) }}
+          onRefresh={() => { void refreshChannelModels(channel.id) }}
+          onBudget={(modelId, budget) => { void setContextBudget(channel.id, modelId, budget) }}
+          onImage={(modelId, answer) => { void setModelImage(channel.id, modelId, answer) }}
+          missingSelectedIds={chosenEntry.missingSelectedIds}
+          modelError={chosenEntry.modelError}
+          allClosed={status?.closed === true}
+          modelsTotal={status?.modelsTotal}
+        />
       </div>
     </main>
     {picker}

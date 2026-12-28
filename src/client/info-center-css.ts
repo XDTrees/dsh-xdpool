@@ -9,8 +9,10 @@
  *   ⋯ 操作        refresh balances / claim everything / add account
  *   + 添加渠道     the unbound channels, searchable
  *
- * The models list follows the same rule: enabled models on the face, the full
- * picker behind 编辑模型.
+ * The models list does not follow that rule, and deliberately so: there is no
+ * second door. Every model is a pill that toggles on click, with the rest of
+ * its state behind a right-click menu — the two things people come here for
+ * (turn one off, read its window) must not cost an extra click to reach.
  *
  * Every rule here is scoped to `.app` and, where the layout changes with the
  * panel width, keyed on `.app[data-w]` — never on the browser viewport. That is
@@ -327,6 +329,93 @@ export const INFO_CENTER_CSS = `
   background:var(--surface);color:var(--text);font-size:var(--fs-xs);
 }
 .app .ic-model-search:focus{outline:2px solid var(--line-3);outline-offset:-1px;border-color:transparent}
+
+/* ============================================================
+   6b. 模型区（2026-12-29）：扁平胶囊 + 右键菜单 + 逐模型弹窗
+
+   全部挂在 .ic-models 之下，或本身就是 ic- 前缀的新类 —— 不碰
+   .models / .model / .kpis / .accts 这些设计稿类，免得改一处动到别的页。
+   ============================================================ */
+.app .ic-models-tabs{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface-2)}
+.app .ic-models-tab{
+  padding:2px 8px;border:0;border-radius:6px;background:transparent;
+  color:var(--muted);font-size:var(--fs-xs);line-height:18px;white-space:nowrap;
+}
+.app .ic-models-tab[aria-pressed="true"]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+.app .ic-models-tab:hover{color:var(--text)}
+
+.app .ic-model-pill-wrap{display:inline-flex;align-items:stretch;min-width:0;max-width:100%}
+.app .ic-model-pill{border-top-right-radius:0;border-bottom-right-radius:0;border-right-width:0}
+.app .ic-model-pill[data-on="false"]{opacity:.62;border-style:dashed;color:var(--muted)}
+.app .ic-model-pill[data-on="false"] .ic-model-chip-name{text-decoration:line-through;text-decoration-thickness:1px}
+.app .ic-model-pill[data-answer="on"]{border-color:color-mix(in oklab, var(--ok, #3fa96a) 55%, var(--line-2))}
+.app .ic-model-pill[data-answer="off"]{border-color:color-mix(in oklab, var(--warn, #c98a2e) 45%, var(--line-2))}
+.app .ic-model-pill-more{
+  flex:0 0 auto;padding:0 6px;min-width:22px;
+  border:1px solid var(--line-2);border-left:0;
+  border-top-right-radius:999px;border-bottom-right-radius:999px;
+  background:var(--surface);color:var(--faint);
+  font-size:var(--fs-xs);line-height:1;
+}
+.app .ic-model-pill-more:hover{color:var(--text);background:var(--surface-2)}
+.app .ic-model-chip-tag[data-probe="ok"]{color:var(--ok, #3fa96a);border-color:color-mix(in oklab, var(--ok, #3fa96a) 45%, var(--line))}
+.app .ic-model-chip-tag[data-probe="bad"]{color:var(--danger);border-color:color-mix(in oklab, var(--danger) 45%, var(--line))}
+
+.app .ic-model-menu{
+  position:fixed;z-index:60;min-width:220px;max-width:min(320px, calc(100vw - 16px));
+  display:flex;flex-direction:column;gap:1px;padding:6px;
+  border:1px solid var(--line-2);border-radius:10px;
+  background:var(--surface);box-shadow:0 12px 32px rgba(0,0,0,.32);
+}
+.app .ic-model-menu-head{display:flex;flex-direction:column;gap:2px;padding:4px 8px 6px;min-width:0}
+.app .ic-model-menu-title{font-size:var(--fs-xs);color:var(--text);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .ic-model-menu-sub{font-size:10px;color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .ic-model-menu-label{padding:4px 8px 2px;font-size:10px;color:var(--faint);letter-spacing:.04em}
+.app .ic-model-menu-item{
+  display:flex;align-items:center;gap:8px;justify-content:space-between;
+  width:100%;padding:5px 8px;border:0;border-radius:6px;
+  background:transparent;color:var(--text);font-size:var(--fs-xs);text-align:left;
+}
+.app .ic-model-menu-item:hover:not(:disabled){background:var(--surface-2)}
+.app .ic-model-menu-item:disabled{color:var(--faint)}
+.app .ic-model-menu-item[data-checked="true"]::before{content:"✓";color:var(--ok, #3fa96a);font-size:10px}
+.app .ic-model-menu-item[data-checked="true"]{color:var(--text)}
+.app .ic-model-menu-note{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--faint)}
+.app .ic-model-menu-note[data-probe="ok"]{color:var(--ok, #3fa96a)}
+.app .ic-model-menu-note[data-probe="bad"]{color:var(--danger)}
+.app .ic-model-menu-split{height:1px;margin:4px 2px;background:var(--line-2)}
+
+.app .ic-model-dialog-backdrop{
+  position:fixed;inset:0;z-index:70;display:flex;align-items:center;justify-content:center;
+  padding:16px;background:rgba(0,0,0,.45);
+}
+.app .ic-model-dialog{
+  display:flex;flex-direction:column;gap:10px;
+  width:min(420px, 100%);max-height:calc(100vh - 32px);overflow:auto;
+  padding:14px;border:1px solid var(--line-2);border-radius:12px;
+  background:var(--surface);box-shadow:0 18px 48px rgba(0,0,0,.4);
+}
+.app .ic-model-dialog-head{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.app .ic-model-dialog-title{font-size:var(--fs-sm, 13px);font-weight:600;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .ic-model-dialog-id{
+  margin:0;font-size:10px;color:var(--faint);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.app .ic-model-dialog-row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap;font-size:var(--fs-xs);color:var(--muted)}
+.app .ic-model-dialog-seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--line-2);border-radius:8px;background:var(--surface-2)}
+.app .ic-model-dialog-note{margin:0;font-size:10px;line-height:1.6;color:var(--faint)}
+.app .ic-model-dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:2px}
+.app .ic-model-dialog-actions .ic-btn[data-primary="true"]{
+  border-color:color-mix(in oklab, var(--line-3) 70%, var(--text));
+  color:var(--text);background:var(--surface-2);
+}
+
+/* 窄屏：胶囊保持一行一个的呼吸感，菜单与弹窗都不许出视口。 */
+.app[data-w="phone"] .ic-models .sec-head,
+.app[data-w="narrow"] .ic-models .sec-head{flex-wrap:wrap}
+.app[data-w="phone"] .ic-model-menu{min-width:0;left:8px !important;right:8px;max-width:none}
+.app[data-w="phone"] .ic-model-dialog{padding:12px;border-radius:10px}
+.app[data-w="phone"] .ic-model-dialog-row{flex-direction:column;align-items:flex-start}
 
 /* ============================================================
    7. 没有已登录渠道时的空态
