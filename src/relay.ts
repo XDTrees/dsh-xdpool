@@ -28,6 +28,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { noRetryHeadersFor } from './retry-headers.ts'
 import type { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { WorkBuddyShim } from './shim.ts'
 import { RELAY_HOP_HEADER } from './shim.ts'
@@ -204,6 +205,7 @@ function writeJson(res: ServerResponse, status: number, code: string, message: s
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
+    ...noRetryHeadersFor(status),
   })
   res.end(body)
 }
