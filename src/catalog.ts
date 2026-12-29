@@ -202,6 +202,24 @@ export class WorkBuddyCatalog {
   }
 
   /**
+   * 展示名去掉 {@link catalogFromUpstream} 追加的「（2）」编号，得到家族键。
+   *
+   * 上游把一条产品线报成**同名多行**（免费一档、付费一档，各自独立限流）。
+   * 挑模型的人眼里那是「同一个模型」，只有 id 与价格不同；所以启用判断也按
+   * 家族来算，否则「勾了 Hy4.1 flash（2）」会把「Hy4.1 flash（1）」当成没勾
+   * 而整行藏掉 —— 用户看到的是自己明明勾过的模型在刷新后消失了（issue: 刷新
+   * 模型列表后免费那条不见了）。
+   */
+  private enabledFamilies(allow: ReadonlySet<string> | undefined): ReadonlySet<string> | undefined {
+    if (allow === undefined) return undefined
+    const families = new Set<string>()
+    for (const model of this.models) {
+      if (allow.has(model.id)) families.add(familyKeyOf(model.name))
+    }
+    return families
+  }
+
+  /**
    * The models DSH should actually offer, after applying the user's selection:
    * disabled models are dropped, the image lists decide image support and a
    * per-model budget caps the advertised window.
@@ -261,8 +279,17 @@ export class WorkBuddyCatalog {
     const images = this.selection.imageModelIds
     const offList = this.selection.imageOffModelIds
     const budgets = this.selection.contextBudgets
+    /*
+     * 家族级启用：勾中家族里的任意一行，整族都算启用。
+     *
+     * 免费行与付费行是两条独立限流的记录，但它们共用同一个展示名；挑模型的人
+     * 不会把「（1）」「（2）」当成两个模型，也不会理解为什么勾了一个另一个就
+     * 消失。按家族判定同时也让「免费那条被限就换付费那条」这条路走得通。
+     */
+    const families = this.enabledFamilies(allow)
     return sortFreeFirst(this.models
-      .filter(model => allow === undefined || allow.has(model.id))
+      .filter(model => allow === undefined || allow.has(model.id)
+        || (families !== undefined && families.has(familyKeyOf(model.name))))
       .map(model => {
         const next = { ...model }
         /*
@@ -497,6 +524,16 @@ export function mergeModelSelection(held: ModelSelection, next: ModelSelection):
  * is smaller than silently dropping the attachment.
  */
 const KNOWN_VISION_MODEL_IDS: ReadonlySet<string> = new Set(['kimi-k3.2-flash'])
+
+/**
+ * 展示名去掉「（2）」这类编号后的家族键。
+ *
+ * `catalogFromUpstream` 只给**重名**的行追加编号，所以去掉编号就等于回到上游
+ * 原本的展示名 —— 家族判断与 {@link paidSiblingOf} 用的是同一个键。
+ */
+export function familyKeyOf(name: string): string {
+  return name.replace(/（\d+）\s*$/u, '').trim()
+}
 
 /** Convert one upstream catalog entry into the plugin's model-info shape. */
 export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
