@@ -143,8 +143,5 @@
     "@deepseek-ai/dsh-credentials": {
       "optional": true
     }
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": []
   }
 }

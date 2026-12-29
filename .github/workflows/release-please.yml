@@ -71,6 +71,7 @@ jobs:
         if: ${{ steps.release.outputs.release_created == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+          pnpm_config_auto_install_peers: 'false'
           npm_config_auto_install_peers: 'false'
           npm_config_registry: 'https://registry.npmjs.org'
         run: |
