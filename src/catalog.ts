@@ -10,6 +10,7 @@
 
 import { BADGE_TAG_PREFIX, sortFreeFirst } from './badges.ts'
 import { resolveImageCapability } from './model-visibility.ts'
+import { familyIdsOf } from './siblings.ts'
 import type { WorkBuddyUpstreamModel } from './upstream.ts'
 import type { PoolWebCatalogSource } from './status-paths.ts'
 
@@ -162,6 +163,42 @@ export function fallbackModelsFor(region: CatalogRegion = 'cn'): readonly WorkBu
   return region === 'global' ? FALLBACK_WORKBUDDY_MODELS_GLOBAL : FALLBACK_WORKBUDDY_MODELS
 }
 
+/**
+ * Turn the saved ON list into the set `visible()` filters by, widening it in the
+ * two ways the gateway's price families make necessary.
+ *
+ * 1. SIBLING ROWS SHARE ONE DISPLAY NAME. `deepseek-v4.1-flash` (x0.00) and
+ *    `deepseek-v4.1-flash-sg` (x0.03) are both named "Deepseek-V4.1-Flash"; CN
+ *    `hy3` (x0.00) and `hy3-x` (x0.05) are both "Hy3". Ticking one and having the
+ *    other disappear from the picker reads as "my model vanished", and the user
+ *    cannot tell which tick caused it — the two rows are the same model at two
+ *    prices, so one tick keeps the family.
+ * 2. A SAVED ID CAN STOP EXISTING between refreshes, because the gateway renames
+ *    a row or drops one spelling of it. Publishing ZERO models in that case looks
+ *    like a broken install and cannot be undone from the picker, so a selection
+ *    that matches nothing at all is read as "nothing chosen yet" — the same
+ *    recoverable default an empty list already gets.
+ *
+ * Unknown ids are not remembered here: `visible()` only ever compares against ids
+ * the current catalogue publishes, so carrying a stale id forward would change
+ * nothing.
+ */
+export function resolveAllowSet(
+  enabled: readonly string[] | undefined,
+  models: readonly { id: string; name: string }[],
+): ReadonlySet<string> | undefined {
+  if (enabled === undefined || enabled.length === 0) return undefined
+  const byId = new Map<string, { id: string; name: string }>()
+  for (const model of models) byId.set(model.id, model)
+  const allow = new Set<string>()
+  for (const id of enabled) {
+    const model = byId.get(id)
+    if (model === undefined) continue
+    for (const familyId of familyIdsOf(model, models)) allow.add(familyId)
+  }
+  return allow.size === 0 ? undefined : allow
+}
+
 /** Live catalog with a static fallback behind it. */
 export class WorkBuddyCatalog {
   /**
@@ -240,7 +277,7 @@ export class WorkBuddyCatalog {
      * chosen: an empty selection is indistinguishable from no selection, and "everything"
      * is recoverable in one click whereas "nothing" looks like a broken install.
      */
-    const allow = enabled === undefined || enabled.length === 0 ? undefined : new Set(enabled)
+    const allow = resolveAllowSet(enabled, this.models)
     /**
      * Image support is decided by THREE inputs, in this order:
      *
