@@ -2001,6 +2001,7 @@ function canonicalJson(value: unknown): string {
       catalog: core.catalogs.cn,
       logger: ctx.logger,
       region: 'cn',
+      portName: 'cn',
       usageRecorder,
       // The composer chip's readout. Both regions share the one book, so a
       // conversation that rotated from the CN gateway to the international one
@@ -2034,7 +2035,7 @@ function canonicalJson(value: unknown): string {
       // other machines.
       lanModels: lanModelsOf,
     }),
-    global: createWorkBuddyShim({ pool: core.pool, client: core.client, catalog: core.catalogs.global, logger: ctx.logger, region: 'global', usageRecorder, sessionRoutes }),
+    global: createWorkBuddyShim({ pool: core.pool, client: core.client, catalog: core.catalogs.global, logger: ctx.logger, region: 'global', portName: 'global', usageRecorder, sessionRoutes }),
   } as const
   const shim = shims.cn
   /** Resolve a region's loopback origin once it has bound a port. */
@@ -3955,6 +3956,7 @@ function canonicalJson(value: unknown): string {
               catalog: core.catalogs.cn,
               logger: ctx.logger,
               region: 'cn',
+              portName: `xdpool-apixd-g${groupKey}`,
               usageRecorder,
               sessionRoutes,
               aggregate: {

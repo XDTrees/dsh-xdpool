@@ -49,6 +49,7 @@ import {
 import { FREE_CHANNEL, FREE_MODEL_PREFIX } from './free-catalog.ts'
 import { ChannelRequestError, type ChannelLane } from './channel-lane.ts'
 import { sessionIdFromHeaders, type SessionRouteBook } from './session-route.ts'
+import { preferredShimPort, rememberShimPort } from './shim-port.ts'
 export interface ShimLogger {
   info?(...args: unknown[]): void
   warn(...args: unknown[]): void
@@ -210,6 +211,20 @@ export interface WorkBuddyShimOptions {
    * own gateway. Absent means "every account" (a single-region deployment).
    */
   region?: WorkBuddyRegion
+  /**
+   * Lane name in `shim-ports.json`.
+   *
+   * The host stores the loopback origin as the provider endpoint, so a
+   * fresh random port on every start leaves that row pointing at the
+   * previous run and the settings page reports `connect-refused` for a
+   * healthy plugin. Naming the lane lets the next start re-bind the same
+   * port. Absent means "do not persist anything".
+   */
+  portName?: string
+  /** Explicit port to try first: tests, or a caller that owns the book itself. */
+  preferredPort?: number | undefined
+  /** Called with the port actually bound, once the listener is up. */
+  onBound?: ((port: number) => void) | undefined
   /** Max accounts to try per request before giving up. */
   maxAttempts?: number
   /**
@@ -1103,11 +1118,38 @@ function withBareModelId(raw: string, modelId: string): string {
     res.write('data: [DONE]\n\n')
     res.end()
   }
-  const ready = new Promise<void>((resolve, reject) => {
-    server.once('listening', () => resolve())
-    server.once('error', reject)
-  })
-  server.listen(0, '127.0.0.1')
+  const lanePortName = options.portName ?? ''
+  /**
+   * Bind one port and settle the promise from the outcome of THAT attempt, so
+   * a taken port can be retried on an ephemeral one instead of rejecting the
+   * shim's `ready` before the retry runs.
+   */
+  const bindOn = (port: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const onError = (error: unknown): void => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = (): void => {
+        server.off('error', onError)
+        const address = server.address()
+        const bound = address === null || typeof address === 'string' ? 0 : address.port
+        if (bound > 0) {
+          if (lanePortName !== '') rememberShimPort(lanePortName, bound)
+          options.onBound?.(bound)
+        }
+        resolve()
+      }
+      server.once('listening', onListening)
+      server.once('error', onError)
+      server.listen(port, '127.0.0.1')
+    })
+  // Re-bind last run's port so the host's stored endpoint stays valid; fall
+  // back to an ephemeral port when it is taken (second instance, TIME_WAIT).
+  const remembered =
+    options.preferredPort ?? (lanePortName === '' ? undefined : preferredShimPort(lanePortName))
+  const ready =
+    remembered === undefined ? bindOn(0) : bindOn(remembered).catch(() => bindOn(0))
   const baseUrl = (): string => {
     const address = server.address()
     if (address === null || typeof address === 'string') {
