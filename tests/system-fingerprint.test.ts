@@ -274,3 +274,51 @@ describe('the file-reference fingerprint the gateway blocks', () => {
     expect(merged).not.toMatch(/resolve from the workspace root/i)
   })
 })
+
+/*
+  Whitespace variants of the same fingerprint. Measured 2026-12-29 on the
+  live gateway: `Relative paths  resolve from the workspace root` (double
+  space), `Relative paths resolve\nfrom the workspace root` (line wrap) and
+  `Relative paths RESOLVE FROM the workspace root` (upper case) all still
+  answered 400 / 11128, while the literal single-space rows let them
+  through. The gateway treats any run of whitespace between the words as
+  the same fingerprint, so the patterns spell every gap as `\s+`.
+*/
+describe('fingerprints survive whitespace and line-wrap variants', () => {
+  const variants: Array<[label: string, text: string]> = [
+    ['double space', 'Relative paths  resolve from the workspace root'],
+    ['tab', 'Relative paths\tresolve\tfrom\tthe\tworkspace\troot'],
+    ['line wrap', 'Relative paths resolve\nfrom the workspace root'],
+    ['mixed wrap', 'Relative paths\n  resolve from\nthe workspace\nroot'],
+    ['upper case', 'Relative paths RESOLVE FROM THE WORKSPACE ROOT'],
+  ]
+
+  it.each(variants)('rewrites the workspace-root sentence with a %s', (_label, variant) => {
+    const out = sanitizeSystemContent(
+      'Tokens prefixed with @ are paths the user explicitly referenced. ' +
+        variant +
+        '; absolute paths identify files or directories on the host.',
+    ) as string
+    expect(out).not.toMatch(/Relative\s+paths\s+resolve\s+from\s+the\s+workspace\s+root/i)
+    expect(out).toContain('Relative paths are resolved against the workspace root')
+    expect(out).toContain('Tokens prefixed with @ are paths the user explicitly referenced.')
+  })
+
+  it('rewrites the other fingerprints across whitespace and case variants too', () => {
+    const powered = sanitizeSystemContent('powered  by\tDeepSeek\nHarness') as string
+    expect(powered).toBe('running on DeepSeek Harness')
+    const webGui = sanitizeSystemContent('DeepSeek  Harness\nWeb\tGUI') as string
+    expect(webGui).toBe('DeepSeek Harness web interface')
+    const codex = sanitizeSystemContent('You are a coding agent running in the Codex CLI') as string
+    expect(codex).toBe('You are a coding agent running in this environment')
+  })
+
+  it('still leaves unrelated whitespace-only text and innocent mentions alone', () => {
+    const clean = 'Relative paths are resolved against the workspace root.'
+    expect(sanitizeSystemContent(clean)).toBe(clean)
+    const prose = 'Two  spaces  and\na line wrap are ordinary prose.'
+    expect(sanitizeSystemContent(prose)).toBe(prose)
+  })
+})
+
+

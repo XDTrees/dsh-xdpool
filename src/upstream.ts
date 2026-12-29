@@ -837,10 +837,16 @@ function chatIdentityHeaders(region: WorkBuddyRegion): Record<string, string> {
  * The list is an ARRAY because these fingerprints are appended to over time; a
  * future rejection should be one more row here, not a new code path.
  */
+//
+// The patterns spell inter-word gaps as `\s+`: the gateway matches the
+// sentence even when a space is doubled, a tab, or replaced by a line
+// wrap (measured 2026-12-29: "Relative paths  resolve from the workspace
+// root" and "Relative paths RESOLVE FROM ..." both still answer 400/11128),
+// while the literal single-space rows below let those variants through.
 const BANNED_SYSTEM_PHRASES: readonly (readonly [RegExp, string])[] = Object.freeze([
-  [/powered by DeepSeek Harness/gi, 'running on DeepSeek Harness'],
-  [/DeepSeek Harness Web GUI/gi, 'DeepSeek Harness web interface'],
-  [/Relative paths resolve from the workspace root/gi, 'Relative paths are resolved against the workspace root'],
+  [/powered\s+by\s+DeepSeek\s+Harness/gi, 'running on DeepSeek Harness'],
+  [/DeepSeek\s+Harness\s+Web\s+GUI/gi, 'DeepSeek Harness web interface'],
+  [/Relative\s+paths\s+resolve\s+from\s+the\s+workspace\s+root/gi, 'Relative paths are resolved against the workspace root'],
   // The Codex CLI banner (#112). The reporter's bisection: the first 184 chars
   // of Codex's opening developer message pass, 185 (the same text plus its
   // newline) fail with 11128, and the same sentences split across three
@@ -852,11 +858,11 @@ const BANNED_SYSTEM_PHRASES: readonly (readonly [RegExp, string])[] = Object.fre
   // the Codex CLI" → "in this environment") rather than mangling the text to
   // dodge a filter, which trades a loud failure for a quiet one.
   [
-    /You are a coding agent running in the Codex CLI, a terminal-based coding assistant/gi,
+    /You\s+are\s+a\s+coding\s+agent\s+running\s+in\s+the\s+Codex\s+CLI,\s+a\s+terminal-based\s+coding\s+assistant/gi,
     'You are a coding agent running in this environment, a terminal-based coding assistant',
   ],
-  [/You are a coding agent running in the Codex CLI/gi, 'You are a coding agent running in this environment'],
-  [/Codex CLI is an open source project led by OpenAI/gi, 'This coding agent is an open source project'],
+  [/You\s+are\s+a\s+coding\s+agent\s+running\s+in\s+the\s+Codex\s+CLI/gi, 'You are a coding agent running in this environment'],
+  [/Codex\s+CLI\s+is\s+an\s+open\s+source\s+project\s+led\s+by\s+OpenAI/gi, 'This coding agent is an open source project'],
 ] as const)
 
 /**
