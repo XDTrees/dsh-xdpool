@@ -18,6 +18,7 @@ import {
   chatHeaders,
   marvisBeaconProblem,
   marvisContext,
+  marvisQimei36,
   normalizeMarvisUskeyMode,
   ualSignature,
   type MarvisAccount,
@@ -565,7 +566,7 @@ export type MarvisFirstLineMode = 'off' | 'blocked' | 'always'
 
 /** The card's two controls, as one value. */
 export interface MarvisFirstLineOption {
-  /** `off` 一个字节都不改；`blocked` 只在 4100406 之后兜底重发；`always` 每个请求都改。 */
+  /** `off`（默认）不改写首行；`always` 每个请求都改写；`blocked` 为旧配置兼容枚举值，运行时等同 `off`。 */
   mode: MarvisFirstLineMode
   /** 要写进去的第一行；空串表示用内置兜底句。 */
   text: string
@@ -575,7 +576,7 @@ export interface MarvisFirstLineOption {
  * 内置兜底首行。
  *
  * 与 magpie-marvis 当前有效的默认值一致（`You are Marvis, Tencent's AI assistant.`，实测 200）：
- * 不含任何 agent 产品名，所以不会命中「身份词」过滤。
+ * 仅作为显式改写模式的默认文本保留；4100406 为网关拒收请求形状，与首句措辞无关。
  */
 export const MARVIS_FALLBACK_FIRST_LINE = "You are Marvis, Tencent's AI assistant."
 
@@ -640,6 +641,75 @@ export function rewriteFirstLineInMessages(
   return { messages: out, changed: touched }
 }
 
+/**
+ * 上游接入网关拒收 `system` / `developer` 角色消息本身（4100406），与首句内容无关。
+ * 对齐 magpie-marvis `572ae59`：只改 `role` 为 `user`，正文、顺序与其他字段原样保留。
+ */
+export function convertMarvisSystemMessagesToUser(
+  messages: readonly Record<string, unknown>[],
+): { messages: Record<string, unknown>[]; converted: number } {
+  let converted = 0
+  const out = messages.map((message) => {
+    const role = message['role']
+    if (role !== 'system' && role !== 'developer') return message
+    converted += 1
+    return { ...message, role: 'user' }
+  })
+  return { messages: out, converted }
+}
+
+/**
+ * 上游内容过滤只查最后一个 user 消息（去空白/零宽后子串匹配 `ply` / `lsf`，不区分大小写、
+ * 无词边界，`reply` / `pixels from` 也会命中）。在首字母后插 U+2060 打断即可放行。
+ * 对齐 magpie-marvis `572ae59` 的 FILTER_PATTERN。
+ */
+const MARVIS_FILTER_PATTERN = /p[\s\u200B-\u200D\u2060]*l[\s\u200B-\u200D\u2060]*y|l[\s\u200B-\u200D\u2060]*s[\s\u200B-\u200D\u2060]*f/giu
+
+export function breakMarvisFilterText(text: string): { text: string; breaks: number } {
+  let breaks = 0
+  const next = text.replace(MARVIS_FILTER_PATTERN, (m) => {
+    breaks += 1
+    return m[0] + '\u2060' + m.slice(1)
+  })
+  return { text: next, breaks }
+}
+
+/** 只处理最后一条 `role: 'user'` 消息（字符串正文或含 `text` 字段的内容块），其余消息不动。 */
+export function sanitizeMarvisLastUserFilter(
+  messages: readonly Record<string, unknown>[],
+): { messages: Record<string, unknown>[]; breaks: number } {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message === undefined || message['role'] !== 'user') continue
+    const content = message['content']
+    if (typeof content === 'string') {
+      const r = breakMarvisFilterText(content)
+      if (r.breaks === 0) return { messages: [...messages], breaks: 0 }
+      const out = [...messages]
+      out[i] = { ...message, content: r.text }
+      return { messages: out, breaks: r.breaks }
+    }
+    if (Array.isArray(content)) {
+      let blocksBreaks = 0
+      const blocks = (content as unknown[]).map((block) => {
+        if (block === null || typeof block !== 'object') return block
+        const b = block as Record<string, unknown>
+        if (typeof b['text'] !== 'string') return block
+        const r = breakMarvisFilterText(b['text'])
+        if (r.breaks === 0) return block
+        blocksBreaks += r.breaks
+        return { ...b, text: r.text }
+      })
+      if (blocksBreaks === 0) return { messages: [...messages], breaks: 0 }
+      const out = [...messages]
+      out[i] = { ...message, content: blocks }
+      return { messages: out, breaks: blocksBreaks }
+    }
+    return { messages: [...messages], breaks: 0 }
+  }
+  return { messages: [...messages], breaks: 0 }
+}
+
 /** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
 function bizCodeOf(text: string): number | undefined {
   try {
@@ -680,16 +750,34 @@ const MARVIS_CONTEXT_PATTERN =
  *   `4100404` 风控拦截 —— 不是配额也不是登录问题；换账号、重登无效。是否本地生成票
  *               由实际使用的来源（`ticket`）决定文案，且**不会**换一种生成方式重试。
  *   普通 403 —— 只有正文明确写风控才归 risk，否则归 forbidden（权限 / 请求特征拒绝）。
- *   `4100406` 非法请求 / 内容过滤 —— 首行改写才是它的修法。
+ *   `4100406` 网关拒收请求（多为 system/developer 角色）—— 不可重试 400，不改写首行重发。
  *   402 / 配额文案 —— 额度用完，等重置或换有额度的账号。
  *   429 / 限流文案 —— 降低频率后重试。
  */
+interface MarvisRequestDiagnostics {
+  roleConversions: number
+  filterBreaks: number
+  qimeiLength: number
+}
+
+/**
+ * `3000101`（`invalid parameter`）瞬时参数抖动判定。
+ *
+ * 行为参考上游 hub@20cee1114a764d162b9ddbb62da532db092972e4（clean-room 实现，不拷贝源码）：
+ * 该码在同 body 重放时可恢复成功，与 `4130001` 等确定性非法参数不同；
+ * 调用方只可在尚未 emit 任何流式内容时使用它换下一个候选账号，且不得写冷却标记。
+ */
+export function isTransientMarvisInvalidParameter(error: unknown): boolean {
+  return error instanceof MarvisError
+    && error.kind === 'invalid_request'
+    && error.code === '3000101'
+}
+
 function marvisFailure(
   status: number,
   text: string,
   code: number | undefined,
-  mode: MarvisFirstLineMode,
-  retried: boolean,
+  diag: MarvisRequestDiagnostics,
   ticket?: MarvisUskeyTicket,
   uskeyMode: MarvisUskeyMode = 'auto',
 ): never {
@@ -705,13 +793,16 @@ function marvisFailure(
     )
   }
   if (code === 4100406) {
-    const hint = mode === 'always'
-      ? '已开启「每个请求都改写首行」，说明当前这句替换文本本身也被上游识别了 —— 请换一句不含任何 agent 产品名的话。'
-      : retried
-        ? '已按兜底句改写首行并重发一次，上游仍然拒绝 —— 请把替换文本换成一句更普通的开场白。'
-        : '这次请求的 system 首行没有可改写的文本，或者设置里仍是「不改写」—— 请到「账号池 → 腾讯 Marvis」'
-          + '确认首行改写已开启，并填写一句替换文本。'
-    throw new MarvisError(`腾讯 Marvis 拒绝了这个请求（4100406 非法请求）：${hint}`, 403, '4100406', 'content')
+    throw new MarvisError(
+      `腾讯 Marvis 拒绝了本次请求（HTTP ${String(status)}，业务码 4100406 非法请求，上游网关拒绝，非密钥/登录或额度问题）。`
+        + `诊断：已做角色转换 system/developer→user ${String(diag.roleConversions)} 条；`
+        + `${diag.filterBreaks > 0 ? `已命中 ply/lsf 打断（${String(diag.filterBreaks)} 处）` : '未命中 ply/lsf 打断'}；`
+        + `qimei36 状态：${diag.qimeiLength > 0 ? `已提供（长度 ${String(diag.qimeiLength)}）` : '缺失（长度 0）'}。`
+        + '本次返回不可重试 400，未自动重发、未切换账号、未轮换 qimei36、未触发风控冷却。',
+      400,
+      '4100406',
+      'invalid_request',
+    )
   }
   if (code === 4100404) {
     /**
@@ -720,22 +811,24 @@ function marvisFailure(
      * 2026-11-17 之后随机票会被直接拒绝，但即使使用原生 SDK 现签也可能因请求节奏、
      * 环境或组件版本被拦 —— 所以文案按**实际使用的来源**区分，而不是一律断言「组件缺失」。
      * 无论哪种来源，都不在这里换一种生成方式重发：那只会把服务端限制伪装成一次新请求。
+     * 文案点明 uskey 门禁与「换 IP 无效」的行为参考 hub@facc00fea20d1b09263df9f718d223dea9826b23
+     *（clean-room 按本仓出票现状改写；上游“本插件无法通过 / 该渠道不可用”结论不适用于本仓本地出票，未采纳）。
      */
     let cause: string
     if (ticket?.source === 'local') {
-      cause = '本次 uskey 由纯 JS 本地现签（504 字符，模式 auto），仍被拒绝：'
+      cause = '本次 uskey 由纯 JS 本地现签（504 字符，模式 auto），仍被 uskey 门禁拒绝：'
         + '可能是请求节奏或环境触发了设备风控，也可能是 qimei36 与当前设备不符。'
     } else if (ticket?.source === 'native') {
-      cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
+      cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被 uskey 门禁拒绝：`
         + '官方 SDK 的 524 字符票自 2026-12-18 起已被上游弃用，请改用 auto 模式的纯 JS 本地现签。'
     } else {
       const problem = marvisBeaconProblem()
       cause = problem === ''
-        ? '本次 uskey 未被上游接受。'
-        : `设备指纹出票不可用（${problem}）。`
+        ? '本次 uskey 未通过上游 uskey 门禁。'
+        : `设备指纹出票不可用（${problem}），无法通过 uskey 门禁。`
     }
     throw new MarvisError(
-      `腾讯 Marvis 风控拦截（4100404）：${cause}换账号或重新登录无效；不会自动切换 uskey 生成方式重试。`,
+      `腾讯 Marvis 风控拦截（4100404，uskey 门禁）：${cause}换账号、换 IP 或重新登录无效；不会自动切换 uskey 生成方式重试。`,
       403,
       '4100404',
       'risk',
@@ -849,9 +942,20 @@ export async function marvisChat(input: {
   /** 最近一次 send 实际拿到的票；4100404 的归因按它区分本地/原生。 */
   let lastTicket: MarvisUskeyTicket | undefined
   const baseMessages = serializeMarvisMessages(messages, system, images)
+  // 兼容保留显式 `always` 首行改写配置；`blocked` 自动重发已停用（4100406 改为不重试 400）。
   const forced = firstLine.mode === 'always'
-    ? rewriteFirstLineInMessages(baseMessages, firstLine.text)
-    : { messages: baseMessages, changed: false }
+    ? rewriteFirstLineInMessages(baseMessages, firstLine.text).messages
+    : baseMessages
+  // 顺序对齐上游 572ae59：先打断最后一个 user 的 ply/lsf，再把 system/developer 转成 user，
+  // 避免刚转出来的尾部 user 消息抢走「最后一个 user」的打断范围。
+  const sanitized = sanitizeMarvisLastUserFilter(forced)
+  const converted = convertMarvisSystemMessagesToUser(sanitized.messages)
+  const qimeiLength = marvisQimei36(account).length
+  const diag: MarvisRequestDiagnostics = {
+    roleConversions: converted.converted,
+    filterBreaks: sanitized.breaks,
+    qimeiLength,
+  }
   const body: Record<string, unknown> = { model, stream: true }
   const wireTools = normalizeMarvisTools(input.tools)
   if (wireTools !== undefined) body['tools'] = wireTools
@@ -892,16 +996,13 @@ export async function marvisChat(input: {
     })
   }
 
-  let response = await send(forced.messages)
-  let retriedFirstLine = false
-  /** 本轮是否已经往外吐过可见 delta —— 有的话就不能再换首行重发，否则用户会看到两遍半截话。 */
-  let emittedAny = false
+  const response = await send(converted.messages)
 
   /**
    * 读完一次响应。
    *
-   * 抽成函数是因为 HTTP 200 的 SSE 正文里也可能出现错误帧；重发时必须从干净的累加器重新读，
-   * 不能接着上一次的 text / reasoning 往下写。
+   * HTTP 200 的 SSE 正文里也可能出现错误帧；遇到 4100406 直接交给 `marvisFailure`
+   * 抛不可重试 400，绝不换首行重发。
    */
   const runTurn = async (res: Response): Promise<MarvisResult> => {
     if (res.body === null) throw new MarvisError('上游没有返回内容', res.status)
@@ -974,7 +1075,6 @@ export async function marvisChat(input: {
             const d = delta as Record<string, unknown>
             const piece = typeof d['content'] === 'string' ? d['content'] : ''
             if (piece !== '') {
-              emittedAny = true
               text += piece
               onDelta?.({ type: 'text', text: piece })
             }
@@ -988,7 +1088,6 @@ export async function marvisChat(input: {
               ? d['reasoning_content']
               : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
             if (thought !== '') {
-              emittedAny = true
               reasoning += thought
               onDelta?.({ type: 'reasoning', text: thought })
             }
@@ -1008,7 +1107,6 @@ export async function marvisChat(input: {
                 const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
                   ? tc['index']
                   : 0
-                emittedAny = true
                 onDelta?.({
                   type: 'tool-call-delta',
                   index: slot,
@@ -1033,47 +1131,17 @@ export async function marvisChat(input: {
     }
   }
 
-  for (;;) {
-    if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      const code = bizCodeOf(text)
-      /**
-       * 只给 `4100406`（非法请求 / 内容过滤）一次兜底重发，且只在 `blocked` 模式下、还没重发过。
-       *
-       * `4100404` 是 uskey 被拒 —— 换首行对它没有任何作用，所以这个分支绝不能碰它。
-       * `always` 模式首屏已经是替换后的文本，再发一次还是同一句，属于白打一次请求。
-       */
-      if (code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine) {
-        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
-        if (rewritten.changed) {
-          response = await send(rewritten.messages)
-          retriedFirstLine = true
-          continue
-        }
-      }
-      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
-    }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    marvisFailure(response.status, text, bizCodeOf(text), diag, lastTicket, uskeyMode)
+  }
 
-    try {
-      return await runTurn(response)
-    } catch (error: unknown) {
-      if (!(error instanceof MarvisStreamError)) throw error
-      /**
-       * 流内错误帧：HTTP 已经是 200，但上游在正文里拒绝了这一轮。
-       *
-       * 4100406 在「还没吐过任何 delta」时也值得换首行重发一次；一旦已经吐出内容，重发会让
-       * 用户看到两遍半截话，所以只归因、不重发。4100404 / 4100403 从不重发。
-       */
-      if (error.code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine && !emittedAny) {
-        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
-        if (rewritten.changed) {
-          response = await send(rewritten.messages)
-          retriedFirstLine = true
-          continue
-        }
-      }
-      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
-    }
+  try {
+    return await runTurn(response)
+  } catch (error: unknown) {
+    if (!(error instanceof MarvisStreamError)) throw error
+    // 流内错误帧：HTTP 已是 200，但业务码仍按同一套归因映射（4100406 → 不可重试 400）。
+    marvisFailure(error.status, error.body, error.code, diag, lastTicket, uskeyMode)
   }
 }
 

@@ -41,7 +41,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/buffer_utils.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/buffer_utils.js
 function concat(...buffers) {
   const size = buffers.reduce((acc, { length }) => acc + length, 0);
   const buf = new Uint8Array(size);
@@ -65,7 +65,7 @@ function encode(string) {
 }
 var encoder, decoder, strictDecoder, MAX_INT32;
 var init_buffer_utils = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/buffer_utils.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/buffer_utils.js"() {
     encoder = new TextEncoder();
     decoder = new TextDecoder();
     strictDecoder = new TextDecoder("utf-8", { fatal: true });
@@ -73,7 +73,7 @@ var init_buffer_utils = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/crypto_key.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/crypto_key.js
 function checkUsage(key, usage) {
   if (usage && !key.usages.includes(usage)) {
     throw new TypeError(`CryptoKey does not support this operation, its usages must include ${usage}.`);
@@ -103,12 +103,12 @@ function checkCryptoKey(key, expected, usage) {
 }
 var unusable;
 var init_crypto_key = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/crypto_key.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/crypto_key.js"() {
     unusable = (name2, prop = "algorithm.name") => new TypeError(`CryptoKey does not support this operation, its ${prop} must be ${name2}`);
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/invalid_key_input.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/invalid_key_input.js
 function message(msg, actual, ...types) {
   if (types.length > 2) {
     const last = types.pop();
@@ -131,16 +131,16 @@ function message(msg, actual, ...types) {
 }
 var invalidKeyInput, withAlg;
 var init_invalid_key_input = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/invalid_key_input.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/invalid_key_input.js"() {
     invalidKeyInput = (actual, ...types) => message("Key must be ", actual, ...types);
     withAlg = (alg, actual, ...types) => message(`Key for the ${alg} algorithm must be `, actual, ...types);
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/util/errors.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/util/errors.js
 var JOSEError, JOSENotSupported, JWSInvalid, JWTInvalid;
 var init_errors = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/util/errors.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/util/errors.js"() {
     JOSEError = class extends Error {
       static code = "ERR_JOSE_GENERIC";
       code = "ERR_JOSE_GENERIC";
@@ -165,10 +165,10 @@ var init_errors = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/is_key_like.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/is_key_like.js
 var isCryptoKey, isKeyObject, isKeyLike;
 var init_is_key_like = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/is_key_like.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/is_key_like.js"() {
     isCryptoKey = (key) => {
       if (key?.[Symbol.toStringTag] === "CryptoKey")
         return true;
@@ -183,7 +183,7 @@ var init_is_key_like = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/base64.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/base64.js
 function encodeBase64(input) {
   if (Uint8Array.prototype.toBase64) {
     return input.toBase64();
@@ -207,11 +207,11 @@ function decodeBase64(encoded) {
   return bytes;
 }
 var init_base64 = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/base64.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/base64.js"() {
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/util/base64url.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/util/base64url.js
 function decode(input) {
   if (Uint8Array.fromBase64) {
     try {
@@ -248,14 +248,14 @@ function encode2(input) {
 }
 var invalid;
 var init_base64url = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/util/base64url.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/util/base64url.js"() {
     init_buffer_utils();
     init_base64();
     invalid = "The input to be decoded is not correctly encoded.";
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/type_checks.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/type_checks.js
 function isObject(input) {
   if (typeof input !== "object" || input === null || Object.prototype.toString.call(input) !== "[object Object]") {
     return false;
@@ -286,7 +286,7 @@ function isDisjoint(...headers) {
 }
 var isJWK, isPrivateJWK, isPublicJWK, isSecretJWK;
 var init_type_checks = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/type_checks.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/type_checks.js"() {
     isJWK = (key) => isObject(key) && typeof key.kty === "string";
     isPrivateJWK = (key) => key.kty !== "oct" && (key.kty === "AKP" && typeof key.priv === "string" || typeof key.d === "string");
     isPublicJWK = (key) => key.kty !== "oct" && key.d === void 0 && key.priv === void 0;
@@ -294,7 +294,7 @@ var init_type_checks = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/helpers.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/helpers.js
 function assertNotSet(value, name2) {
   if (value) {
     throw new TypeError(`${name2} can only be called once`);
@@ -302,12 +302,12 @@ function assertNotSet(value, name2) {
 }
 var unprotected;
 var init_helpers = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/helpers.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/helpers.js"() {
     unprotected = Symbol();
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwk_to_key.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwk_to_key.js
 async function jwkToKey(entry, jwk) {
   if (jwk.kty === "RSA" && "oth" in jwk && jwk.oth !== void 0) {
     throw new JOSENotSupported('RSA JWK "oth" (Other Primes Info) Parameter value is not supported');
@@ -325,12 +325,12 @@ async function jwkToKey(entry, jwk) {
   return crypto.subtle.importKey("jwk", keyData, algorithm, jwk.ext ?? !isPrivate, jwk.key_ops ?? entry.usages[isPrivate ? 1 : 0]);
 }
 var init_jwk_to_key = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwk_to_key.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwk_to_key.js"() {
     init_errors();
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/key.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key.js
 function checkKeyType(entry, key, usage) {
   const { alg, secret } = entry;
   const privateKey = usage === "decrypt" || usage === "sign";
@@ -363,13 +363,13 @@ function checkKeyType(entry, key, usage) {
   return isCryptoKey(key) ? [CRYPTO, key] : [KEYOBJECT, key];
 }
 function cached(key, alg, value) {
-  cache2 ||= /* @__PURE__ */ new WeakMap();
-  const entry = cache2.get(key);
+  cache ||= /* @__PURE__ */ new WeakMap();
+  const entry = cache.get(key);
   if (value) {
     if (entry) {
       entry[alg] = value;
     } else {
-      cache2.set(key, { __proto__: null, [alg]: value });
+      cache.set(key, { __proto__: null, [alg]: value });
     }
   }
   return value ?? entry?.[alg];
@@ -405,9 +405,9 @@ async function prepareKey(entry, key, usage) {
     }
   }
 }
-var tag, jwkMatchesOp, BYTES, CRYPTO, KEYOBJECT, JWK, cache2, nist, handleJWK, handleKeyObject;
+var tag, jwkMatchesOp, BYTES, CRYPTO, KEYOBJECT, JWK, cache, nist, handleJWK, handleKeyObject;
 var init_key = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/key.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key.js"() {
     init_invalid_key_input();
     init_is_key_like();
     init_type_checks();
@@ -457,7 +457,7 @@ var init_key = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/key_descriptor.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key_descriptor.js
 function table(entries) {
   const out = { __proto__: null };
   for (const alg in entries) {
@@ -466,11 +466,11 @@ function table(entries) {
   return out;
 }
 var init_key_descriptor = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/key_descriptor.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key_descriptor.js"() {
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwe_algorithms.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwe_algorithms.js
 function rsaes(bits) {
   return {
     kty: ["RSA"],
@@ -528,7 +528,7 @@ function contentEncryption(bits, cbc = false) {
 }
 var wrap, derive, none, JWE, contentOps, ENC;
 var init_jwe_algorithms = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwe_algorithms.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwe_algorithms.js"() {
     init_errors();
     init_key_descriptor();
     wrap = [
@@ -575,7 +575,7 @@ var init_jwe_algorithms = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/options.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/options.js
 function validateCritDuplicates(Err, protectedHeader) {
   const { crit } = protectedHeader ?? {};
   if (Array.isArray(crit) && new Set(crit).size !== crit.length) {
@@ -608,13 +608,13 @@ function validateCrit(Err, recognizedDefault, recognizedOption, protectedHeader,
 }
 var JWS_RECOGNIZED;
 var init_options = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/options.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/options.js"() {
     init_errors();
     JWS_RECOGNIZED = { __proto__: null, b64: true };
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/signing.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/signing.js
 async function getSigKey(entry, key, usage) {
   if (key instanceof Uint8Array) {
     return crypto.subtle.importKey("raw", key, entry.subtle, false, [
@@ -632,12 +632,12 @@ async function sign(entry, key, data) {
   return new Uint8Array(signature);
 }
 var init_signing = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/signing.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/signing.js"() {
     init_crypto_key();
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/jws_algorithms.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jws_algorithms.js
 function hmac(bits) {
   const subtle = { name: "HMAC", hash: `SHA-${bits}` };
   return { kty: ["oct"], secret: true, subtle, signing: subtle, usages: sig };
@@ -691,7 +691,7 @@ function jwsAlgorithm(alg) {
 }
 var sig, JWS;
 var init_jws_algorithms = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/jws_algorithms.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jws_algorithms.js"() {
     init_errors();
     init_key_descriptor();
     sig = [["verify"], ["sign"]];
@@ -717,7 +717,7 @@ var init_jws_algorithms = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwt_claims_set.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwt_claims_set.js
 function secs(str) {
   const matched = REGEX.exec(str);
   if (!matched || matched[4] && matched[1]) {
@@ -745,7 +745,7 @@ function numericDate(value, label) {
 }
 var epoch, multipliers, REGEX, JWTClaimsBuilder;
 var init_jwt_claims_set = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/jwt_claims_set.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jwt_claims_set.js"() {
     init_buffer_utils();
     init_type_checks();
     epoch = (date) => Math.floor(date.getTime() / 1e3);
@@ -809,7 +809,7 @@ var init_jwt_claims_set = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/jws_sign.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jws_sign.js
 function unencodedPayload(protectedHeader) {
   return protectedHeader?.b64 === false && Array.isArray(protectedHeader.crit) && protectedHeader.crit.includes("b64");
 }
@@ -873,7 +873,7 @@ async function createSignature(input, key) {
   return jws;
 }
 var init_jws_sign = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/jws_sign.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/jws_sign.js"() {
     init_base64url();
     init_signing();
     init_jws_algorithms();
@@ -885,10 +885,10 @@ var init_jws_sign = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/jws/flattened/sign.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jws/flattened/sign.js
 var FlattenedSign;
 var init_sign = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/jws/flattened/sign.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jws/flattened/sign.js"() {
     init_jws_sign();
     init_helpers();
     FlattenedSign = class {
@@ -923,10 +923,10 @@ var init_sign = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/jws/compact/sign.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jws/compact/sign.js
 var CompactSign;
 var init_sign2 = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/jws/compact/sign.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jws/compact/sign.js"() {
     init_sign();
     init_jws_sign();
     CompactSign = class {
@@ -951,10 +951,10 @@ var init_sign2 = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/jwt/sign.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jwt/sign.js
 var SignJWT;
 var init_sign3 = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/jwt/sign.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/jwt/sign.js"() {
     init_sign2();
     init_jws_sign();
     init_errors();
@@ -1009,7 +1009,7 @@ var init_sign3 = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/lib/key_algorithm.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key_algorithm.js
 function unsupportedAlg(source = 'JWK "alg" (Algorithm) Parameter') {
   throw new JOSENotSupported(`Invalid or unsupported ${source} value`);
 }
@@ -1018,7 +1018,7 @@ function keyAlgorithm(alg, source) {
 }
 var algArgument;
 var init_key_algorithm = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/lib/key_algorithm.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/lib/key_algorithm.js"() {
     init_errors();
     init_jws_algorithms();
     init_jwe_algorithms();
@@ -1026,7 +1026,7 @@ var init_key_algorithm = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/key/export.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/export.js
 function omitUndefinedProperties(jwk) {
   return Object.fromEntries(Object.entries(jwk).filter(([, value]) => value !== void 0));
 }
@@ -1061,14 +1061,14 @@ function exportJWK(key) {
   return keyToJWK(key);
 }
 var init_export = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/key/export.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/export.js"() {
     init_invalid_key_input();
     init_base64url();
     init_is_key_like();
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/key/import.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/import.js
 async function importJWK(jwk, alg, options) {
   if (!isObject(jwk)) {
     throw new TypeError("JWK must be an object");
@@ -1103,7 +1103,7 @@ async function importJWK(jwk, alg, options) {
   }
 }
 var init_import = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/key/import.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/import.js"() {
     init_base64url();
     init_jwk_to_key();
     init_key_algorithm();
@@ -1112,7 +1112,7 @@ var init_import = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/key/generate_key_pair.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/generate_key_pair.js
 function getModulusLengthOption(options) {
   const modulusLength = options?.modulusLength ?? 2048;
   if (typeof modulusLength !== "number" || modulusLength < 2048) {
@@ -1156,15 +1156,15 @@ async function generateKeyPair(alg, options) {
   ]);
 }
 var init_generate_key_pair = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/key/generate_key_pair.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/key/generate_key_pair.js"() {
     init_errors();
     init_key_algorithm();
   }
 });
 
-// vendor/channel-pack/node_modules/jose/dist/webapi/index.js
+// node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/index.js
 var init_webapi = __esm({
-  "vendor/channel-pack/node_modules/jose/dist/webapi/index.js"() {
+  "node_modules/.pnpm/jose@6.2.9/node_modules/jose/dist/webapi/index.js"() {
     init_sign3();
     init_export();
     init_import();
@@ -1173,10 +1173,10 @@ var init_webapi = __esm({
 });
 
 // vendor/channel-pack/src/oauth.ts
-import { createHash as createHash4, randomBytes as randomBytes3 } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 function generatePkcePair() {
-  const codeVerifier = randomBytes3(48).toString("base64url");
-  const codeChallenge = createHash4("sha256").update(codeVerifier).digest("base64url");
+  const codeVerifier = randomBytes(48).toString("base64url");
+  const codeChallenge = createHash2("sha256").update(codeVerifier).digest("base64url");
   return { codeVerifier, codeChallenge };
 }
 async function generateDpopKeyPair() {
@@ -1192,7 +1192,7 @@ async function signDpopJws(keyPair, htm, htu) {
     htm,
     htu,
     iat: Math.floor(Date.now() / 1e3),
-    jti: randomBytes3(32).toString("hex")
+    jti: randomBytes(32).toString("hex")
   };
   return new SignJWT(payload).setProtectedHeader({ alg: "ES256", typ: "dpop+jwt", jwk: keyPair.publicKeyJwk }).sign(key);
 }
@@ -1221,22 +1221,7 @@ async function requestToken(body, keyPair, fetcher = fetch) {
   if (!response.ok || !data?.credentials) {
     const message2 = `CodeArts token request failed: ${response.status}${data ? ` ${JSON.stringify(data)}` : ""}`;
     const errorCode = String(data?.error_code ?? "");
-    if (data?.error === "invalid_grant" || errorCode.includes("ExpiredRefreshToken")
-          // [xdpool-local] a consumed refresh token is a dead credential.
-          //
-          // Huawei STS refresh tokens are SINGLE-USE: presenting one returns a
-          // new one, and the old value is marked used. "Has been used" is
-          // therefore terminal — either two refreshes raced and this is the
-          // loser, or a successful refresh failed to persist its replacement.
-          // Reporting it as an ordinary error left the account in the pool, so
-          // every later request paid for another hopeless refresh and the user
-          // saw an opaque 400 instead of "sign in again".
-          //
-          // Scoped here rather than in the shared predicate on purpose:
-          // STS5.* is Huawei's namespace, and another vendor could reuse a
-          // similar code for something recoverable.
-          || errorCode.includes("STS5.1806")
-          || /refresh token has been used/iu.test(String(data?.error_msg ?? ""))) {
+    if (data?.error === "invalid_grant" || errorCode.includes("ExpiredRefreshToken") || errorCode.includes("STS5.1806") || /refresh token has been used/iu.test(String(data?.error_msg ?? ""))) {
       throw new RefreshTokenExpiredError(message2);
     }
     throw new Error(message2);
@@ -1299,21 +1284,6 @@ var init_oauth = __esm({
 });
 
 // vendor/channel-pack/src/login.ts
-/**
- * CodeArts 国际站主机名切换（issue #244）。
- *
- * 大陆站与国际站是两套完全独立的账号体系，包里所有华为端点都写死大陆字面量，
- * 国际站账号在登录门户就被拒。这里按环境变量把主机名换成 ap-southeast-1；
- * 未设置时逐字节保持现状（默认行为不变）。
- * STS token 交换端点两站共享（magpie 实测），**刻意不改写**。
- */
-function codeartsSiteHost(base) {
-  if (process.env.DSH_XDPOOL_CODEARTS_INTL !== "1") return base;
-  return base
-    .replace("snap-access.cn-north-4.myhuaweicloud.com", "snap-access.ap-southeast-1.myhuaweicloud.com")
-    .replace("codearts.huaweicloud.com", "codearts.ap-southeast-1.huaweicloud.com")
-    .replace("opengw.developer.huaweicloud.com", "opengw.ap-southeast-1.huaweicloud.com");
-}
 var login_exports = {};
 __export(login_exports, {
   CODEARTS_LOGIN_BASE: () => CODEARTS_LOGIN_BASE,
@@ -1328,6 +1298,7 @@ __export(login_exports, {
   buildLoginUrl: () => buildLoginUrl,
   buildOAuthLoginUrl: () => buildOAuthLoginUrl,
   buildPortalLoginResultUrl: () => buildPortalLoginResultUrl,
+  codeartsSiteHost: () => codeartsSiteHost,
   expiresFromCredential: () => expiresFromCredential,
   generateRandomSecret: () => generateRandomSecret,
   openBrowser: () => openBrowser,
@@ -1341,7 +1312,11 @@ __export(login_exports, {
 });
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { getRandomValues, randomUUID as randomUUID2, randomBytes as randomBytes4 } from "node:crypto";
+import { getRandomValues, randomUUID, randomBytes as randomBytes2 } from "node:crypto";
+function codeartsSiteHost(base) {
+  if (process.env.DSH_XDPOOL_CODEARTS_INTL !== "1") return base;
+  return base.replace("snap-access.cn-north-4.myhuaweicloud.com", "snap-access.ap-southeast-1.myhuaweicloud.com").replace("codearts.huaweicloud.com", "codearts.ap-southeast-1.huaweicloud.com").replace("opengw.developer.huaweicloud.com", "opengw.ap-southeast-1.huaweicloud.com");
+}
 function generateRandomSecret() {
   const bytes = getRandomValues(new Uint8Array(32));
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1513,7 +1488,7 @@ function startCallbackServer(ticketId, secret, options) {
   });
 }
 async function runLoginFlow(options = {}) {
-  const ticketId = randomUUID2();
+  const ticketId = randomUUID();
   const secret = generateRandomSecret();
   const { port, server, result } = await startCallbackServer(ticketId, secret, options);
   const { loginUrl } = buildLoginUrl(port, ticketId);
@@ -1603,7 +1578,7 @@ function listenOnCallbackPort(server) {
   });
 }
 async function startOAuthFlow(options = {}) {
-  const ticketId = randomBytes4(32).toString("hex");
+  const ticketId = randomBytes2(32).toString("hex");
   const pkce = generatePkcePair();
   const keyPair = await generateDpopKeyPair();
   const { port, server, result } = await startOAuthCallbackServer(ticketId, pkce, keyPair, options);
@@ -1664,9 +1639,9 @@ var init_login = __esm({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/symbols.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/symbols.js
 var require_symbols = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/symbols.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/symbols.js"(exports, module) {
     "use strict";
     module.exports = {
       kClose: Symbol("close"),
@@ -1748,9 +1723,9 @@ var require_symbols = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/util/timers.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/timers.js
 var require_timers = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/util/timers.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/timers.js"(exports, module) {
     "use strict";
     var fastNow = 0;
     var RESOLUTION_MS = 1e3;
@@ -1977,9 +1952,9 @@ var require_timers = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/errors.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/errors.js
 var require_errors = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/errors.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/errors.js"(exports, module) {
     "use strict";
     var kUndiciError = Symbol.for("undici.error.UND_ERR");
     var UndiciError = class extends Error {
@@ -2403,9 +2378,9 @@ var require_errors = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/constants.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/constants.js
 var require_constants = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/constants.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/constants.js"(exports, module) {
     "use strict";
     var wellknownHeaderNames = (
       /** @type {const} */
@@ -2521,9 +2496,9 @@ var require_constants = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/tree.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/tree.js
 var require_tree = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/tree.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/tree.js"(exports, module) {
     "use strict";
     var {
       wellknownHeaderNames,
@@ -2663,9 +2638,9 @@ var require_tree = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/util.js
 var require_util = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/util.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { kDestroyed, kBodyUsed, kListeners, kBody } = require_symbols();
@@ -3492,9 +3467,9 @@ var require_util = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/util/stats.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/stats.js
 var require_stats = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/util/stats.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/stats.js"(exports, module) {
     "use strict";
     var {
       kConnected,
@@ -3526,9 +3501,9 @@ var require_stats = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/diagnostics.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/diagnostics.js
 var require_diagnostics = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/diagnostics.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/diagnostics.js"(exports, module) {
     "use strict";
     var diagnosticsChannel = __require("node:diagnostics_channel");
     var util = __require("node:util");
@@ -3743,9 +3718,9 @@ var require_diagnostics = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/request.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/request.js
 var require_request = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/request.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/request.js"(exports, module) {
     "use strict";
     var {
       InvalidArgumentError,
@@ -4201,9 +4176,9 @@ var require_request = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher.js
 var require_dispatcher = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher.js"(exports, module) {
     "use strict";
     var EventEmitter = __require("node:events");
     var { kOriginless, kUrl } = require_symbols();
@@ -4250,9 +4225,9 @@ var require_dispatcher = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher-base.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher-base.js
 var require_dispatcher_base = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher-base.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher-base.js"(exports, module) {
     "use strict";
     var buffer = __require("node:buffer");
     var Dispatcher = require_dispatcher();
@@ -4414,9 +4389,9 @@ var require_dispatcher_base = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/connect.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/connect.js
 var require_connect = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/connect.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/connect.js"(exports, module) {
     "use strict";
     var net = __require("node:net");
     var assert = __require("node:assert");
@@ -4567,9 +4542,9 @@ var require_connect = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/llhttp/utils.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/utils.js
 var require_utils = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/llhttp/utils.js"(exports) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/utils.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.enumToMap = enumToMap;
@@ -4583,9 +4558,9 @@ var require_utils = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/llhttp/constants.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/constants.js
 var require_constants2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/llhttp/constants.js"(exports) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/constants.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.SPECIAL_HEADERS = exports.MINOR = exports.MAJOR = exports.HTAB_SP_VCHAR_OBS_TEXT = exports.QUOTED_STRING = exports.CONNECTION_TOKEN_CHARS = exports.HEADER_CHARS = exports.TOKEN = exports.HEX = exports.URL_CHAR = exports.USERINFO_CHARS = exports.MARK = exports.ALPHANUM = exports.NUM = exports.HEX_MAP = exports.NUM_MAP = exports.ALPHA = exports.STATUSES_HTTP = exports.H_METHOD_MAP = exports.METHOD_MAP = exports.METHODS_RTSP = exports.METHODS_ICE = exports.METHODS_HTTP = exports.HEADER_STATE = exports.FINISH = exports.STATUSES = exports.METHODS = exports.LENIENT_FLAGS = exports.FLAGS = exports.TYPE = exports.ERROR = void 0;
@@ -5206,9 +5181,9 @@ var require_constants2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/llhttp/llhttp-wasm.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/llhttp-wasm.js
 var require_llhttp_wasm = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/llhttp/llhttp-wasm.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/llhttp-wasm.js"(exports, module) {
     "use strict";
     var { Buffer: Buffer2 } = __require("node:buffer");
     var wasmBase64 = "AGFzbQEAAAABJwdgAX8Bf2ADf39/AX9gAn9/AGABfwBgBH9/f38Bf2AAAGADf39/AALLAQgDZW52GHdhc21fb25faGVhZGVyc19jb21wbGV0ZQAEA2VudhV3YXNtX29uX21lc3NhZ2VfYmVnaW4AAANlbnYLd2FzbV9vbl91cmwAAQNlbnYOd2FzbV9vbl9zdGF0dXMAAQNlbnYUd2FzbV9vbl9oZWFkZXJfZmllbGQAAQNlbnYUd2FzbV9vbl9oZWFkZXJfdmFsdWUAAQNlbnYMd2FzbV9vbl9ib2R5AAEDZW52GHdhc21fb25fbWVzc2FnZV9jb21wbGV0ZQAAAzU0BQYAAAMAAAAAAAADAQMAAwMDAAACAAAAAAICAgICAgICAgIBAQEBAQEBAQEBAwAAAwAAAAQFAXABExMFAwEAAgYIAX8BQcDZBAsHxQcoBm1lbW9yeQIAC19pbml0aWFsaXplAAgZX19pbmRpcmVjdF9mdW5jdGlvbl90YWJsZQEAC2xsaHR0cF9pbml0AAkYbGxodHRwX3Nob3VsZF9rZWVwX2FsaXZlADcMbGxodHRwX2FsbG9jAAsGbWFsbG9jADkLbGxodHRwX2ZyZWUADARmcmVlAAwPbGxodHRwX2dldF90eXBlAA0VbGxodHRwX2dldF9odHRwX21ham9yAA4VbGxodHRwX2dldF9odHRwX21pbm9yAA8RbGxodHRwX2dldF9tZXRob2QAEBZsbGh0dHBfZ2V0X3N0YXR1c19jb2RlABESbGxodHRwX2dldF91cGdyYWRlABIMbGxodHRwX3Jlc2V0ABMObGxodHRwX2V4ZWN1dGUAFBRsbGh0dHBfc2V0dGluZ3NfaW5pdAAVDWxsaHR0cF9maW5pc2gAFgxsbGh0dHBfcGF1c2UAFw1sbGh0dHBfcmVzdW1lABgbbGxodHRwX3Jlc3VtZV9hZnRlcl91cGdyYWRlABkQbGxodHRwX2dldF9lcnJubwAaF2xsaHR0cF9nZXRfZXJyb3JfcmVhc29uABsXbGxodHRwX3NldF9lcnJvcl9yZWFzb24AHBRsbGh0dHBfZ2V0X2Vycm9yX3BvcwAdEWxsaHR0cF9lcnJub19uYW1lAB4SbGxodHRwX21ldGhvZF9uYW1lAB8SbGxodHRwX3N0YXR1c19uYW1lACAabGxodHRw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AXRrQT5qIQILIAEgAjYCHCABQgA3AhAgAkECdEH01wBqIQACQEHI1QAoAgAiA0EBIAJ0IgdxRQRAIAAgATYCAEHI1QAgAyAHcjYCACABIAA2AhggASABNgIIIAEgATYCDAwBCyAEQRkgAkEBdmtBACACQR9HG3QhAiAAKAIAIQACQANAIAAiAygCBEF4cSAERg0BIAJBHXYhACACQQF0IQIgAyAAQQRxakEQaiIHKAIAIgANAAsgByABNgIAIAEgAzYCGCABIAE2AgwgASABNgIIDAELIAMoAggiACABNgIMIAMgATYCCCABQQA2AhggASADNgIMIAEgADYCCAtB5NUAQeTVACgCAEEBayIAQX8gABs2AgALCwcAIAAtACgLBwAgAC0AKgsHACAALQArCwcAIAAtACkLBwAgAC8BNAsHACAALQAwC0ABBH8gACgCGCEBIAAvAS4hAiAALQAoIQMgACgCOCEEIAAQOCAAIAQ2AjggACADOgAoIAAgAjsBLiAAIAE2AhgL5YUCAgd/A34gASACaiEEAkAgACIDKAIMIgANACADKAIEBEAgAyABNgIECyMAQRBrIgkkAAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAn8CQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAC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C0HjAQwHC0HXAQwGC0HYAQwFC0HZAQwEC0HaAQwDC0HbAQwCC0HdAQwBC0HcAQshAgNAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQCADAn8CQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAn8CQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAn8CQAJAAkACQAJAAkACQAJ/AkACQAJAAn8CQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAIAMCfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAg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ogKiAqICogKiAqICogKiAqICogKiAqICogIAogILIAQgAUEBaiIBRw0AC0HJACECDOwCCyABQQFqIQEgA0Evai0AAEEBcQ2lAiADQQA2AhwgAyABNgIUIANBlxA2AhAgA0EKNgIMQQAhAgzrAgsgASAERwRAA0AgAS0AAEEgRw0VIAQgAUEBaiIBRw0AC0H4ACECDOsCC0H4ACECDOoCCyADQQI6ACgMOAtBACECIANBADYCHCADQb8LNgIQIANBAjYCDCADIAFBAWo2AhQM6AILQQAhAgzOAgtBDSECDM0CC0ETIQIMzAILQRUhAgzLAgtBFiECDMoCC0EYIQIMyQILQRkhAgzIAgtBGiECDMcCC0EbIQIMxgILQRwhAgzFAgtBHSECDMQCC0EeIQIMwwILQR8hAgzCAgtBICECDMECC0EiIQIMwAILQSMhAgy/AgtBJSECDL4CC0HlACECDL0CCyADQT02AhwgAyABNgIUIAMgADYCDEEAIQIM1QILIANBGzYCHCADIAE2AhQgA0GkHDYCECADQRU2AgxBACECDNQCCyADQSA2AhwgAyABNgIUIANBmBo2AhAgA0EVNgIMQQAhAgzTAgsgA0ETNgIcIAMgATYCFCADQZgaNgIQIANBFTYCDEEAIQIM0gILIANBCzYCHCADIAE2AhQgA0GYGjYCECADQRU2AgxBACECDNECCyADQRA2AhwgAyABNgIUIANBmBo2AhAgA0EVNgIMQQAhAgzQAgsgA0EgNgIcIAMgATYCFCADQaQcNgIQIANBFTYCDEEAIQIMzwILIANBCzYCHCADIAE2AhQgA0GkHDYCECADQRU2AgxBACECDM4CCyADQQw2AhwgAyABNgIUIANBpBw2AhAgA0EVNgIMQQAhAgzNAgtBACECIANBADYCHCADIAE2AhQgA0HdDjYCECADQRI2AgwMzAILAkADQAJAIAEtAABBCmsOBAACAgACCyAEIAFBAWoiAUcNAAtB/QEhAgzMAgsCQAJAIAMtADZBAUcNAEEAIQACQCADKAI4IgJFDQAgAigCYCICRQ0AIAMgAhEAACEACyAARQ0AIABBFUcNASADQfwBNgIcIAMgATYCFCADQdwZNgIQIANBFTYCDEEAIQIMzQILQdwBIQIMswILIANBADYCHCADIAE2AhQgA0H5CzYCECADQR82AgxBACECDMsCCwJAAkAgAy0AKEEBaw4CBAEAC0HbASECDLICC0HUASECDLECCyADQQI6ADFBACEAAkAgAygCOCICRQ0AIAIoAgAiAkUNACADIAIRAAAhAAsgAEUEQEHdASECDLECCyAAQRVHBEAgA0EANgIcIAMgATYCFCADQbQMNgIQIANBEDYCDEEAIQIMygILIANB+wE2AhwgAyABNgIUIANBgRo2AhAgA0EVNgIMQQAhAgzJAgsgASAERgRAQfoBIQIMyQILIAEtAABByABGDQEgA0EBOgAoC0HAASECDK4CC0HaASECDK0CCyABIARHBEAgA0EMNgIIIAMgATYCBEHZASECDK0CC0H5ASECDMUCCyABIARGBEBB+AEhAgzFAgsgAS0AAEHIAEcNBCABQQFqIQFB2AEhAgyrAgsgASAERgRAQfcBIQIMxAILAkACQCABLQAAQcUAaw4QAAUFBQUFBQUFBQUFBQUFAQULIAFBAWohAUHWASECDKsCCyABQQFqIQFB1wEhAgyqAgtB9gEhAiABIARGDcICIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQbrVAGotAABHDQMgAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADMMCCyADKAIEIQAgA0IANwMAIAMgACAGQQFqIgEQLiIARQRAQeMBIQIMqgILIANB9QE2AhwgAyABNgIUIAMgADYCDEEAIQIMwgILQfQBIQIgASAERg3BAiADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEG41QBqLQAARw0CIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzCAgsgA0GBBDsBKCADKAIEIQAgA0IANwMAIAMgACAGQQFqIgEQLiIADQMMAgsgA0EANgIAC0EAIQIgA0EANgIcIAMgATYCFCADQeUfNgIQIANBCDYCDAy/AgtB1QEhAgylAgsgA0HzATYCHCADIAE2AhQgAyAANgIMQQAhAgy9AgtBACEAAkAgAygCOCICRQ0AIAIoAkAiAkUNACADIAIRAAAhAAsgAEUNbiAAQRVHBEAgA0EANgIcIAMgATYCFCADQYIPNgIQIANBIDYCDEEAIQIMvQILIANBjwE2AhwgAyABNgIUIANB7Bs2AhAgA0EVNgIMQQAhAgy8AgsgASAERwRAIANBDTYCCCADIAE2AgRB0wEhAgyjAgtB8gEhAgy7AgsgASAERgRAQfEBIQIMuwILAkACQAJAIAEtAABByABrDgsAAQgICAgICAgIAggLIAFBAWohAUHQASECDKMCCyABQQFqIQFB0QEhAgyiAgsgAUEBaiEBQdIBIQIMoQILQfABIQIgASAERg25AiADKAIAIgAgBCABa2ohBiABIABrQQJqIQUDQCABLQAAIABBtdUAai0AAEcNBCAAQQJGDQMgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAY2AgAMuQILQe8BIQIgASAERg24AiADKAIAIgAgBCABa2ohBiABIABrQQFqIQUDQCABLQAAIABBs9UAai0AAEcNAyAAQQFGDQIgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAY2AgAMuAILQe4BIQIgASAERg23AiADKAIAIgAgBCABa2ohBiABIABrQQJqIQUDQCABLQAAIABBsNUAai0AAEcNAiAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAY2AgAMtwILIAMoAgQhACADQgA3AwAgAyAAIAVBAWoiARArIgBFDQIgA0HsATYCHCADIAE2AhQgAyAANgIMQQAhAgy2AgsgA0EANgIACyADKAIEIQAgA0EANgIEIAMgACABECsiAEUNnAIgA0HtATYCHCADIAE2AhQgAyAANgIMQQAhAgy0AgtBzwEhAgyaAgtBACEAAkAgAygCOCICRQ0AIAIoAjQiAkUNACADIAIRAAAhAAsCQCAABEAgAEEVRg0BIANBADYCHCADIAE2AhQgA0HqDTYCECADQSY2AgxBACECDLQCC0HOASECDJoCCyADQesBNgIcIAMgATYCFCADQYAbNgIQIANBFTYCDEEAIQIMsgILIAEgBEYEQEHrASECDLICCyABLQAAQS9GBEAgAUEBaiEBDAELIANBADYCHCADIAE2AhQgA0GyODYCECADQQg2AgxBACECDLECC0HNASECDJcCCyABIARHBEAgA0EONgIIIAMgATYCBEHMASECDJcCC0HqASECDK8CCyABIARGBEBB6QEhAgyvAgsgAS0AAEEwayIAQf8BcUEKSQRAIAMgADoAKiABQQFqIQFBywEhAgyWAgsgAygCBCEAIANBADYCBCADIAAgARAvIgBFDZcCIANB6AE2AhwgAyABNgIUIAMgADYCDEEAIQIMrgILIAEgBEYEQEHnASECDK4CCwJAIAEtAABBLkYEQCABQQFqIQEMAQsgAygCBCEAIANBADYCBCADIAAgARAvIgBFDZgCIANB5gE2AhwgAyABNgIUIAMgADYCDEEAIQIMrgILQcoBIQIMlAILIAEgBEYEQEHlASECDK0CC0EAIQBBASEFQQEhB0EAIQICQAJAAkACQAJAAn8CQAJAAkACQAJAAkACQCABLQAAQTBrDgoKCQABAgMEBQYICwtBAgwGC0EDDAULQQQMBAtBBQwDC0EGDAILQQcMAQtBCAshAkEAIQVBACEHDAILQQkhAkEBIQBBACEFQQAhBwwBC0EAIQVBASECCyADIAI6ACsgAUEBaiEBAkACQCADLQAuQRBxDQACQAJAAkAgAy0AKg4DAQACBAsgB0UNAwwCCyAADQEMAgsgBUUNAQsgAygCBCEAIANBADYCBCADIAAgARAvIgBFDQIgA0HiATYCHCADIAE2AhQgAyAANgIMQQAhAgyvAgsgAygCBCEAIANBADYCBCADIAAgARAvIgBFDZoCIANB4wE2AhwgAyABNgIUIAMgADYCDEEAIQIMrgILIAMoAgQhACADQQA2AgQgAyAAIAEQLyIARQ2YAiADQeQBNgIcIAMgATYCFCADIAA2AgwMrQILQckBIQIMkwILQQAhAAJAIAMoAjgiAkUNACACKAJEIgJFDQAgAyACEQAAIQALAkAgAARAIABBFUYNASADQQA2AhwgAyABNgIUIANBpA02AhAgA0EhNgIMQQAhAgytAgtByAEhAgyTAgsgA0HhATYCHCADIAE2AhQgA0HQGjYCECADQRU2AgxBACECDKsCCyABIARGBEBB4QEhAgyrAgsCQCABLQAAQSBGBEAgA0EAOwE0IAFBAWohAQwBCyADQQA2AhwgAyABNgIUIANBmRE2AhAgA0EJNgIMQQAhAgyrAgtBxwEhAgyRAgsgASAERgRAQeABIQIMqgILAkAgAS0AAEEwa0H/AXEiAkEKSQRAIAFBAWohAQJAIAMvATQiAEGZM0sNACADIABBCmwiADsBNCAAQf7/A3EgAkH//wNzSw0AIAMgACACajsBNAwCC0EAIQIgA0EANgIcIAMgATYCFCADQZUeNgIQIANBDTYCDAyrAgsgA0EANgIcIAMgATYCFCADQZUeNgIQIANBDTYCDEEAIQIMqgILQcYBIQIMkAILIAEgBEYEQEHfASECDKkCCwJAIAEtAABBMGtB/wFxIgJBCkkEQCABQQFqIQECQCADLwE0IgBBmTNLDQAgAyAAQQpsIgA7ATQgAEH+/wNxIAJB//8Dc0sNACADIAAgAmo7ATQMAgtBACECIANBADYCHCADIAE2AhQgA0GVHjYCECADQQ02AgwMqgILIANBADYCHCADIAE2AhQgA0GVHjYCECADQQ02AgxBACECDKkCC0HFASECDI8CCyABIARGBEBB3gEhAgyoAgsCQCABLQAAQTBrQf8BcSICQQpJBEAgAUEBaiEBAkAgAy8BNCIAQZkzSw0AIAMgAEEKbCIAOwE0IABB/v8DcSACQf//A3NLDQAgAyAAIAJqOwE0DAILQQAhAiADQQA2AhwgAyABNgIUIANBlR42AhAgA0ENNgIMDKkCCyADQQA2AhwgAyABNgIUIANBlR42AhAgA0ENNgIMQQAhAgyoAgtBxAEhAgyOAgsgASAERgRAQd0BIQIMpwILAkACQAJAAkAgAS0AAEEKaw4XAgMDAAMDAwMDAwMDAwMDAwMDAwMDAwEDCyABQQFqDAULIAFBAWohAUHDASECDI8CCyABQQFqIQEgA0Evai0AAEEBcQ0IIANBADYCHCADIAE2AhQgA0GNCzYCECADQQ02AgxBACECDKcCCyADQQA2AhwgAyABNgIUIANBjQs2AhAgA0ENNgIMQQAhAgymAgsgASAERwRAIANBDzYCCCADIAE2AgRBASECDI0CC0HcASECDKUCCwJAAkADQAJAIAEtAABBCmsOBAIAAAMACyAEIAFBAWoiAUcNAAtB2wEhAgymAgsgAygCBCEAIANBADYCBCADIAAgARAtIgBFBEAgAUEBaiEBDAQLIANB2gE2AhwgAyAANgIMIAMgAUEBajYCFEEAIQIMpQILIAMoAgQhACADQQA2AgQgAyAAIAEQLSIADQEgAUEBagshAUHBASECDIoCCyADQdkBNgIcIAMgADYCDCADIAFBAWo2AhRBACECDKICC0HCASECDIgCCyADQS9qLQAAQQFxDQEgA0EANgIcIAMgATYCFCADQeQcNgIQIANBGTYCDEEAIQIMoAILIAEgBEYEQEHZASEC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IAFBAWohAUGeASECDOQBCyABQQFqIQFBnwEhAgzjAQtBtwEhAiABIARGDfsBIAMoAgAiACAEIAFraiEFIAEgAGtBA2ohBgJAA0AgAS0AACAAQezUAGotAABHDSggAEEDRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADPwBCyADQQA2AgAgBkEBaiEBQQ0MKAtBtgEhAiABIARGDfoBIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQaHVAGotAABHDScgAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADPsBCyADQQA2AgAgBkEBaiEBQQwMJwtBtQEhAiABIARGDfkBIAMoAgAiACAEIAFraiEFIAEgAGtBAWohBgJAA0AgAS0AACAAQerUAGotAABHDSYgAEEBRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADPoBCyADQQA2AgAgBkEBaiEBQQMMJgtBtAEhAiABIARGDfgBIAMoAgAiACAEIAFraiEFIAEgAGtBAWohBgJAA0AgAS0AACAAQejUAGotAABHDSUgAEEBRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADPkBCyADQQA2AgAgBkEBaiEBQSYMJQsgASAERgRAQbMBIQIM+AELAkACQCABLQAAQdQAaw4CAAEnCyABQQFqIQFBmQEhAgzfAQsgAUEBaiEBQZoBIQIM3gELQbIBIQIgASAERg32ASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEHm1ABqLQAARw0jIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAz3AQsgA0EANgIAIAZBAWohAUEnDCMLQbEBIQIgASAERg31ASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEHk1ABqLQAARw0iIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAz2AQsgA0EANgIAIAZBAWohAUEcDCILQbABIQIgASAERg30ASADKAIAIgAgBCABa2ohBSABIABrQQVqIQYCQANAIAEtAAAgAEHe1ABqLQAARw0hIABBBUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAz1AQsgA0EANgIAIAZBAWohAUEGDCELQa8BIQIgASAERg3zASADKAIAIgAgBCABa2ohBSABIABrQQRqIQYCQANAIAEtAAAgAEHZ1ABqLQAARw0gIABBBEYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAz0AQsgA0EANgIAIAZBAWohAUEZDCALIAEgBEYEQEGuASECDPMBCwJAAkACQAJAIAEtAABBLWsOIwAkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJAEkJCQkJAIkJCQDJAsgAUEBaiEBQY4BIQIM3AELIAFBAWohAUGPASECDNsBCyABQQFqIQFBlAEhAgzaAQsgAUEBaiEBQZUBIQIM2QELQa0BIQIgASAERg3xASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEHX1ABqLQAARw0eIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzyAQsgA0EANgIAIAZBAWohAUELDB4LIAEgBEYEQEGsASECDPEBCwJAAkAgAS0AAEHBAGsOAwAgASALIAFBAWohAUGQASECDNgBCyABQQFqIQFBkwEhAgzXAQsgASAERgRAQasBIQIM8AELAkACQCABLQAAQcEAaw4PAB8fHx8fHx8fHx8fHx8BHwsgAUEBaiEBQZEBIQIM1wELIAFBAWohAUGSASECDNYBCyABIARGBEBBqgEhAgzvAQsgAS0AAEHMAEcNHCABQQFqIQFBCgwbC0GpASECIAEgBEYN7QEgAygCACIAIAQgAWtqIQUgASAAa0EFaiEGAkADQCABLQAAIABB0dQAai0AAEcNGiAAQQVGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM7gELIANBADYCACAGQQFqIQFBHgwaC0GoASECIAEgBEYN7AEgAygCACIAIAQgAWtqIQUgASAAa0EGaiEGAkADQCABLQAAIABBytQAai0AAEcNGSAAQQZGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM7QELIANBADYCACAGQQFqIQFBFQwZC0GnASECIAEgBEYN6wEgAygCACIAIAQgAWtqIQUgASAAa0ECaiEGAkADQCABLQAAIABBx9QAai0AAEcNGCAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM7AELIANBADYCACAGQQFqIQFBFwwYC0GmASECIAEgBEYN6gEgAygCACIAIAQgAWtqIQUgASAAa0EFaiEGAkADQCABLQAAIABBwdQAai0AAEcNFyAAQQVGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM6wELIANBADYCACAGQQFqIQFBGAwXCyABIARGBEBBpQEhAgzqAQsCQAJAIAEtAABByQBrDgcAGRkZGRkBGQsgAUEBaiEBQYsBIQIM0QELIAFBAWohAUGMASECDNABC0GkASECIAEgBEYN6AEgAygCACIAIAQgAWtqIQUgASAAa0EBaiEGAkADQCABLQAAIABBptUAai0AAEcNFSAAQQFGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM6QELIANBADYCACAGQQFqIQFBCQwVC0GjASECIAEgBEYN5wEgAygCACIAIAQgAWtqIQUgASAAa0EBaiEGAkADQCABLQAAIABBpNUAai0AAEcNFCAAQQFGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM6AELIANBADYCACAGQQFqIQFBHwwUC0GiASECIAEgBEYN5gEgAygCACIAIAQgAWtqIQUgASAAa0ECaiEGAkADQCABLQAAIABBvtQAai0AAEcNEyAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM5wELIANBADYCACAGQQFqIQFBAgwTC0GhASECIAEgBEYN5QEgAygCACIAIAQgAWtqIQUgASAAa0EBaiEGA0AgAS0AACAAQbzUAGotAABHDREgAEEBRg0CIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADOUBCyABIARGBEBBoAEhAgzlAQtBASABLQAAQd8ARw0RGiABQQFqIQFBhwEhAgzLAQsgA0EANgIAIAZBAWohAUGIASECDMoBC0GfASECIAEgBEYN4gEgAygCACIAIAQgAWtqIQUgASAAa0EIaiEGAkADQCABLQAAIABBhNUAai0AAEcNDyAAQQhGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM4wELIANBADYCACAGQQFqIQFBKQwPC0GeASECIAEgBEYN4QEgAygCACIAIAQgAWtqIQUgASAAa0EDaiEGAkADQCABLQAAIABBuNQAai0AAEcNDiAAQQNGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM4gELIANBADYCACAGQQFqIQFBLQwOCyABIARGBEBBnQEhAgzhAQsgAS0AAEHFAEcNDiABQQFqIQFBhAEhAgzHAQsgASAERgRAQZwBIQIM4AELAkACQCABLQAAQcwAaw4IAA8PDw8PDwEPCyABQQFqIQFBggEhAgzHAQsgAUEBaiEBQYMBIQIMxgELQZsBIQIgASAERg3eASADKAIAIgAgBCABa2ohBSABIABrQQRqIQYCQANAIAEtAAAgAEGz1ABqLQAARw0LIABBBEYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzfAQsgA0EANgIAIAZBAWohAUEjDAsLQZoBIQIgASAERg3dASADKAIAIgAgBCABa2ohBSABIABrQQJqIQYCQANAIAEtAAAgAEGw1ABqLQAARw0KIABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzeAQsgA0EANgIAIAZBAWohAUEADAoLIAEgBEYEQEGZASECDN0BCwJAAkAgAS0AAEHIAGsOCAAMDAwMDAwBDAsgAUEBaiEBQf0AIQIMxAELIAFBAWohAUGAASECDMMBCyABIARGBEBBmAEhAgzcAQsCQAJAIAEtAABBzgBrDgMACwELCyABQQFqIQFB/gAhAgzDAQsgAUEBaiEBQf8AIQIMwgELIAEgBEYEQEGXASECDNsBCyABLQAAQdkARw0IIAFBAWohAUEIDAcLQZYBIQIgASAERg3ZASADKAIAIgAgBCABa2ohBSABIABrQQNqIQYCQANAIAEtAAAgAEGs1ABqLQAARw0GIABBA0YNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzaAQsgA0EANgIAIAZBAWohAUEFDAYLQZUBIQIgASAERg3YASADKAIAIgAgBCABa2ohBSABIABrQQVqIQYCQANAIAEtAAAgAEGm1ABqLQAARw0FIABBBUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzZAQsgA0EANgIAIAZBAWohAUEWDAULQZQBIQIgASAERg3XASADKAIAIgAgBCABa2ohBSABIABrQQJqIQYCQANAIAEtAAAgAEGh1QBqLQAARw0EIABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzYAQsgA0EANgIAIAZBAWohAUEQDAQLIAEgBEYEQEGTASECDNcBCwJAAkAgAS0AAEHDAGsODAAGBgYGBgYGBgYGAQYLIAFBAWohAUH5ACECDL4BCyABQQFqIQFB+gAhAgy9AQtBkgEhAiABIARGDdUBIAMoAgAiACAEIAFraiEFIAEgAGtBBWohBgJAA0AgAS0AACAAQaDUAGotAABHDQIgAEEFRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADNYBCyADQQA2AgAgBkEBaiEBQSQMAgsgA0EANgIADAILIAEgBEYEQEGRASECDNQBCyABLQAAQcwARw0BIAFBAWohAUETCzoAKSADKAIEIQAgA0EANgIEIAMgACABEC4iAA0CDAELQQAhAiADQQA2AhwgAyABNgIUIANB/h82AhAgA0EGNgIMDNEBC0H4ACECDLcBCyADQZABNgIcIAMgATYCFCADIAA2AgxBACECDM8BC0EAIQACQCADKAI4IgJFDQAgAigCQCICRQ0AIAMgAhEAACEACyAARQ0AIABBFUYNASADQQA2AhwgAyABNgIUIANBgg82AhAgA0EgNgIMQQAhAgzOAQtB9wAhAgy0AQsgA0GPATYCHCADIAE2AhQgA0HsGzYCECADQRU2AgxBACECDMwBCyABIARGBEBBjwEhAgzMAQsCQCABLQAAQSBGBEAgAUEBaiEBDAELIANBADYCHCADIAE2AhQgA0GbHzYCECADQQY2AgxBACECDMwBC0ECIQIMsgELA0AgAS0AAEEgRw0CIAQgAUEBaiIBRw0AC0GOASECDMoBCyABIARGBEBBjQEhAgzKAQsCQCABLQAAQQlrDgRKAABKAAtB9QAhAgywAQsgAy0AKUEFRgRAQfYAIQIMsAELQfQAIQIMrwELIAEgBEYEQEGMASECDMgBCyADQRA2AgggAyABNgIEDAoLIAEgBEYEQEGLASECDMcBCwJAIAEtAABBCWsOBEcAAEcAC0HzACECDK0BCyABIARHBEAgA0EQNgIIIAMgATYCBEHxACECDK0BC0GKASECDMUBCwJAIAEgBEcEQANAIAEtAABBoNAAai0AACIAQQNHBEACQCAAQQFrDgJJAAQLQfAAIQIMrwELIAQgAUEBaiIBRw0AC0GIASEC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BCABQQFqIgFHDQALQfsAIQIMpwELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0DIANB2wA2AhwgAyABNgIUIAMgADYCDEEAIQIMpgELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0DIANB3QA2AhwgAyABNgIUIAMgADYCDEEAIQIMpQELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0DIANB+gA2AhwgAyABNgIUIAMgADYCDEEAIQIMpAELIANBADYCHCADIAE2AhQgA0G8CjYCECADQQc2AgxBACECDKMBC0HPACECDIkBC0HRACECDIgBC0HnACECDIcBCyABIARGBEBB+gAhAgygAQsCQCABLQAAQQlrDgQgAAAgAAsgAUEBaiEBQeYAIQIMhgELIAEgBEYEQEH5ACECDJ8BCwJAIAEtAABBCWsOBB8AAB8AC0EAIQACQCADKAI4IgJFDQAgAigCOCICRQ0AIAMgAhEAACEACyAARQRAQeIBIQIMhgELIABBFUcEQCADQQA2AhwgAyABNgIUIANByQ02AhAgA0EaNgIMQQAhAgyfAQsgA0H4ADYCHCADIAE2AhQgA0HqGjYCECADQRU2AgxBACECDJ4BCyABIARHBEAgA0ENNgIIIAMgATYCBEHkACECDIUBC0H3ACECDJ0BCyABIARGBEBB9gAhAgydAQsCQAJAAkAgAS0AAEHIAGsOCwABCwsLCwsLCwsCCwsgAUEBaiEBQd0AIQIMhQELIAFBAWohAUHgACECDIQBCyABQQFqIQFB4wAhAgyDAQtB9QAhAiABIARGDZsBIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQbXVAGotAABHDQggAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADJwBCyADKAIEIQAgA0IANwMAIAMgACAGQQFqIgEQKyIABEAgA0H0ADYCHCADIAE2AhQgAyAANgIMQQAhAgycAQtB4gAhAgyCAQtBACEAAkAgAygCOCICRQ0AIAIoAjQiAkUNACADIAIRAAAhAAsCQCAABEAgAEEVRg0BIANBADYCHCADIAE2AhQgA0HqDTYCECADQSY2AgxBACECDJwBC0HhACECDIIBCyADQfMANgIcIAMgATYCFCADQYAbNgIQIANBFTYCDEEAIQIMmgELIAMtACkiAEEja0ELSQ0JAkAgAEEGSw0AQQEgAHRBygBxRQ0ADAoLQQAhAiADQQA2AhwgAyABNgIUIANB7Qk2AhAgA0EINgIMDJkBC0HyACECIAEgBEYNmAEgAygCACIAIAQgAWtqIQUgASAAa0EBaiEGAkADQCABLQAAIABBs9UAai0AAEcNBSAAQQFGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAMmQELIAMoAgQhACADQgA3AwAgAyAAIAZBAWoiARArIgAEQCADQfEANgIcIAMgATYCFCADIAA2AgxBACECDJkBC0HfACECDH8LQQAhAAJAIAMoAjgiAkUNACACKAI0IgJFDQAgAyACEQAAIQALAkAgAARAIABBFUYNASADQQA2AhwgAyABNgIUIANB6g02AhAgA0EmNgIMQQAhAgyZAQtB3gAhAgx/CyADQfAANgIcIAMgATYCFCADQYAbNgIQIANBFTYCDEEAIQIMlwELIAMtAClBIUYNBiADQQA2AhwgAyABNgIUIANBkQo2AhAgA0EINgIMQQAhAgyWAQtB7wAhAiABIARGDZUBIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQbDVAGotAABHDQIgAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADJYBCyADKAIEIQAgA0IANwMAIAMgACAGQQFqIgEQKyIARQ0CIANB7QA2AhwgAyABNgIUIAMgADYCDEEAIQIMlQELIANBADYCAAsgAygCBCEAIANBADYCBCADIAAgARArIgBFDYABIANB7gA2AhwgAyABNgIUIAMgADYCDEEAIQIMkwELQdwAIQIMeQtBACEAAkAgAygCOCICRQ0AIAIoAjQiAkUNACADIAIRAAAhAAsCQCAABEAgAEEVRg0BIANBADYCHCADIAE2AhQgA0HqDTYCECADQSY2AgxBACECDJMBC0HbACECDHkLIANB7AA2AhwgAyABNgIUIANBgBs2AhAgA0EVNgIMQQAhAgyRAQsgAy0AKSIAQSNJDQAgAEEuRg0AIANBADYCHCADIAE2AhQgA0HJCTYCECADQQg2AgxBACECDJABC0HaACECDHYLIAEgBEYEQEHrACECDI8BCwJAIAEtAABBL0YEQCABQQFqIQEMAQsgA0EANgIcIAMgATYCFCADQbI4NgIQIANBCDYCDEEAIQIMjwELQdkAIQIMdQsgASAERwRAIANBDjYCCCADIAE2AgRB2AAhAgx1C0HqACECDI0BCyABIARGBEBB6QAhAgyNAQsgAS0AAEEwayIAQf8BcUEKSQRAIAMgADoAKiABQQFqIQFB1wAhAgx0CyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNeiADQegANgIcIAMgATYCFCADIAA2AgxBACECDIwBCyABIARGBEBB5wAhAgyMAQsCQCABLQAAQS5GBEAgAUEBaiEBDAELIAMoAgQhACADQQA2AgQgAyAAIAEQLyIARQ17IANB5gA2AhwgAyABNgIUIAMgADYCDEEAIQIMjAELQdYAIQIMcgsgASAERgRAQeUAIQIMiwELQQAhAEEBIQVBASEHQQAhAgJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAIAEtAABBMGsOCgoJAAECAwQFBggLC0ECDAYLQQMMBQtBBAwEC0EFDAMLQQYMAgtBBwwBC0EICyECQQAhBUEAIQcMAgtBCSECQQEhAEEAIQVBACEHDAELQQAhBUEBIQILIAMgAjoAKyABQQFqIQECQAJAIAMtAC5BEHENAAJAAkACQCADLQAqDgMBAAIECyAHRQ0DDAILIAANAQwCCyAFRQ0BCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNAiADQeIANgIcIAMgATYCFCADIAA2AgxBACECDI0BCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNfSADQeMANgIcIAMgATYCFCADIAA2AgxBACECDIwBCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNeyADQeQANgIcIAMgATYCFCADIAA2AgwMiwELQdQAIQIMcQsgAy0AKUEiRg2GAUHTACECDHALQQAhAAJAIAMoAjgiAkUNACACKAJEIgJFDQAgAyACEQAAIQALIABFBEBB1QAhAgxwCyAAQRVHBEAgA0EANgIcIAMgATYCFCADQaQNNgIQIANBITYCDEEAIQIMiQELIANB4QA2AhwgAyABNgIUIANB0Bo2AhAgA0EVNgIMQQAhAgyIAQsgASAERgRAQeAAIQIMiAELAkACQAJAAkACQCABLQAAQQprDgQBBAQABAsgAUEBaiEBDAELIAFBAWohASADQS9qLQAAQQFxRQ0BC0HSACECDHALIANBADYCHCADIAE2AhQgA0G2ETYCECADQQk2AgxBACECDIgBCyADQQA2AhwgAyABNgIUIANBthE2AhAgA0EJNgIMQQAhAgyHAQsgASAERgRAQd8AIQIMhwELIAEtAABBCkYEQCABQQFqIQEMCQsgAy0ALkHAAHENCCADQQA2AhwgAyABNgIUIANBthE2AhAgA0ECNgIMQQAhAgyGAQsgASAERgRAQd0AIQIMhgELIAEtAAAiAkENRgRAIAFBAWohAUHQACECDG0LIAEhACACQQlrDgQFAQEFAQsgBCABIgBGBEBB3AAhAgyFAQsgAC0AAEEKRw0AIABBAWoMAgtBACECIANBADYCHCADIAA2AhQgA0HKLTYCECADQQc2AgwMgwELIAEgBEYEQEHbACECDIMBCwJAIAEtAABBCWsOBAMAAAMACyABQQFqCyEBQc4AIQIMaAsgASAERgRAQdoAIQIMgQELIAEtAABBCWsOBAABAQABC0EAIQIgA0EANgIcIANBmhI2AhAgA0EHNgIMIAMgAUEBajYCFAx/CyADQYASOwEqQQAhAAJAIAMoAjgiAkUNACACKAI4IgJFDQAgAyACEQAAIQALIABFDQAgAEEVRw0BIANB2QA2AhwgAyABNgIUIANB6ho2AhAgA0EVNgIMQQAhAgx+C0HNACECDGQLIANBADYCHCADIAE2AhQgA0HJDTYCECADQRo2AgxBACECDHwLIAEgBEYEQEHZACECDHwLIAEtAABBIEcNPSABQQFqIQEgAy0ALkEBcQ09IANBADYCHCADIAE2AhQgA0HCHDYCECADQR42AgxBACECDHsLIAEgBEYEQEHYACECDHsLAkACQAJAAkACQCABLQAAIgBBCmsOBAIDAwABCyABQQFqIQFBLCECDGULIABBOkcNASADQQA2AhwgAyABNgIUIANB5xE2AhAgA0EKNgIMQQAhAgx9CyABQQFqIQEgA0Evai0AAEEBcUUNcyADLQAyQYABcUUEQCADQTJqIQIgAxA1QQAhAAJAIAMoAjgiBkUNACAGKAIoIgZFDQAgAyAGEQAAIQALAkACQCAADhZNTEsBAQEBAQEBAQEBAQEBAQEBAQEAAQsgA0EpNgIcIAMgATYCFCADQawZNgIQIANBFTYCDEEAIQIMfgsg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c3BvbnNlIHN0YXR1cwBFeHBlY3RlZCBMRiBhZnRlciBoZWFkZXJzAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIGV4dGVuc2lvbnMAVXNlciBjYWxsYmFjayBlcnJvcgBgb25fcmVzZXRgIGNhbGxiYWNrIGVycm9yAGBvbl9jaHVua19oZWFkZXJgIGNhbGxiYWNrIGVycm9yAGBvbl9tZXNzYWdlX2JlZ2luYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfZXh0ZW5zaW9uX3ZhbHVlYCBjYWxsYmFjayBlcnJvcgBgb25fc3RhdHVzX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fdmVyc2lvbl9jb21wbGV0ZWAgY2FsbGJhY2sgZXJyb3IAYG9uX3VybF9jb21wbGV0ZWAgY2FsbGJhY2sgZXJyb3IAYG9uX3Byb3RvY29sX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfY29tcGxldGVgIGNhbGxiYWNrIGVycm9yAGBvbl9oZWFkZXJfdmFsdWVfY29tcGxldGVgIGNhbGxiYWNrIGVycm9yAGBvbl9tZXNzYWdlX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fbWV0aG9kX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25faGVhZGVyX2ZpZWxkX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfZXh0ZW5zaW9uX25hbWVgIGNhbGxiYWNrIGVycm9yAFVuZXhwZWN0ZWQgY2hhciBpbiB1cmwgc2VydmVyAEludmFsaWQgaGVhZGVyIHZhbHVlIGNoYXIASW52YWxpZCBoZWFkZXIgZmllbGQgY2hhcgBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX3ZlcnNpb24ASW52YWxpZCBtaW5vciB2ZXJzaW9uAEludmFsaWQgbWFqb3IgdmVyc2lvbgBFeHBlY3RlZCBzcGFjZSBhZnRlciB2ZXJzaW9uAEV4cGVjdGVkIENSTEYgYWZ0ZXIgdmVyc2lvbgBJbnZhbGlkIEhUVFAgdmVyc2lvbgBJbnZhbGlkIGhlYWRlciB0b2tlbgBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX3VybABJbnZhbGlkIGNoYXJhY3RlcnMgaW4gdXJsAFVuZXhwZWN0ZWQgc3RhcnQgY2hhciBpbiB1cmwARG91YmxlIEAgaW4gdXJsAFNwYW4gY2FsbGJhY2sgZXJyb3IgaW4gb25fcHJvdG9jb2wARW1wdHkgQ29udGVudC1MZW5ndGgASW52YWxpZCBjaGFyYWN0ZXIgaW4gQ29udGVudC1MZW5ndGgAVHJhbnNmZXItRW5jb2RpbmcgY2FuJ3QgYmUgcHJlc2VudCB3aXRoIENvbnRlbnQtTGVuZ3RoAER1cGxpY2F0ZSBDb250ZW50LUxlbmd0aABJbnZhbGlkIGNoYXIgaW4gdXJsIHBhdGgAQ29udGVudC1MZW5ndGggY2FuJ3QgYmUgcHJlc2VudCB3aXRoIFRyYW5zZmVyLUVuY29kaW5nAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgY2h1bmsgc2l6ZQBFeHBlY3RlZCBMRiBhZnRlciBjaHVuayBzaXplAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIHNpemUAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9oZWFkZXJfdmFsdWUAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9jaHVua19leHRlbnNpb25fdmFsdWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyB2YWx1ZQBVbmV4cGVjdGVkIHdoaXRlc3BhY2UgYWZ0ZXIgaGVhZGVyIHZhbHVlAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgaGVhZGVyIHZhbHVlAE1pc3NpbmcgZXhwZWN0ZWQgTEYgYWZ0ZXIgaGVhZGVyIHZhbHVlAEludmFsaWQgYFRyYW5zZmVyLUVuY29kaW5nYCBoZWFkZXIgdmFsdWUATWlzc2luZyBleHBlY3RlZCBDUiBhZnRlciBjaHVuayBleHRlbnNpb24gdmFsdWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyBxdW90ZSB2YWx1ZQBJbnZhbGlkIHF1b3RlZC1wYWlyIGluIGNodW5rIGV4dGVuc2lvbnMgcXVvdGVkIHZhbHVlAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIGV4dGVuc2lvbnMgcXVvdGVkIHZhbHVlAFBhdXNlZCBieSBvbl9oZWFkZXJzX2NvbXBsZXRlAEludmFsaWQgRU9GIHN0YXRlAG9uX3Jlc2V0IHBhdXNlAG9uX2NodW5rX2hlYWRlciBwYXVzZQBvbl9tZXNzYWdlX2JlZ2luIHBhdXNlAG9uX2NodW5rX2V4dGVuc2lvbl92YWx1ZSBwYXVzZQBvbl9zdGF0dXNfY29tcGxldGUgcGF1c2UAb25fdmVyc2lvbl9jb21wbGV0ZSBwYXVzZQBvbl91cmxfY29tcGxldGUgcGF1c2UAb25fcHJvdG9jb2xfY29tcGxldGUgcGF1c2UAb25fY2h1bmtfY29tcGxldGUgcGF1c2UAb25faGVhZGVyX3ZhbHVlX2NvbXBsZXRlIHBhdXNlAG9uX21lc3NhZ2VfY29tcGxldGUgcGF1c2UAb25fbWV0aG9kX2NvbXBsZXRlIHBhdXNlAG9uX2hlYWRlcl9maWVsZF9jb21wbGV0ZSBwYXVzZQBvbl9jaHVua19leHRlbnNpb25fbmFtZSBwYXVzZQBVbmV4cGVjdGVkIHNwYWNlIGFmdGVyIHN0YXJ0IGxpbmUATWlzc2luZyBleHBlY3RlZCBDUiBhZnRlciByZXNwb25zZSBsaW5lAFNwYW4gY2FsbGJhY2sgZXJyb3IgaW4gb25fY2h1bmtfZXh0ZW5zaW9uX25hbWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyBuYW1lAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgY2h1bmsgZXh0ZW5zaW9uIG5hbWUASW52YWxpZCBzdGF0dXMgY29kZQBQYXVzZSBvbiBDT05ORUNUL1VwZ3JhZGUAUGF1c2Ugb24gUFJJL1VwZ3JhZGUARXhwZWN0ZWQgSFRUUC8yIENvbm5lY3Rpb24gUHJlZmFjZQBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX21ldGhvZABFeHBlY3RlZCBzcGFjZSBhZnRlciBtZXRob2QAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9oZWFkZXJfZmllbGQAUGF1c2VkAEludmFsaWQgd29yZCBlbmNvdW50ZXJlZABJbnZhbGlkIG1ldGhvZCBlbmNvdW50ZXJlZABNaXNzaW5nIGV4cGVjdGVkIENSIGFmdGVyIGNodW5rIGRhdGEARXhwZWN0ZWQgTEYgYWZ0ZXIgY2h1bmsgZGF0YQBVbmV4cGVjdGVkIGNoYXIgaW4gdXJsIHNjaGVtYQBSZXF1ZXN0IGhhcyBpbnZhbGlkIGBUcmFuc2Zlci1FbmNvZGluZ2AARGF0YSBhZnRlciBgQ29ubmVjdGlvbjogY2xvc2VgAFNXSVRDSF9QUk9YWQBVU0VfUFJPWFkATUtBQ1RJVklUWQBVTlBST0NFU1NBQkxFX0VOVElUWQBRVUVSWQBDT1BZAE1PVkVEX1BFUk1BTkVOVExZAFRPT19FQVJMWQBOT1RJRlkARkFJTEVEX0RFUEVOREVOQ1kAQkFEX0dBVEVXQVkAUExBWQBQVVQAQ0hFQ0tPVVQAR0FURVdBWV9USU1FT1VUAFJFUVVFU1RfVElNRU9VVABORVRXT1JLX0NPTk5FQ1RfVElNRU9VVABDT05ORUNUSU9OX1RJTUVPVVQATE9HSU5fVElNRU9VVABORVRXT1JLX1JFQURfVElNRU9VVABQT1NUAE1JU0RJUkVDVEVEX1JFUVVFU1QAQ0xJRU5UX0NMT1NFRF9SRVFVRVNUAENMSUVOVF9DTE9TRURfTE9BRF9CQUxBTkNFRF9SRVFVRVNUAEJBRF9SRVFVRVNUAEhUVFBfUkVRVUVTVF9TRU5UX1RPX0hUVFBTX1BPUlQAUkVQT1JUAElNX0FfVEVBUE9UAFJFU0VUX0NPTlRFTlQATk9fQ09OVEVOVABQQVJUSUFMX0NPTlRFTlQASFBFX0lOVkFMSURfQ09OU1RBTlQASFBFX0NCX1JFU0VUAEdFVABIUEVfU1RSSUNUAENPTkZMSUNUAFRFTVBPUkFSWV9SRURJUkVDVABQRVJNQU5FTlRfUkVESVJFQ1QAQ09OTkVDVABNVUxUSV9TVEFUVVMASFBFX0lOVkFMSURfU1RBVFVTAFRPT19NQU5ZX1JFUVVFU1RTAEVBUkxZX0hJTlRTAFVOQVZBSUxBQkxFX0ZPUl9MRUdBTF9SRUFTT05TAE9QVElPTlMAU1dJVENISU5HX1BST1RPQ09MUwBWQVJJQU5UX0FMU09fTkVHT1RJQVRFUwBNVUxUSVBMRV9DSE9JQ0VTAElOVEVSTkFMX1NFUlZFUl9FUlJPUgBXRUJfU0VSVkVSX1VOS05PV05fRVJST1IAUkFJTEdVTl9FUlJPUgBJREVOVElUWV9QUk9WSURFUl9BVVRIRU5USUNBVElPTl9FUlJPUgBTU0xfQ0VSVElGSUNBVEVfRVJST1IASU5WQUxJRF9YX0ZPUldBUkRFRF9GT1IAU0VUX1BBUkFNRVRFUgBHRVRfUEFSQU1FVEVSAEhQRV9VU0VSAFNFRV9PVEhFUgBIUEVfQ0JfQ0hVTktfSEVBREVSAEV4cGVjdGVkIExGIGFmdGVyIENSAE1LQ0FMRU5EQVIAU0VUVVAAV0VCX1NFUlZFUl9JU19ET1dOAFRFQVJET1dOAEhQRV9DTE9TRURfQ09OTkVDVElPTgBIRVVSSVNUSUNfRVhQSVJBVElPTgBESVNDT05ORUNURURfT1BFUkFUSU9OAE5PTl9BVVRIT1JJVEFUSVZFX0lORk9STUFUSU9OAEhQRV9JTlZBTElEX1ZFUlNJT04ASFBFX0NCX01FU1NBR0VfQkVHSU4AU0lURV9JU19GUk9aRU4ASFBFX0lOVkFMSURfSEVBREVSX1RPS0VOAElOVkFMSURfVE9LRU4ARk9SQklEREVOAEVOSEFOQ0VfWU9VUl9DQUxNAEhQRV9JTlZBTElEX1VSTABCTE9DS0VEX0JZX1BBUkVOVEFMX0NPTlRST0wATUtDT0wAQUNMAEhQRV9JTlRFUk5BTABSRVFVRVNUX0hFQURFUl9GSUVMRFNfVE9PX0xBUkdFX1VOT0ZGSUNJQUwASFBFX09LAFVOTElOSwBVTkxPQ0sAUFJJAFJFVFJZX1dJVEgASFBFX0lOVkFMSURfQ09OVEVOVF9MRU5HVEgASFBFX1VORVhQRUNURURfQ09OVEVOVF9MRU5HVEgARkxVU0gAUFJPUFBBVENIAE0tU0VBUkNIAFVSSV9UT09fTE9ORwBQUk9DRVNTSU5HAE1JU0NFTExBTkVPVVNfUEVSU0lTVEVOVF9XQVJOSU5HAE1JU0NFTExBTkVPVVNfV0FSTklORwBIUEVfSU5WQUxJRF9UUkFOU0ZFUl9FTkNPRElORwBFeHBlY3RlZCBDUkxGAEhQRV9JTlZBTElEX0NIVU5LX1NJWkUATU9WRQBDT05USU5VRQBIUEVfQ0JfU1RBVFVTX0NPTVBMRVRFAEhQRV9DQl9IRUFERVJTX0NPTVBMRVRFAEhQRV9DQl9WRVJTSU9OX0NPTVBMRVRFAEhQRV9DQl9VUkxfQ09NUExFVEUASFBFX0NCX1BST1RPQ09MX0NPTVBMRVRFAEhQRV9DQl9DSFVOS19DT01QTEVURQBIUEVfQ0JfSEVBREVSX1ZBTFVFX0NPTVBMRVRFAEhQRV9DQl9DSFVOS19FWFRFTlNJT05fVkFMVUVfQ09NUExFVEUASFBFX0NCX0NIVU5LX0VYVEVOU0lPTl9OQU1FX0NPTVBMRVRFAEhQRV9DQl9NRVNTQUdFX0NPTVBMRVRFAEhQRV9DQl9NRVRIT0RfQ09NUExFVEUASFBFX0NCX0hFQURFUl9GSUVMRF9DT01QTEVURQBERUxFVEUASFBFX0lOVkFMSURfRU9GX1NUQVRFAElOVkFMSURfU1NMX0NFUlRJRklDQVRFAFBBVVNFAE5PX1JFU1BPTlNFAFVOU1VQUE9SVEVEX01FRElBX1RZUEUAR09ORQBOT1RfQUNDRVBUQUJMRQBTRVJWSUNFX1VOQVZBSUxBQkxFAFJBTkdFX05PVF9TQVRJU0ZJQUJMRQBPUklHSU5fSVNfVU5SRUFDSEFCTEUAUkVTUE9OU0VfSVNfU1RBTEUAUFVSR0UATUVSR0UAUkVRVUVTVF9IRUFERVJfRklFTERTX1RPT19MQVJHRQBSRVFVRVNUX0hFQURFUl9UT09fTEFSR0UAUEFZTE9BRF9UT09fTEFSR0UASU5TVUZGSUNJRU5UX1NUT1JBR0UASFBFX1BBVVNFRF9VUEdSQURFAEhQRV9QQVVTRURfSDJfVVBHUkFERQBTT1VSQ0UAQU5OT1VOQ0UAVFJBQ0UASFBFX1VORVhQRUNURURfU1BBQ0UAREVTQ1JJQkUAVU5TVUJTQ1JJQkUAUkVDT1JEAEhQRV9JTlZBTElEX01FVEhPRABOT1RfRk9VTkQAUFJPUEZJTkQAVU5CSU5EAFJFQklORABVTkFVVEhPUklaRUQATUVUSE9EX05PVF9BTExPV0VEAEhUVFBfVkVSU0lPTl9OT1RfU1VQUE9SVEVEAEFMUkVBRFlfUkVQT1JURUQAQUNDRVBURUQATk9UX0lNUExFTUVOVEVEAExPT1BfREVURUNURUQASFBFX0NSX0VYUEVDVEVEAEhQRV9MRl9FWFBFQ1RFRABDUkVBVEVEAElNX1VTRUQASFBFX1BBVVNFRABUSU1FT1VUX09DQ1VSRUQAUEFZTUVOVF9SRVFVSVJFRABQUkVDT05ESVRJT05fUkVRVUlSRUQAUFJPWFlfQVVUSEVOVElDQVRJT05fUkVRVUlSRUQATkVUV09SS19BVVRIRU5USUNBVElPTl9SRVFVSVJFRABMRU5HVEhfUkVRVUlSRUQAU1NMX0NFUlRJRklDQVRFX1JFUVVJUkVEAFVQR1JBREVfUkVRVUlSRUQAUEFHRV9FWFBJUkVEAFBSRUNPTkRJVElPTl9GQUlMRUQARVhQRUNUQVRJT05fRkFJTEVEAFJFVkFMSURBVElPTl9GQUlMRUQAU1NMX0hBTkRTSEFLRV9GQUlMRUQATE9DS0VEAFRSQU5TRk9STUFUSU9OX0FQUExJRUQATk9UX01PRElGSUVEAE5PVF9FWFRFTkRFRABCQU5EV0lEVEhfTElNSVRfRVhDRUVERUQAU0lURV9JU19PVkVSTE9BREVEAEhFQUQARXhwZWN0ZWQgSFRUUC8sIFJUU1AvIG9yIElDRS8A5xUAAK8VAACkEgAAkhoAACYWAACeFAAA2xkAAHkVAAB+EgAA/hQAADYVAAALFgAA2BYAAPMSAABCGAAArBYAABIVAAAUFwAA7xcAAEgUAABxFwAAshoAAGsZAAB+GQAANRQAAIIaAABEFwAA/RYAAB4YAACHFwAAqhkAAJMSAAAHGAAALBcAAMoXAACkFwAA5xUAAOcVAABYFwAAOxgAAKASAAAtHAAAwxEAAEgRAADeEgAAQhMAAKQZAAD9EAAA9xUAAKUVAADvFgAA+BkAAEoWAABWFgAA9RUAAAoaAAAIGgAAARoAAKsVAABCEgAA1xAAAEwRAAAFGQAAVBYAAB4RAADKGQAAyBkAAE4WAAD/GAAAcRQAAPAVAADuFQAAlBkAAPwVAAC/GQAAmxkAAHwUAABDEQAAcBgAAJUUAAAnFAAAGRQAANUSAADUGQAARBYAAPcQAEG5OwsBAQBB0DsL4AEBAQIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQBBuj0LBAEAAAIAQdE9C14DBAMDAwMDAAADAwADAwADAwMDAwMDAwMDAAUAAAAAAAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAwADAEG6PwsEAQAAAgBB0T8LXgMAAwMDAwMAAAMDAAMDAAMDAwMDAwMDAwMABAAFAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAAADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwADAAMAQbDBAAsNbG9zZWVlcC1hbGl2ZQBBycEACwEBAEHgwQAL4AEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQBBycMACwEBAEHgwwAL5wEBAQEBAQEBAQEBAQECAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAWNodW5rZWQAQfHFAAteAQABAQEBAQAAAQEAAQEAAQEBAQEBAQEBAQAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAEAAQBB0McACyFlY3Rpb25lbnQtbGVuZ3Rob25yb3h5LWNvbm5lY3Rpb24AQYDIAAsgcmFuc2Zlci1lbmNvZGluZ3BncmFkZQ0KDQpTTQ0KDQoAQanIAAsFAQIAAQMAQcDIAAtfBAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAQanKAAsFAQIAAQMAQcDKAAtfBAUFBgUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAQanMAAsEAQAAAQBBwcwAC14CAgACAgICAgICAgICAgICAgICAgICAgICAgICAgIAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAEGpzgALBQECAAEDAEHAzgALXwQFAAAFBQUFBQUFBQUFBQYFBQUFBQUFBQUFBQUABQAHCAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQAFAAUABQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAAAAFAEGp0AALBQEBAAEBAEHA0AALAQEAQdrQAAtBAgAAAAAAAAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAAAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAQanSAAsFAQEAAQEAQcDSAAsBAQBBytIACwYCAAAAAAIAQeHSAAs6AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAAAAAAADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwBBoNQAC50BTk9VTkNFRUNLT1VUTkVDVEVURUNSSUJFTFVTSEVURUFEU0VBUkNIUkdFQ1RJVklUWUxFTkRBUlZFT1RJRllQVElPTlNDSFNFQVlTVEFUQ0hHRVVFUllPUkRJUkVDVE9SVFJDSFBBUkFNRVRFUlVSQ0VCU0NSSUJFQVJET1dOQUNFSU5ETktDS1VCU0NSSUJFVFRQQ0VUU1BBRFRQLw==";
@@ -5221,9 +5196,9 @@ var require_llhttp_wasm = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js
 var require_llhttp_simd_wasm = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/llhttp/llhttp_simd-wasm.js"(exports, module) {
     "use strict";
     var { Buffer: Buffer2 } = __require("node:buffer");
     var wasmBase64 = "AGFzbQEAAAABJwdgAX8Bf2ADf39/AX9gAn9/AGABfwBgBH9/f38Bf2AAAGADf39/AALLAQgDZW52GHdhc21fb25faGVhZGVyc19jb21wbGV0ZQAEA2VudhV3YXNtX29uX21lc3NhZ2VfYmVnaW4AAANlbnYLd2FzbV9vbl91cmwAAQNlbnYOd2FzbV9vbl9zdGF0dXMAAQNlbnYUd2FzbV9vbl9oZWFkZXJfZmllbGQAAQNlbnYUd2FzbV9vbl9oZWFkZXJfdmFsdWUAAQNlbnYMd2FzbV9vbl9ib2R5AAEDZW52GHdhc21fb25fbWVzc2FnZV9jb21wbGV0ZQAAAzU0BQYAAAMAAAAAAAADAQMAAwMDAAACAAAAAAICAgICAgICAgIBAQEBAQEBAQEBAwAAAwAAAAQFAXABExMFAwEAAgYIAX8BQcDZBAsHxQcoBm1lbW9yeQIAC19pbml0aWFsaXplAAgZX19pbmRpcmVjdF9mdW5jdGlvbl90YWJsZQEAC2xsaHR0cF9pbml0AAkYbGxodHRwX3Nob3VsZF9rZWVwX2FsaXZlADcMbGxodHRwX2FsbG9jAAsGbWFsbG9jADkLbGxodHRwX2ZyZWUADARmcmVlAAwPbGxodHRwX2dldF90eXBlAA0VbGxodHRwX2dldF9odHRwX21ham9yAA4VbGxodHRwX2dldF9odHRwX21pbm9yAA8RbGxodHRwX2dldF9tZXRob2QAEBZsbGh0dHBfZ2V0X3N0YXR1c19jb2RlABESbGxodHRwX2dldF91cGdyYWRlABIMbGxodHRwX3Jlc2V0ABMObGxodHRwX2V4ZWN1dGUAFBRsbGh0dHBfc2V0dGluZ3NfaW5pdAAVDWxsaHR0cF9maW5pc2gAFgxsbGh0dHBfcGF1c2UAFw1sbGh0dHBfcmVzdW1lABgbbGxodHRwX3Jlc3VtZV9hZnRlcl91cGdyYWRlABkQbGxodHRwX2dldF9lcnJubwAaF2xsaHR0cF9nZXRfZXJyb3JfcmVhc29uABsXbGxodHRwX3NldF9lcnJvcl9yZWFzb24AHBRsbGh0dHBfZ2V0X2Vycm9yX3BvcwAdEWxsaHR0cF9lcnJub19uYW1lAB4SbGxodHRwX21ldGhvZF9uYW1lAB8SbGxodHRwX3N0YXR1c19uYW1lACAabGxodHRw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AXRrQT5qIQILIAEgAjYCHCABQgA3AhAgAkECdEH01wBqIQACQEHI1QAoAgAiA0EBIAJ0IgdxRQRAIAAgATYCAEHI1QAgAyAHcjYCACABIAA2AhggASABNgIIIAEgATYCDAwBCyAEQRkgAkEBdmtBACACQR9HG3QhAiAAKAIAIQACQANAIAAiAygCBEF4cSAERg0BIAJBHXYhACACQQF0IQIgAyAAQQRxakEQaiIHKAIAIgANAAsgByABNgIAIAEgAzYCGCABIAE2AgwgASABNgIIDAELIAMoAggiACABNgIMIAMgATYCCCABQQA2AhggASADNgIMIAEgADYCCAtB5NUAQeTVACgCAEEBayIAQX8gABs2AgALCwcAIAAtACgLBwAgAC0AKgsHACAALQArCwcAIAAtACkLBwAgAC8BNAsHACAALQAwC0ABBH8gACgCGCEBIAAvAS4hAiAALQAoIQMgACgCOCEEIAAQOCAAIAQ2AjggACADOgAoIAAgAjsBLiAAIAE2AhgLhocCAwd/A34BeyABIAJqIQQCQCAAIgMoAgwiAA0AIAMoAgQEQCADIAE2AgQLIwBBEGsiCSQAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAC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DAgLQeMBDAcLQdcBDAYLQdgBDAULQdkBDAQLQdoBDAMLQdsBDAILQd0BDAELQdwBCyECA0ACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAIAMCfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAAn8CQAJAAkACfwJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAgAwJ/AkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJ/AkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkACQAJAAkAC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A0EXNgIcIAMgADYCDCADIAFBAWo2AhQM+AILIABBFUYNI0EAIQIgA0EANgIcIAMgATYCFCADQdYMNgIQIANBIzYCDAz3AgsgAygCBCEAQQAhAiADQQA2AgQgAyAAIAEQNCIARQRAIAFBAWohAQwdCyADQRk2AhwgAyAANgIMIAMgAUEBajYCFAz2AgsgAygCBCEAQQAhAiADQQA2AgQgAyAAIAEQNCIARQRAIAFBAWohAQzvAgsgA0EaNgIcIAMgADYCDCADIAFBAWo2AhQM9QILIABBFUYNH0EAIQIgA0EANgIcIAMgATYCFCADQdAPNgIQIANBIjYCDAz0AgsgAygCBCEAIANBADYCBCADIAAgARAzIgBFBEAgAUEBaiEBDBsLIANBHDYCHCADIAA2AgwgAyABQQFqNgIUQQAhAgzzAgsgAygCBCEAIANBADYCBCADIAAgARAzIgBFBEAgAUEBaiEBDOsCCyADQR02AhwgAyAANgIMIAMgAUEBajYCFEEAIQIM8gILIABBO0cNASABQQFqIQELQSYhAgzXAgtBACECIANBADYCHCADIAE2AhQgA0GfFTYCECADQQw2AgwM7wILIAEgBEcEQANAIAEtAABBIEcNhAIgBCABQQFqIgFHDQALQSwhAgzvAgtBLCECDO4CCyABIARGBEBBNCECDO4CCwJAAkADQAJAIAEtAABBCmsOBAIAAAMACyAEIAFBAWoiAUcNAAtBNCECDO8CCyADKAIEIQAgA0EANgIEIAMgACABEDEiAEUNnwIgA0EyNgIcIAMgATYCFCADIAA2AgxBACECDO4CCyADKAIEIQAgA0EANgIEIAMgACABEDEiAEUEQCABQQFqIQEMnwILIANBMjYCHCADIAA2AgwgAyABQQFqNgIUQQAhAgztAgsgASAERwRAAkADQCABLQAAQTBrIgBB/wFxQQpPBEBBOiECDNcCCyADKQMgIgtCmbPmzJmz5swZVg0BIAMgC0IKfiIKNwMgIAogAK1C/wGDIgtCf4VWDQEgAyAKIAt8NwMgIAQgAUEBaiIBRw0AC0HAACECDO4CCyADKAIEIQAgA0EANgIEIAMgACABQQFqIgEQMSIADRcM4gILQcAAIQIM7AILIAEgBEYEQEHJACECDOwCCwJAA0ACQCABLQAAQQlrDhgAAqICogKpAqICogKiAqICogKiAqICogKiAqICogKiAqICogKiAqICogKiAgCiAgsgBCABQQFqIgFHDQALQckAIQIM7AILIAFBAWohASADQS9qLQAAQQFxDaUCIANBADYCHCADIAE2AhQgA0GXEDYCECADQQo2AgxBACECDOsCCyABIARHBEADQCABLQAAQSBHDRUgBCABQQFqIgFHDQALQfgAIQIM6wILQfgAIQIM6gILIANBAjoAKAw4C0EAIQIgA0EANgIcIANBvws2AhAgA0ECNgIMIAMgAUEBajYCFAzoAgtBACECDM4CC0ENIQIMzQILQRMhAgzMAgtBFSECDMsCC0EWIQIMygILQRghAgzJAgtBGSECDMgCC0EaIQIMxwILQRshAgzGAgtBHCECDMUCC0EdIQIMxAILQR4hAgzDAgtBHyECDMICC0EgIQIMwQILQSIhAgzAAgtBIyECDL8CC0ElIQIMvgILQeUAIQIMvQILIANBPTYCHCADIAE2AhQgAyAANgIMQQAhAgzVAgsgA0EbNgIcIAMgATYCFCADQaQcNgIQIANBFTYCDEEAIQIM1AILIANBIDYCHCADIAE2AhQgA0GYGjYCECADQRU2AgxBACECDNMCCyADQRM2AhwgAyABNgIUIANBmBo2AhAgA0EVNgIMQQAhAgzSAgsgA0ELNgIcIAMgATYCFCADQZgaNgIQIANBFTYCDEEAIQIM0QILIANBEDYCHCADIAE2AhQgA0GYGjYCECADQRU2AgxBACECDNACCyADQSA2AhwgAyABNgIUIANBpBw2AhAgA0EVNgIMQQAhAgzPAgsgA0ELNgIcIAMgATYCFCADQaQcNgIQIANBFTYCDEEAIQIMzgILIANBDDYCHCADIAE2AhQgA0GkHDYCECADQRU2AgxBACECDM0CC0EAIQIgA0EANgIcIAMgATYCFCADQd0ONgIQIANBEjYCDAzMAgsCQANAAkAgAS0AAEEKaw4EAAICAAILIAQgAUEBaiIBRw0AC0H9ASECDMwCCwJAAkAgAy0ANkEBRw0AQQAhAAJAIAMoAjgiAkUNACACKAJgIgJFDQAgAyACEQAAIQALIABFDQAgAEEVRw0BIANB/AE2AhwgAyABNgIUIANB3Bk2AhAgA0EVNgIMQQAhAgzNAgtB3AEhAgyzAgsgA0EANgIcIAMgATYCFCADQfkLNgIQIANBHzYCDEEAIQIMywILAkACQCADLQAoQQFrDgIEAQALQdsBIQIMsgILQdQBIQIMsQILIANBAjoAMUEAIQACQCADKAI4IgJFDQAgAigCACICRQ0AIAMgAhEAACEACyAARQRAQd0BIQIMsQILIABBFUcEQCADQQA2AhwgAyABNgIUIANBtAw2AhAgA0EQNgIMQQAhAgzKAgsgA0H7ATYCHCADIAE2AhQgA0GBGjYCECADQRU2AgxBACECDMkCCyABIARGBEBB+gEhAgzJAgsgAS0AAEHIAEYNASADQQE6ACgLQcABIQIMrgILQdoBIQIMrQILIAEgBEcEQCADQQw2AgggAyABNgIEQdkBIQIMrQILQfkBIQIMxQILIAEgBEYEQEH4ASECDMUCCyABLQAAQcgARw0EIAFBAWohAUHYASECDKsCCyABIARGBEBB9wEhAgzEAgsCQAJAIAEtAABBxQBrDhAABQUFBQUFBQUFBQUFBQUBBQsgAUEBaiEBQdYBIQIMqwILIAFBAWohAUHXASECDKoCC0H2ASECIAEgBEYNwgIgAygCACIAIAQgAWtqIQUgASAAa0ECaiEGAkADQCABLQAAIABButUAai0AAEcNAyAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAMwwILIAMoAgQhACADQgA3AwAgAyAAIAZBAWoiARAuIgBFBEBB4wEhAgyqAgsgA0H1ATYCHCADIAE2AhQgAyAANgIMQQAhAgzCAgtB9AEhAiABIARGDcECIAMoAgAiACAEIAFraiEFIAEgAGtBAWohBgJAA0AgAS0AACAAQbjVAGotAABHDQIgAEEBRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADMICCyADQYEEOwEoIAMoAgQhACADQgA3AwAgAyAAIAZBAWoiARAuIgANAwwCCyADQQA2AgALQQAhAiADQQA2AhwgAyABNgIUIANB5R82AhAgA0EINgIMDL8CC0HVASECDKUCCyADQfMBNgIcIAMgATYCFCADIAA2AgxBACECDL0CC0EAIQACQCADKAI4IgJFDQAgAigCQCICRQ0AIAMgAhEAACEACyAARQ1uIABBFUcEQCADQQA2AhwgAyABNgIUIANBgg82AhAgA0EgNgIMQQAhAgy9AgsgA0GPATYCHCADIAE2AhQgA0HsGzYCECADQRU2AgxBACECDLwCCyABIARHBEAgA0ENNgIIIAMgATYCBEHTASECDKMCC0HyASECDLsCCyABIARGBEBB8QEhAgy7AgsCQAJAAkAgAS0AAEHIAGsOCwABCAgICAgICAgCCAsgAUEBaiEBQdABIQIMowILIAFBAWohAUHRASECDKICCyABQQFqIQFB0gEhAgyhAgtB8AEhAiABIARGDbkCIAMoAgAiACAEIAFraiEGIAEgAGtBAmohBQNAIAEtAAAgAEG11QBqLQAARw0EIABBAkYNAyAAQQFqIQAgBCABQQFqIgFHDQALIAMgBjYCAAy5AgtB7wEhAiABIARGDbgCIAMoAgAiACAEIAFraiEGIAEgAGtBAWohBQNAIAEtAAAgAEGz1QBqLQAARw0DIABBAUYNAiAAQQFqIQAgBCABQQFqIgFHDQALIAMgBjYCAAy4AgtB7gEhAiABIARGDbcCIAMoAgAiACAEIAFraiEGIAEgAGtBAmohBQNAIAEtAAAgAEGw1QBqLQAARw0CIABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBjYCAAy3AgsgAygCBCEAIANCADcDACADIAAgBUEBaiIBECsiAEUNAiADQewBNgIcIAMgATYCFCADIAA2AgxBACECDLYCCyADQQA2AgALIAMoAgQhACADQQA2AgQgAyAAIAEQKyIARQ2cAiADQe0BNgIcIAMgATYCFCADIAA2AgxBACECDLQCC0HPASECDJoCC0EAIQACQCADKAI4IgJFDQAgAigCNCICRQ0AIAMgAhEAACEACwJAIAAEQCAAQRVGDQEgA0EANgIcIAMgATYCFCADQeoNNgIQIANBJjYCDEEAIQIMtAILQc4BIQIMmgILIANB6wE2AhwgAyABNgIUIANBgBs2AhAgA0EVNgIMQQAhAgyyAgsgASAERgRAQesBIQIMsgILIAEtAABBL0YEQCABQQFqIQEMAQsgA0EANgIcIAMgATYCFCADQbI4NgIQIANBCDYCDEEAIQIMsQILQc0BIQIMlwILIAEgBEcEQCADQQ42AgggAyABNgIEQcwBIQIMlwILQeoBIQIMrwILIAEgBEYEQEHpASECDK8CCyABLQAAQTBrIgBB/wFxQQpJBEAgAyAAOgAqIAFBAWohAUHLASECDJYCCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNlwIgA0HoATYCHCADIAE2AhQgAyAANgIMQQAhAgyuAgsgASAERgRAQecBIQIMrgILAkAgAS0AAEEuRgRAIAFBAWohAQwBCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNmAIgA0HmATYCHCADIAE2AhQgAyAANgIMQQAhAgyuAgtBygEhAgyUAgsgASAERgRAQeUBIQIMrQILQQAhAEEBIQVBASEHQQAhAgJAAkACQAJAAkACfwJAAkACQAJAAkACQAJAIAEtAABBMGsOCgoJAAECAwQFBggLC0ECDAYLQQMMBQtBBAwEC0EFDAMLQQYMAgtBBwwBC0EICyECQQAhBUEAIQcMAgtBCSECQQEhAEEAIQVBACEHDAELQQAhBUEBIQILIAMgAjoAKyABQQFqIQECQAJAIAMtAC5BEHENAAJAAkACQCADLQAqDgMBAAIECyAHRQ0DDAILIAANAQwCCyAFRQ0BCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNAiADQeIBNgIcIAMgATYCFCADIAA2AgxBACECDK8CCyADKAIEIQAgA0EANgIEIAMgACABEC8iAEUNmgIgA0HjATYCHCADIAE2AhQgAyAANgIMQQAhAgyuAgsgAygCBCEAIANBADYCBCADIAAgARAvIgBFDZgCIANB5AE2AhwgAyABNgIUIAMgADYCDAytAgtByQEhAgyTAgtBACEAAkAgAygCOCICRQ0AIAIoAkQiAkUNACADIAIRAAAhAAsCQCAABEAgAEEVRg0BIANBADYCHCADIAE2AhQgA0GkDTYCECADQSE2AgxBACECDK0CC0HIASECDJMCCyADQeEBNgIcIAMgATYCFCADQdAaNgIQIANBFTYCDEEAIQIMqwILIAEgBEYEQEHhASECDKsCCwJAIAEtAABBIEYEQCADQQA7ATQgAUEBaiEBDAELIANBADYCHCADIAE2AhQgA0GZETYCECADQQk2AgxBACECDKsCC0HHASECDJECCyABIARGBEBB4AEhAgyqAgsCQCABLQAAQTBrQf8BcSICQQpJBEAgAUEBaiEBAkAgAy8BNCIAQZkzSw0AIAMgAEEKbCIAOwE0IABB/v8DcSACQf//A3NLDQAgAyAAIAJqOwE0DAILQQAhAiADQQA2AhwgAyABNgIUIANBlR42AhAgA0ENNgIMDKsCCyADQQA2AhwgAyABNgIUIANBlR42AhAgA0ENNgIMQQAhAgyqAgtBxgEhAgyQAgsgASAERgRAQd8BIQIMqQILAkAgAS0AAEEwa0H/AXEiAkEKSQRAIAFBAWohAQJAIAMvATQiAEGZM0sNACADIABBCmwiADsBNCAAQf7/A3EgAkH//wNzSw0AIAMgACACajsBNAwCC0EAIQIgA0EANgIcIAMgATYCFCADQZUeNgIQIANBDTYCDAyqAgsgA0EANgIcIAMgATYCFCADQZUeNgIQIANBDTYCDEEAIQIMqQILQcUBIQIMjwILIAEgBEYEQEHeASECDKgCCwJAIAEtAABBMGtB/wFxIgJBCkkEQCABQQFqIQECQCADLwE0IgBBmTNLDQAgAyAAQQpsIgA7ATQgAEH+/wNxIAJB//8Dc0sNACADIAAgAmo7ATQMAgtBACECIANBADYCHCADIAE2AhQgA0GVHjYCECADQQ02AgwMqQILIANBADYCHCADIAE2AhQgA0GVHjYCECADQQ02AgxBACECDKgCC0HEASECDI4CCyABIARGBEBB3QEhAgynAgsCQAJAAkACQCABLQAAQQprDhcCAwMAAwMDAwMDAwMDAwMDAwMDAwMDAQMLIAFBAWoMBQsgAUEBaiEBQcMBIQIMjwILIAFBAWohASADQS9qLQAAQQFxDQggA0EANgIcIAMgATYCFCADQY0LNgIQIANBDTYCDEEAIQIMpwILIANBADYCHCADIAE2AhQgA0GNCzYCECADQQ02AgxBACECDKYCCyABIARHBEAgA0EPNgIIIAMgATYCBEEBIQIMjQILQdwBIQIMpQILAkACQANAAkAgAS0AAEEKaw4EAgAAAwALIAQgAUEBaiIBRw0AC0HbASECDKYCCyADKAIEIQAgA0EANgIEIAMgACABEC0iAEUEQCABQQFqIQEMBAsgA0HaATYCHCADIAA2AgwgAyABQQFqNgIUQQAhAgylAgsgAygCBCEAIANBADYCBCADIAAgARAtIgANASABQQFqCyEBQcEBIQIMigILIANB2QE2AhwgAyAANgIMIAMgAUEBajYCFEEAIQIMogILQcIBIQIMiAILIANBL2otAABBAXENASADQQA2AhwgAyABNgIUIANB5Bw2AhAgA0EZNgIMQQAhAgygAgsgASAERgRAQdkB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CyADIAU2AgAMkAILIANBADYCACAGQQFqIQFBGgw8C0HKASECIAEgBEYNjgIgAygCACIAIAQgAWtqIQUgASAAa0EDaiEGAkADQCABLQAAIABBjdUAai0AAEcNOyAAQQNGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAMjwILIANBADYCACAGQQFqIQFBIQw7CyABIARGBEBByQEhAgyOAgsCQAJAIAEtAABBwQBrDhQAPT09PT09PT09PT09PT09PT09AT0LIAFBAWohAUGtASECDPUBCyABQQFqIQFBsAEhAgz0AQsgASAERgRAQcgBIQIMjQILAkACQCABLQAAQdUAaw4LADw8PDw8PDw8PAE8CyABQQFqIQFBrgEhAgz0AQsgAUEBaiEBQa8BIQIM8wELQccBIQIgASAERg2LAiADKAIAIgAgBCABa2ohBSABIABrQQhqIQYCQANAIAEtAAAgAEGE1QBqLQAARw04IABBCEYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAyMAgsgA0EANgIAIAZBAWohAUEqDDgLIAEgBEYEQEHGASECDIsCCyABLQAAQdAARw04IAFBAWohAUElDDcLQcUBIQIgASAERg2JAiADKAIAIgAgBCABa2ohBSABIABrQQJqIQYCQANAIAEtAAAgAEGB1QBqLQAARw02IABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAyKAgsgA0EANgIAIAZBAWohAUEODDYLIAEgBEYEQEHEASECDIkCCyABLQAAQcUARw02IAFBAWohAUGrASECDO8BCyABIARGBEBBwwEhAgyIAgsCQAJAAkACQCABLQAAQcIAaw4PAAECOTk5OTk5OTk5OTkDOQsgAUEBaiEBQacBIQIM8QELIAFBAWohAUGoASECDPABCyABQQFqIQFBqQEhAgzvAQsgAUEBaiEBQaoBIQIM7gELQcIBIQIgASAERg2GAiADKAIAIgAgBCABa2ohBSABIABrQQJqIQYCQANAIAEtAAAgAEH+1ABqLQAARw0zIABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAyHAgsgA0EANgIAIAZBAWohAUEUDDMLQcEBIQIgASAERg2FAiADKAIAIgAgBCABa2ohBSABIABrQQRqIQYCQANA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BTYCAAzsAQsgA0EANgIAIAZBAWohAUEXDBgLQaYBIQIgASAERg3qASADKAIAIgAgBCABa2ohBSABIABrQQVqIQYCQANAIAEtAAAgAEHB1ABqLQAARw0XIABBBUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzrAQsgA0EANgIAIAZBAWohAUEYDBcLIAEgBEYEQEGlASECDOoBCwJAAkAgAS0AAEHJAGsOBwAZGRkZGQEZCyABQQFqIQFBiwEhAgzRAQsgAUEBaiEBQYwBIQIM0AELQaQBIQIgASAERg3oASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEGm1QBqLQAARw0VIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzpAQsgA0EANgIAIAZBAWohAUEJDBULQaMBIQIgASAERg3nASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEGk1QBqLQAARw0UIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzoAQsgA0EANgIAIAZBAWohAUEfDBQLQaIBIQIgASAERg3mASADKAIAIgAgBCABa2ohBSABIABrQQJqIQYCQANAIAEtAAAgAEG+1ABqLQAARw0TIABBAkYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAznAQsgA0EANgIAIAZBAWohAUECDBMLQaEBIQIgASAERg3lASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYDQCABLQAAIABBvNQAai0AAEcNESAAQQFGDQIgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM5QELIAEgBEYEQEGgASECDOUBC0EBIAEtAABB3wBHDREaIAFBAWohAUGHASECDMsBCyADQQA2AgAgBkEBaiEBQYgBIQIMygELQZ8BIQIgASAERg3iASADKAIAIgAgBCABa2ohBSABIABrQQhqIQYCQANAIAEtAAAgAEGE1QBqLQAARw0PIABBCEYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAzjAQsgA0EANgIAIAZBAWohAUEpDA8LQZ4BIQIgASAERg3hASADKAIAIgAgBCABa2ohBSABIABrQQNqIQYCQANAIAEtAAAgAEG41ABqLQAARw0OIABBA0YNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAziAQsgA0EANgIAIAZBAWohAUEtDA4LIAEgBEYEQEGdASECDOEBCyABLQAAQcUARw0OIAFBAWohAUGEASECDMcBCyABIARGBEBBnAEhAgzgAQsCQAJAIAEtAABBzABrDggADw8PDw8PAQ8LIAFBAWohAUGCASECDMcBCyABQQFqIQFBgwEhAgzGAQtBmwEhAiABIARGDd4BIAMoAgAiACAEIAFraiEFIAEgAGtBBGohBgJAA0AgAS0AACAAQbPUAGotAABHDQsgAEEERg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADN8BCyADQQA2AgAgBkEBaiEBQSMMCwtBmgEhAiABIARGDd0BIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQbDUAGotAABHDQogAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADN4BCyADQQA2AgAgBkEBaiEBQQAMCgsgASAERgRAQZkBIQIM3QELAkACQCABLQAAQcgAaw4IAAwMDAwMDAEMCyABQQFqIQFB/QAhAgzEAQsgAUEBaiEBQYABIQIMwwELIAEgBEYEQEGYASECDNwBCwJAAkAgAS0AAEHOAGsOAwALAQsLIAFBAWohAUH+ACECDMMBCyABQQFqIQFB/wAhAgzCAQsgASAERgRAQZcBIQIM2wELIAEtAABB2QBHDQggAUEBaiEBQQgMBwtBlgEhAiABIARGDdkBIAMoAgAiACAEIAFraiEFIAEgAGtBA2ohBgJAA0AgAS0AACAAQazUAGotAABHDQYgAEEDRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADNoBCyADQQA2AgAgBkEBaiEBQQUMBgtBlQEhAiABIARGDdgBIAMoAgAiACAEIAFraiEFIAEgAGtBBWohBgJAA0AgAS0AACAAQabUAGotAABHDQUgAEEFRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADNkBCyADQQA2AgAgBkEBaiEBQRYMBQtBlAEhAiABIARGDdcBIAMoAgAiACAEIAFraiEFIAEgAGtBAmohBgJAA0AgAS0AACAAQaHVAGotAABHDQQgAEECRg0BIABBAWohACAEIAFBAWoiAUcNAAsgAyAFNgIADNgBCyADQQA2AgAgBkEBaiEBQRAMBAsgASAERgRAQZMBIQIM1wELAkACQCABLQAAQcMAaw4MAAYGBgYGBgYGBgYBBgsgAUEBaiEBQfkAIQIMvgELIAFBAWohAUH6ACECDL0BC0GSASECIAEgBEYN1QEgAygCACIAIAQgAWtqIQUgASAAa0EFaiEGAkADQCABLQAAIABBoNQAai0AAEcNAiAAQQVGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAM1gELIANBADYCACAGQQFqIQFBJAwCCyADQQA2AgAMAgsgASAERgRAQZEBIQIM1AELIAEtAABBzABHDQEgAUEBaiEBQRMLOgApIAMoAgQhACADQQA2AgQgAyAAIAEQLiIADQIMAQtBACECIANBADYCHCADIAE2AhQgA0H+HzYCECADQQY2AgwM0QELQfgAIQIMtwELIANBkAE2AhwgAyABNgIUIAMgADYCDEEAIQIMzwELQQAhAAJAIAMoAjgiAkUNACACKAJAIgJFDQAgAyACEQAAIQALIABFDQAgAEEVRg0BIANBADYCHCADIAE2AhQgA0GCDzYCECADQSA2AgxBACECDM4BC0H3ACECDLQBCyADQY8BNgIcIAMgATYCFCADQewbNgIQIANBFTYCDEEAIQIMzAELIAEgBEYEQEGPASECDMwBCwJAIAEtAABBIEYEQCABQQFqIQEMAQsgA0EANgIcIAMgATYCFCADQZsfNgIQIANBBjYCDEEAIQIMzAELQQIhAgyyAQsDQCABLQAAQSBHDQIgBCABQQFqIgFHDQALQY4BIQIMygELIAEgBEYEQEGNASECDMoBCwJAIAEtAABBCWsOBEoAAEoAC0H1ACECDLABCyADLQApQQVGBEBB9gAhAgywAQtB9AAhAgyvAQsgASAERgRAQYwBIQIMyAELIANBEDYCCCADIAE2AgQMCgsgASAERgRAQYsBIQIMxwELAkAgAS0AAEEJaw4ERwAARwALQfMAIQIMrQELIAEgBEcEQCADQRA2AgggAyABNgIEQfEAIQIMrQELQYoBIQIMxQELAkAgASAERwRAA0AgAS0AAEGg0ABqLQAAIgBBA0cEQAJAIABBAWsOAkkABAtB8AAhAgyvAQsgBCABQQFqIgFHDQALQYgBIQIMxgELQYgBIQIMxQELIANBADYCHCADIAE2AhQgA0HbIDYCECADQQc2AgxBACECDMQBCyABIARGBEBBiQEhAgzEAQsCQAJAAkAgAS0AAEGg0gBqLQAAQQFrDgNGAgABC0HyACECDKwBCyADQQA2AhwgAyABNgIUIANBtBI2AhAgA0EHNgIMQQAhAgzEAQtB6gAhAgyqAQsgASAERwRAIAFBAWohAUHvACECDKoBC0GHASECDMIBCyAEIAEiAEYEQEGGASECDMIBCyAALQAAIgFBL0YEQCAAQQFqIQFB7gAhAgypAQsgAUEJayICQRdLDQEgACEBQQEgAnRBm4CABHENQQwBCyAEIAEiAEYEQEGFASECDMEBCyAALQAAQS9HDQAgAEEBaiEBDAMLQQAhAiADQQA2AhwgAyAANgIUIANB2yA2AhAgA0EHNgIMDL8BCwJAAkACQAJAAkADQCABLQAAQaDOAGotAAAiAEEFRwRAAkACQCAAQQFrDghHBQYHCAAEAQgLQesAIQIMrQELIAFBAWohAUHtACECDKwBCyAEIAFBAWoiAUcNAAtBhAEhAgzDAQsgAUEBagwUCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNHiADQdsANgIcIAMgATYCFCADIAA2AgxBACECDMEBCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNHiADQd0ANgIcIAMgATYCFCADIAA2AgxBACECDMABCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNHiADQfoANgIcIAMgATYCFCADIAA2AgxBACECDL8BCyADQQA2AhwgAyABNgIUIANB+Q82AhAgA0EHNgIMQQAhAgy+AQsgASAERgRAQYMBIQIMvgELAkAgAS0AAEGgzgBqLQAAQQFrDgg+BAUGAAgCAwcLIAFBAWohAQtBAyECDKMBCyABQQFqDA0LQQAhAiADQQA2AhwgA0HREjYCECADQQc2AgwgAyABQQFqNgIUDLoBCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNFiADQdsANgIcIAMgATYCFCADIAA2AgxBACECDLkBCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNFiADQd0ANgIcIAMgATYCFCADIAA2AgxBACECDLgBCyADKAIEIQAgA0EANgIEIAMgACABECwiAEUNFiADQfoANgIcIAMgATYCFCADIAA2AgxBACECDLcBCyADQQA2AhwgAyABNgIUIANB+Q82AhAgA0EHNgIMQQAhAgy2AQtB7AAhAgycAQsgASAERgRAQYIBIQIMtQELIAFBAWoMAgsgASAERgRAQYEBIQIMtAELIAFBAWoMAQsgASAERg0BIAFBAWoLIQFBBCECDJgBC0GAASECDLABCwNAIAEtAABBoMwAai0AACIAQQJHBEAgAEEBRwRAQekAIQIMmQELDDELIAQgAUEBaiIBRw0AC0H/ACECDK8BCyABIARGBEBB/gAhAgyvAQsCQCABLQAAQQlrDjcvAwYvBAYGBgYGBgYGBgYGBgYGBgYGBgUGBgIGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYABgsgAUEBagshAUEFIQIMlAELIAFBAWoMBgsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQggA0HbADYCHCADIAE2AhQgAyAANgIMQQAhAgyrAQsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQggA0HdADYCHCADIAE2AhQgAyAANgIMQQAhAgyqAQsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQggA0H6ADYCHCADIAE2AhQgAyAANgIMQQAhAgypAQsgA0EANgIcIAMgATYCFCADQY0UNgIQIANBBzYCDEEAIQIMqAELAkACQAJAAkADQCABLQAAQaDKAGotAAAiAEEFRwRAAkAgAEEBaw4GLgMEBQYABgtB6AAhAgyUAQsgBCABQQFqIgFHDQALQf0AIQIMqwELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0HIANB2wA2AhwgAyABNgIUIAMgADYCDEEAIQIMqgELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0HIANB3QA2AhwgAyABNgIUIAMgADYCDEEAIQIMqQELIAMoAgQhACADQQA2AgQgAyAAIAEQLCIARQ0HIANB+gA2AhwgAyABNgIUIAMgADYCDEEAIQIMqAELIANBADYCHCADIAE2AhQgA0HkCDYCECADQQc2AgxBACECDKcBCyABIARGDQEgAUEBagshAUEGIQIMjAELQfwAIQIMpAELAkACQAJAAkADQCABLQAAQaDIAGotAAAiAEEFRwRAIABBAWsOBCkCAwQFCyAEIAFBAWoiAUcNAAtB+wAhAgynAQsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQMgA0HbADYCHCADIAE2AhQgAyAANgIMQQAhAgymAQsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQMgA0HdADYCHCADIAE2AhQgAyAANgIMQQAhAgylAQsgAygCBCEAIANBADYCBCADIAAgARAsIgBFDQMgA0H6ADYCHCADIAE2AhQgAyAANgIMQQAhAgykAQsgA0EANgIcIAMgATYCFCADQbwKNgIQIANBBzYCDEEAIQIMowELQc8AIQIMiQELQdEAIQIMiAELQecAIQIMhwELIAEgBEYEQEH6ACECDKABCwJAIAEtAABBCWsOBCAAACAACyABQQFqIQFB5gAhAgyGAQsgASAERgRAQfkAIQIMnwELAkAgAS0AAEEJaw4EHwAAHwALQQAhAAJAIAMoAjgiAkUNACACKAI4IgJFDQAgAyACEQAAIQALIABFBEBB4gEhAgyGAQsgAEEVRwRAIANBADYCHCADIAE2AhQgA0HJDTYCECADQRo2AgxBACECDJ8BCyADQfgANgIcIAMgATYCFCADQeoaNgIQIANBFTYCDEEAIQIMngELIAEgBEcEQCADQQ02AgggAyABNgIEQeQAIQIMhQELQfcAIQIMnQELIAEgBEYEQEH2ACECDJ0BCwJAAkACQCABLQAAQcgAaw4LAAELCwsLCwsLCwILCyABQQFqIQFB3QAhAgyFAQsgAUEBaiEBQeAAIQIMhAELIAFBAWohAUHjACECDIMBC0H1ACECIAEgBEYNmwEgAygCACIAIAQgAWtqIQUgASAAa0ECaiEGAkADQCABLQAAIABBtdUAai0AAEcNCCAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAMnAELIAMoAgQhACADQgA3AwAgAyAAIAZBAWoiARArIgAEQCADQfQANgIcIAMgATYCFCADIAA2AgxBACECDJwBC0HiACECDIIBC0EAIQACQCADKAI4IgJFDQAgAigCNCICRQ0AIAMgAhEAACEACwJAIAAEQCAAQRVGDQEgA0EANgIcIAMgATYCFCADQeoNNgIQIANBJjYCDEEAIQIMnAELQeEAIQIMggELIANB8wA2AhwgAyABNgIUIANBgBs2AhAgA0EVNgIMQQAhAgyaAQsgAy0AKSIAQSNrQQtJDQkCQCAAQQZLDQBBASAAdEHKAHFFDQAMCgtBACECIANBADYCHCADIAE2AhQgA0HtCTYCECADQQg2AgwMmQELQfIAIQIgASAERg2YASADKAIAIgAgBCABa2ohBSABIABrQQFqIQYCQANAIAEtAAAgAEGz1QBqLQAARw0FIABBAUYNASAAQQFqIQAgBCABQQFqIgFHDQALIAMgBTYCAAyZAQsgAygCBCEAIANCADcDACADIAAgBkEBaiIBECsiAARAIANB8QA2AhwgAyABNgIUIAMgADYCDEEAIQIMmQELQd8AIQIMfwtBACEAAkAgAygCOCICRQ0AIAIoAjQiAkUNACADIAIRAAAhAAsCQCAABEAgAEEVRg0BIANBADYCHCADIAE2AhQgA0HqDTYCECADQSY2AgxBACECDJkBC0HeACECDH8LIANB8AA2AhwgAyABNgIUIANBgBs2AhAgA0EVNgIMQQAhAgyXAQsgAy0AKUEhRg0GIANBADYCHCADIAE2AhQgA0GRCjYCECADQQg2AgxBACECDJYBC0HvACECIAEgBEYNlQEgAygCACIAIAQgAWtqIQUgASAAa0ECaiEGAkADQCABLQAAIABBsNUAai0AAEcNAiAAQQJGDQEgAEEBaiEAIAQgAUEBaiIBRw0ACyADIAU2AgAMlgELIAMoAgQhACADQgA3AwAgAyAAIAZBAWoiARArIgBFDQIgA0HtADYCHCADIAE2AhQgAyAANgIMQQAhAgyVAQsgA0EANgIACyADKAIEIQAgA0EANgIEIAMgACABECsiAEUNgAEgA0HuADYCHCADIAE2AhQgAyAANgIMQQAhAgyTAQtB3AAhAgx5C0EAIQACQCADKAI4IgJFDQAgAigCNCICRQ0AIAMgAhEAACEACwJAIAAEQCAAQRVGDQEgA0EANgIcIAMgATYCFCADQeoNNgIQIANBJjYCDEEAIQIMkwELQdsAIQIMeQsgA0HsADYCHCADIAE2AhQgA0GAGzYCECADQRU2AgxBACECDJEBCyADLQApIgBBI0kNACAAQS5GDQAgA0EANgIcIAMgATYCFCADQckJNgIQIANBCDYCDEEAIQIMkAELQdoAIQIMdgsgASAERgRAQesAIQIMjwELAkAgAS0AAEEvRgRAIAFBAWohAQwBCyAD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ciBIVFRQL3gueCByZXF1ZXN0AEludmFsaWQgbWV0aG9kIGZvciBSVFNQL3gueCByZXF1ZXN0AEV4cGVjdGVkIFNPVVJDRSBtZXRob2QgZm9yIElDRS94LnggcmVxdWVzdABJbnZhbGlkIGNoYXIgaW4gdXJsIGZyYWdtZW50IHN0YXJ0AEV4cGVjdGVkIGRvdABTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX3N0YXR1cwBJbnZhbGlkIHJlc3BvbnNlIHN0YXR1cwBFeHBlY3RlZCBMRiBhZnRlciBoZWFkZXJzAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIGV4dGVuc2lvbnMAVXNlciBjYWxsYmFjayBlcnJvcgBgb25fcmVzZXRgIGNhbGxiYWNrIGVycm9yAGBvbl9jaHVua19oZWFkZXJgIGNhbGxiYWNrIGVycm9yAGBvbl9tZXNzYWdlX2JlZ2luYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfZXh0ZW5zaW9uX3ZhbHVlYCBjYWxsYmFjayBlcnJvcgBgb25fc3RhdHVzX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fdmVyc2lvbl9jb21wbGV0ZWAgY2FsbGJhY2sgZXJyb3IAYG9uX3VybF9jb21wbGV0ZWAgY2FsbGJhY2sgZXJyb3IAYG9uX3Byb3RvY29sX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfY29tcGxldGVgIGNhbGxiYWNrIGVycm9yAGBvbl9oZWFkZXJfdmFsdWVfY29tcGxldGVgIGNhbGxiYWNrIGVycm9yAGBvbl9tZXNzYWdlX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fbWV0aG9kX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25faGVhZGVyX2ZpZWxkX2NvbXBsZXRlYCBjYWxsYmFjayBlcnJvcgBgb25fY2h1bmtfZXh0ZW5zaW9uX25hbWVgIGNhbGxiYWNrIGVycm9yAFVuZXhwZWN0ZWQgY2hhciBpbiB1cmwgc2VydmVyAEludmFsaWQgaGVhZGVyIHZhbHVlIGNoYXIASW52YWxpZCBoZWFkZXIgZmllbGQgY2hhcgBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX3ZlcnNpb24ASW52YWxpZCBtaW5vciB2ZXJzaW9uAEludmFsaWQgbWFqb3IgdmVyc2lvbgBFeHBlY3RlZCBzcGFjZSBhZnRlciB2ZXJzaW9uAEV4cGVjdGVkIENSTEYgYWZ0ZXIgdmVyc2lvbgBJbnZhbGlkIEhUVFAgdmVyc2lvbgBJbnZhbGlkIGhlYWRlciB0b2tlbgBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX3VybABJbnZhbGlkIGNoYXJhY3RlcnMgaW4gdXJsAFVuZXhwZWN0ZWQgc3RhcnQgY2hhciBpbiB1cmwARG91YmxlIEAgaW4gdXJsAFNwYW4gY2FsbGJhY2sgZXJyb3IgaW4gb25fcHJvdG9jb2wARW1wdHkgQ29udGVudC1MZW5ndGgASW52YWxpZCBjaGFyYWN0ZXIgaW4gQ29udGVudC1MZW5ndGgAVHJhbnNmZXItRW5jb2RpbmcgY2FuJ3QgYmUgcHJlc2VudCB3aXRoIENvbnRlbnQtTGVuZ3RoAER1cGxpY2F0ZSBDb250ZW50LUxlbmd0aABJbnZhbGlkIGNoYXIgaW4gdXJsIHBhdGgAQ29udGVudC1MZW5ndGggY2FuJ3QgYmUgcHJlc2VudCB3aXRoIFRyYW5zZmVyLUVuY29kaW5nAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgY2h1bmsgc2l6ZQBFeHBlY3RlZCBMRiBhZnRlciBjaHVuayBzaXplAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIHNpemUAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9oZWFkZXJfdmFsdWUAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9jaHVua19leHRlbnNpb25fdmFsdWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyB2YWx1ZQBVbmV4cGVjdGVkIHdoaXRlc3BhY2UgYWZ0ZXIgaGVhZGVyIHZhbHVlAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgaGVhZGVyIHZhbHVlAE1pc3NpbmcgZXhwZWN0ZWQgTEYgYWZ0ZXIgaGVhZGVyIHZhbHVlAEludmFsaWQgYFRyYW5zZmVyLUVuY29kaW5nYCBoZWFkZXIgdmFsdWUATWlzc2luZyBleHBlY3RlZCBDUiBhZnRlciBjaHVuayBleHRlbnNpb24gdmFsdWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyBxdW90ZSB2YWx1ZQBJbnZhbGlkIHF1b3RlZC1wYWlyIGluIGNodW5rIGV4dGVuc2lvbnMgcXVvdGVkIHZhbHVlAEludmFsaWQgY2hhcmFjdGVyIGluIGNodW5rIGV4dGVuc2lvbnMgcXVvdGVkIHZhbHVlAFBhdXNlZCBieSBvbl9oZWFkZXJzX2NvbXBsZXRlAEludmFsaWQgRU9GIHN0YXRlAG9uX3Jlc2V0IHBhdXNlAG9uX2NodW5rX2hlYWRlciBwYXVzZQBvbl9tZXNzYWdlX2JlZ2luIHBhdXNlAG9uX2NodW5rX2V4dGVuc2lvbl92YWx1ZSBwYXVzZQBvbl9zdGF0dXNfY29tcGxldGUgcGF1c2UAb25fdmVyc2lvbl9jb21wbGV0ZSBwYXVzZQBvbl91cmxfY29tcGxldGUgcGF1c2UAb25fcHJvdG9jb2xfY29tcGxldGUgcGF1c2UAb25fY2h1bmtfY29tcGxldGUgcGF1c2UAb25faGVhZGVyX3ZhbHVlX2NvbXBsZXRlIHBhdXNlAG9uX21lc3NhZ2VfY29tcGxldGUgcGF1c2UAb25fbWV0aG9kX2NvbXBsZXRlIHBhdXNlAG9uX2hlYWRlcl9maWVsZF9jb21wbGV0ZSBwYXVzZQBvbl9jaHVua19leHRlbnNpb25fbmFtZSBwYXVzZQBVbmV4cGVjdGVkIHNwYWNlIGFmdGVyIHN0YXJ0IGxpbmUATWlzc2luZyBleHBlY3RlZCBDUiBhZnRlciByZXNwb25zZSBsaW5lAFNwYW4gY2FsbGJhY2sgZXJyb3IgaW4gb25fY2h1bmtfZXh0ZW5zaW9uX25hbWUASW52YWxpZCBjaGFyYWN0ZXIgaW4gY2h1bmsgZXh0ZW5zaW9ucyBuYW1lAE1pc3NpbmcgZXhwZWN0ZWQgQ1IgYWZ0ZXIgY2h1bmsgZXh0ZW5zaW9uIG5hbWUASW52YWxpZCBzdGF0dXMgY29kZQBQYXVzZSBvbiBDT05ORUNUL1VwZ3JhZGUAUGF1c2Ugb24gUFJJL1VwZ3JhZGUARXhwZWN0ZWQgSFRUUC8yIENvbm5lY3Rpb24gUHJlZmFjZQBTcGFuIGNhbGxiYWNrIGVycm9yIGluIG9uX21ldGhvZABFeHBlY3RlZCBzcGFjZSBhZnRlciBtZXRob2QAU3BhbiBjYWxsYmFjayBlcnJvciBpbiBvbl9oZWFkZXJfZmllbGQAUGF1c2VkAEludmFsaWQgd29yZCBlbmNvdW50ZXJlZABJbnZhbGlkIG1ldGhvZCBlbmNvdW50ZXJlZABNaXNzaW5nIGV4cGVjdGVkIENSIGFmdGVyIGNodW5rIGRhdGEARXhwZWN0ZWQgTEYgYWZ0ZXIgY2h1bmsgZGF0YQBVbmV4cGVjdGVkIGNoYXIgaW4gdXJsIHNjaGVtYQBSZXF1ZXN0IGhhcyBpbnZhbGlkIGBUcmFuc2Zlci1FbmNvZGluZ2AARGF0YSBhZnRlciBgQ29ubmVjdGlvbjogY2xvc2VgAFNXSVRDSF9QUk9YWQBVU0VfUFJPWFkATUtBQ1RJVklUWQBVTlBST0NFU1NBQkxFX0VOVElUWQBRVUVSWQBDT1BZAE1PVkVEX1BFUk1BTkVOVExZAFRPT19FQVJMWQBOT1RJRlkARkFJTEVEX0RFUEVOREVOQ1kAQkFEX0dBVEVXQVkAUExBWQBQVVQAQ0hFQ0tPVVQAR0FURVdBWV9USU1FT1VUAFJFUVVFU1RfVElNRU9VVABORVRXT1JLX0NPTk5FQ1RfVElNRU9VVABDT05ORUNUSU9OX1RJTUVPVVQATE9HSU5fVElNRU9VVABORVRXT1JLX1JFQURfVElNRU9VVABQT1NUAE1JU0RJUkVDVEVEX1JFUVVFU1QAQ0xJRU5UX0NMT1NFRF9SRVFVRVNUAENMSUVOVF9DTE9TRURfTE9BRF9CQUxBTkNFRF9SRVFVRVNUAEJBRF9SRVFVRVNUAEhUVFBfUkVRVUVTVF9TRU5UX1RPX0hUVFBTX1BPUlQAUkVQT1JUAElNX0FfVEVBUE9UAFJFU0VUX0NPTlRFTlQATk9fQ09OVEVOVABQQVJUSUFMX0NPTlRFTlQASFBFX0lOVkFMSURfQ09OU1RBTlQASFBFX0NCX1JFU0VUAEdFVABIUEVfU1RSSUNUAENPTkZMSUNUAFRFTVBPUkFSWV9SRURJUkVDVABQRVJNQU5FTlRfUkVESVJFQ1QAQ09OTkVDVABNVUxUSV9TVEFUVVMASFBFX0lOVkFMSURfU1RBVFVTAFRPT19NQU5ZX1JFUVVFU1RTAEVBUkxZX0hJTlRTAFVOQVZBSUxBQkxFX0ZPUl9MRUdBTF9SRUFTT05TAE9QVElPTlMAU1dJVENISU5HX1BST1RPQ09MUwBWQVJJQU5UX0FMU09fTkVHT1RJQVRFUwBNVUxUSVBMRV9DSE9JQ0VTAElOVEVSTkFMX1NFUlZFUl9FUlJPUgBXRUJfU0VSVkVSX1VOS05PV05fRVJST1IAUkFJTEdVTl9FUlJPUgBJREVOVElUWV9QUk9WSURFUl9BVVRIRU5USUNBVElPTl9FUlJPUgBTU0xfQ0VSVElGSUNBVEVfRVJST1IASU5WQUxJRF9YX0ZPUldBUkRFRF9GT1IAU0VUX1BBUkFNRVRFUgBHRVRfUEFSQU1FVEVSAEhQRV9VU0VSAFNFRV9PVEhFUgBIUEVfQ0JfQ0hVTktfSEVBREVSAEV4cGVjdGVkIExGIGFmdGVyIENSAE1LQ0FMRU5EQVIAU0VUVVAAV0VCX1NFUlZFUl9JU19ET1dOAFRFQVJET1dOAEhQRV9DTE9TRURfQ09OTkVDVElPTgBIRVVSSVNUSUNfRVhQSVJBVElPTgBESVNDT05ORUNURURfT1BFUkFUSU9OAE5PTl9BVVRIT1JJVEFUSVZFX0lORk9STUFUSU9OAEhQRV9JTlZBTElEX1ZFUlNJT04ASFBFX0NCX01FU1NBR0VfQkVHSU4AU0lURV9JU19GUk9aRU4ASFBFX0lOVkFMSURfSEVBREVSX1RPS0VOAElOVkFMSURfVE9LRU4ARk9SQklEREVOAEVOSEFOQ0VfWU9VUl9DQUxNAEhQRV9JTlZBTElEX1VSTABCTE9DS0VEX0JZX1BBUkVOVEFMX0NPTlRST0wATUtDT0wAQUNMAEhQRV9JTlRFUk5BTABSRVFVRVNUX0hFQURFUl9GSUVMRFNfVE9PX0xBUkdFX1VOT0ZGSUNJQUwASFBFX09LAFVOTElOSwBVTkxPQ0sAUFJJAFJFVFJZX1dJVEgASFBFX0lOVkFMSURfQ09OVEVOVF9MRU5HVEgASFBFX1VORVhQRUNURURfQ09OVEVOVF9MRU5HVEgARkxVU0gAUFJPUFBBVENIAE0tU0VBUkNIAFVSSV9UT09fTE9ORwBQUk9DRVNTSU5HAE1JU0NFTExBTkVPVVNfUEVSU0lTVEVOVF9XQVJOSU5HAE1JU0NFTExBTkVPVVNfV0FSTklORwBIUEVfSU5WQUxJRF9UUkFOU0ZFUl9FTkNPRElORwBFeHBlY3RlZCBDUkxGAEhQRV9JTlZBTElEX0NIVU5LX1NJWkUATU9WRQBDT05USU5VRQBIUEVfQ0JfU1RBVFVTX0NPTVBMRVRFAEhQRV9DQl9IRUFERVJTX0NPTVBMRVRFAEhQRV9DQl9WRVJTSU9OX0NPTVBMRVRFAEhQRV9DQl9VUkxfQ09NUExFVEUASFBFX0NCX1BST1RPQ09MX0NPTVBMRVRFAEhQRV9DQl9DSFVOS19DT01QTEVURQBIUEVfQ0JfSEVBREVSX1ZBTFVFX0NPTVBMRVRFAEhQRV9DQl9DSFVOS19FWFRFTlNJT05fVkFMVUVfQ09NUExFVEUASFBFX0NCX0NIVU5LX0VYVEVOU0lPTl9OQU1FX0NPTVBMRVRFAEhQRV9DQl9NRVNTQUdFX0NPTVBMRVRFAEhQRV9DQl9NRVRIT0RfQ09NUExFVEUASFBFX0NCX0hFQURFUl9GSUVMRF9DT01QTEVURQBERUxFVEUASFBFX0lOVkFMSURfRU9GX1NUQVRFAElOVkFMSURfU1NMX0NFUlRJRklDQVRFAFBBVVNFAE5PX1JFU1BPTlNFAFVOU1VQUE9SVEVEX01FRElBX1RZUEUAR09ORQBOT1RfQUNDRVBUQUJMRQBTRVJWSUNFX1VOQVZBSUxBQkxFAFJBTkdFX05PVF9TQVRJU0ZJQUJMRQBPUklHSU5fSVNfVU5SRUFDSEFCTEUAUkVTUE9OU0VfSVNfU1RBTEUAUFVSR0UATUVSR0UAUkVRVUVTVF9IRUFERVJfRklFTERTX1RPT19MQVJHRQBSRVFVRVNUX0hFQURFUl9UT09fTEFSR0UAUEFZTE9BRF9UT09fTEFSR0UASU5TVUZGSUNJRU5UX1NUT1JBR0UASFBFX1BBVVNFRF9VUEdSQURFAEhQRV9QQVVTRURfSDJfVVBHUkFERQBTT1VSQ0UAQU5OT1VOQ0UAVFJBQ0UASFBFX1VORVhQRUNURURfU1BBQ0UAREVTQ1JJQkUAVU5TVUJTQ1JJQkUAUkVDT1JEAEhQRV9JTlZBTElEX01FVEhPRABOT1RfRk9VTkQAUFJPUEZJTkQAVU5CSU5EAFJFQklORABVTkFVVEhPUklaRUQATUVUSE9EX05PVF9BTExPV0VEAEhUVFBfVkVSU0lPTl9OT1RfU1VQUE9SVEVEAEFMUkVBRFlfUkVQT1JURUQAQUNDRVBURUQATk9UX0lNUExFTUVOVEVEAExPT1BfREVURUNURUQASFBFX0NSX0VYUEVDVEVEAEhQRV9MRl9FWFBFQ1RFRABDUkVBVEVEAElNX1VTRUQASFBFX1BBVVNFRABUSU1FT1VUX09DQ1VSRUQAUEFZTUVOVF9SRVFVSVJFRABQUkVDT05ESVRJT05fUkVRVUlSRUQAUFJPWFlfQVVUSEVOVElDQVRJT05fUkVRVUlSRUQATkVUV09SS19BVVRIRU5USUNBVElPTl9SRVFVSVJFRABMRU5HVEhfUkVRVUlSRUQAU1NMX0NFUlRJRklDQVRFX1JFUVVJUkVEAFVQR1JBREVfUkVRVUlSRUQAUEFHRV9FWFBJUkVEAFBSRUNPTkRJVElPTl9GQUlMRUQARVhQRUNUQVRJT05fRkFJTEVEAFJFVkFMSURBVElPTl9GQUlMRUQAU1NMX0hBTkRTSEFLRV9GQUlMRUQATE9DS0VEAFRSQU5TRk9STUFUSU9OX0FQUExJRUQATk9UX01PRElGSUVEAE5PVF9FWFRFTkRFRABCQU5EV0lEVEhfTElNSVRfRVhDRUVERUQAU0lURV9JU19PVkVSTE9BREVEAEhFQUQARXhwZWN0ZWQgSFRUUC8sIFJUU1AvIG9yIElDRS8A5xUAAK8VAACkEgAAkhoAACYWAACeFAAA2xkAAHkVAAB+EgAA/hQAADYVAAALFgAA2BYAAPMSAABCGAAArBYAABIVAAAUFwAA7xcAAEgUAABxFwAAshoAAGsZAAB+GQAANRQAAIIaAABEFwAA/RYAAB4YAACHFwAAqhkAAJMSAAAHGAAALBcAAMoXAACkFwAA5xUAAOcVAABYFwAAOxgAAKASAAAtHAAAwxEAAEgRAADeEgAAQhMAAKQZAAD9EAAA9xUAAKUVAADvFgAA+BkAAEoWAABWFgAA9RUAAAoaAAAIGgAAARoAAKsVAABCEgAA1xAAAEwRAAAFGQAAVBYAAB4RAADKGQAAyBkAAE4WAAD/GAAAcRQAAPAVAADuFQAAlBkAAPwVAAC/GQAAmxkAAHwUAABDEQAAcBgAAJUUAAAnFAAAGRQAANUSAADUGQAARBYAAPcQAEG5OwsBAQBB0DsL4AEBAQIBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQBBuj0LBAEAAAIAQdE9C14DBAMDAwMDAAADAwADAwADAwMDAwMDAwMDAAUAAAAAAAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAwADAEG6PwsEAQAAAgBB0T8LXgMAAwMDAwMAAAMDAAMDAAMDAwMDAwMDAwMABAAFAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAAADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwADAAMAQbDBAAsNbG9zZWVlcC1hbGl2ZQBBycEACwEBAEHgwQAL4AEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQBBycMACwEBAEHgwwAL5wEBAQEBAQEBAQEBAQECAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAWNodW5rZWQAQfHFAAteAQABAQEBAQAAAQEAAQEAAQEBAQEBAQEBAQAAAAAAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAAEAAQBB0McACyFlY3Rpb25lbnQtbGVuZ3Rob25yb3h5LWNvbm5lY3Rpb24AQYDIAAsgcmFuc2Zlci1lbmNvZGluZ3BncmFkZQ0KDQpTTQ0KDQoAQanIAAsFAQIAAQMAQcDIAAtfBAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAQanKAAsFAQIAAQMAQcDKAAtfBAUFBgUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAQanMAAsEAQAAAQBBwcwAC14CAgACAgICAgICAgICAgICAgICAgICAgICAgICAgIAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAEGpzgALBQECAAEDAEHAzgALXwQFAAAFBQUFBQUFBQUFBQYFBQUFBQUFBQUFBQUABQAHCAUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQAFAAUABQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUAAAAFAEGp0AALBQEBAAEBAEHA0AALAQEAQdrQAAtBAgAAAAAAAAMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAAAAAAAAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAQanSAAsFAQEAAQEAQcDSAAsBAQBBytIACwYCAAAAAAIAQeHSAAs6AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMAAAAAAAADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwBBoNQAC50BTk9VTkNFRUNLT1VUTkVDVEVURUNSSUJFTFVTSEVURUFEU0VBUkNIUkdFQ1RJVklUWUxFTkRBUlZFT1RJRllQVElPTlNDSFNFQVlTVEFUQ0hHRVVFUllPUkRJUkVDVE9SVFJDSFBBUkFNRVRFUlVSQ0VCU0NSSUJFQVJET1dOQUNFSU5ETktDS1VCU0NSSUJFVFRQQ0VUU1BBRFRQLw==";
@@ -5236,9 +5211,9 @@ var require_llhttp_simd_wasm = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/constants.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/constants.js
 var require_constants3 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/constants.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/constants.js"(exports, module) {
     "use strict";
     var corsSafeListedMethods = (
       /** @type {const} */
@@ -5460,9 +5435,9 @@ var require_constants3 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/global.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/global.js
 var require_global = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/global.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/global.js"(exports, module) {
     "use strict";
     var globalOrigin = Symbol.for("undici.globalOrigin.1");
     function getGlobalOrigin() {
@@ -5496,9 +5471,9 @@ var require_global = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/encoding/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/encoding/index.js
 var require_encoding = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/encoding/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/encoding/index.js"(exports, module) {
     "use strict";
     var textDecoder = new TextDecoder();
     function utf8DecodeBytes(buffer) {
@@ -5517,9 +5492,9 @@ var require_encoding = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/infra/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/infra/index.js
 var require_infra = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/infra/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/infra/index.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { utf8DecodeBytes } = require_encoding();
@@ -5635,9 +5610,9 @@ var require_infra = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/data-url.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/data-url.js
 var require_data_url = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/data-url.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/data-url.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { asciiLowercase, forgivingBase64, collectASequenceOfCodePoints, collectASequenceOfCodePointsFast, isomorphicDecode, removeASCIIWhitespace, removeChars } = require_infra();
@@ -5914,9 +5889,9 @@ var require_data_url = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/webidl/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/webidl/index.js
 var require_webidl = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/webidl/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/webidl/index.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { types, inspect } = __require("node:util");
@@ -6505,9 +6480,9 @@ var require_webidl = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/util.js
 var require_util2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/util.js"(exports, module) {
     "use strict";
     var { Transform } = __require("node:stream");
     var zlib = __require("node:zlib");
@@ -7274,9 +7249,9 @@ var require_util2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/util/runtime-features.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/runtime-features.js
 var require_runtime_features = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/util/runtime-features.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/runtime-features.js"(exports, module) {
     "use strict";
     var lazyLoaders = {
       __proto__: null,
@@ -7349,9 +7324,9 @@ var require_runtime_features = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/formdata.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/formdata.js
 var require_formdata = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/formdata.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/formdata.js"(exports, module) {
     "use strict";
     var { iteratorMixin } = require_util2();
     var { kEnumerableProperty } = require_util();
@@ -7512,9 +7487,9 @@ var require_formdata = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/formdata-parser.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/formdata-parser.js
 var require_formdata_parser = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/formdata-parser.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/formdata-parser.js"(exports, module) {
     "use strict";
     var { bufferToLowerCasedHeaderName } = require_util();
     var { HTTP_TOKEN_CODEPOINTS } = require_data_url();
@@ -7842,9 +7817,9 @@ var require_formdata_parser = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/body.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/body.js
 var require_body = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/body.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/body.js"(exports, module) {
     "use strict";
     var util = require_util();
     var {
@@ -8152,9 +8127,9 @@ Content-Type: ${value.type || "application/octet-stream"}\r
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/client-h1.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client-h1.js
 var require_client_h1 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/client-h1.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client-h1.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var util = require_util();
@@ -9464,9 +9439,9 @@ ${len.toString(16)}\r
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/client-h2.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client-h2.js
 var require_client_h2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/client-h2.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client-h2.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { pipeline } = __require("node:stream");
@@ -10757,9 +10732,9 @@ var require_client_h2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/client.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client.js
 var require_client = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/client.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/client.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var net = __require("node:net");
@@ -11350,9 +11325,9 @@ var require_client = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/fixed-queue.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/fixed-queue.js
 var require_fixed_queue = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/fixed-queue.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/fixed-queue.js"(exports, module) {
     "use strict";
     var kSize = 2048;
     var kMask = kSize - 1;
@@ -11421,9 +11396,9 @@ var require_fixed_queue = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/pool-base.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/pool-base.js
 var require_pool_base = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/pool-base.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/pool-base.js"(exports, module) {
     "use strict";
     var { PoolStats } = require_stats();
     var DispatcherBase = require_dispatcher_base();
@@ -11661,9 +11636,9 @@ var require_pool_base = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/pool.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/pool.js
 var require_pool = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/pool.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/pool.js"(exports, module) {
     "use strict";
     var {
       PoolBase,
@@ -11840,9 +11815,9 @@ var require_pool = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/balanced-pool.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/balanced-pool.js
 var require_balanced_pool = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/balanced-pool.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/balanced-pool.js"(exports, module) {
     "use strict";
     var {
       BalancedPoolMissingUpstreamError,
@@ -11988,9 +11963,9 @@ var require_balanced_pool = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/round-robin-pool.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/round-robin-pool.js
 var require_round_robin_pool = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/round-robin-pool.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/round-robin-pool.js"(exports, module) {
     "use strict";
     var {
       PoolBase,
@@ -12125,9 +12100,9 @@ var require_round_robin_pool = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/agent.js
 var require_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/agent.js"(exports, module) {
     "use strict";
     var { InvalidArgumentError, MaxOriginsReachedError } = require_errors();
     var { kBusy, kClients, kConnected, kRunning, kPending, kClose, kDestroy, kDispatch, kUrl } = require_symbols();
@@ -12263,9 +12238,9 @@ var require_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher1-wrapper.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher1-wrapper.js
 var require_dispatcher1_wrapper = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/dispatcher1-wrapper.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/dispatcher1-wrapper.js"(exports, module) {
     "use strict";
     var Dispatcher = require_dispatcher();
     var { InvalidArgumentError } = require_errors();
@@ -12351,9 +12326,9 @@ var require_dispatcher1_wrapper = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/socks5-utils.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/socks5-utils.js
 var require_socks5_utils = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/socks5-utils.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/socks5-utils.js"(exports, module) {
     "use strict";
     var { Buffer: Buffer2 } = __require("node:buffer");
     var net = __require("node:net");
@@ -12512,9 +12487,9 @@ var require_socks5_utils = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/core/socks5-client.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/socks5-client.js
 var require_socks5_client = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/core/socks5-client.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/core/socks5-client.js"(exports, module) {
     "use strict";
     var { EventEmitter } = __require("node:events");
     var { Buffer: Buffer2 } = __require("node:buffer");
@@ -12779,8 +12754,8 @@ var require_socks5_client = __commonJS({
           return;
         }
         if (reply2 !== REPLY_CODES.SUCCEEDED) {
-          const errorMessage6 = this.getReplyErrorMessage(reply2);
-          throw new Socks5ProxyError(`SOCKS5 connection failed: ${errorMessage6}`, `UND_ERR_SOCKS5_REPLY_${reply2}`);
+          const errorMessage7 = this.getReplyErrorMessage(reply2);
+          throw new Socks5ProxyError(`SOCKS5 connection failed: ${errorMessage7}`, `UND_ERR_SOCKS5_REPLY_${reply2}`);
         }
         let boundAddress;
         let offset = 4;
@@ -12845,9 +12820,9 @@ var require_socks5_client = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/socks5-proxy-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/socks5-proxy-agent.js
 var require_socks5_proxy_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/socks5-proxy-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/socks5-proxy-agent.js"(exports, module) {
     "use strict";
     var { URL: URL3 } = __require("node:url");
     var tls;
@@ -13116,9 +13091,9 @@ var require_socks5_proxy_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/proxy-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/proxy-agent.js
 var require_proxy_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/proxy-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/proxy-agent.js"(exports, module) {
     "use strict";
     var { kProxy, kClose, kDestroy, kDispatch } = require_symbols();
     var Agent2 = require_agent();
@@ -13429,9 +13404,9 @@ var require_proxy_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/env-http-proxy-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/env-http-proxy-agent.js
 var require_env_http_proxy_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/env-http-proxy-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/env-http-proxy-agent.js"(exports, module) {
     "use strict";
     var DispatcherBase = require_dispatcher_base();
     var { kClose, kDestroy, kClosed, kDestroyed, kDispatch, kNoProxyAgent, kHttpProxyAgent, kHttpsProxyAgent } = require_symbols();
@@ -13571,9 +13546,9 @@ var require_env_http_proxy_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/retry-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/retry-handler.js
 var require_retry_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/retry-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/retry-handler.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { kRetryHandlerDefaultRetry } = require_symbols();
@@ -14066,9 +14041,9 @@ var require_retry_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/retry-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/retry-agent.js
 var require_retry_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/retry-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/retry-agent.js"(exports, module) {
     "use strict";
     var Dispatcher = require_dispatcher();
     var RetryHandler = require_retry_handler();
@@ -14104,9 +14079,9 @@ var require_retry_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/dispatcher/h2c-client.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/h2c-client.js
 var require_h2c_client = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/dispatcher/h2c-client.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/dispatcher/h2c-client.js"(exports, module) {
     "use strict";
     var { InvalidArgumentError } = require_errors();
     var Client = require_client();
@@ -14147,9 +14122,9 @@ var require_h2c_client = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/readable.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/readable.js
 var require_readable = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/readable.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/readable.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { addAbortListener } = __require("node:events");
@@ -14559,9 +14534,9 @@ var require_readable = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/api-request.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-request.js
 var require_api_request = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/api-request.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-request.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { AsyncResource } = __require("node:async_hooks");
@@ -14760,9 +14735,9 @@ var require_api_request = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/abort-signal.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/abort-signal.js
 var require_abort_signal = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/abort-signal.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/abort-signal.js"(exports, module) {
     "use strict";
     var { addAbortListener } = require_util();
     var { RequestAbortedError } = require_errors();
@@ -14812,9 +14787,9 @@ var require_abort_signal = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/api-stream.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-stream.js
 var require_api_stream = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/api-stream.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-stream.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { AsyncResource } = __require("node:async_hooks");
@@ -15022,9 +14997,9 @@ var require_api_stream = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/api-pipeline.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-pipeline.js
 var require_api_pipeline = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/api-pipeline.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-pipeline.js"(exports, module) {
     "use strict";
     var {
       Readable,
@@ -15229,9 +15204,9 @@ var require_api_pipeline = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/api-upgrade.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-upgrade.js
 var require_api_upgrade = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/api-upgrade.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-upgrade.js"(exports, module) {
     "use strict";
     var { InvalidArgumentError, SocketError } = require_errors();
     var { AsyncResource } = __require("node:async_hooks");
@@ -15329,9 +15304,9 @@ var require_api_upgrade = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/api-connect.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-connect.js
 var require_api_connect = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/api-connect.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/api-connect.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { AsyncResource } = __require("node:async_hooks");
@@ -15421,9 +15396,9 @@ var require_api_connect = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/api/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/index.js
 var require_api = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/api/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/api/index.js"(exports, module) {
     "use strict";
     module.exports.request = require_api_request();
     module.exports.stream = require_api_stream();
@@ -15433,9 +15408,9 @@ var require_api = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-errors.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-errors.js
 var require_mock_errors = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-errors.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-errors.js"(exports, module) {
     "use strict";
     var { UndiciError } = require_errors();
     var kMockNotMatchedError = Symbol.for("undici.error.UND_MOCK_ERR_MOCK_NOT_MATCHED");
@@ -15459,9 +15434,9 @@ var require_mock_errors = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-symbols.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-symbols.js
 var require_mock_symbols = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-symbols.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-symbols.js"(exports, module) {
     "use strict";
     module.exports = {
       kAgent: Symbol("agent"),
@@ -15496,9 +15471,9 @@ var require_mock_symbols = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-utils.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-utils.js
 var require_mock_utils = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-utils.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-utils.js"(exports, module) {
     "use strict";
     var { MockNotMatchedError } = require_mock_errors();
     var {
@@ -16047,9 +16022,9 @@ var require_mock_utils = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-interceptor.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-interceptor.js
 var require_mock_interceptor = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-interceptor.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-interceptor.js"(exports, module) {
     "use strict";
     var { getResponseData, buildKey, addMockDispatch } = require_mock_utils();
     var {
@@ -16222,9 +16197,9 @@ var require_mock_interceptor = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-client.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-client.js
 var require_mock_client = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-client.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-client.js"(exports, module) {
     "use strict";
     var { promisify: promisify2 } = __require("node:util");
     var Client = require_client();
@@ -16283,9 +16258,9 @@ var require_mock_client = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-call-history.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-call-history.js
 var require_mock_call_history = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-call-history.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-call-history.js"(exports, module) {
     "use strict";
     var { kMockCallHistoryAddLog } = require_mock_symbols();
     var { InvalidArgumentError } = require_errors();
@@ -16483,9 +16458,9 @@ var require_mock_call_history = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-pool.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-pool.js
 var require_mock_pool = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-pool.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-pool.js"(exports, module) {
     "use strict";
     var { promisify: promisify2 } = __require("node:util");
     var Pool2 = require_pool();
@@ -16544,9 +16519,9 @@ var require_mock_pool = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/pending-interceptors-formatter.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/pending-interceptors-formatter.js
 var require_pending_interceptors_formatter = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/pending-interceptors-formatter.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/pending-interceptors-formatter.js"(exports, module) {
     "use strict";
     var { Transform } = __require("node:stream");
     var { Console } = __require("node:console");
@@ -16585,9 +16560,9 @@ var require_pending_interceptors_formatter = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/mock-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-agent.js
 var require_mock_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/mock-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/mock-agent.js"(exports, module) {
     "use strict";
     var { kClients } = require_symbols();
     var Agent2 = require_agent();
@@ -16777,9 +16752,9 @@ ${pendingInterceptorsFormatter.format(pending)}`.trim()
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/snapshot-utils.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-utils.js
 var require_snapshot_utils = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/snapshot-utils.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-utils.js"(exports, module) {
     "use strict";
     var { InvalidArgumentError } = require_errors();
     var { runtimeFeatures } = require_runtime_features();
@@ -16863,9 +16838,9 @@ var require_snapshot_utils = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/snapshot-recorder.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-recorder.js
 var require_snapshot_recorder = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/snapshot-recorder.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-recorder.js"(exports, module) {
     "use strict";
     var { writeFile: writeFile2, readFile: readFile2, mkdir: mkdir2 } = __require("node:fs/promises");
     var { dirname: dirname3, resolve: resolve2 } = __require("node:path");
@@ -17254,9 +17229,9 @@ var require_snapshot_recorder = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/mock/snapshot-agent.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-agent.js
 var require_snapshot_agent = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/mock/snapshot-agent.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/mock/snapshot-agent.js"(exports, module) {
     "use strict";
     var Agent2 = require_agent();
     var MockAgent = require_mock_agent();
@@ -17553,9 +17528,9 @@ var require_snapshot_agent = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/global.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/global.js
 var require_global2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/global.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/global.js"(exports, module) {
     "use strict";
     var globalDispatcher = Symbol.for("undici.globalDispatcher.2");
     var legacyGlobalDispatcher = Symbol.for("undici.globalDispatcher.1");
@@ -17624,9 +17599,9 @@ var require_global2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/decorator-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/decorator-handler.js
 var require_decorator_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/decorator-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/decorator-handler.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     module.exports = class DecoratorHandler {
@@ -17683,9 +17658,9 @@ var require_decorator_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/redirect-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/redirect-handler.js
 var require_redirect_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/redirect-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/redirect-handler.js"(exports, module) {
     "use strict";
     var util = require_util();
     var assert = __require("node:assert");
@@ -17853,9 +17828,9 @@ var require_redirect_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/redirect.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/redirect.js
 var require_redirect = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/redirect.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/redirect.js"(exports, module) {
     "use strict";
     var RedirectHandler = require_redirect_handler();
     function createRedirectInterceptor({ maxRedirections: defaultMaxRedirections, throwOnMaxRedirect: defaultThrowOnMaxRedirect, stripHeadersOnRedirect: defaultStripHeadersOnRedirect, stripHeadersOnCrossOriginRedirect: defaultStripHeadersOnCrossOriginRedirect } = {}) {
@@ -17875,9 +17850,9 @@ var require_redirect = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/response-error.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/response-error.js
 var require_response_error = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/response-error.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/response-error.js"(exports, module) {
     "use strict";
     var DecoratorHandler = require_decorator_handler();
     var { ResponseError } = require_errors();
@@ -17957,9 +17932,9 @@ var require_response_error = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/retry.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/retry.js
 var require_retry = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/retry.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/retry.js"(exports, module) {
     "use strict";
     var RetryHandler = require_retry_handler();
     module.exports = (globalOpts) => {
@@ -17981,9 +17956,9 @@ var require_retry = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/dump.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/dump.js
 var require_dump = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/dump.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/dump.js"(exports, module) {
     "use strict";
     var { InvalidArgumentError, RequestAbortedError } = require_errors();
     var DecoratorHandler = require_decorator_handler();
@@ -18058,9 +18033,9 @@ var require_dump = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/dns.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/dns.js
 var require_dns = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/dns.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/dns.js"(exports, module) {
     "use strict";
     var { isIP } = __require("node:net");
     var { lookup } = __require("node:dns");
@@ -18503,9 +18478,9 @@ var require_dns = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/util/cache.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/cache.js
 var require_cache = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/util/cache.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/cache.js"(exports, module) {
     "use strict";
     var {
       safeHTTPMethods,
@@ -19052,9 +19027,9 @@ var require_cache = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/util/date.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/date.js
 var require_date = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/util/date.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/util/date.js"(exports, module) {
     "use strict";
     function parseHttpDate(date) {
       switch (date[3]) {
@@ -19552,9 +19527,9 @@ var require_date = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/cache-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/cache-handler.js
 var require_cache_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/cache-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/cache-handler.js"(exports, module) {
     "use strict";
     var util = require_util();
     var {
@@ -20096,9 +20071,9 @@ var require_cache_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/cache/memory-cache-store.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/cache/memory-cache-store.js
 var require_memory_cache_store = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/cache/memory-cache-store.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/cache/memory-cache-store.js"(exports, module) {
     "use strict";
     var { Writable } = __require("node:stream");
     var { EventEmitter } = __require("node:events");
@@ -20304,9 +20279,9 @@ var require_memory_cache_store = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/cache-revalidation-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/cache-revalidation-handler.js
 var require_cache_revalidation_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/cache-revalidation-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/cache-revalidation-handler.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var CacheRevalidationHandler = class {
@@ -20397,9 +20372,9 @@ var require_cache_revalidation_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/cache.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/cache.js
 var require_cache2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/cache.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/cache.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { Readable } = __require("node:stream");
@@ -20854,9 +20829,9 @@ var require_cache2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/decompress.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/decompress.js
 var require_decompress = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/decompress.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/decompress.js"(exports, module) {
     "use strict";
     var { createInflate, createGunzip, createBrotliDecompress, createZstdDecompress } = __require("node:zlib");
     var { pipeline, Transform: TransformStream2 } = __require("node:stream");
@@ -21324,9 +21299,9 @@ var require_decompress = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/handler/deduplication-handler.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/deduplication-handler.js
 var require_deduplication_handler = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/handler/deduplication-handler.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/handler/deduplication-handler.js"(exports, module) {
     "use strict";
     var { RequestAbortedError } = require_errors();
     var DEFAULT_MAX_BUFFER_SIZE = 5 * 1024 * 1024;
@@ -21696,9 +21671,9 @@ var require_deduplication_handler = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/interceptor/deduplicate.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/deduplicate.js
 var require_deduplicate = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/interceptor/deduplicate.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/interceptor/deduplicate.js"(exports, module) {
     "use strict";
     var diagnosticsChannel = __require("node:diagnostics_channel");
     var util = require_util();
@@ -21782,9 +21757,9 @@ var require_deduplicate = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/cache/sqlite-cache-store.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/cache/sqlite-cache-store.js
 var require_sqlite_cache_store = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/cache/sqlite-cache-store.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/cache/sqlite-cache-store.js"(exports, module) {
     "use strict";
     var { Writable } = __require("node:stream");
     var { assertCacheKey, assertCacheValue } = require_cache();
@@ -22148,9 +22123,9 @@ var require_sqlite_cache_store = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/headers.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/headers.js
 var require_headers = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/headers.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/headers.js"(exports, module) {
     "use strict";
     var { kConstruct } = require_symbols();
     var { kEnumerableProperty } = require_util();
@@ -22602,9 +22577,9 @@ var require_headers = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/response.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/response.js
 var require_response = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/response.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/response.js"(exports, module) {
     "use strict";
     var { Headers: Headers2, HeadersList, fill, getHeadersGuard, setHeadersGuard, setHeadersList } = require_headers();
     var { extractBody, cloneBody, mixinBody, streamRegistry, bodyUnusable } = require_body();
@@ -23011,9 +22986,9 @@ var require_response = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/request.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/request.js
 var require_request2 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/request.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/request.js"(exports, module) {
     "use strict";
     var { extractBody, mixinBody, cloneBody, bodyUnusable } = require_body();
     var { Headers: Headers2, fill: fillHeaders, HeadersList, setHeadersGuard, getHeadersGuard, setHeadersList, getHeadersList } = require_headers();
@@ -23763,9 +23738,9 @@ var require_request2 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/subresource-integrity/subresource-integrity.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/subresource-integrity/subresource-integrity.js
 var require_subresource_integrity = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/subresource-integrity/subresource-integrity.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/subresource-integrity/subresource-integrity.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { runtimeFeatures } = require_runtime_features();
@@ -23902,9 +23877,9 @@ var require_subresource_integrity = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/fetch/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/index.js
 var require_fetch = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/fetch/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/fetch/index.js"(exports, module) {
     "use strict";
     var {
       makeNetworkError,
@@ -25063,9 +25038,9 @@ var require_fetch = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cache/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/util.js
 var require_util3 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cache/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/util.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { URLSerializer } = require_data_url();
@@ -25093,9 +25068,9 @@ var require_util3 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cache/cache.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/cache.js
 var require_cache3 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cache/cache.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/cache.js"(exports, module) {
     "use strict";
     var assert = __require("node:assert");
     var { kConstruct } = require_symbols();
@@ -25649,9 +25624,9 @@ var require_cache3 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cache/cachestorage.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/cachestorage.js
 var require_cachestorage = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cache/cachestorage.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cache/cachestorage.js"(exports, module) {
     "use strict";
     var { Cache } = require_cache3();
     var { webidl } = require_webidl();
@@ -25764,9 +25739,9 @@ var require_cachestorage = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cookies/constants.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/constants.js
 var require_constants4 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cookies/constants.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/constants.js"(exports, module) {
     "use strict";
     var maxAttributeValueSize = 1024;
     var maxNameValuePairSize = 4096;
@@ -25777,9 +25752,9 @@ var require_constants4 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cookies/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/util.js
 var require_util4 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cookies/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/util.js"(exports, module) {
     "use strict";
     function isCTLExcludingHtab(value) {
       for (let i = 0; i < value.length; ++i) {
@@ -25985,9 +25960,9 @@ var require_util4 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cookies/parse.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/parse.js
 var require_parse = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cookies/parse.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/parse.js"(exports, module) {
     "use strict";
     var { collectASequenceOfCodePointsFast } = require_infra();
     var { maxNameValuePairSize, maxAttributeValueSize } = require_constants4();
@@ -26126,9 +26101,9 @@ var require_parse = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/cookies/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/index.js
 var require_cookies = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/cookies/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/cookies/index.js"(exports, module) {
     "use strict";
     var { parseSetCookie } = require_parse();
     var { stringify } = require_util4();
@@ -26269,9 +26244,9 @@ var require_cookies = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/events.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/events.js
 var require_events = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/events.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/events.js"(exports, module) {
     "use strict";
     var { webidl } = require_webidl();
     var { kEnumerableProperty } = require_util();
@@ -26551,9 +26526,9 @@ var require_events = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/constants.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/constants.js
 var require_constants5 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/constants.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/constants.js"(exports, module) {
     "use strict";
     var uid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     var staticPropertyDescriptors = {
@@ -26607,9 +26582,9 @@ var require_constants5 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/util.js
 var require_util5 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/util.js"(exports, module) {
     "use strict";
     var { states, opcodes } = require_constants5();
     var { isUtf8 } = __require("node:buffer");
@@ -26784,9 +26759,9 @@ var require_util5 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/frame.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/frame.js
 var require_frame = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/frame.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/frame.js"(exports, module) {
     "use strict";
     var { runtimeFeatures } = require_runtime_features();
     var { maxUnsigned16Bit, opcodes } = require_constants5();
@@ -26884,9 +26859,9 @@ var require_frame = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/connection.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/connection.js
 var require_connection = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/connection.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/connection.js"(exports, module) {
     "use strict";
     var { uid, states, sentCloseFrameState, emptyBuffer, opcodes } = require_constants5();
     var { parseExtensions, isClosed, isClosing, isEstablished, isConnecting, validateCloseCodeAndReason } = require_util5();
@@ -27051,9 +27026,9 @@ var require_connection = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/permessage-deflate.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/permessage-deflate.js
 var require_permessage_deflate = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/permessage-deflate.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/permessage-deflate.js"(exports, module) {
     "use strict";
     var { createInflateRaw, Z_DEFAULT_WINDOWBITS } = __require("node:zlib");
     var { isValidClientWindowBits } = require_util5();
@@ -27133,9 +27108,9 @@ var require_permessage_deflate = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/receiver.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/receiver.js
 var require_receiver = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/receiver.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/receiver.js"(exports, module) {
     "use strict";
     var { Writable } = __require("node:stream");
     var assert = __require("node:assert");
@@ -27493,9 +27468,9 @@ var require_receiver = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/sender.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/sender.js
 var require_sender = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/sender.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/sender.js"(exports, module) {
     "use strict";
     var { WebsocketFrameSend } = require_frame();
     var { opcodes, sendHints } = require_constants5();
@@ -27580,9 +27555,9 @@ var require_sender = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/websocket.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/websocket.js
 var require_websocket = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/websocket.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/websocket.js"(exports, module) {
     "use strict";
     var { isArrayBuffer } = __require("node:util/types");
     var { webidl } = require_webidl();
@@ -28085,9 +28060,9 @@ var require_websocket = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/stream/websocketerror.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/stream/websocketerror.js
 var require_websocketerror = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/stream/websocketerror.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/stream/websocketerror.js"(exports, module) {
     "use strict";
     var { webidl } = require_webidl();
     var { validateCloseCodeAndReason } = require_util5();
@@ -28163,9 +28138,9 @@ var require_websocketerror = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/websocket/stream/websocketstream.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/stream/websocketstream.js
 var require_websocketstream = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/websocket/stream/websocketstream.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/websocket/stream/websocketstream.js"(exports, module) {
     "use strict";
     var { addAbortListener } = __require("node:events");
     var { environmentSettingsObject, readableStreamClose } = require_util2();
@@ -28486,9 +28461,9 @@ var require_websocketstream = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/eventsource/util.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/util.js
 var require_util6 = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/eventsource/util.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/util.js"(exports, module) {
     "use strict";
     var { makeRequest } = require_request2();
     function isValidLastEventId(value) {
@@ -28526,9 +28501,9 @@ var require_util6 = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/eventsource/eventsource-stream.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/eventsource-stream.js
 var require_eventsource_stream = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/eventsource/eventsource-stream.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/eventsource-stream.js"(exports, module) {
     "use strict";
     var buffer = __require("node:buffer");
     var { Transform } = __require("node:stream");
@@ -28890,9 +28865,9 @@ ${value}`;
   }
 });
 
-// vendor/channel-pack/node_modules/undici/lib/web/eventsource/eventsource.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/eventsource.js
 var require_eventsource = __commonJS({
-  "vendor/channel-pack/node_modules/undici/lib/web/eventsource/eventsource.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/lib/web/eventsource/eventsource.js"(exports, module) {
     "use strict";
     var { pipeline } = __require("node:stream");
     var { fetching } = require_fetch();
@@ -29222,9 +29197,9 @@ var require_eventsource = __commonJS({
   }
 });
 
-// vendor/channel-pack/node_modules/undici/index.js
+// node_modules/.pnpm/undici@8.11.2/node_modules/undici/index.js
 var require_undici = __commonJS({
-  "vendor/channel-pack/node_modules/undici/index.js"(exports, module) {
+  "node_modules/.pnpm/undici@8.11.2/node_modules/undici/index.js"(exports, module) {
     "use strict";
     var Client = require_client();
     var Dispatcher = require_dispatcher();
@@ -29421,7 +29396,7 @@ ${captureLines}` : capture.stack;
 
 // vendor/channel-pack/src/index.ts
 import { credentialRef as credentialRef16 } from "@deepseek-ai/dsh-credentials";
-import { LlmError as LlmError20 } from "@deepseek-ai/dsh-llm";
+import { LlmError as LlmError23 } from "@deepseek-ai/dsh-llm";
 import Schema2 from "@deepseek-ai/schemastery";
 
 // vendor/channel-pack/src/llm-adapter.ts
@@ -29438,6 +29413,10 @@ import { ReasoningEffortId, ToolCallId } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/account-pool.ts
 import { credentialRef } from "@deepseek-ai/dsh-credentials";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
 
 // vendor/channel-pack/src/channel-pack-store.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -29456,6 +29435,10 @@ function settingsOf(ctx) {
 }
 function hasLegacyNamespaceRegistration(settings) {
   return typeof settings?.register === "function";
+}
+function withVolatileSchema(schema) {
+  const candidate = schema;
+  return typeof candidate.volatile === "function" ? candidate.volatile() : schema;
 }
 function suppressAutoSettingsPage(ctx) {
   const settings = settingsOf(ctx);
@@ -29476,22 +29459,8 @@ var CHANNEL_PACK_NS = "channel-pack";
 var channelPackSchema = Schema.object({
   accounts: Schema.array(Schema.any()).default([]),
   disabledModels: Schema.dict(Schema.any()).default({}),
-  // ── 本地扩展（dsh-xdpool，2026-10-17）────────────────────────────────
-  // 每 provider 一个「模型 → 上下文预算(正整数)」表：模型原生的上下文窗口
-  // 常常远超会话实际能吃下的量（1M/2M），用户需要能在选择器里按需收窄，
-  // 语义与 WorkBuddy 账号池里的「上下文大小」选择器一致（0/缺键 = 不收窄）。
-  // **必须显式声明**：SettingsStore 的 `scope.replace()` 是整体覆盖，
-  // schema 里没声明的键会被 schemastery 剥掉，写回时就此静默丢失。
   contextBudgets: Schema.dict(Schema.any()).default({}),
-  // ── 本地扩展（dsh-xdpool，2026-10-26）────────────────────────────────
-  // 记录「用户亲手动过这个 provider 的模型选择」，用来把「用户把模型全部
-  // 打开」和「用户从未选择过」区分开。`disabledModels` 本身做不到这件事：
-  // 打开模型时我们**删除**键而不是写 false（见 setModelDisabled 注释），
-  // 所以「全开」与「从未碰过」都表现为空表。启动补静音原先拿
-  // `disabledModelsFor(provider).size === 0` 当判据，于是把「全开」当成
-  // 「从未选择」，每次重启又把整目录静音回去 —— 目录越小的渠道越必然中招
-  // （zcode 只有两个模型，用户勾满之后每次重启都变回全禁用）。
-  selectionTouched: Schema.dict(Schema.any()).default({}),
+  selectionTouched: Schema.dict(Schema.boolean()).default({}),
   loomyPermanentLocked: Schema.boolean().default(false),
   gatewayEnabled: Schema.boolean().default(true),
   providerOrder: Schema.array(Schema.string()).default([])
@@ -29535,33 +29504,29 @@ function sanitizeDisabledModels(raw) {
   }
   return result;
 }
-function sanitizeContextBudgets(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
-  const result = {};
-  for (const [provider, value] of Object.entries(raw)) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
-    const perProvider = {};
-    for (const [modelId, budget] of Object.entries(value)) {
-      // 只收正整数：0/负数/NaN/字符串一律当作「没设」，与 catalog.ts 的
-      // `budget > 0` 判据对齐，避免同一份状态在两处得到相反的结论。
-      if (Number.isSafeInteger(budget) && budget > 0) perProvider[modelId] = budget;
+function sanitizeContextBudgets(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  for (const [provider, inner] of Object.entries(value)) {
+    if (typeof provider !== "string" || provider === "" || !inner || typeof inner !== "object" || Array.isArray(inner)) continue;
+    const models = {};
+    for (const [model, budget] of Object.entries(inner)) {
+      if (model !== "" && typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0) models[model] = budget;
     }
-    if (Object.keys(perProvider).length > 0) result[provider] = perProvider;
+    if (Object.keys(models).length > 0) out[provider] = models;
   }
-  return result;
+  return out;
 }
-function sanitizeSelectionTouched(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
-  const result = {};
-  for (const [provider, value] of Object.entries(raw)) {
-    if (value === true && provider.length > 0) result[provider] = true;
+function sanitizeSelectionTouched(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out = {};
+  for (const [provider, touched] of Object.entries(value)) {
+    if (provider !== "" && touched === true) out[provider] = true;
   }
-  return result;
+  return out;
 }
 function sanitizeAccounts(raw) {
   if (!Array.isArray(raw)) return [];
-  // [xdpool-local] issue #307: same credentialRef accumulated as duplicate rows
-  // (cred-* written back from synthetic orphans). Keep one row per ref, newest createdAt.
   const byRef = /* @__PURE__ */ new Map();
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
@@ -29577,7 +29542,9 @@ function sanitizeAccounts(raw) {
       createdAt: typeof candidate.createdAt === "number" ? candidate.createdAt : Date.now()
     };
     const previous = byRef.get(normalized.credentialRef);
-    if (previous === void 0 || normalized.createdAt >= previous.createdAt) byRef.set(normalized.credentialRef, normalized);
+    if (previous === void 0 || normalized.createdAt >= previous.createdAt) {
+      byRef.set(normalized.credentialRef, normalized);
+    }
   }
   return [...byRef.values()];
 }
@@ -29592,33 +29559,23 @@ var SettingsStore = class {
     return {
       accounts: sanitizeAccounts(value.accounts),
       disabledModels: sanitizeDisabledModels(value.disabledModels),
-      contextBudgets: sanitizeContextBudgets(value.contextBudgets),
-    selectionTouched: sanitizeSelectionTouched(value.selectionTouched),
-      // 只是**镜像**（权威表在 permanent-locks.json）；老文档没这个键 → false。
       loomyPermanentLocked: value.loomyPermanentLocked === true,
-      // 老文档没这个键 → 启用，与升级前行为一致。
       gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
-      // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。
-      providerOrder: sanitizeProviderOrder(value.providerOrder)
+      providerOrder: sanitizeProviderOrder(value.providerOrder),
+      contextBudgets: sanitizeContextBudgets(value.contextBudgets),
+      selectionTouched: sanitizeSelectionTouched(value.selectionTouched)
     };
   }
   async save(state) {
     await this.scope.replace({
       accounts: state.accounts,
       disabledModels: state.disabledModels,
-      // 预算表丢失的后果只是「下次选择器回到原生窗口」，用户重选一次即可
-      // （纯偏好、可逆），故接受老版本重写时丢掉本键。
-      contextBudgets: state.contextBudgets ?? {},
-      // 丢了这个标记的后果是「下次启动把该渠道重新静音一次」，用户再勾一遍
-      // 就会重新置位，属可逆，故与 contextBudgets 同样接受老版本重写时丢掉。
-      selectionTouched: state.selectionTouched ?? {},
-      // 镜像字段由 AccountPool 与独立文档**同源写出**：同机上只认这个字段的
-      // 旧版本代码（其它 profile）读它、也会原样写回它，故两边不会脱节。
+      // 镜像字段由 AccountPool 与独立文档**同源写出**：同机上只认这个字段的旧版本代码也会原样写回它，故两边不脱节。
       loomyPermanentLocked: state.loomyPermanentLocked === true,
-      // 开关丢失只会让网关回到默认启用（可逆），故接受老版本重写时丢掉本键。
       gatewayEnabled: state.gatewayEnabled !== false,
-      // 顺序丢失只会回到声明顺序（可逆，重拖一次即恢复），同理接受丢失。
-      providerOrder: state.providerOrder ?? []
+      providerOrder: state.providerOrder ?? [],
+      contextBudgets: sanitizeContextBudgets(state.contextBudgets),
+      selectionTouched: sanitizeSelectionTouched(state.selectionTouched)
     });
   }
 };
@@ -29715,14 +29672,11 @@ var FileStore = class {
       return {
         accounts: sanitizeAccounts(value.accounts),
         disabledModels: sanitizeDisabledModels(value.disabledModels),
-        contextBudgets: sanitizeContextBudgets(value.contextBudgets),
-    selectionTouched: sanitizeSelectionTouched(value.selectionTouched),
-        // 只是镜像（权威表在 permanent-locks.json）；老文档没这个键 → false。
         loomyPermanentLocked: value.loomyPermanentLocked === true,
-        // 老文档没这个键 → 启用，与升级前行为一致。
         gatewayEnabled: sanitizeGatewayEnabled(value.gatewayEnabled),
-        // 老文档没这个键 → 空数组（未自定义），展示侧按声明顺序渲染。
-        providerOrder: sanitizeProviderOrder(value.providerOrder)
+        providerOrder: sanitizeProviderOrder(value.providerOrder),
+        contextBudgets: sanitizeContextBudgets(value.contextBudgets),
+        selectionTouched: sanitizeSelectionTouched(value.selectionTouched)
       };
     } catch (error) {
       this.logger?.warn(`[channel-pack] \u8BFB\u53D6 ${this.path} \u5931\u8D25\uFF0C\u672C\u6B21\u4EE5\u7A7A\u5217\u8868\u542F\u52A8: ${String(error)}`);
@@ -29760,16 +29714,14 @@ var FileStore = class {
       const state = {
         accounts,
         disabledModels: {},
-        contextBudgets: {},
-        // 从凭据文件重建的文档不含任何选择历史 → 空表，让补静音照常生效
-        // （这些账号确实是「从未选择过」，正是补静音要照顾的情形）。
-        selectionTouched: {},
         // 凭据文件里没有任何锁定信息 → 镜像写 false（权威表另有其文档）。
         loomyPermanentLocked: false,
         // 恢复出的文档本来就不含任何开关信息 → 启用（与全新安装一致）。
         gatewayEnabled: true,
         // 凭据文件里也没有顺序信息 → 空数组（未自定义，与全新安装一致）。
-        providerOrder: []
+        providerOrder: [],
+        contextBudgets: {},
+        selectionTouched: {}
       };
       try {
         this.write(state);
@@ -29795,36 +29747,21 @@ function resolveChannelPackHome(ctx) {
   if (envHome !== void 0 && envHome.trim().length > 0) return envHome.trim();
   return join(homedir(), ".dsh");
 }
-// [xdpool-local] #336：settings 兼容层误判 → 单一权威后端选择。
-//
-// 旧实现只看 `typeof settings?.register === "function"` 就选 SettingsStore。DSH 0.3
-// 原生与 gen-n 宿主补丁都暴露 `register`，但 channel-pack 是内嵌挂载、没有 profile
-// 条目，namespace 读到的永远是 schema 默认值 `accounts: []`，真正的索引在
-// `state.json` 里 → 池子恒空。以下按「可观测事实」选一个权威后端，其余只告警：
-//
-//   ① 显式 DSH_CHANNEL_PACK_STATE_DIR → FileStore（完全不碰 settings 命名空间）；
-//   ② SettingsStore 读到账号 → 保留（state.json 也有账号时仅告警双份，不合并）；
-//   ③ register 命中但 SettingsStore 为空、state.json 非空 → 锁定 FileStore 并告警；
-//   ④ state.json 损坏/不可读 → 告警并改用内存后端，绝不覆盖原文件；
-//   ⑤ 两者都空 → SettingsStore（真旧版宿主）；
-//   ⑥ 无 register → FileStore / MemoryStore（原生新版，与升级前一致）。
-//
-// 不按宿主代际硬猜；诊断只输出后端类型、路径与账号数（无 token / 账号 ID / 昵称）。
 function probeChannelPackStateFile(path2) {
   if (path2 === void 0) return { kind: "unknown", accounts: 0 };
-  let text2;
+  let text;
   try {
-    text2 = readFileSync(path2, "utf-8");
+    text = readFileSync(path2, "utf-8");
   } catch (error) {
     if (String(error?.code ?? "") === "ENOENT") return { kind: "missing", accounts: 0 };
     return { kind: "invalid", accounts: 0, reason: String(error?.code ?? error) };
   }
   try {
-    const parsed = JSON.parse(text2);
+    const parsed = JSON.parse(text);
     if (typeof parsed !== "object" || parsed === null) return { kind: "invalid", accounts: 0, reason: "not-an-object" };
     if (!Array.isArray(parsed.accounts)) return { kind: "invalid", accounts: 0, reason: "accounts-not-an-array" };
     return { kind: "ok", accounts: parsed.accounts.length };
-  } catch (error) {
+  } catch {
     return { kind: "invalid", accounts: 0, reason: "unparsable" };
   }
 }
@@ -29832,21 +29769,21 @@ function decideChannelPackBackend(input) {
   const file = input.file ?? { kind: "unknown", accounts: 0 };
   const corrupted = file.kind === "invalid";
   const fileNonEmpty = file.kind === "ok" && file.accounts > 0;
-  const corruptWarning = "state.json 损坏/不可读，保留原文件不覆盖，本次以内存启动";
-  if (input.explicit) return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
-  // 结构非法或不可读：一律隔离到内存，绝不静默落到 SettingsStore（那会把损坏掩盖成空池）。
+  const corruptWarning = "state.json \u635F\u574F/\u4E0D\u53EF\u8BFB\uFF0C\u4FDD\u7559\u539F\u6587\u4EF6\u4E0D\u8986\u76D6\uFF0C\u672C\u6B21\u4EE5\u5185\u5B58\u542F\u52A8";
+  if (input.explicit) {
+    return { backend: corrupted ? "memory" : "file", warnings: corrupted ? [corruptWarning] : [] };
+  }
   if (corrupted) return { backend: "memory", warnings: [corruptWarning] };
   if (!input.hasRegister) return { backend: "file", warnings: [] };
   if (typeof input.settingsAccounts === "number" && input.settingsAccounts > 0) {
     return {
       backend: "settings",
-      warnings: fileNonEmpty ? ["SettingsStore 已读到账号，state.json 也有账号：以 settings 为唯一权威，未合并文件内容"] : []
+      warnings: fileNonEmpty ? ["SettingsStore \u5DF2\u8BFB\u5230\u8D26\u53F7\uFF0Cstate.json \u4E5F\u6709\u8D26\u53F7\uFF1A\u4EE5 settings \u4E3A\u552F\u4E00\u6743\u5A01\uFF0C\u672A\u5408\u5E76\u6587\u4EF6\u5185\u5BB9"] : []
     };
   }
   if (fileNonEmpty) {
-    return { backend: "file", warnings: ["settings 命名空间为空但 state.json 有账号：回退 FileStore（旧版兼容层误判）"] };
+    return { backend: "file", warnings: ["settings \u547D\u540D\u7A7A\u95F4\u4E3A\u7A7A\u4F46 state.json \u6709\u8D26\u53F7\uFF1A\u56DE\u9000 FileStore\uFF08\u65E7\u7248\u517C\u5BB9\u5C42\u8BEF\u5224\uFF09"] };
   }
-  if (corrupted) return { backend: "memory", warnings: [corruptWarning] };
   return { backend: "settings", warnings: [] };
 }
 function createChannelPackStore(ctx) {
@@ -29866,7 +29803,7 @@ function createChannelPackStore(ctx) {
       const loaded = settingsStore.load();
       settingsAccounts = Array.isArray(loaded?.accounts) ? loaded.accounts.length : 0;
     } catch (error) {
-      ctx.logger?.warn?.(`[channel-pack] settings namespace 注册失败，改用本地状态文档: ${String(error)}`);
+      ctx.logger?.warn?.(`[channel-pack] settings namespace \u6CE8\u518C\u5931\u8D25\uFF0C\u6539\u7528\u672C\u5730\u72B6\u6001\u6587\u6863: ${String(error)}`);
       settingsStore = void 0;
       settingsAccounts = void 0;
     }
@@ -29874,22 +29811,22 @@ function createChannelPackStore(ctx) {
   const decision = decideChannelPackBackend({
     explicit,
     hasRegister: settingsStore !== void 0,
-    settingsAccounts,
+    ...settingsAccounts === void 0 ? {} : { settingsAccounts },
     file
   });
   for (const warning of decision.warnings) ctx.logger?.warn?.(`[channel-pack] ${warning}`);
   if (decision.backend === "settings" && settingsStore !== void 0) {
-    ctx.logger?.info?.(`[channel-pack] 账号状态后端: settings（命名空间 ${CHANNEL_PACK_NS}，账号 ${String(settingsAccounts ?? 0)}）`);
+    ctx.logger?.info?.(`[channel-pack] \u8D26\u53F7\u72B6\u6001\u540E\u7AEF: settings\uFF08\u547D\u540D\u7A7A\u95F4 ${CHANNEL_PACK_NS}\uFF0C\u8D26\u53F7 ${String(settingsAccounts ?? 0)}\uFF09`);
     return settingsStore;
   }
   if (decision.backend === "file" && home !== void 0 && statePath !== void 0) {
-    ctx.logger?.info?.(`[channel-pack] 账号状态后端: file（${statePath}，账号 ${String(file.accounts)}${explicit ? "，显式 DSH_CHANNEL_PACK_STATE_DIR" : ""}）`);
+    ctx.logger?.info?.(`[channel-pack] \u8D26\u53F7\u72B6\u6001\u540E\u7AEF: file\uFF08${statePath}\uFF0C\u8D26\u53F7 ${String(file.accounts)}${explicit ? "\uFF0C\u663E\u5F0F DSH_CHANNEL_PACK_STATE_DIR" : ""}\uFF09`);
     return new FileStore(home, statePath, ctx.logger);
   }
   if (home === void 0) {
-    ctx.logger?.warn?.("[channel-pack] 无法定位 DSH home，账号列表与模型黑名单仅存在于内存中");
+    ctx.logger?.warn?.("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u8D26\u53F7\u5217\u8868\u4E0E\u6A21\u578B\u9ED1\u540D\u5355\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
   }
-  ctx.logger?.info?.(`[channel-pack] 账号状态后端: memory（账号 ${String(file.accounts)}）`);
+  ctx.logger?.info?.(`[channel-pack] \u8D26\u53F7\u72B6\u6001\u540E\u7AEF: memory\uFF08\u8D26\u53F7 ${String(file.accounts)}\uFF09`);
   return new MemoryStore();
 }
 
@@ -29950,97 +29887,13 @@ function createPermanentLockStore(ctx) {
 }
 
 // vendor/channel-pack/src/account-pool.ts
-var EMPTY_MODEL_SET = /* @__PURE__ */ new Set();
-
-// [xdpool-local] laneAllowedIds
-//
-// buddy / workbuddy are exempt from the startup silence pass because
-// dsh-xdpool's own pool card owns their model selection (see
-// POOL_OWNED_PROVIDERS below). The exemption avoided a conflict but not a GAP:
-// `disabledModelsFor("buddy")` is therefore always empty, so every adapter
-// returned its whole catalogue and the card's "1 of 16" had no effect on the
-// host's model picker (#121).
-//
-// This helper is the missing link. It intersects the pack's own blacklist with
-// the allow-list dsh-xdpool publishes on `globalThis.__xdpoolLaneSelection`,
-// keyed by lane id. The global is a handoff, not an API: the pack is a build
-// artifact of another repository and cannot import from the plugin's src/, and
-// threading a value through ten adapter constructors would be rejected by the
-// next pack refresh.
-//
-// Semantics that matter:
-//   - an ABSENT entry (undefined) means "no restriction". A lane the user never
-//     touched must keep showing everything; treating it as "empty allow-list"
-//     would blank the picker.
-//   - an EMPTY array means the user disabled every model, which is a real state
-//     and must be honoured — hence the two are distinguished below rather than
-//     folded with `??`.
-function laneAllowedIds(disabled, laneId, catalogue) {
-  // [xdpool-local] laneAllowedIds returns the DISABLED set.
-  //
-  // The call sites consume the result as a BLACKLIST
-  // (`source.filter(model => !disabled.has(model.id))`), so returning the
-  // allow-list inverted the picker: ticking three of sixteen showed the other
-  // thirteen. Building the complement needs the roster, which is what the third
-  // argument carries.
-  //
-  // It is a THUNK: one adapter declares its roster on the line AFTER this call, so
-  // a value would read it before initialization. The body runs later.
-  const table = globalThis.__xdpoolLaneSelection;
-  const allow = table === void 0 || table === null ? void 0 : table[laneId];
-  if (allow === void 0) return disabled;
-  const blocked = disabled === void 0 ? EMPTY_MODEL_SET : disabled;
-  const allowed = new Set(allow);
-  let rows;
-  try {
-    rows = typeof catalogue === "function" ? catalogue() : catalogue;
-  } catch {
-    // A roster that cannot be read yet leaves the pack's own blacklist in charge
-    // rather than blanking the picker.
-    return disabled;
-  }
-  if (!Array.isArray(rows) || rows.length === 0) return disabled;
-  const out = new Set();
-  for (const row of rows) {
-    const id = row === null || row === void 0 ? void 0 : row.id;
-    if (typeof id !== "string" || id === "") continue;
-    // Disabled when the lane forbids it, or when the pack already did.
-    if (!allowed.has(id) || blocked.has(id)) out.add(id);
-  }
-  // Everything allowed: hand back the pack's own gate, which is what `size === 0`
-  // means to the caller.
-  return out.size === 0 ? disabled : out;
-}
-
-// [xdpool-local] LANE_DISPLAY_NAME
-//
-// The picker's group names for the two lanes this plugin owns, matching
-// `src/channels.ts` exactly. The vendored upstream constants still call the CN
-// lane "CodeBuddy (腾讯)", which is the endpoint's original product name; a user
-// who signed in to WorkBuddy saw that name in the model picker while every card
-// in this plugin called it "WorkBuddy 国内版" (#119).
-//
-// Scoped to `providerInfo` on purpose: `CODEBUDDY.displayName` also feeds the
-// rate-limit copy, and renaming the constant would rewrite messages about a
-// product the user never installed.
-const LANE_DISPLAY_NAME = {
-  buddy: "WorkBuddy 国内版",
-  workbuddy: "WorkBuddy 国际版"
-};
-function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {
-  if (modelId.length === 0) return void 0;
-  let earliest;
-  for (const account of accounts) {
-    const resetAt = account.modelRateLimits?.[modelId];
-    if (resetAt === void 0 || resetAt === 0 || now >= resetAt) return void 0;
-    earliest = earliest === void 0 ? resetAt : Math.min(earliest, resetAt);
-  }
-  return earliest === void 0 ? void 0 : { resetAtMs: earliest, accountCount: accounts.length };
-}
-// [xdpool-local] issue #277: consume DSH_XDPOOL_CHANNEL_USAGE overrides and the
-// pool default written by the host's channel-usage pane. Missing override follows
-// the pool default exactly like the UI; unknown/malformed values degrade safely.
-var XDPOOL_CHANNEL_USAGE_STRATEGIES = /* @__PURE__ */ new Set(["priority", "round-robin", "balanced", "sticky", "expiry"]);
+var XDPOOL_CHANNEL_USAGE_STRATEGIES = /* @__PURE__ */ new Set([
+  "priority",
+  "round-robin",
+  "balanced",
+  "sticky",
+  "expiry"
+]);
 var xdpoolRoundRobinCursor = /* @__PURE__ */ new Map();
 var xdpoolRoundRobinOrder = /* @__PURE__ */ new Map();
 var xdpoolStickyAccount = /* @__PURE__ */ new Map();
@@ -30083,7 +29936,7 @@ function xdpoolRoundRobinPick(provider, candidates, poolOrder) {
   xdpoolRoundRobinOrder.set(provider, full);
   const rank = new Map(full.map((id, index) => [id, index]));
   const nextId = xdpoolRoundRobinCursor.get(provider);
-  const start = nextId === void 0 ? 0 : (rank.has(nextId) ? rank.get(nextId) : -1);
+  const start = nextId === void 0 ? 0 : rank.has(nextId) ? rank.get(nextId) : -1;
   const size = full.length;
   const ordered = candidates.map((entry, index) => {
     const pos = rank.get(entry.id);
@@ -30091,9 +29944,12 @@ function xdpoolRoundRobinPick(provider, candidates, poolOrder) {
     return { entry, index, distance };
   }).sort((a, b) => a.distance === b.distance ? a.index - b.index : a.distance - b.distance).map((row) => row.entry);
   const chosen = ordered[0];
-  if (chosen !== void 0) {
+  if (chosen !== void 0 && size > 0) {
     const pos = rank.get(chosen.id);
-    if (pos !== void 0) xdpoolRoundRobinCursor.set(provider, full[(pos + 1) % size]);
+    if (pos !== void 0) {
+      const nextCursor = full[(pos + 1) % size];
+      if (nextCursor !== void 0) xdpoolRoundRobinCursor.set(provider, nextCursor);
+    }
   }
   return ordered;
 }
@@ -30106,7 +29962,9 @@ function orderXdpoolCandidates(provider, candidates, poolOrder) {
     const out = candidates.slice();
     for (let i = out.length - 1; i > 0; i -= 1) {
       const j = Math.floor(Math.random() * (i + 1));
-      [out[i], out[j]] = [out[j], out[i]];
+      const tmp = out[i];
+      out[i] = out[j];
+      out[j] = tmp;
     }
     return out;
   }
@@ -30129,13 +29987,47 @@ function noteXdpoolChannelUsagePick(provider, accountId) {
   if (strategy === "round-robin") {
     const order = xdpoolRoundRobinOrder.get(provider);
     const at = order === void 0 ? -1 : order.indexOf(accountId);
-    if (at >= 0) xdpoolRoundRobinCursor.set(provider, order[(at + 1) % order.length]);
+    if (at >= 0 && order !== void 0 && order.length > 0) {
+      const nextCursor = order[(at + 1) % order.length];
+      if (nextCursor !== void 0) xdpoolRoundRobinCursor.set(provider, nextCursor);
+    }
   }
 }
-function resetXdpoolChannelUsageState() {
-  xdpoolRoundRobinCursor.clear();
-  xdpoolRoundRobinOrder.clear();
-  xdpoolStickyAccount.clear();
+var EMPTY_MODEL_SET = /* @__PURE__ */ new Set();
+function laneAllowedIds(disabled, laneId, catalogue) {
+  const table2 = globalThis.__xdpoolLaneSelection;
+  const allow = table2 === void 0 || table2 === null ? void 0 : table2[laneId];
+  if (allow === void 0) return disabled;
+  const blocked = disabled === void 0 ? EMPTY_MODEL_SET : disabled;
+  const allowed = new Set(allow);
+  let rows;
+  try {
+    rows = typeof catalogue === "function" ? catalogue() : catalogue;
+  } catch {
+    return disabled;
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return disabled;
+  const out = /* @__PURE__ */ new Set();
+  for (const row of rows) {
+    const id = row === null || row === void 0 ? void 0 : row.id;
+    if (typeof id !== "string" || id === "") continue;
+    if (!allowed.has(id) || blocked.has(id)) out.add(id);
+  }
+  return out.size === 0 ? disabled : out;
+}
+var LANE_DISPLAY_NAME = {
+  buddy: "WorkBuddy \u56FD\u5185\u7248",
+  workbuddy: "WorkBuddy \u56FD\u9645\u7248"
+};
+function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {
+  if (modelId.length === 0) return void 0;
+  let earliest;
+  for (const account of accounts) {
+    const resetAt = account.modelRateLimits?.[modelId];
+    if (resetAt === void 0 || resetAt === 0 || now >= resetAt) return void 0;
+    earliest = earliest === void 0 ? resetAt : Math.min(earliest, resetAt);
+  }
+  return earliest === void 0 ? void 0 : { resetAtMs: earliest, accountCount: accounts.length };
 }
 var AccountPool = class {
   constructor(ctx) {
@@ -30163,24 +30055,8 @@ var AccountPool = class {
    * 本副本为准）。
    */
   modelCache = {};
-  /**
-   * 每 provider 的「模型 → 上下文预算」表的**权威进程内副本**（与
-   * {@link modelCache} 同理：载入一次后即以本副本为准）。
-   *
-   * ⚠️ 缺键语义是**不收窄**（用模型原生窗口）。预算只用于「用户在选择器里
-   * 把窗口收窄到 200K 这类值」，不改变上游真实能力。
-   */
+  // [xdpool-migrated: pool-selection-context-budget] 上下文预算与用户选择标记的进程内权威副本
   contextBudgetCache = {};
-  /**
-   * 「用户动过该 provider 的模型选择」标记的进程内权威副本。
-   *
-   * 存在的唯一理由是把「用户把模型全部打开」与「用户从未选择过」区分开：
-   * 打开模型时黑名单里**删除**键（见 {@link setModelDisabled}），所以「全开」
-   * 与「从未碰过」的 `disabledModels` 都是空表，单看黑名单无法分辨，启动补
-   * 静音就会把「全开」当成「从未选择」再静音一次。
-   *
-   * ⚠️ 只记录已置位的 provider（缺键 = 从未选择）。
-   */
   selectionTouchedCache = {};
   /**
    * 「锁定永久积分」开关表的**权威进程内副本**（与 {@link cache} 同理）。
@@ -30215,6 +30091,11 @@ var AccountPool = class {
   providerOrderCache = [];
   /** 是否已完成首次载入。 */
   loaded = false;
+  // [xdpool-migrated: pool-orphan-r2] 合成孤儿缓存与凭据源指纹只驻内存，绝不写进 state.json
+  /** 合成孤儿缓存（`undefined` = 尚未计算）；持久写重建视图时按指纹决定是否继承内存元数据。 */
+  orphanCache = void 0;
+  /** `orphanCache` 各行的凭据源指纹（id → provider/ref/内容 sha256）。 */
+  orphanFingerprints = void 0;
   /**
    * 状态文档落盘的**串行链**（见 {@link queueStoreSave}）。
    *
@@ -30228,7 +30109,6 @@ var AccountPool = class {
   ensureLoaded() {
     if (this.loaded) return;
     this.loaded = true;
-    // Reloading invalidates the synthetic view as well as the persisted cache.
     this.orphanCache = void 0;
     this.orphanFingerprints = void 0;
     const state = this.store.load();
@@ -30241,19 +30121,6 @@ var AccountPool = class {
       this.providerOrderCache = state.providerOrder ?? [];
     }
     this.loadLocks(state);
-  }
-  /**
-   * 读取账号列表前先确保合成孤儿缓存存在。
-   *
-   * updateAccount / removeAccount / writeAccounts 不再走 readAccounts，但仍必须看到
-   * 同一份合成视图；缓存被 ensureLoaded/replaceAll 失效后会在这里重新计算。
-   */
-  ensureOrphansLoaded() {
-    this.ensureLoaded();
-    if (this.orphanCache === void 0) {
-      this.orphanCache = this.collectOrphanAccounts();
-    }
-    return this.orphanCache;
   }
   /**
    * 载入锁定表：独立文档是权威；它**不存在**时才从 state.json 的镜像字段迁移。
@@ -30278,113 +30145,105 @@ var AccountPool = class {
       });
     }
   }
-  /** 读取账号列表（进程内权威副本）。 */
+  /**
+   * 读取账号列表前先确保合成孤儿缓存存在（#307 / #318）。
+   *
+   * `updateAccount` / `removeAccount` / `writeAccounts` 部分路径直接读 `cache`，但必须先调用它，
+   * 才能看见同一份合成视图；缓存被 `ensureLoaded` / `replaceAll` 失效后在这里重新计算。
+   */
+  // [xdpool-migrated: pool-persist-307]
+  ensureOrphansLoaded() {
+    this.ensureLoaded();
+    if (this.orphanCache === void 0) {
+      this.orphanCache = this.collectOrphanAccounts();
+    }
+    return this.orphanCache;
+  }
+  /** 读取账号列表（进程内持久副本 + 仅内存存在的合成孤儿视图）。 */
   readAccounts() {
     this.ensureLoaded();
-    /**
-     * [xdpool-local] Bring in accounts the CREDENTIAL STORE knows and the pool document does
-     * not — the missing half of the four-group report (#148).
-     *
-     * A scan login writes `<PREFIX>_ACCOUNT_<hash>` into the host's credentials. The pool
-     * document is written separately, and the two can drift: a reinstall, a pool reset, or an
-     * account created by a DIFFERENT plugin that shares the prefix leaves a live credential with
-     * no pool row. `readAccounts` then answers "no accounts", the catalogue gate hides the
-     * provider, and the card shows hard-coded fallbacks while a valid session sits unused.
-     *
-     * The merge is lazy and cached: the credential file is read once per load, and an account is
-     * only synthesised when its ref is not already present. Nothing is persisted — the pool
-     * document stays the source of truth for anything the user changed (enabled, limits, names),
-     * and a synthesised row exists only to make the credential reachable.
-     */
     const orphans = this.ensureOrphansLoaded();
     return orphans.length === 0 ? this.cache : [...this.cache, ...orphans];
   }
-  /** Cached result of {@link collectOrphanAccounts}; `undefined` means "not computed yet". */
-  orphanCache = void 0;
+  // [xdpool-migrated: pool-orphan-r2]
   /**
-   * In-memory source fingerprints for orphanCache rows (id -> provider/ref/credential digest).
+   * 从 `$DSH_HOME/.credentials.yaml` 收集未被持久行接管的 `<PROVIDER>_ACCOUNT_*` 凭据并合成只读内存行。
    *
-   * Never persisted and never copied onto returned account rows: it only lets a persisted
-   * write distinguish a still-identical credential (preserve in-memory metadata) from a
-   * takeover, deletion, rotated credential or unreadable source (start fresh).
-   */
-  orphanFingerprints = void 0;
-  /**
-   * Accounts that exist as credentials but not as pool rows.
+   * - 已按 `credentialRef` 或 `id` 出现在 `cache` 里的跳过；
+   * - **僵尸会话跳过**：若某非 `cred-*` 真号行已拥有相同的 `uid` / `user_id` / `userId` / `phone`
+   *   （从真号凭据与孤儿凭据共同提取），说明旧会话已被真号接管，不再复活成孤儿账号；
+   * - 同时记录每个合成 id 的凭据源 sha256 指纹（`orphanFingerprints`），供 `writeAccounts`
+   *   区分「凭据未变，继承内存限流/开关元数据」与「凭据轮换/删除/接管，从全新默认值开始」。
    *
-   * Runs synchronously because `readAccounts` is called from synchronous paths all over the
-   * adapter code; the credential file is small and this happens once per load.
+   * 同步执行（适配层大量同步调用 `readAccounts`），每次载入只读一次凭据文件。
    */
   collectOrphanAccounts() {
-    var out = [];
-    var fingerprints = new Map();
+    const out = [];
+    const fingerprints = /* @__PURE__ */ new Map();
     this.orphanFingerprints = fingerprints;
     try {
-      var fs = require("node:fs");
-      var os = require("node:os");
-      var path = require("node:path");
-      var crypto = require("node:crypto");
-      var home = process.env.DSH_HOME ?? path.join(os.homedir(), ".dsh");
-      var file = path.join(home, ".credentials.yaml");
-      var text;
+      const home = process.env.DSH_HOME ?? join3(homedir2(), ".dsh");
+      const file = join3(home, ".credentials.yaml");
+      let text;
       try {
-        text = fs.readFileSync(file, "utf8");
+        text = readFileSync3(file, "utf8");
       } catch {
         return out;
       }
-      var parseYamlCredValue = (rawLine) => {
-        var colon = rawLine.indexOf(":");
+      const parseYamlCredValue = (rawLine) => {
+        const colon = rawLine.indexOf(":");
         if (colon < 0) return void 0;
-        var raw = rawLine.slice(colon + 1).trim();
+        let raw = rawLine.slice(colon + 1).trim();
         if (raw === "") return void 0;
         try {
-          if (raw.startsWith('"') && raw.endsWith('"')) raw = JSON.parse(raw);
-          else if (raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).replace(/''/g, "'");
-          var parsed = JSON.parse(raw);
-          return parsed !== null && typeof parsed === "object" ? parsed : void 0;
+          if (raw.startsWith('"') && raw.endsWith('"')) {
+            raw = JSON.parse(raw);
+          } else if (raw.startsWith("'") && raw.endsWith("'")) {
+            raw = raw.slice(1, -1).replace(/''/g, "'");
+          }
+          const parsed = JSON.parse(raw);
+          return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : void 0;
         } catch {
           return void 0;
         }
       };
-      var credByRef = /* @__PURE__ */ new Map();
-      var lines = text.split(String.fromCharCode(10));
-      for (var li = 0; li < lines.length; li += 1) {
-        var lm = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(lines[li]);
-        if (lm !== null) credByRef.set(lm[1], parseYamlCredValue(lines[li]));
+      const credByRef = /* @__PURE__ */ new Map();
+      const lines = text.split(String.fromCharCode(10));
+      for (const line2 of lines) {
+        const lm = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(line2);
+        if (lm !== null) credByRef.set(lm[1], parseYamlCredValue(line2));
       }
-      var seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
-      var seenIds = new Set(this.cache.map((a) => a.id).filter(Boolean));
-      var providers = /* @__PURE__ */ new Set(this.cache.map((a) => a.provider));
-      // Track active user identities (uid / user_id / phone) already owned by REAL non-cred-* rows
-      // so revoked old sessions of the same user are NEVER resurrected as zombie cred-* accounts.
-      var ownedIdentitiesByProvider = /* @__PURE__ */ new Map();
-      for (var ci = 0; ci < this.cache.length; ci += 1) {
-        var existing = this.cache[ci];
+      const seen = new Set(this.cache.map((a) => a.credentialRef).filter(Boolean));
+      const seenIds = new Set(this.cache.map((a) => a.id).filter(Boolean));
+      const providers = new Set(this.cache.map((a) => a.provider));
+      const identityKeys = ["uid", "user_id", "userId", "phone"];
+      const ownedIdentitiesByProvider = /* @__PURE__ */ new Map();
+      for (const existing of this.cache) {
         if (!existing || typeof existing.id !== "string" || existing.id.startsWith("cred-")) continue;
-        var cObj = existing.credentialRef ? credByRef.get(existing.credentialRef) : void 0;
+        const cObj = existing.credentialRef ? credByRef.get(existing.credentialRef) : void 0;
         if (!cObj) continue;
-        var idSet = ownedIdentitiesByProvider.get(existing.provider);
+        let idSet = ownedIdentitiesByProvider.get(existing.provider);
         if (!idSet) {
           idSet = /* @__PURE__ */ new Set();
           ownedIdentitiesByProvider.set(existing.provider, idSet);
         }
-        for (var k of ["uid", "user_id", "userId", "phone"]) {
-          var v = typeof cObj[k] === "string" ? cObj[k].trim() : "";
+        for (const k of identityKeys) {
+          const v = typeof cObj[k] === "string" ? cObj[k].trim() : "";
           if (v !== "") idSet.add(`${k}:${v}`);
         }
       }
-      for (var [ref, cObj] of credByRef.entries()) {
-        var at = ref.indexOf("_ACCOUNT_");
+      for (const [ref, cObj] of credByRef.entries()) {
+        const at = ref.indexOf("_ACCOUNT_");
         if (at <= 0 || seen.has(ref)) continue;
-        var provider = ref.slice(0, at).toLowerCase();
+        const provider = ref.slice(0, at).toLowerCase();
         if (!providers.has(provider)) continue;
-        var synthId = "cred-" + ref.slice(at + 9).toLowerCase();
+        const synthId = `cred-${ref.slice(at + 9).toLowerCase()}`;
         if (seenIds.has(synthId)) continue;
-        var ownedSet = ownedIdentitiesByProvider.get(provider);
+        const ownedSet = ownedIdentitiesByProvider.get(provider);
         if (ownedSet && cObj) {
-          var superseded = false;
-          for (var ik of ["uid", "user_id", "userId", "phone"]) {
-            var iv = typeof cObj[ik] === "string" ? cObj[ik].trim() : "";
+          let superseded = false;
+          for (const ik of identityKeys) {
+            const iv = typeof cObj[ik] === "string" ? cObj[ik].trim() : "";
             if (iv !== "" && ownedSet.has(`${ik}:${iv}`)) {
               superseded = true;
               break;
@@ -30392,18 +30251,14 @@ var AccountPool = class {
           }
           if (superseded) continue;
         }
-        var expRaw = cObj ? cObj.expires_at ?? cObj.expiresAt : void 0;
-        var expNum = typeof expRaw === "number" ? expRaw : typeof expRaw === "string" && /^\d+$/.test(expRaw) ? Number(expRaw) : Number.NaN;
-        var expiresAt = Number.isFinite(expNum) && expNum > 0 ? (expNum > 1e12 ? expNum : expNum * 1e3) : void 0;
-        var hasRefresh = Boolean(cObj && ((typeof cObj.refresh_token === "string" && cObj.refresh_token.length > 0) || (typeof cObj.refreshToken === "string" && cObj.refreshToken.length > 0)));
-        var nick = cObj && typeof cObj.phone === "string" && cObj.phone.trim() !== ""
-          ? cObj.phone.trim()
-          : cObj && typeof cObj.nickname === "string" && cObj.nickname.trim() !== ""
-            ? cObj.nickname.trim()
-            : provider + " account";
+        const expRaw = cObj ? cObj["expires_at"] ?? cObj["expiresAt"] : void 0;
+        const expNum = typeof expRaw === "number" ? expRaw : typeof expRaw === "string" && /^\d+$/.test(expRaw) ? Number(expRaw) : Number.NaN;
+        const expiresAt = Number.isFinite(expNum) && expNum > 0 ? expNum > 1e12 ? expNum : expNum * 1e3 : void 0;
+        const hasRefresh = Boolean(cObj && (typeof cObj["refresh_token"] === "string" && cObj["refresh_token"].length > 0 || typeof cObj["refreshToken"] === "string" && cObj["refreshToken"].length > 0));
+        const nick = cObj && typeof cObj["phone"] === "string" && cObj["phone"].trim() !== "" ? cObj["phone"].trim() : cObj && typeof cObj["nickname"] === "string" && cObj["nickname"].trim() !== "" ? cObj["nickname"].trim() : `${provider} account`;
         seen.add(ref);
         seenIds.add(synthId);
-        var sourceDigest = crypto.createHash("sha256").update(JSON.stringify(cObj ?? null)).digest("hex");
+        const sourceDigest = createHash("sha256").update(JSON.stringify(cObj ?? null)).digest("hex");
         fingerprints.set(synthId, { provider, credentialRef: ref, source: sourceDigest });
         out.push({
           id: synthId,
@@ -30483,15 +30338,12 @@ var AccountPool = class {
    * **必须连同黑名单一起写回**：两种后端都是整体写入，
    * 只写 `{ accounts }` 会把同一文档里的 `disabledModels` 抹掉。
    */
+  // [xdpool-migrated: pool-persist-307]
   async writeAccounts(accounts, options = {}) {
     const previousOrphans = Array.isArray(this.orphanCache) ? this.orphanCache.slice() : void 0;
     const previousFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
     const orphans = this.ensureOrphansLoaded();
-    // [xdpool-local] issue #307: readAccounts() merges synthetic cred-* orphans that are not
-    // persisted rows. Mutators that started from readAccounts() then wrote the whole merged
-    // array back, duplicating orphans into state.json on every login/refresh. Never persist a
-    // synthetic row; reflect its in-memory updates (rate limits etc.) back into orphanCache.
-    const syntheticUpdates = new Map();
+    const syntheticUpdates = /* @__PURE__ */ new Map();
     if (orphans.length > 0) {
       const persistedIds = new Set((this.cache ?? []).map((entry) => entry.id));
       const syntheticIds = new Set(orphans.map((entry) => entry.id));
@@ -30504,34 +30356,20 @@ var AccountPool = class {
       }
       accounts = accounts.filter((entry) => !syntheticIds.has(entry.id) || persistedIds.has(entry.id));
     }
-    /**
-     * [xdpool-local] 空表保护 —— issue #200。
-     *
-     * 升级/重装期间出现过「账号表被空快照覆盖、且没有 .bak」的报告：用户的账号
-     * 在界面上全部消失。用空表覆盖一张非空表几乎总是故障（读失败、并发写、装包时
-     * 的空状态），不是用户意图 —— 逐个删号走 removeAccount，那条路径显式允许清空。
-     * 真要一次性重置可设 DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS=1。
-     */
-    const empty = Array.isArray(accounts) && accounts.length === 0
-    const hadRows = Array.isArray(this.cache) && this.cache.length > 0
-    const forced = typeof process !== 'undefined' && process.env.DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS === '1'
+    const empty = Array.isArray(accounts) && accounts.length === 0;
+    const hadRows = Array.isArray(this.cache) && this.cache.length > 0;
+    const forced = typeof process !== "undefined" && process.env.DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS === "1";
     if (empty && hadRows && options.allowEmpty !== true && !forced) {
       this.ctx.logger?.warn?.(
-        '[channel-pack] 拒绝用空账号表覆盖现有 ' + this.cache.length
-        + ' 个账号（疑似升级/重装时的空快照）；逐个删除可正常清空，'
-        + '强制重置请设 DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS=1'
-      )
-      return
+        "[channel-pack] \u62D2\u7EDD\u7528\u7A7A\u8D26\u53F7\u8868\u8986\u76D6\u73B0\u6709 " + this.cache.length + " \u4E2A\u8D26\u53F7\uFF08\u7591\u4F3C\u5347\u7EA7/\u91CD\u88C5\u65F6\u7684\u7A7A\u5FEB\u7167\uFF09\uFF1B\u9010\u4E2A\u5220\u9664\u53EF\u6B63\u5E38\u6E05\u7A7A\uFF0C\u5F3A\u5236\u91CD\u7F6E\u8BF7\u8BBE DSH_XDPOOL_ALLOW_EMPTY_ACCOUNTS=1"
+      );
+      return;
     }
     this.cache = accounts;
     this.loaded = true;
-    // Persisted rows just changed: rebuild the synthetic view from the new cache and current
-    // credentials. Inherit old in-memory metadata ONLY when the fresh synthetic still has the
-    // same id/provider/ref and the same credential source digest. A real-account takeover,
-    // deletion, credential rotation or unreadable source therefore starts from fresh defaults.
     this.orphanCache = this.collectOrphanAccounts();
     const freshFingerprints = this.orphanFingerprints instanceof Map ? this.orphanFingerprints : void 0;
-    const retainedIds = new Set();
+    const retainedIds = /* @__PURE__ */ new Set();
     if (Array.isArray(previousOrphans) && previousFingerprints !== void 0 && freshFingerprints !== void 0) {
       const previousById = new Map(previousOrphans.map((row) => [row.id, row]));
       for (let i = 0; i < this.orphanCache.length; i += 1) {
@@ -30551,8 +30389,6 @@ var AccountPool = class {
     for (const [id, row] of syntheticUpdates) {
       const oi = this.orphanCache.findIndex((entry) => entry.id === id);
       if (oi === -1) continue;
-      // With tracked sources, never apply a mutation computed against a now-changed/removed
-      // orphan. Legacy test doubles without fingerprint state keep the direct-update contract.
       if (previousFingerprints !== void 0 && !retainedIds.has(id)) continue;
       this.orphanCache[oi] = row;
     }
@@ -30657,75 +30493,8 @@ var AccountPool = class {
     else delete perProvider[modelId];
     if (Object.keys(perProvider).length === 0) delete next[provider];
     else next[provider] = perProvider;
-    // 先置位再落盘：`writeModels` 排队的快照里已带上标记，一次写入同时完成
-    // 「改黑名单」和「记录用户动过选择」，不会出现只落了一半的状态。
     this.selectionTouchedCache = { ...this.selectionTouchedCache, [provider]: true };
     await this.writeModels(next);
-  }
-  /**
-   * 持久化上下文预算表（同时更新进程内权威副本）。
-   *
-   * 与 {@link writeModels} 同款：先改副本再排队落盘，落盘快照里三个字段取自
-   * 同一时刻，不会出现「预算表与黑名单互相矛盾」。
-   */
-  async writeContextBudgets(contextBudgets) {
-    this.contextBudgetCache = contextBudgets;
-    this.loaded = true;
-    if (this.store.kind === "memory") {
-      this.ctx.logger?.warn?.("[channel-pack] \u65E0\u6301\u4E45\u5316\u540E\u7AEF\uff0c\u4E0A\u4E0B\u6587\u9884\u7B97\u53D8\u66F4\u672A\u843D\u76D8");
-      return;
-    }
-    await this.queueStoreSave();
-  }
-  /**
-   * 读取某 provider 的上下文预算表（模型 id → 正整数窗口）。
-   *
-   * 缺 provider 键 / 缺模型键都表示**不收窄**，适配器据此保留原生窗口。
-   */
-  contextBudgetsFor(provider) {
-    this.ensureLoaded();
-    return { ...this.contextBudgetCache[provider] ?? {} };
-  }
-  /**
-   * 该 provider 的模型选择是否被用户动过。
-   *
-   * 启动补静音据此判断「要不要补」：动过就尊重用户的当前状态（哪怕是全开，
-   * 表现为空黑名单），没动过才补静音。
-   */
-  selectionTouched(provider) {
-    this.ensureLoaded();
-    return this.selectionTouchedCache[provider] === true;
-  }
-  /**
-   * 置位「用户动过该 provider 的模型选择」并落盘。
-   *
-   * ⚠️ 幂等：已置位直接返回，不产生写入 —— 否则每次勾选都要重写整份文档。
-   */
-  async touchSelection(provider) {
-    this.ensureLoaded();
-    if (this.selectionTouchedCache[provider] === true) return;
-    const next = { ...this.selectionTouchedCache, [provider]: true };
-    this.selectionTouchedCache = next;
-    if (this.store.kind === "memory") return;
-    await this.queueStoreSave();
-  }
-  /**
-   * 设置/清除单个模型的上下文预算。
-   *
-   * ⚠️ 清除时**删除该键**而不是写 0（与 {@link setModelDisabled} 同款约定）：
-   * 表里只留真正在收窄的模型，「没设」永远只有一个表示法。
-   *
-   * @param budget - 正整数窗口；非正整数/非整数视为清除
-   */
-  async setModelContextBudget(provider, modelId, budget) {
-    this.ensureLoaded();
-    const next = { ...this.contextBudgetCache };
-    const perProvider = { ...next[provider] ?? {} };
-    if (Number.isSafeInteger(budget) && budget > 0) perProvider[modelId] = budget;
-    else delete perProvider[modelId];
-    if (Object.keys(perProvider).length === 0) delete next[provider];
-    else next[provider] = perProvider;
-    await this.writeContextBudgets(next);
   }
   /**
    * 批量关闭一批模型（Channel Pack 模型列表的「关闭全部」）。
@@ -30745,8 +30514,6 @@ var AccountPool = class {
     const perProvider = { ...next[provider] ?? {} };
     for (const id of modelIds) perProvider[id] = true;
     next[provider] = perProvider;
-    // @param options.mark - 默认 true（用户动作）；自动静音传 false，见
-    // touchSelection 的说明 —— 它不是「用户动过选择」。
     if (options?.mark !== false) {
       this.selectionTouchedCache = { ...this.selectionTouchedCache, [provider]: true };
     }
@@ -30782,8 +30549,6 @@ var AccountPool = class {
     const next = { ...this.modelCache };
     if (Object.keys(nextPerProvider).length === 0) delete next[provider];
     else next[provider] = nextPerProvider;
-    // 注意这条路径也会让黑名单变成空表（用户把该组全开），正是「全开」最
-    // 容易发生的场景，必须同样置位，否则启动补静音会把它们再关回去。
     this.selectionTouchedCache = { ...this.selectionTouchedCache, [provider]: true };
     await this.writeModels(next);
   }
@@ -30851,9 +30616,42 @@ var AccountPool = class {
     if (this.modelCache[provider] === void 0) return;
     const next = { ...this.modelCache };
     delete next[provider];
-    // 「全部打开」的最高频入口，必须置位（见 selectionTouched 注释）。
     this.selectionTouchedCache = { ...this.selectionTouchedCache, [provider]: true };
     await this.writeModels(next);
+  }
+  contextBudgetsFor(provider) {
+    this.ensureLoaded();
+    return { ...this.contextBudgetCache[provider] ?? {} };
+  }
+  selectionTouched(provider) {
+    this.ensureLoaded();
+    return this.selectionTouchedCache[provider] === true;
+  }
+  async touchSelection(provider) {
+    this.ensureLoaded();
+    if (this.selectionTouchedCache[provider] === true) return;
+    this.selectionTouchedCache = { ...this.selectionTouchedCache, [provider]: true };
+    if (this.store.kind === "memory") return;
+    await this.queueStoreSave();
+  }
+  async setModelContextBudget(provider, modelId, budget) {
+    this.ensureLoaded();
+    const next = { ...this.contextBudgetCache };
+    const perProvider = { ...next[provider] ?? {} };
+    if (typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0) perProvider[modelId] = budget;
+    else delete perProvider[modelId];
+    if (Object.keys(perProvider).length === 0) delete next[provider];
+    else next[provider] = perProvider;
+    await this.writeContextBudgets(next);
+  }
+  async writeContextBudgets(contextBudgets) {
+    this.contextBudgetCache = contextBudgets;
+    this.loaded = true;
+    if (this.store.kind === "memory") {
+      this.ctx.logger?.warn?.("[channel-pack] \u65E0\u6301\u4E45\u5316\u540E\u7AEF\uFF0C\u4E0A\u4E0B\u6587\u9884\u7B97\u53D8\u66F4\u672A\u843D\u76D8");
+      return;
+    }
+    await this.queueStoreSave();
   }
   /** 持久化模型黑名单（同时更新进程内权威副本）。 */
   async writeModels(disabledModels) {
@@ -30996,60 +30794,54 @@ var AccountPool = class {
     }
     return removed;
   }
-  /** 添加新账号（登录成功后调用） */
+  /** 添加新账号（登录成功后调用；按 id/credentialRef 合并，不追加重复行，且不写孤儿） */
+  // [xdpool-migrated: pool-persist-307]
   async addAccount(entry) {
     const orphans = this.ensureOrphansLoaded();
     const accounts = this.cache.slice();
-    const entryRef = typeof entry?.credentialRef === "string" ? entry.credentialRef : "";
-    const entryId = typeof entry?.id === "string" ? entry.id : "";
-    // [xdpool-local] issue #307: merge by id/credentialRef instead of appending a duplicate.
+    const entryRef = typeof entry.credentialRef === "string" ? entry.credentialRef : "";
+    const entryId = typeof entry.id === "string" ? entry.id : "";
     const idx = accounts.findIndex((a) => a.id === entry.id || entryRef !== "" && a.credentialRef === entryRef);
     if (idx !== -1) {
-      accounts[idx] = { ...accounts[idx], ...entry, id: accounts[idx].id };
+      const prev = accounts[idx];
+      accounts[idx] = { ...prev, ...entry, id: prev.id };
     } else {
-      // A real login may reuse a synthetic row's id or ref. Remove that in-memory stand-in
-      // before persisting so the real row is written with its own id, never filtered as orphan.
       if (orphans.length > 0) {
-        this.orphanCache = orphans.filter((orphan) => orphan.id !== entryId
-          && (entryRef === "" || orphan.credentialRef !== entryRef));
+        this.orphanCache = orphans.filter((orphan) => orphan.id !== entryId && (entryRef === "" || orphan.credentialRef !== entryRef));
       }
       accounts.push(entry);
     }
     await this.writeAccounts(accounts);
   }
-  /** 更新账号部分字段 */
+  /** 更新账号部分字段（合成孤儿只改内存副本，不写 state.json） */
+  // [xdpool-migrated: pool-persist-307]
   async updateAccount(id, patch) {
     const orphans = this.ensureOrphansLoaded();
     const accounts = this.cache;
     const idx = accounts.findIndex((a) => a.id === id);
     if (idx === -1) {
-      // [xdpool-local] issue #307: synthetic orphans are not pool-document rows; keep their
-      // metadata updates in memory only instead of materialising them into state.json.
       const oi = orphans.findIndex((a) => a.id === id);
       if (oi !== -1) {
         orphans[oi] = { ...orphans[oi], ...patch };
         return;
       }
-      throw new Error('Account ' + id + ' not found');
+      throw new Error("Account " + id + " not found");
     }
     const next = [...accounts];
-    next[idx] = { ...next[idx], ...patch };
+    const prev = next[idx];
+    next[idx] = { ...prev, ...patch };
     await this.writeAccounts(next);
   }
-  /** 删除账号（同时清理凭据） */
+  /** 删除账号（同时清理凭据；孤儿不与真号共享 ref 时只清孤儿凭据，共享 ref 时绝不误删真号凭据） */
+  // [xdpool-migrated: pool-persist-307]
   async removeAccount(id) {
     this.ensureOrphansLoaded();
     const persistedEntry = this.cache.find((a) => a.id === id);
-    const orphanEntry = persistedEntry === void 0
-      ? this.orphanCache.find((a) => a.id === id)
-      : void 0;
+    const orphanEntry = persistedEntry === void 0 ? this.orphanCache?.find((a) => a.id === id) : void 0;
     const entry = persistedEntry ?? orphanEntry;
     if (!entry) return;
     const entryRef = typeof entry.credentialRef === "string" ? entry.credentialRef : "";
-    // A stale synthetic row may share its ref with a real persisted account. Deleting the
-    // stand-in must never unset the credential the real login is using.
-    const backedByReal = persistedEntry === void 0 && entryRef !== ""
-      && this.cache.some((a) => a.credentialRef === entryRef);
+    const backedByReal = persistedEntry === void 0 && entryRef !== "" && this.cache.some((a) => a.credentialRef === entryRef);
     if (!backedByReal) {
       try {
         await this.ctx.credentials.unset(credentialRef(entry.credentialRef));
@@ -31057,13 +30849,13 @@ var AccountPool = class {
       }
     }
     if (orphanEntry !== void 0) {
-      if (backedByReal) this.orphanCache = this.collectOrphanAccounts();
-      else {
-        this.orphanCache = this.orphanCache.filter((a) => a.id !== id);
+      if (backedByReal) {
+        this.orphanCache = this.collectOrphanAccounts();
+      } else {
+        this.orphanCache = (this.orphanCache ?? []).filter((a) => a.id !== id);
         if (this.orphanFingerprints instanceof Map) this.orphanFingerprints.delete(id);
       }
     }
-    // [xdpool-local] issue #307: only persisted rows are written back (synthetic orphans never are).
     if (persistedEntry !== void 0) {
       await this.writeAccounts(this.cache.filter((a) => a.id !== id), { allowEmpty: true });
     }
@@ -31228,58 +31020,31 @@ var AccountPool = class {
       const credential = await this.resolveCredentialByRef(entry.credentialRef);
       if (credential !== void 0) return true;
     }
-    /**
-     * [xdpool-local] A signed-in account may exist as a CREDENTIAL without a pool entry.
-     *
-     * A scan login writes `<PREFIX>_ACCOUNT_<hash>` into the host's credential store and tells
-     * the pack about it through `account.create`. When the pool document and the credential
-     * store disagree — the case after a pool reset, a plugin reinstall, or an account created by
-     * a DIFFERENT plugin that shares the prefix — this method answered "not logged in", and the
-     * gate above answered it by hiding the whole provider: the card showed five hard-coded
-     * fallback models while eighteen real ones sat behind a session that was perfectly valid.
-     *
-     * So the credential store is consulted too, by prefix. Anything that resolves counts: the
-     * question this answers is "may the catalogue be shown", and one usable credential is
-     * enough for that.
-     */
-    const prefix = `${provider.toUpperCase().replace(/[^A-Z0-9]/gu, '_')}_ACCOUNT_`;
-    for (const ref of await this.credentialRefsWithPrefix?.(prefix) ?? []) {
+    const prefix = provider.toUpperCase().replace(/[^A-Z0-9]/gu, "_") + "_ACCOUNT_";
+    const refs = await this.credentialRefsWithPrefix(prefix);
+    for (const ref of refs) {
       const credential = await this.resolveCredentialByRef(ref);
       if (credential !== void 0) return true;
     }
     return false;
   }
-  /**
-   * Credential refs that start with `prefix`.
-   *
-   * The host's credential service resolves by EXACT ref and does not enumerate, so the store
-   * file is read directly. Absent or unreadable means "no evidence either way" — the caller
-   * then answers from the pool alone, which is the old behaviour.
-   */
+  /** 列出凭据文件中以 `prefix` 开头的键名（只读，不解析值；异常返回 `[]`）。 */
   async credentialRefsWithPrefix(prefix) {
     try {
-      const { readFile } = await import("node:fs/promises");
-      const { join } = await import("node:path");
-      const { homedir } = await import("node:os");
-      const candidates = [
-        join(process.env.DSH_HOME ?? join(homedir(), ".dsh"), ".credentials.yaml"),
-        join(process.env.DSH_HOME ?? join(homedir(), ".dsh"), ".credentials.json")
-      ];
-      for (const file of candidates) {
-        let text;
+      const { readFile: readFile2 } = await import("node:fs/promises");
+      const home = process.env.DSH_HOME ?? join3(homedir2(), ".dsh");
+      const found = /* @__PURE__ */ new Set();
+      for (const name2 of [".credentials.yaml", ".credentials.json"]) {
         try {
-          text = await readFile(file, "utf8");
+          const text = await readFile2(join3(home, name2), "utf8");
+          for (const line2 of text.split(String.fromCharCode(10))) {
+            const m = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(line2);
+            if (m !== null && m[1].startsWith(prefix)) found.add(m[1]);
+          }
         } catch {
-          continue;
         }
-        const matches = [];
-        for (const line of text.split(String.fromCharCode(10))) {
-          const match = /^\s{0,4}([A-Z][A-Z0-9_]*):/u.exec(line);
-          if (match !== null && match[1].startsWith(prefix)) matches.push(match[1]);
-        }
-        if (matches.length > 0) return [...new Set(matches)];
       }
-      return [];
+      return [...found];
     } catch {
       return [];
     }
@@ -31631,30 +31396,19 @@ function resolveHideWithoutAccountFlag(raw) {
 
 // vendor/channel-pack/src/remote-catalog-gate.ts
 var REMOTE_CATALOG_COOLDOWN_MS = 3e4;
-// [xdpool-local] How long a successfully fetched model catalog is trusted.
-//
-// Each adapter below caches its catalog for the life of the process ("if
-// remoteModels is set, return"), so a vendor renaming a model or changing its
-// multiplier only reached the card after a restart. The rename is often a price
-// change (the multiplier is part of `name`), which makes a restart-only refresh
-// a bad way to learn what a model costs. Ten minutes, overridable for testing.
 var REMOTE_CATALOG_TTL_MS = 6e5;
-var REMOTE_CATALOG_STAMP = new WeakMap();
+var REMOTE_CATALOG_STAMP = /* @__PURE__ */ new WeakMap();
 function remoteModelsStale(owner) {
   if (owner.remoteModels === void 0) return true;
-  // #281-A: unset/blank means default; an explicit "0" still expires immediately.
-  var raw = process.env.DSH_XDPOOL_CATALOG_TTL_MS;
-  var override = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
-  var ttl = Number.isFinite(override) && override >= 0 ? override : REMOTE_CATALOG_TTL_MS;
-  var now = Date.now();
-  var stamp = REMOTE_CATALOG_STAMP.get(owner);
+  const raw = process.env.DSH_XDPOOL_CATALOG_TTL_MS;
+  const override = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : Number.NaN;
+  const ttl = Number.isFinite(override) && override >= 0 ? override : REMOTE_CATALOG_TTL_MS;
+  const now = Date.now();
+  const stamp = REMOTE_CATALOG_STAMP.get(owner);
   if (stamp === void 0 || now - stamp < ttl) {
     if (stamp === void 0) REMOTE_CATALOG_STAMP.set(owner, now);
     return false;
   }
-  // Do NOT clear the cache: the loader below only overwrites on success, so a
-  // failed refresh keeps serving the last known good catalog instead of falling
-  // back to bare ids. The gate's 30s cooldown bounds the retry rate.
   REMOTE_CATALOG_STAMP.set(owner, now);
   return true;
 }
@@ -31721,6 +31475,60 @@ var BILLING_BUSINESS_CODE = "110";
 function isBillingBusinessCode(code) {
   return code === BILLING_BUSINESS_CODE || code === Number(BILLING_BUSINESS_CODE);
 }
+var QODER_NO_SUBSCRIPTION_BUSINESS_CODE = "112";
+function isNoSubscriptionBusinessCode(code) {
+  return code === QODER_NO_SUBSCRIPTION_BUSINESS_CODE || code === Number(QODER_NO_SUBSCRIPTION_BUSINESS_CODE);
+}
+function isQoderAccountLevelBusinessCode(code) {
+  return isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code);
+}
+function qoderBusinessCodeOf(text) {
+  if (typeof text !== "string" || text.trim().length === 0) return void 0;
+  let root;
+  try {
+    root = JSON.parse(text);
+  } catch {
+    return void 0;
+  }
+  const codeOf = (node, depth) => {
+    if (depth > 4 || node === null || typeof node !== "object" || Array.isArray(node)) return void 0;
+    const record = node;
+    if (record["code"] !== void 0 && record["code"] !== null) {
+      if (typeof record["code"] === "number" || typeof record["code"] === "string" && record["code"].trim().length > 0) {
+        return String(record["code"]);
+      }
+    }
+    for (const key of ["body", "data", "error", "response_data", "result"]) {
+      const value = record[key];
+      if (value !== null && typeof value === "object") {
+        const hit = codeOf(value, depth + 1);
+        if (hit !== void 0) return hit;
+      } else if (typeof value === "string" && value.trim().startsWith("{")) {
+        try {
+          const hit = codeOf(JSON.parse(value), depth + 1);
+          if (hit !== void 0) return hit;
+        } catch {
+        }
+      }
+    }
+    for (const key of ["message", "msg"]) {
+      const raw = record[key];
+      if (typeof raw === "string" && raw.trim().startsWith("{")) {
+        try {
+          const hit = codeOf(JSON.parse(raw), depth + 1);
+          if (hit !== void 0) return hit;
+        } catch {
+        }
+      }
+    }
+    return void 0;
+  };
+  return codeOf(root, 0);
+}
+function qoderRotateFailureSuffix(notes) {
+  if (notes.length === 0) return "";
+  return `\uFF08\u5DF2\u5C1D\u8BD5 ${notes.length} \u4E2A\u8D26\u53F7\uFF1A${notes.join("\uFF1B")}\uFF09`;
+}
 var QODER_BILLING_UTC_OFFSET_MS = 8 * 36e5;
 function nextUtc8DayStartMs(nowMs = Date.now()) {
   const shifted = nowMs + QODER_BILLING_UTC_OFFSET_MS;
@@ -31730,50 +31538,8 @@ function nextUtc8DayStartMs(nowMs = Date.now()) {
 function looksLikeBillingError(text) {
   return /billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error/i.test(text);
 }
-// [xdpool-local] issue #271: 「无订阅/无权限」业务码（112）同样是账号级失败。
-// 加密推理通道的 HTTP 层恒为 200，真实结果（statusCodeValue=403 + 业务 code=112）
-// 藏在 SSE 信封 body JSON 里；旧判定只认 110 与明文 billing 文案，112 会被包成
-// 一句 provider_error/model_error 直接抛给会话，不触发换号。
-var QODER_NO_SUBSCRIPTION_BUSINESS_CODE = "112";
-function isNoSubscriptionBusinessCode(code) {
-  return code === QODER_NO_SUBSCRIPTION_BUSINESS_CODE || code === Number(QODER_NO_SUBSCRIPTION_BUSINESS_CODE);
-}
-function isQoderAccountLevelBusinessCode(code) {
-  return isBillingBusinessCode(code) || isNoSubscriptionBusinessCode(code);
-}
-// [xdpool-local] issue #271: 从（可能是 JSON 的）错误正文提取业务码，供 HTTP
-// 层判定使用 —— 明文 403 的响应体直接带 code=112；加密通道的非 200 响应体
-// 则可能是 SSE 信封（业务码在 body 字符串/对象里）。
-function qoderBusinessCodeOf(text) {
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return void 0;
-  }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) return void 0;
-  if (data.code !== void 0) return String(data.code);
-  if (data.body === void 0) return void 0;
-  let inner = data.body;
-  if (typeof inner === "string") {
-    try {
-      inner = JSON.parse(inner);
-    } catch {
-      return void 0;
-    }
-  }
-  if (inner === null || typeof inner !== "object" || Array.isArray(inner)) return void 0;
-  return inner.code === void 0 ? void 0 : String(inner.code);
-}
-// [xdpool-local] issue #271: 换号全部失败时列出已试账号与各自原因。
-function qoderRotateFailureSuffix(notes) {
-  if (notes.length === 0) return "";
-  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
-}
-// [xdpool-local] qoder-queue-backoff：上游 `10605` 的 `retryAfterSeconds` 实测是
-// 30 / 60。旧上限 10s 会把一次「等 60s」切成 6 轮重发，每轮都可能重新排到队尾 ——
-// 这就是「无限排队」的形态。单次等待上限抬到 5 分钟（仍受总预算约束）。
-var QUEUE_MAX_DELAY_MS = 3e5;
+var QUEUE_MAX_DELAY_MS = 1e4;
+var MAX_QODER_TIMEOUT_DELAY_MS = 2147483647;
 var QUEUE_MAX_ATTEMPTS = 180;
 function readFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
@@ -31826,17 +31592,22 @@ function parseQueueError(body) {
   }
   return out;
 }
-function queueDelayMs(info) {
+function queueDelayMs(info, maxDelayMs = QUEUE_MAX_DELAY_MS) {
   if (info === void 0) return void 0;
   const ms = readFiniteNumber(info.retry_after_ms) ?? readFiniteNumber(info.retryAfterMs);
   const fromSeconds = readFiniteNumber(info.retryAfterSeconds);
   const raw = ms ?? (fromSeconds === void 0 ? void 0 : fromSeconds * 1e3);
   if (raw === void 0 || raw < 0) return void 0;
-  return Math.min(Math.trunc(raw), QUEUE_MAX_DELAY_MS);
+  const truncated = Math.trunc(raw);
+  if (maxDelayMs === null) {
+    if (!Number.isSafeInteger(truncated) || truncated > MAX_QODER_TIMEOUT_DELAY_MS) return void 0;
+    return truncated;
+  }
+  return Math.min(truncated, maxDelayMs);
 }
 
 // vendor/channel-pack/src/models.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync3, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync3, writeFileSync as writeFileSync3 } from "node:fs";
 
 // vendor/channel-pack/src/sign.ts
 async function sha256Hex(data) {
@@ -31885,6 +31656,7 @@ ${canonicalHash}`;
 }
 
 // vendor/channel-pack/src/models.ts
+init_login();
 var OPENGW_GATEWAY_CONFIG_URL = codeartsSiteHost("https://opengw.developer.huaweicloud.com/api/v1/gateway/config");
 var SNAP_MODEL_BUILTIN_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/v1/model/builtin");
 var CODEARTS_MODELS_CACHE_FILENAME = "codearts_models.json";
@@ -31895,16 +31667,6 @@ var MODEL_REFRESH_INTERVAL_MS = 2 * 36e5;
 var memoryCache;
 var benefitMemoryCache;
 function normalizeModelId(id) {
-  // Do NOT strip the trailing -NNNN build tag.
-  //
-  // The gateway publishes `deepseek-v4.1-flash-1017` and grants the account the
-  // SAME id. Stripping "-1017" produced `deepseek-v4.1-flash`, which the gateway
-  // rejects with TM.000010051 ("您当前无权调用该模型") — a message that reads like
-  // a broken credential while the credential is perfectly valid. Measured against
-  // the live endpoint: bare `deepseek-v4.1-flash` → TM.000010051,
-  // `deepseek-v4.1-flash-1017` → HTTP 200. Every other builtin id (GLM-5.2,
-  // glm-5.3, kimi-k3, speed, ...) carries no such suffix, so returning the raw id
-  // is correct for the whole catalogue.
   return id;
 }
 function parseModelInfo(m, seen) {
@@ -31916,23 +31678,13 @@ function parseModelInfo(m, seen) {
   const name2 = typeof rawName === "string" && rawName.length > 0 ? normalizeModelId(rawName) : id;
   if (seen.has(id)) return void 0;
   seen.add(id);
-  // Keep the capacity the gateway actually publishes.
-  //
-  // The builtin catalogue already answers `context_window` and `max_tokens` per
-  // model (deepseek-v4.1-flash-1017 → 1048576/65536, openpangu-2.1-pro →
-  // 524288/65535, kimi-k3 → 1048576/65536, ...), but this function used to
-  // discard them and the adapter fell back to a hand-maintained table listing
-  // only 9 ids. Any model missing from that table resolved with no contextWindow
-  // at all, and the host's compaction planner then refused the switch with
-  // "no context capacity for codearts/<model>". Prefer the vendor number; the
-  // static table stays as the offline fallback.
-  const out = { id, name: name2 };
+  const result = { id, name: name2 };
   const cw = Number(m["context_window"]);
-  if (Number.isFinite(cw) && cw > 0) out.contextWindow = cw;
+  if (Number.isFinite(cw) && cw > 0) result.contextWindow = cw;
   const mt = Number(m["max_tokens"]);
-  if (Number.isFinite(mt) && mt > 0) out.maxTokens = mt;
-  if (typeof m["supports_images"] === "boolean") out.supportsImages = m["supports_images"];
-  return out;
+  if (Number.isFinite(mt) && mt > 0) result.maxTokens = mt;
+  if (typeof m["supports_images"] === "boolean") result.supportsImages = m["supports_images"];
+  return result;
 }
 function extractJsonArray(text, path2) {
   try {
@@ -31983,11 +31735,6 @@ async function fetchCodeArtsRemoteModels(credential, fetcher = fetch) {
           const rawId = typeof entry["model_id"] === "string" ? entry["model_id"] : "";
           const mi = parseModelInfo(entry, seen);
           if (mi) {
-            // The original test was `normalizeModelId(rawId) === rawId`, i.e.
-            // "this id carried no -NNNN build tag after normalisation". Now that
-            // normalizeModelId is a pass-through, that test is always true and
-            // every gateway model would be filed as a benefit model. Ask the
-            // question the code actually means instead.
             const hasBuildTag = /-\d{4}$/u.test(rawId);
             if (rawId.length > 0 && !hasBuildTag) benefitIds.push(mi.id);
             models.push(mi);
@@ -32065,7 +31812,7 @@ function loadBenefitCache() {
   if (!path2) return void 0;
   try {
     if (!existsSync3(path2)) return void 0;
-    const text = readFileSync3(path2, "utf-8");
+    const text = readFileSync4(path2, "utf-8");
     const ids = JSON.parse(text);
     if (!Array.isArray(ids) || ids.length === 0) return void 0;
     return ids.filter((id) => typeof id === "string");
@@ -32441,8 +32188,8 @@ function isProseTruncatedByStopString(text) {
 }
 
 // vendor/channel-pack/src/dead-model-store.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
 var DEAD_MODELS_FILE = "dead-models.json";
 var SCHEMA2 = "dsh-codearts-auth/dead-models/v1";
 var DEFAULT_TTL_DAYS = 30;
@@ -32555,21 +32302,21 @@ var FileDeadModelStore = class {
   load() {
     try {
       if (!existsSync4(this.path)) return {};
-      return sanitize(JSON.parse(readFileSync4(this.path, "utf-8")));
+      return sanitize(JSON.parse(readFileSync5(this.path, "utf-8")));
     } catch (error) {
       this.logger?.warn(`[channel-pack] \u8BFB\u53D6 ${this.path} \u5931\u8D25\uFF0C\u6309\u65E0\u5931\u6548\u8BB0\u5F55\u5904\u7406: ${String(error)}`);
       return {};
     }
   }
   save(records) {
-    mkdirSync4(join3(this.path, ".."), { recursive: true });
+    mkdirSync4(join4(this.path, ".."), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync4(tmp, JSON.stringify({ schema: SCHEMA2, providers: records }, null, 2), "utf-8");
     renameSync4(tmp, this.path);
   }
 };
 var store;
-var cache;
+var cache2;
 var logger;
 var injectedCtx;
 function ensureStore() {
@@ -32579,23 +32326,23 @@ function ensureStore() {
     logger?.warn("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u5DF2\u5931\u6548\u6A21\u578B\u8BB0\u5F55\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
     store = new MemoryDeadModelStore();
   } else {
-    store = new FileDeadModelStore(join3(home, "channel-pack", DEAD_MODELS_FILE), logger);
+    store = new FileDeadModelStore(join4(home, "channel-pack", DEAD_MODELS_FILE), logger);
   }
   return store;
 }
 function configureDeadModelStore(ctx) {
   logger = ctx.logger;
   injectedCtx = ctx;
-  if (cache !== void 0 && Object.keys(cache).length > 0 && tryPersist()) {
+  if (cache2 !== void 0 && Object.keys(cache2).length > 0 && tryPersist()) {
     store = void 0;
-    cache = void 0;
+    cache2 = void 0;
     return;
   }
   store = void 0;
 }
 function tryPersist(prunedCount = 0) {
   try {
-    ensureStore().save(cache ?? {});
+    ensureStore().save(cache2 ?? {});
     if (prunedCount > 0) {
       logger?.warn(`[channel-pack] \u5DF2\u5931\u6548\u6A21\u578B\u8BB0\u5F55\u6E05\u7406 ${prunedCount} \u6761\uFF08\u8D85\u8FC7 TTL\uFF09`);
     }
@@ -32609,7 +32356,7 @@ function persist(prunedCount = 0) {
   tryPersist(prunedCount);
 }
 function loadRecords() {
-  if (cache !== void 0) return cache;
+  if (cache2 !== void 0) return cache2;
   const raw = ensureStore().load();
   const ttl = ttlMs();
   const now = Date.now();
@@ -32629,7 +32376,7 @@ function loadRecords() {
     }
     if (Object.keys(keep).length > 0) out[provider] = keep;
   }
-  cache = out;
+  cache2 = out;
   if (pruned > 0) persist(pruned);
   return out;
 }
@@ -32703,6 +32450,40 @@ function trackStream(provider, inner, modelId) {
     }
   }();
 }
+var RAW_ADAPTER = Symbol("channel-pack:rawAdapter");
+function withContextBudgets(provider, adapter, pool) {
+  const maybeResolver = adapter.resolveModel;
+  if (typeof maybeResolver !== "function") return adapter;
+  const target = adapter;
+  const readBudget = (modelId) => {
+    try {
+      return pool.contextBudgetsFor(provider)[String(modelId)];
+    } catch {
+      return void 0;
+    }
+  };
+  const wrapped = new Proxy(target, {
+    get(obj, prop, receiver) {
+      if (prop === RAW_ADAPTER) return adapter;
+      if (prop === "resolveModel") {
+        return async (...args) => {
+          const resolved = await target.resolveModel.apply(obj, args);
+          if (resolved === null || typeof resolved !== "object") return resolved;
+          const context = resolved.context;
+          const native = Number(context?.contextWindow);
+          const budget = readBudget(resolved.id ?? args[1]);
+          if (!Number.isSafeInteger(native) || native <= 0) return resolved;
+          if (typeof budget !== "number" || !Number.isSafeInteger(budget) || budget <= 0 || budget >= native) return resolved;
+          return { ...resolved, context: { ...context, contextWindow: budget } };
+        };
+      }
+      const value = Reflect.get(obj, prop, receiver);
+      if (typeof value !== "function") return value;
+      return value.bind(obj);
+    }
+  });
+  return wrapped;
+}
 function withDeadModelPruning(providers, adapter) {
   const ids = providers.filter((id) => typeof id === "string" && id.length > 0);
   if (ids.length === 0) return adapter;
@@ -32749,71 +32530,6 @@ function withDeadModelPruning(providers, adapter) {
     }
   });
 }
-
-/**
- * 包一层「上下文预算收窄」，只在 `resolveModel` 上生效。
- *
- * ## 为什么要包在 `resolveModel` 而不是改 `listModels`
- *
- * 目录（有哪些模型）与事实（每个模型多大窗口）是两回事：预算只该影响事实，
- * 不该影响目录 —— 否则用户把预算设小之后，那个模型会从目录里消失，看起来
- * 像「被下线了」。
- *
- * ## 为什么保留一个「未收窄」入口
- *
- * 客户端要同时显示「当前窗口」与「原生窗口」才能渲染出预算选择器（两颗
- * radio）。若这里直接把 `context.contextWindow` 改小，上层就再也拿不到原值
- * 了，所以 {@link RAW_ADAPTER} 暴露原始适配器，供
- * `catalogFactsFor` 取未收窄的事实。
- *
- * @param provider - provider id（`this.product.id`，不要写死字面量）
- * @param adapter - 已包过失效模型剔除的适配器
- * @param pool - AccountPool，用于现读预算表
- */
-var RAW_ADAPTER = Symbol("channel-pack:rawAdapter");
-function withContextBudgets(provider, adapter, pool) {
-  if (typeof adapter.resolveModel !== "function") return adapter;
-  const target = adapter;
-  const read = (modelId) => {
-    try {
-      return pool.contextBudgetsFor(provider)[modelId];
-    } catch {
-      return void 0;
-    }
-  };
-  const wrapped = new Proxy(adapter, {
-    get(obj, prop, receiver) {
-      if (prop === RAW_ADAPTER) return target;
-      if (prop === "resolveModel") {
-        // 现读 `pool.contextBudgetsFor()`（进程内权威副本，`setContextBudget`
-        // 之后立即生效），所以改一次预算下一次调用就是新的，不需要重注册适配器。
-        return async (...args) => {
-          const resolved = await target.resolveModel.apply(obj, args);
-          if (resolved === null || typeof resolved !== "object") return resolved;
-          const native = Number(resolved.context?.contextWindow);
-          const budget = read(resolved.id ?? args[1]);
-          // 只在「真的有原生窗口、且预算比它小」时收窄；预算 ≥ 原生视为
-          // 「用户没真收窄」，保持原生值，避免把 1M 报成 2M 这类反向放大。
-          if (!Number.isSafeInteger(native) || native <= 0) return resolved;
-          if (!Number.isSafeInteger(budget) || budget <= 0 || budget >= native) return resolved;
-          return { ...resolved, context: { ...resolved.context, contextWindow: budget } };
-        };
-      }
-      const value = Reflect.get(obj, prop, receiver);
-      if (typeof value !== "function") return value;
-      return value.bind(obj);
-    }
-  });
-  return wrapped;
-}
-
-// src/image-pricing.js
-var FALLBACK_IMAGE_PRICING = Object.freeze({
-  /** @param {readonly { offloaded?: boolean }[]} images */
-  priceImages(images) {
-    return images.map((image) => image.offloaded === true ? { visualTokens: 0, text: "[image omitted]" } : { visualTokens: 1024, text: "[image]" });
-  }
-});
 
 // vendor/channel-pack/src/token-ledger.ts
 var TOKEN_LEDGER_LIMIT = 500;
@@ -33162,6 +32878,12 @@ function channelOfOptions(options) {
 }
 
 // vendor/channel-pack/src/llm-register-compat.ts
+var FALLBACK_IMAGE_PRICING = Object.freeze({
+  /** @param {readonly { offloaded?: boolean }[]} images */
+  priceImages(images) {
+    return images.map((image) => image.offloaded === true ? { visualTokens: 0, text: "[image omitted]" } : { visualTokens: 1024, text: "[image]" });
+  }
+});
 var DUPLICATE_DIRECTORY = "DUPLICATE_DIRECTORY";
 function isDuplicateRegistrationError(error) {
   if (typeof error !== "object" || error === null) return false;
@@ -33266,21 +32988,10 @@ async function* recordThroughStream(openStream, meta) {
   }
 }
 function registerAdapterIdempotent(llm, providers, adapter, warn) {
-  /**
-   * [xdpool-local] lane 让位 —— issue #201。
-   *
-   * buddy / workbuddy 两条 lane 有两条注册来源：本插件注册 xdpool / xdpool-global，
-   * pack 注册 buddy / workbuddy。两边都注册时，选择器里 WorkBuddy 国内版/国际版
-   * 各出现两次。插件在 mount 时按「自己池里有没有账号」写
-   * DSH_XDPOOL_OWNS_POOL_LANES：有账号就让位，没账号删掉变量让 pack 继续提供目录。
-   */
-  const owned = (typeof process === 'undefined' ? '' : process.env.DSH_XDPOOL_OWNS_POOL_LANES ?? '')
-    .split(',')
-    .map((id) => id.trim())
-    .filter((id) => id !== '')
+  const owned = (typeof process === "undefined" ? "" : process.env.DSH_XDPOOL_OWNS_POOL_LANES ?? "").split(",").map((id) => id.trim()).filter((id) => id !== "");
   if (owned.length > 0 && providers.length > 0 && providers.every((id) => owned.includes(id))) {
-    warn?.('[llm-register] ' + providers.join(', ') + ' 由 dsh-xdpool 自己服务，pack 跳过注册')
-    return void 0
+    warn?.(`[llm-register] ${providers.join(", ")} \u7531 dsh-xdpool \u81EA\u5DF1\u670D\u52A1\uFF0Cpack \u8DF3\u8FC7\u6CE8\u518C`);
+    return void 0;
   }
   let target = wrapAdapterWithTokenLedger(providers, adapter);
   if (typeof adapter === "object" && adapter !== null) {
@@ -33302,6 +33013,7 @@ function registerAdapterIdempotent(llm, providers, adapter, warn) {
 }
 
 // vendor/channel-pack/src/llm-adapter.ts
+init_login();
 var CHAT_API_BASE = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com/api/v2");
 var PROVIDER = "codearts";
 var BENEFIT_NOT_FOUND_CODE = "BENEFIT_NOT_FOUND";
@@ -33317,22 +33029,6 @@ var DEFAULT_MODELS = [
   "deepseek-v4-pro",
   "deepseek-v4.1-flash"
 ];
-/*
- * Per-model facts for this channel, keyed lowercase because the remote roster
- * is inconsistent about case (`GLM-5.2` next to `glm-5.3`).
- *
- * The gateway's own listing carries ids and names only — `parseModelInfo` keeps
- * nothing else — so these are the vendor's published figures, cross-checked
- * against the same model family on the WorkBuddy gateway (they agreed on every
- * id the two rosters share). Absent means "this channel publishes no figure":
- * the row then shows no window instead of a plausible-looking guess, because a
- * wrong 128K reads as fact and is worse than a blank.
- *
- * `openpangu-2.0-flash` / `openpangu-2.0-pro` are absent on purpose — Huawei
- * publishes no window for them, and they are not on any other roster here.
- * `glm-5.2-sft-harmony` is the ArkTS SFT variant of GLM-5.2: same window, and
- * text-only (the SFT is tuned for code, not images).
- */
 var CONTEXT_WINDOWS = /* @__PURE__ */ new Map([
   ["glm-5.2", 202752],
   ["glm-5.2-sft-harmony", 202752],
@@ -33344,15 +33040,6 @@ var CONTEXT_WINDOWS = /* @__PURE__ */ new Map([
   ["deepseek-v4.1-flash", 1e6],
   ["kimi-k2.6-vl", 256e3]
 ]);
-/*
- * Which ids accept image input on this channel.
- *
- * The adapter used to answer `inputModalities: ["text"]` for every model, which
- * made the account-pool cards label nine of nine as "text only" — including
- * models the vendor ships as multimodal. Membership mirrors the vendor's own
- * capability table; the `-vl` id is here for completeness even though
- * `listAllModels` filters it out of the picker.
- */
 var IMAGE_MODELS = /* @__PURE__ */ new Set([
   "glm-5.2",
   "glm-5.1",
@@ -33363,35 +33050,21 @@ var IMAGE_MODELS = /* @__PURE__ */ new Set([
   "deepseek-v4.1-flash",
   "kimi-k2.6-vl"
 ]);
-/**
- * Window for one id.
- *
- * Order of truth:
- *   1. the value the gateway published for THIS id (`remote`),
- *   2. exact match in the static table,
- *   3. the base id's entry when this id carries a -NNNN build tag.
- *
- * The build tag is a release pointer, not a different model: it changes which
- * build answers, not how much it can hold. Without step 3 a tagged id resolved
- * with no window at all and the host refused to switch models.
- */
 function contextWindowFor(model, remote) {
   const fromRemote = Number(remote);
   if (Number.isFinite(fromRemote) && fromRemote > 0) return fromRemote;
-  var key = String(model).toLowerCase();
-  var exact = CONTEXT_WINDOWS.get(key);
+  const key = String(model).toLowerCase();
+  const exact = CONTEXT_WINDOWS.get(key);
   if (exact !== void 0) return exact;
-  var base = key.replace(/-\d{4}$/u, "");
+  const base = key.replace(/-\d{4}$/u, "");
   return base === key ? void 0 : CONTEXT_WINDOWS.get(base);
 }
-/** Input modalities for one id; text is the floor every model here meets. */
 function modalitiesFor(model, remoteSupportsImages) {
   if (remoteSupportsImages === false) return ["text"];
   if (remoteSupportsImages === true) return ["text", "image"];
-  var key = String(model).toLowerCase();
+  const key = String(model).toLowerCase();
   if (IMAGE_MODELS.has(key)) return ["text", "image"];
-  // same base-id fallback as contextWindowFor
-  var base = key.replace(/-\d{4}$/u, "");
+  const base = key.replace(/-\d{4}$/u, "");
   return base !== key && IMAGE_MODELS.has(base) ? ["text", "image"] : ["text"];
 }
 function contentToText(content) {
@@ -33434,15 +33107,16 @@ async function serializeMessages(messages, readImage) {
     const content = Array.isArray(message2.content) ? message2.content : [];
     const toolResults = content.filter((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     const text = contentToText(message2.content);
-    const images = content.filter((block) => block?.type === "image");
+    const images = content.filter((block) => typeof block === "object" && block !== null && block.type === "image");
     if (images.length > 0) {
       if (typeof readImage !== "function") throw new Error("codearts: image attachment bridge is unavailable");
       const parts = [];
       let imageBytes = 0;
       for (const block of content) {
-        if (block.type === "text") parts.push({ type: "text", text: String(block.text) });
-        if (block.type !== "image") continue;
-        const image = await readImage(block.attachment);
+        const rec = typeof block === "object" && block !== null ? block : {};
+        if (rec["type"] === "text") parts.push({ type: "text", text: String(rec["text"]) });
+        if (rec["type"] !== "image") continue;
+        const image = await readImage(rec["attachment"]);
         if (!image?.data?.length || !/^image\/(png|jpeg|webp|gif)$/.test(image.mediaType)) {
           throw new Error("codearts: invalid image attachment");
         }
@@ -33454,17 +33128,10 @@ async function serializeMessages(messages, readImage) {
     } else if (text.length > 0 || toolResults.length === 0) wire.push({ role: "user", content: text });
     for (const result of toolResults) {
       if (!keepResultIds.has(String(result.toolCallId))) continue;
-      // [xdpool-local] issue #270: 上游残留分支引用了两个从未声明的标识符
-      // （`imageUrls` 与根本不存在的 `codeArtsContentParts`）—— 本适配器没有
-      // id→URL 映射（用户消息图片按块内联读图），该分支不可达；但 ESM 严格
-      // 模式下只要历史里有 tool-result 块就会先抛
-      // `ReferenceError: imageUrls is not defined`，整个渠道不可用。
-      // 工具结果一律回退纯文本（与无图时行为一致）。
-      const resultText = contentToText(result.content) || "(no output)";
       wire.push({
         role: "tool",
         tool_call_id: String(result.toolCallId),
-        content: resultText
+        content: contentToText(result.content) || "(no output)"
       });
     }
   }
@@ -33547,21 +33214,9 @@ function isQueueError(status, body) {
   return status === 400 && (body.includes("TM.00001041") || /peak\s+usage|try\s+again\s+after|peak\s+hours/i.test(body) || /high\s+demand|too\s+many\s+requests/i.test(body));
 }
 function isAuthError(status, body) {
-  // [xdpool-local] 403 is not auth for CodeArts.
-  //
-  // Every IAM rejection this gateway produces is measured to be 401 APIG.0301:
-  // bad SK signature, truncated STS token, wrong AK, and a body rewritten after
-  // signing all answer 401. A rejected User-Agent answers 403 TM.00000001, which
-  // is a WAF verdict on a request header and says nothing about the credential.
-  //
-  // 403 can still be about the token (`APIG.0602 security token has expired` is
-  // real), so the body decides. An unrecognised 403 falls through to the non-auth
-  // path, which is the honest answer: the upstream refused without claiming an
-  // auth failure.
   if (status === 401) return true;
   if (status === 403) {
-    return body.includes("APIG.0602")
-      || /invalid\s+token|token\s+expired|token\s+is\s+invalid|signature\s+fail|Unauthorized/i.test(body);
+    return body.includes("APIG.0602") || /invalid\s+token|token\s+expired|token\s+is\s+invalid|signature\s+fail|Unauthorized/i.test(body);
   }
   return body.includes("APIG.0602") || /invalid\s+token|token\s+expired|token\s+is\s+invalid/i.test(body);
 }
@@ -33569,21 +33224,7 @@ function isSseQueueErrorCode(code) {
   return code === "TM.00001041" || /81111|TPM|(^|[^0-9])429([^0-9]|$)|rate.?limit|too many requests|排队|限流/i.test(code);
 }
 function isSseQuotaExhaustedErrorCode(code, message2) {
-  // [xdpool-local] 额度耗尽也是一种「额度耗尽」—— issue #192.
-  //
-  // 这段只认 `4291` 和英文 `insufficient quota`，而 CodeArts 的积分耗尽长这样：
-  //
-  //   HTTP 400  {"error_code":"TM.00001050","error_msg":"您的积分已耗尽，请关注活动积分领取活动或者[升级套餐]"}
-  //
-  // 它一条都不命中，于是 400 被当成普通请求失败：账号不进冷却、轮转继续选它，
-  // 用户看到的是「同一条消息重发几次才成功」，界面只说 Failed to fetch。而这一
-  // 分支下面本来就有完整处理 —— 冷却到次日 UTC+8（updateModelRateLimit）、换下一个
-  // 账号、全池都耗尽才抛 QUOTA_EXCEEDED。缺的只是把码认出来。
-  //
-  // 中文提示一并匹配：CodeArts 的 error_code 有时为空而文案稳定。
-  return code.includes("4291")
-    || code.includes("TM.00001050")
-    || /insufficient[\s_-]+quota|\u79ef\u5206\u5df2\u8017\u5c3d|\u79ef\u5206\u4e0d\u8db3/i.test(message2);
+  return code.includes("4291") || code.includes("TM.00001050") || /insufficient[\s_-]+quota|积分已耗尽|积分不足/iu.test(message2);
 }
 function errorDetail(body) {
   try {
@@ -33603,29 +33244,14 @@ function errorDetail(body) {
   return body;
 }
 function httpErrorCode(status, body) {
-  // [xdpool-local] benefitNotFound — see tools/patch-pack-error-kinds.mjs
-  //
-  // CodeArts answers `InferHub.4004.200 benefit not found` when the account has
-  // no entitlement for the model. The request carries `maas_type: benefit`
-  // because the model is in CODEARTS_BENEFIT_FALLBACK, i.e. the plugin asked for
-  // a benefit the ACCOUNT does not have — not a bad credential.
-  //
-  // Checked BEFORE the 401/403 → "AUTH" rule because that rule is what turned
-  // this into "API 密钥无效" and sent users to re-authenticate over a permission
-  // they simply do not hold (#118). Left as INVALID_REQUEST: terminal, not auth,
-  // so the pool does not park a perfectly good account.
   {
     const probe = typeof body === "string" ? body : JSON.stringify(body ?? "");
     if (probe.includes("InferHub.4004.200") || probe.toLowerCase().includes("benefit not found")) {
       return "INVALID_REQUEST";
     }
   }
-  // [xdpool-local] 403 is not auth — see isAuthError. The frontend renders AUTH
-  // as "API 密钥无效", so routing a WAF 403 here produced a confident wrong
-  // diagnosis. Only a 401, or a 403 whose body names the token, is AUTH.
   if (status === 401) return "AUTH";
-  if (status === 403 && (String(body).includes("APIG.0602")
-    || /invalid\s+token|token\s+expired|token\s+is\s+invalid|signature\s+fail|Unauthorized/i.test(String(body)))) {
+  if (status === 403 && (String(body).includes("APIG.0602") || /invalid\s+token|token\s+expired|token\s+is\s+invalid|signature\s+fail|Unauthorized/i.test(String(body)))) {
     return "AUTH";
   }
   const detail = errorDetail(body);
@@ -33635,9 +33261,6 @@ function httpErrorCode(status, body) {
     if (isContextWindowExceededError(detail)) return CONTEXT_WINDOW_EXCEEDED_CODE;
     return "INVALID_REQUEST";
   }
-  // [xdpool-local] A 200 body can carry the benefit refusal too (the upstream
-  // answers 200 with an error frame), so the probe above is the only guard that
-  // covers both transports — nothing to do here.
   if (status >= 500) return "SERVER";
   return `HTTP_${status}`;
 }
@@ -33855,12 +33478,6 @@ var DsmlContentExtractor = class {
     return { text: remaining, reasoning: "" };
   }
 };
-// CodeArts rejects an oversized max_tokens with an HTTP-200 SSE error frame
-// (`InferHub.4001.200 The request param is invalid`) rather than a 4xx, so it
-// surfaces to the user as an opaque INVALID_REQUEST. 65536 is the measured
-// ceiling; 131072 already produces an empty stream. Keep the advertised default
-// and the final wire request on that same ceiling - TRAE and Cline do the same
-// with clampTraeMaxTokens / clampClineMaxTokens.
 var CODEARTS_MAX_OUTPUT_TOKENS = 65536;
 var CodeArtsAdapter = class extends LlmAdapter {
   constructor(options) {
@@ -33950,8 +33567,6 @@ var CodeArtsAdapter = class extends LlmAdapter {
       id: model,
       name: name2,
       inputModalities: modalitiesFor(model, remoteModel?.supportsImages),
-      // catalogFactsFor() forwards this as fact.maxTokens; without it the host
-      // has no way to learn the ceiling and passes its own catalog value through.
       defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)
     };
     if (contextWindow !== void 0) resolved.context = { contextWindow };
@@ -34035,10 +33650,8 @@ var CodeArtsAdapter = class extends LlmAdapter {
       // 大文件 write 工具参数（如 1000-2000+ 行文档）需要数万 token 的生成空间，
       // 若沿用后端默认输出上限，参数 JSON 会在中途被截断成非法 JSON，harness
       // 工具校验报 `invalid arguments: "arguments" must be an object`。
-      // 参考实现 e2e 实测：65536 可用，131072 反而触发空流被后端拒绝。
-      // 因此这是上限而不只是默认值：调用方传来的更大值（宿主模型目录里别的
-      // provider 带 384000）会被原样发出并触发 INVALID_REQUEST，必须收回；
-      // 调用方主动设的较小值保留。
+      // 参考实现 e2e 实测：65536 可用，131072 反而触发空流被后端拒绝；
+      // 显式传入的 options.maxTokens 优先，未设置时默认 65536。
       max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),
       ...wireTools !== void 0 && wireTools.length > 0 ? { tools: wireTools } : {}
     });
@@ -34051,21 +33664,9 @@ var CodeArtsAdapter = class extends LlmAdapter {
     if (currentAccountId) rateLimitTried.add(currentAccountId);
     const isBenefitModel = isCodeArtsBenefitModel(options.model);
     for (; ; ) {
-      /**
-       * [xdpool-local] The benefit header is NEVER sent — issue #150.
-       *
-       * `maas_type: benefit` routes the request onto a lane the upstream has retired: with it
-       * the first frame is `InferHub.APIG.0101.404`, which surfaces as
-       * "The API does not exist or has not been published in the environment". Without it the
-       * SAME model, account, body and endpoint answer normally — measured both ways on
-       * `glm-5.3-flash` and `deepseek-v4.1-flash`.
-       *
-       * #149 read the same failure as "these model ids are no longer published" and proposed
-       * switching them off. Its control group changed the ID rather than the header, and every
-       * id it compared happened to be outside the benefit list — so the variable it meant to
-       * isolate was never isolated, and disabling the ids would have removed two working
-       * models while leaving the real cause in place.
-       */
+      if (credential === void 0 || !credential.access_key_id || !credential.secret_access_key || !credential.security_token) {
+        throw new LlmError2("codearts: no usable credential; log in first", "MISSING_CREDENTIAL");
+      }
       const extraSignedHeaders = void 0;
       const signed = await signRequestHuawei(
         credential.access_key_id,
@@ -34077,16 +33678,6 @@ var CodeArtsAdapter = class extends LlmAdapter {
         extraSignedHeaders
       );
       const headers = new Headers(attributionHeaders());
-      // [xdpool-local] Override the host USER-AGENT, or the gateway answers 403.
-      //
-      // attributionHeaders() stamps the DSH bot UA and snap-access rejects it
-      // outright with 403 {error_code:TM.00000001}. Measured against the live
-      // gateway with the SAME credential, body and endpoint: the harness UA gets
-      // 403, no UA gets 200, an IDE-shaped UA gets 200 — so the UA alone decides,
-      // and every CodeArts request failed with a message that reads like a bad key.
-      //
-      // Only the UA is replaced. The other attribution headers stay: they identify
-      // the host for support and are not rejected.
       headers.set("user-agent", "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)");
       signed.forEach((value, key) => {
         if (key !== "content-type") headers.set(key, value);
@@ -34095,24 +33686,6 @@ var CodeArtsAdapter = class extends LlmAdapter {
       headers.set("Chat-Id", this.chatId);
       headers.set("Session-Id", this.sessionId);
       headers.set("lang", "en");
-      // [xdpool-local] billion-context（bili）在 DSH 内做上下文压缩，而压缩必须重写请求体；
-      // 本请求的签名覆盖请求体（SDK-HMAC-SHA256），重写即失效。bili 手里没有可重签的凭证，
-      // 于是按它的 compress-or-refuse 契约**本地 403 拒绝转发**，而 pack 侧只看到 403
-      // （httpErrorCode 对 403 无条件返回 "AUTH"），最终被 lib/index.js 的
-      // SESSION_DEAD_MARKERS 归类成「API 密钥无效」—— 用户看到凭证失效，实际凭证完全有效。
-      // 把签名三要素交给 bili，它就能自己重签，上下文压缩得以保留。
-      //
-      // 这两个头不参与华为签名（bili 的 SIGNED_HEADER_NAMES 只有 authorization /
-      // x-sdk-date / x-sdk-content-sha256 / x-security-token / maas_type），且是在
-      // signRequestHuawei 算完签名之后才设进去的，所以不影响上游校验。
-      //
-      // 安全前提（已实测确认）：bili 在构造上游请求时**剥离**这两个头并用自己的凭证重签 ——
-      // dist/index.js 的转发头复制循环里显式跳过 APIG_RESIGN_HEADER /
-      // APIG_RESIGN_CREDENTIAL_HEADER，所以 secret_access_key 不会到达上游。
-      //
-      // 默认为什么仍是关：billion-context 只在 optionalDependencies 里，未安装时这两个头
-      // 会直达上游；且 bili 的进程内 native client 自己就会构造这两个头（resignExtra），
-      // 那条路径加不加都不影响它。开关留给「xdpool 直接对接 bili 代理路径」的场合。
       if (this.options.codeartsResignHeaders === true) {
         headers.set("x-bili-resign", "sdk-hmac-sha256");
         headers.set(
@@ -34176,21 +33749,8 @@ var CodeArtsAdapter = class extends LlmAdapter {
         const errorText = await response.text().catch(() => "");
         if (isAuthError(response.status, errorText) && !authRefreshed) {
           authRefreshed = true;
-          // [xdpool-local] auth failure rotates the account, not just refresh it.
-          //
-          // This branch used to refresh and continue, which re-reads the SAME
-          // account — so with two accounts in the pool, a credential the gateway
-          // rejects for the first one failed the whole request while the second
-          // would have worked. Every other failure class already rotates via
-          // accountPool.getAvailableAccount; auth was the one exception.
-          //
-          // One shot per account: `rateLimitTried` holds the ids this request has
-          // already spent, so a pool of N accounts gets at most N-1 extra
-          // attempts and the loop cannot spin.
           if (this.options.accountPool) {
-            const next = await this.options.accountPool.getAvailableAccount(
-              "codearts", options.model, rateLimitTried,
-            );
+            const next = await this.options.accountPool.getAvailableAccount("codearts", options.model, rateLimitTried);
             if (next && !rateLimitTried.has(next.entry.id)) {
               rateLimitTried.add(next.entry.id);
               credential = next.credential;
@@ -34259,20 +33819,8 @@ var CodeArtsAdapter = class extends LlmAdapter {
           const probe = await this.queryQueueStatus(credential, options.model, options.signal);
           if (probe === void 0 || probe.status === "working") {
             const code = httpErrorCode(response.status, errorText);
-            // [xdpool-local] error detail on the HTTP-status throw.
-            //
-            // "HTTP 403" alone cannot be diagnosed: the 403 in this report was a
-            // WAF verdict on the User-Agent, and with no body in the message the
-            // operator went looking for a credential problem that did not exist.
-            // The body names the cause, truncated so an HTML error page cannot
-            // flood the message.
             const failureDetail = errorDetail(errorText).slice(0, 200);
-            throw new LlmError2(
-              `codearts: model request failed with HTTP ${response.status}`
-                + (failureDetail === "" ? "" : ` (${failureDetail})`),
-              code,
-              { status: response.status },
-            );
+            throw new LlmError2(`codearts: model request failed with HTTP ${response.status}` + (failureDetail === "" ? "" : ` (${failureDetail})`), code, { status: response.status });
           }
         }
       }
@@ -34424,7 +33972,7 @@ var CodeArtsAdapter = class extends LlmAdapter {
             if (data.error_code === CODEARTS_BENEFIT_NOT_FOUND_ERROR_CODE) {
               throw new LlmError2(`codearts: ${message2}`, BENEFIT_NOT_FOUND_CODE, { status: 200 });
             }
-            throw new LlmError2(`codearts: ${message2}`, "INVALID_REQUEST", { status: 200 });
+            throw new LlmError2(`codearts: ${message2}\uFF08error_code=${data.error_code}\uFF09`, "INVALID_REQUEST", { status: 200 });
           }
           const choice = data.choices?.[0];
           const delta = choice?.delta;
@@ -34701,6 +34249,22 @@ function parseRateLimitError(body, currentModel, status) {
   } catch {
     return status === 429 ? fallback() : null;
   }
+}
+
+// vendor/channel-pack/src/wire-sanitize.ts
+function isBlankWireMessage(entry) {
+  if (entry === null || typeof entry !== "object") return false;
+  const rec = entry;
+  if (rec.role !== "assistant" && rec.role !== "system") return false;
+  if (Array.isArray(rec.tool_calls) && rec.tool_calls.length > 0) return false;
+  const content = rec.content;
+  if (typeof content === "string") return content.trim().length === 0;
+  if (Array.isArray(content)) return content.length === 0;
+  return false;
+}
+function dropBlankWireMessages(wire) {
+  const kept = wire.filter((entry) => !isBlankWireMessage(entry));
+  return kept.length === wire.length ? wire : kept;
 }
 
 // vendor/channel-pack/src/buddy-adapter.ts
@@ -35260,11 +34824,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "GLM-5.1",
     contextWindow: 2e5,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 48e3
   },
   {
@@ -35272,11 +34832,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "GLM-5V-Turbo",
     contextWindow: 2e5,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 64e3
   },
   {
@@ -35284,11 +34840,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "Kimi-K3-1",
     contextWindow: 1e6,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 32e3
   },
   {
@@ -35307,11 +34859,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "Kimi-K2.7",
     contextWindow: 256e3,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 32e3
   },
   {
@@ -35319,11 +34867,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "Kimi-K2.6",
     contextWindow: 256e3,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 32e3
   },
   {
@@ -35331,11 +34875,7 @@ var CODEBUDDY_FALLBACK_MODELS = [
     name: "MiniMax-M3",
     contextWindow: 512e3,
     supportsImages: true,
-    // Measured 2026-10-21 against the live gateway: all five levels answered
-    // 200 with a distinct reasoning_content length per level. The single level
-    // this used to declare was a guess, and it hid four working levels from
-    // the picker.
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["medium"],
     maxOutputTokens: 64e3
   }
 ];
@@ -35361,8 +34901,8 @@ var WORKBUDDY_FALLBACK_MODELS = [
   // （`node scripts/dump-max-output.mjs`）。该值就是用户在 IDE 里实际拿到的
   // 单次输出额度，远端不可用时由本表顶替。远端未下发的模型保持 undefined。
   { id: "default-model", name: "Auto", contextWindow: 176e3, supportsImages: true, maxOutputTokens: 24e3 },
-  { id: "fast-model", name: "Fast", contextWindow: 2e5, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxOutputTokens: 32e3 },
-  { id: "balanced-model", name: "Balanced", contextWindow: 256e3, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxOutputTokens: 32e3 },
+  { id: "fast-model", name: "Fast", contextWindow: 2e5, supportsImages: true, reasoningEfforts: ["medium"], maxOutputTokens: 32e3 },
+  { id: "balanced-model", name: "Balanced", contextWindow: 256e3, supportsImages: true, reasoningEfforts: ["medium"], maxOutputTokens: 32e3 },
   { id: "primary-model", name: "Primary", contextWindow: 272e3, supportsImages: true, reasoningEfforts: ["high"], maxOutputTokens: 72e3 },
   { id: "deep-model", name: "Deep", contextWindow: 176e3, supportsImages: true, maxOutputTokens: 24e3 },
   {
@@ -35394,14 +34934,14 @@ var WORKBUDDY_FALLBACK_MODELS = [
     defaultReasoningEffort: "high",
     maxOutputTokens: 64e3
   },
-  { id: "deepseek-v4.1-flash", name: "Deepseek-V4.1-Flash", contextWindow: 1e6, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"], defaultReasoningEffort: "high", maxOutputTokens: 128e3 },
+  { id: "deepseek-v4.1-flash", name: "Deepseek-V4.1-Flash", contextWindow: 1e6, supportsImages: true, reasoningEfforts: ["high"], defaultReasoningEffort: "high", maxOutputTokens: 128e3 },
   {
     // 2026-09 补录：新加坡区的同代模型（-sg 后缀），远端下发且实测能看图。
     id: "deepseek-v4.1-flash-sg",
     name: "Deepseek-V4.1-Flash",
     contextWindow: 1e6,
     supportsImages: true,
-    reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+    reasoningEfforts: ["high"],
     defaultReasoningEffort: "high",
     maxOutputTokens: 128e3
   },
@@ -35461,11 +35001,7 @@ var WORKBUDDY_FALLBACK_MODELS = [
   },
   // gpt-5.3-codex：远端未下发 maxOutputTokens，故不填（保持 undefined，
   // 交由网关默认），不臆造数值。
-  // gpt-5.3-codex answered 200 at every level, but returned an EMPTY
-  // reasoning_content at all five — the levels are legal yet not observably
-  // distinct. Declaring the ladder states what may be sent; it does not
-  // claim the model thinks.
-  { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", contextWindow: 272e3, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "gpt-5.3-codex", name: "GPT-5.3-Codex", contextWindow: 272e3, supportsImages: true, reasoningEfforts: ["medium"] },
   { id: "gemini-3.5-flash", name: "Gemini-3.5-Flash", contextWindow: 1e6, supportsImages: true, reasoningEfforts: ["medium"], maxOutputTokens: 65536 },
   {
     id: "glm-5.3",
@@ -35485,7 +35021,7 @@ var WORKBUDDY_FALLBACK_MODELS = [
     defaultReasoningEffort: "high",
     maxOutputTokens: 48e3
   },
-  { id: "kimi-k3", name: "Kimi-K3", contextWindow: 1e6, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxOutputTokens: 32e3 },
+  { id: "kimi-k3", name: "Kimi-K3", contextWindow: 1e6, supportsImages: true, reasoningEfforts: ["medium"], maxOutputTokens: 32e3 },
   {
     // 2026-09 补录：远端 /v3/config 的 cli agent 白名单里有它，兜底表原先漏了。
     id: "kimi-k2.8-preview",
@@ -35496,7 +35032,7 @@ var WORKBUDDY_FALLBACK_MODELS = [
     defaultReasoningEffort: "high",
     maxOutputTokens: 32e3
   },
-  { id: "kimi-k2.6", name: "Kimi-K2.6", contextWindow: 256e3, supportsImages: true, reasoningEfforts: ["low", "medium", "high", "xhigh", "max"], maxOutputTokens: 32e3 }
+  { id: "kimi-k2.6", name: "Kimi-K2.6", contextWindow: 256e3, supportsImages: true, reasoningEfforts: ["medium"], maxOutputTokens: 32e3 }
 ];
 var WORKBUDDY = {
   id: "workbuddy",
@@ -35611,7 +35147,7 @@ var CONTEXT_WINDOWS2 = /* @__PURE__ */ new Map([
   ["kimi-k2.6", 256e3],
   ["minimax-m3", 512e3]
 ]);
-var IMAGE_MODELS = /* @__PURE__ */ new Set([
+var IMAGE_MODELS2 = /* @__PURE__ */ new Set([
   "deepseek-v4-flash",
   "deepseek-v4.1-flash",
   "deepseek-v4.1-flash-sg",
@@ -35658,37 +35194,6 @@ function contentToText2(content) {
   return content.filter((block) => typeof block === "object" && block !== null && block.type === "text").map((block) => String(block.text)).join("");
 }
 var TOOL_RESULT_IMAGE_TEXT = "Attached image(s) from tool result:";
-/**
- * LOCAL ADAPTATION: a wire message that carries no payload at all.
- *
- * The domestic gateway rejects `{ role: "assistant", content: "" }` with
- * 400 / code 11151 "a message has empty content". That shape is reachable
- * without the model doing anything wrong: a turn interrupted while the model
- * was still thinking leaves an assistant message holding only reasoning, and
- * the serializers below emit it with an empty body because the domestic
- * gateway does not read `reasoning_content`. One such message then poisons
- * every later turn of that conversation, and retrying cannot help because the
- * offending message is history.
- *
- * `user` messages are deliberately NOT filtered: both gateways accept an empty
- * user message (verified against live endpoints), and dropping one would erase
- * a turn boundary the model is reading.
- */
-function isBlankWireMessage(entry) {
-  if (entry === null || typeof entry !== "object") return false;
-  if (entry.role !== "assistant" && entry.role !== "system") return false;
-  // A tool call IS content: it anchors the matching tool result, so removing
-  // the message would orphan that result and fail differently.
-  if (Array.isArray(entry.tool_calls) && entry.tool_calls.length > 0) return false;
-  const content = entry.content;
-  if (typeof content === "string") return content.trim().length === 0;
-  if (Array.isArray(content)) return content.length === 0;
-  return false;
-}
-function dropBlankWireMessages(wire) {
-  const kept = wire.filter((entry) => !isBlankWireMessage(entry));
-  return kept.length === wire.length ? wire : kept;
-}
 function serializeMessages2(messages, imageUrls) {
   const wire = [];
   let pendingToolImages = [];
@@ -36000,7 +35505,6 @@ var BuddyAdapter = class _BuddyAdapter extends LlmAdapter2 {
    */
   providerInfo(provider) {
     const id = typeof provider === "string" && provider.length > 0 ? provider : this.product.id;
-    // [xdpool-local] The picker's group name follows this plugin's own naming.
     return { id, name: LANE_DISPLAY_NAME[id] ?? this.product.displayName };
   }
   /**
@@ -36125,7 +35629,7 @@ var BuddyAdapter = class _BuddyAdapter extends LlmAdapter2 {
    * {@link IMAGE_CAPABILITY_OVERRIDES} 中的模型强制为支持图片。
    */
   inputModalitiesFor(model) {
-    const supportsImages = _BuddyAdapter.IMAGE_CAPABILITY_OVERRIDES.has(model) || (this.remoteMeta.get(model)?.supportsImages ?? this.productFallbackMeta.get(model)?.supportsImages ?? IMAGE_MODELS.has(model));
+    const supportsImages = _BuddyAdapter.IMAGE_CAPABILITY_OVERRIDES.has(model) || (this.remoteMeta.get(model)?.supportsImages ?? this.productFallbackMeta.get(model)?.supportsImages ?? IMAGE_MODELS2.has(model));
     return supportsImages ? ["text", "image"] : ["text"];
   }
   /** 模型可选的思考等级：远端 supportedEfforts 优先，产品兜底表次之，通用静态表最后。 */
@@ -36303,51 +35807,20 @@ var BuddyAdapter = class _BuddyAdapter extends LlmAdapter2 {
       }
     }
     const messages = serializeMessages2(options.messages, imageUrls);
-    // [xdpool-local] The WorkBuddy gateways refuse role "developer" with business
-    // code 11128 ("Illegal API invocation from an unapproved channel"), and DSH
-    // sends workspace instructions under exactly that role. Convert in place: role
-    // only, no merging and no reordering, so a rule at the front stays at the
-    // front and one injected mid-conversation stays where it was.
-    for (const message of messages) {
-      if (message.role === "developer") message.role = "system";
+    for (const message2 of messages) {
+      if (message2.role === "developer") message2.role = "system";
     }
     if (options.system !== void 0 && options.system.length > 0) {
       messages.unshift({ role: "system", content: options.system });
     }
-    // [xdpool-local] The same gateways scan system and assistant CONTENT for
-    // other clients' fingerprints and answer 11128 / "this call failed channel
-    // verification". The match is a case-insensitive substring, so the fix has
-    // to rewrite the phrase, not shift it: a leading newline clears the
-    // start-anchored one and does nothing to the "DeepSeek Harness Web GUI"
-    // pair (measured on a live account 2026-10-21; the pool's own copy of this
-    // list is BANNED_SYSTEM_PHRASES in src/upstream.ts). Runs AFTER the prepend
-    // above, because that is where the host's system text lands.
-    // The third entry is the file-reference guidance DSH adds whenever the
-    // agent has a `read` tool: the "Relative paths…" half is the substring the
-    // gateway lists, and the sentence names no product, so it is rewritten for
-    // its text rather than for claiming another client (measured 2026-10-28).
-    for (const message of messages) {
-      if ((message.role === "system" || message.role === "assistant") && typeof message.content === "string") {
-        message.content = message.content.replace(/powered by DeepSeek Harness/gi, "running on DeepSeek Harness").replace(/DeepSeek Harness Web GUI/gi, "DeepSeek Harness web interface").replace(/Relative paths resolve from the workspace root/gi, "Relative paths are resolved against the workspace root")
-          // [xdpool-local] codexCliBanner — see tools/patch-pack-codex-banner.mjs
-          //
-          // Codex CLI 0.166 opens with a developer message the gate catalogued.
-          // Measured (#112): the banner's first 184 chars pass, 185 (the same
-          // text plus its newline) fail with 11128, and the same sentences sent
-          // as three separate messages all pass — so the gate compares the first
-          // PARAGRAPH as a unit, not a keyword list and not a length.
-          //
-          // Rewriting the opening CLAUSE is therefore enough, and it is the only
-          // honest option: the rest of the 20 KB banner is ordinary prompt text
-          // the model still needs. Meaning is preserved on purpose — this string
-          // is also what the model reads, and mangling it to dodge a filter
-          // trades a loud failure for a quiet one.
-          //
-          // The two spellings below are the ones Codex emits across its recent
-          // releases; each keeps its own length and sentence shape.
-          .replace(/You are a coding agent running in the Codex CLI, a terminal-based coding assistant/gi, "You are a coding agent running in this environment, a terminal-based coding assistant")
-          .replace(/You are a coding agent running in the Codex CLI/gi, "You are a coding agent running in this environment")
-          .replace(/Codex CLI is an open source project led by OpenAI/gi, "This coding agent is an open source project");
+    for (const message2 of messages) {
+      if ((message2.role === "system" || message2.role === "assistant") && typeof message2.content === "string") {
+        message2.content = message2.content.replace(/powered by DeepSeek Harness/gi, "running on DeepSeek Harness").replace(/DeepSeek Harness Web GUI/gi, "DeepSeek Harness web interface").replace(/Relative paths resolve from the workspace root/gi, "Relative paths are resolved against the workspace root");
+      }
+    }
+    for (const message2 of messages) {
+      if ((message2.role === "system" || message2.role === "assistant") && typeof message2.content === "string") {
+        message2.content = message2.content.replace(/You are a coding agent running in the Codex CLI, a terminal-based coding assistant/gi, "You are a coding agent running in this environment, a terminal-based coding assistant").replace(/You are a coding agent running in the Codex CLI/gi, "You are a coding agent running in this environment").replace(/Codex CLI is an open source project led by OpenAI/gi, "This coding agent is an open source project");
       }
     }
     const tools = options.tools?.map((tool) => ({
@@ -36590,13 +36063,6 @@ var BuddyAdapter = class _BuddyAdapter extends LlmAdapter2 {
     headers.set("X-IDE-Version", this.product.clientVersion);
     headers.set(HTTP_HEADER_PRODUCT, this.product.attributionName);
     headers.set("User-Agent", resolveUserAgent(this.product, options.model));
-    // [xdpool-local] The international gateway turned its channel verification
-    // from soft to hard: missing ANY one of these three headers and every turn
-    // comes back 400 / 11128 "request illegal", which reaches the user as a
-    // blocked request with nothing wrong in the body. The official client sets all
-    // three on every /v2/chat/completions. `sessionId` is already the process-
-    // stable prompt-cache key, so it is the conversation; the other two are fresh
-    // per request and per message.
     headers.set("X-Conversation-ID", this.sessionId);
     headers.set("X-Conversation-Request-ID", crypto.randomUUID());
     headers.set("X-Conversation-Message-ID", crypto.randomUUID());
@@ -36916,7 +36382,7 @@ import {
 import { ToolCallId as ToolCallId3 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/lobsterai.ts
-import { createHash } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 var LOBSTERAI_EXCHANGE_PATH = "/api/auth/exchange";
 var LOBSTERAI_REFRESH_PATH = "/api/auth/refresh";
 var LOBSTERAI_MODELS_PATH = "/api/models/available";
@@ -37036,7 +36502,7 @@ function resolveLobsteraiUid(payload) {
   for (const candidate of [payload.userId, payload.accountUserId, payload.yid]) {
     if (candidate !== void 0 && candidate.length > 0) return candidate;
   }
-  return createHash("sha256").update(payload.accessToken).digest("hex").slice(0, 16);
+  return createHash3("sha256").update(payload.accessToken).digest("hex").slice(0, 16);
 }
 function buildLobsteraiCredential(payload, session) {
   const expiresAt = payload.expiresIn !== void 0 && payload.expiresIn > 0 ? String(Date.now() + payload.expiresIn * 1e3) : (() => {
@@ -37587,19 +37053,7 @@ var LobsteraiAdapter = class extends LlmAdapter3 {
    */
   providerInfo(provider) {
     const id = typeof provider === "string" && provider.length > 0 ? provider : this.product.id;
-    // [xdpool-local] Present this lane under the name the rest of the plugin uses.
-    //
-    // `channels.ts` (REGISTERED_CHANNELS), `region-card.tsx` and
-    // `ChannelPoolSection.tsx` all call this lane 「WorkBuddy 国内版」, while the
-    // vendor product constant still carries the upstream name "CodeBuddy (腾讯)".
-    // One lane rendered under two names in one product is issue #119: the pool card
-    // and the model picker disagreed about which product the user had signed in to.
-    //
-    // Overridden at the PRESENTATION layer rather than in the constant, because
-    // `throwIfAllAccountsRateLimited` also reads `product.displayName` for its error
-    // text; changing the constant would silently rewrite those messages too.
-    const name = id === "buddy" ? "WorkBuddy 国内版" : this.product.displayName;
-    return { id, name };
+    return { id, name: LANE_DISPLAY_NAME[id] ?? this.product.displayName };
   }
   /**
    * 懒加载远端模型目录（仅拉取一次）。
@@ -38211,7 +37665,7 @@ function buildLobsteraiModelsUrl(product, credential, clientVersion) {
 import { LlmAdapter as LlmAdapter4, LlmError as LlmError7, ReasoningEffortId as ReasoningEffortId4 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/qoder.ts
-import { createHash as createHash2, randomUUID, randomBytes } from "node:crypto";
+import { createHash as createHash4, randomUUID as randomUUID2, randomBytes as randomBytes3 } from "node:crypto";
 var QODER_REQUEST_TIMEOUT_MS = 3e4;
 var QODER_LOGIN_TIMEOUT_MS = 3e5;
 var QODER_POLL_INTERVAL_MS = 1e3;
@@ -38223,19 +37677,19 @@ var QODER_USERINFO_PATH = "/api/v1/userinfo";
 var PKCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
 function createQoderPkce() {
   const length = 43 + Math.floor(86 * Math.random());
-  const bytes = randomBytes(length);
+  const bytes = randomBytes3(length);
   let verifier = "";
   for (let i = 0; i < length; i++) {
     verifier += PKCE_ALPHABET[bytes[i] % PKCE_ALPHABET.length];
   }
-  const challenge = createHash2("sha256").update(verifier).digest().toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const challenge = createHash4("sha256").update(verifier).digest().toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   return { verifier, challenge };
 }
 function createQoderDeviceSession(machineId) {
   return {
     pkce: createQoderPkce(),
-    nonce: randomUUID(),
-    machineId: machineId ?? randomUUID()
+    nonce: randomUUID2(),
+    machineId: machineId ?? randomUUID2()
   };
 }
 function buildQoderAuthUrl(session, product) {
@@ -38368,12 +37822,50 @@ function withQoderNickname(credential, nickname) {
 }
 
 // vendor/channel-pack/src/qoder-wasm.ts
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync6 } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 var WASM_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "qoder-auth-wasm.wasm");
 var COSY_VERSION = "1.1.49";
 var IMPORT_MODULE = "./qoder_auth_wasm_bg.js";
+var QODER_PAYLOAD_BYTE_BUDGET = 700 * 1024;
+function shrinkQoderPayload(payload) {
+  const measure = (value) => {
+    try {
+      return Buffer.byteLength(JSON.stringify(value), "utf8");
+    } catch {
+      return Number.MAX_SAFE_INTEGER;
+    }
+  };
+  if (measure(payload) <= QODER_PAYLOAD_BYTE_BUDGET) return payload;
+  const messages = Array.isArray(payload["messages"]) ? [...payload["messages"]] : [];
+  const out = { ...payload, messages };
+  while (messages.length > 2 && measure(out) > QODER_PAYLOAD_BYTE_BUDGET) {
+    messages.shift();
+  }
+  if (measure(out) > QODER_PAYLOAD_BYTE_BUDGET && Array.isArray(out["tools"])) {
+    out["tools"] = out["tools"].map((tool) => {
+      const toolObj = tool !== null && typeof tool === "object" ? tool : void 0;
+      const fn = toolObj?.["function"];
+      if (fn === void 0 || fn === null || typeof fn !== "object" || typeof fn["description"] !== "string") return tool;
+      const fnObj = fn;
+      return { ...toolObj, function: { ...fnObj, description: "" } };
+    });
+  }
+  let guard = 0;
+  while (measure(out) > QODER_PAYLOAD_BYTE_BUDGET && messages.length > 1 && guard < 64) {
+    guard += 1;
+    const first = messages[0];
+    if (first !== null && typeof first === "object" && typeof first["content"] === "string" && first["content"].length > 2e3) {
+      const firstObj = first;
+      messages[0] = { ...firstObj, content: `${firstObj["content"].slice(0, 2e3)}
+\u2026\uFF08\u5DF2\u622A\u65AD\uFF09` };
+      continue;
+    }
+    messages.shift();
+  }
+  return out;
+}
 function buildQoderInferPayload(ask, requestId = crypto.randomUUID()) {
   const isReasoning = ask.isReasoning ?? false;
   const text = ask.userText;
@@ -38449,65 +37941,12 @@ function buildQoderInferPayload(ask, requestId = crypto.randomUUID()) {
   };
 }
 var gluePromise = null;
-/**
- * [xdpool-local] Keep a Qoder payload inside the WASM's memory budget — issue #155.
- *
- * WHAT IS CUT, AND IN WHICH ORDER
- *
- * Oldest conversation turns go first: they are the least likely to matter for the next reply,
- * and dropping one whole turn keeps the message list valid (a lone tool result without its
- * call is what makes a request *invalid* rather than merely shorter). Tool schemas are never
- * cut — a call without its schema is worse than a shorter history — but the largest ones are
- * trimmed of their `description`, which is prose the model can do without.
- *
- * The budget is deliberately below the ceiling: serialisation produces several copies at
- * once, so a payload that merely FITS is not enough.
- */
-const QODER_PAYLOAD_BYTE_BUDGET = 700 * 1024;
-
-function shrinkQoderPayload(payload) {
-  const measure = (value) => {
-    try {
-      return Buffer.byteLength(JSON.stringify(value), "utf8");
-    } catch {
-      return Number.MAX_SAFE_INTEGER;
-    }
-  };
-  if (measure(payload) <= QODER_PAYLOAD_BYTE_BUDGET) return payload;
-  const out = { ...payload, messages: Array.isArray(payload.messages) ? [...payload.messages] : [] };
-  // Oldest first, but never the last message: that is the actual question.
-  while (out.messages.length > 2 && measure(out) > QODER_PAYLOAD_BYTE_BUDGET) {
-    out.messages.shift();
-  }
-  // Still too big: drop tool descriptions, which are prose rather than contract.
-  if (measure(out) > QODER_PAYLOAD_BYTE_BUDGET && Array.isArray(out.tools)) {
-    out.tools = out.tools.map((tool) => {
-      const fn = tool && typeof tool === "object" ? tool.function : void 0;
-      if (!fn || typeof fn !== "object" || typeof fn.description !== "string") return tool;
-      return { ...tool, function: { ...fn, description: "" } };
-    });
-  }
-  // Last resort: trim the longest message bodies from the front of the list.
-  let guard = 0;
-  while (measure(out) > QODER_PAYLOAD_BYTE_BUDGET && out.messages.length > 1 && guard < 64) {
-    guard += 1;
-    const first = out.messages[0];
-    if (first && typeof first === "object" && typeof first.content === "string" && first.content.length > 2000) {
-      out.messages[0] = { ...first, content: `${first.content.slice(0, 2000)}
-…（已截断）` };
-      continue;
-    }
-    out.messages.shift();
-  }
-  return out;
-}
-
 async function getGlue() {
   gluePromise ??= createGlue();
   return gluePromise;
 }
 async function createGlue() {
-  const bytes = readFileSync5(WASM_PATH);
+  const bytes = readFileSync6(WASM_PATH);
   const module = await WebAssembly.compile(bytes);
   let exports = {};
   let cachedHeap = null;
@@ -38718,24 +38157,10 @@ var QoderEncryptedInfer = class _QoderEncryptedInfer {
   prepareInfer(ask) {
     const g = this.g;
     const payload = buildQoderInferPayload(ask);
+    const shrunk = shrinkQoderPayload(payload);
     const result = g.callPointer((stack) => {
       const host = g.writeString(this.host);
       const hostLen = g.lastLength();
-      /**
-       * [xdpool-local] Shrink the payload before it reaches the WASM — issue #155.
-       *
-       * The encrypted-infer glue declares ~1 MB of linear memory, and the whole request is
-       * written into it as UTF-8: the plaintext JSON string, its encoded copy and the WASM
-       * copy all exist at once. A body approaching that ceiling makes `__wbindgen_export2`
-       * fail to allocate, the Rust side panics, and the panic surfaces to DSH as the bare
-       * word `unreachable` — which reads like a network fault and is an out-of-memory abort.
-       *
-       * At a Chinese ratio of ~1.6–2 char/token, 1 MB is ~240k–330k tokens, which is why the
-       * failure was reported as "breaks around 256k context": the limit is BYTES, not the
-       * model's advertised window. Trimming here keeps the request sendable; the caller's
-       * context budget is untouched, so nothing else has to know.
-       */
-      const shrunk = shrinkQoderPayload(payload);
       const body = g.writeString(JSON.stringify(shrunk));
       const bodyLen = g.lastLength();
       const key = g.writeString(ask.modelKey);
@@ -38784,7 +38209,7 @@ var QoderEncryptedInfer = class _QoderEncryptedInfer {
 };
 
 // vendor/channel-pack/src/qoder-envelope.ts
-import { LlmError as LlmError5 } from "@deepseek-ai/dsh-llm";
+import { LlmError as LlmError5, QUOTA_EXCEEDED_CODE as QUOTA_EXCEEDED_CODE2 } from "@deepseek-ai/dsh-llm";
 function innerTextOf(payload) {
   let envelope;
   try {
@@ -38795,9 +38220,6 @@ function innerTextOf(payload) {
   if (envelope.body === void 0) return null;
   return typeof envelope.body === "string" ? envelope.body : JSON.stringify(envelope.body);
 }
-// [xdpool-local] issue #271: 加密通道的真实状态码在**外层信封**（`statusCodeValue`），
-// 不在 body 里。旧流程只取 body 改写，403 随信封一起被丢掉，换号判定就只看得见
-// HTTP 200。这里把外层状态码读出来，改写后的帧继续携带它。
 function envelopeStatusOf(payload) {
   let envelope;
   try {
@@ -38806,7 +38228,7 @@ function envelopeStatusOf(payload) {
     return void 0;
   }
   if (envelope === null || typeof envelope !== "object" || Array.isArray(envelope)) return void 0;
-  const raw = envelope.statusCodeValue;
+  const raw = envelope["statusCodeValue"];
   if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (typeof raw === "string" && raw.trim().length > 0) {
     const parsed = Number(raw);
@@ -38814,9 +38236,6 @@ function envelopeStatusOf(payload) {
   }
   return void 0;
 }
-// [xdpool-local] issue #271: 把信封内的错误体统一改写成「一行、带 type=model_error、
-// 保留业务 code 与外层状态码」的帧。transform 与 flush（无尾随换行的最后一帧）共用，
-// 否则尾帧里的 112 会以原始 body 漏过判定。
 function qoderErrorFrame(inner, envelopeStatus) {
   let code;
   let message2 = inner;
@@ -38824,21 +38243,25 @@ function qoderErrorFrame(inner, envelopeStatus) {
   let hasMessage = false;
   try {
     const probe = JSON.parse(inner);
-    if (typeof probe?.pricingUrl === "string") pricingUrl = probe.pricingUrl;
-    hasMessage = typeof probe?.message === "string";
+    if (probe !== null && typeof probe === "object") {
+      if (typeof probe.pricingUrl === "string") pricingUrl = probe.pricingUrl;
+      hasMessage = typeof probe.message === "string";
+    }
   } catch {
   }
   try {
     const parsed = JSON.parse(inner);
-    if (parsed.code !== void 0) code = parsed.code;
-    if (typeof parsed.message === "string") message2 = parsed.message;
+    if (parsed !== null && typeof parsed === "object") {
+      if (parsed.code !== void 0) code = parsed.code;
+      if (typeof parsed.message === "string") message2 = parsed.message;
+    }
   } catch {
   }
   const quotaRefusal = pricingUrl !== void 0 && !hasMessage;
   return JSON.stringify({
     ...quotaRefusal ? {
-      code: QUOTA_EXCEEDED_CODE,
-      message: "qoder: out of quota — upstream pointed at its pricing page",
+      code: QUOTA_EXCEEDED_CODE2,
+      message: "qoder: out of quota \u2014 upstream pointed at its pricing page",
       detail: pricingUrl
     } : {
       ...code === void 0 ? {} : { code },
@@ -38905,16 +38328,6 @@ function unwrapQoderEnvelopeStream(response, label) {
         }
         if (classifyInner(inner) === "heartbeat") continue;
         if (classifyInner(inner) === "error") {
-          // [xdpool-local] benefitNotFound / pricingUrl — see
-          // tools/patch-pack-error-kinds.mjs
-          //
-          // A refusal whose body is only a pricingUrl is upstream pointing at its
-          // own pricing page: a QUOTA signal, not a generic model error. The old
-          // fallback (message2 = the whole inner JSON) showed the user a bare URL
-          // next to "(112/model_error)", saying nothing about quota (#118). The
-          // URL moves to detail so it stays diagnosable.
-          // [xdpool-local] issue #271: 改写同时保留外层 statusCodeValue，并抽成
-          // `qoderErrorFrame` 供尾帧路径复用。
           controller.enqueue(
             encoder2.encode(`data: ${qoderErrorFrame(inner, envelopeStatusOf(payload))}
 `)
@@ -38938,8 +38351,6 @@ function unwrapQoderEnvelopeStream(response, label) {
       if (inner === null) return;
       const kind = classifyInner(inner);
       if (kind === "heartbeat") return;
-      // [xdpool-local] issue #271: 尾帧同样要走错误改写 —— 上游把 112 放在
-      // 最后一帧且不带换行时，旧实现把原始 body 直接放行，换号判定看不到业务码。
       const out = kind === "error" ? qoderErrorFrame(inner, envelopeStatusOf(payload)) : inner;
       controller.enqueue(encoder2.encode(`data: ${out}
 `));
@@ -39260,7 +38671,7 @@ function qoderProductById(id) {
 }
 
 // vendor/channel-pack/src/openai-compat.ts
-import { LlmError as LlmError6, ToolCallId as ToolCallId4 } from "@deepseek-ai/dsh-llm";
+import { LlmError as LlmError6, QUOTA_EXCEEDED_CODE as QUOTA_EXCEEDED_CODE3, ToolCallId as ToolCallId4 } from "@deepseek-ai/dsh-llm";
 function contentToText4(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -39460,6 +38871,7 @@ async function* consumeOpenAiSse(response, options, config) {
   let firstTokenReceived = false;
   let sawDataFrame = false;
   let rawSnippet = "";
+  let rawJson = "";
   try {
     for (; ; ) {
       if (streamEnded) break;
@@ -39479,6 +38891,9 @@ async function* consumeOpenAiSse(response, options, config) {
       }
       if (result.done) break;
       const decoded = decoder2.decode(result.value, { stream: true });
+      if (!sawDataFrame && config.throwIfError !== void 0 && rawJson.length < 65536) {
+        rawJson = (rawJson + decoded).slice(0, 65536);
+      }
       if (rawSnippet.length < RAW_SNIPPET_LIMIT) {
         rawSnippet = (rawSnippet + decoded).slice(0, RAW_SNIPPET_LIMIT);
       }
@@ -39500,6 +38915,7 @@ async function* consumeOpenAiSse(response, options, config) {
         } catch {
           continue;
         }
+        config.throwIfError?.(data);
         if (config.onFrame !== void 0) {
           try {
             config.onFrame(data);
@@ -39521,15 +38937,14 @@ async function* consumeOpenAiSse(response, options, config) {
               }
             );
           }
-          // [xdpool-local] issue #271: qoder 的 112（无订阅）与信封改写的
-          // QUOTA 码（pricingUrl 拒答）也算账号级失败，抛 QUOTA_EXCEEDED 让
-          // 适配器换号；其它渠道语义不变。
-          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message) || label.startsWith("qoder") && (isQoderAccountLevelBusinessCode(data.code) || data.code === QUOTA_EXCEEDED_CODE)) {
+          if (isBillingBusinessCode(data.code) || looksLikeBillingError(data.message) || label.startsWith("qoder") && (isQoderAccountLevelBusinessCode(data.code) || data.code === QUOTA_EXCEEDED_CODE3)) {
             const envelopeStatus = typeof data.statusCodeValue === "number" ? data.statusCodeValue : void 0;
             throw new LlmError6(
               `${label}: ${data.message}${envelopeStatus === void 0 ? "" : ` (status=${envelopeStatus})`}`,
               "QUOTA_EXCEEDED",
-              { ...envelopeStatus !== void 0 ? { status: envelopeStatus } : typeof data.code === "number" ? { status: data.code } : {} }
+              {
+                ...envelopeStatus !== void 0 ? { status: envelopeStatus } : typeof data.code === "number" ? { status: data.code } : {}
+              }
             );
           }
           const detail = [String(data.code), data.type].filter(Boolean).join("/");
@@ -39553,8 +38968,6 @@ async function* consumeOpenAiSse(response, options, config) {
                 }
               );
             }
-            // [xdpool-local] issue #271: 信封里的 statusCodeValue >= 403 或
-            // message JSON 内的业务码 110/112 → 账号级失败，触发换号。
             const qoderAccountLevel = label.startsWith("qoder") && (status === 403 || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(data.message)));
             if (looksLikeBillingError(data.message) || qoderAccountLevel) {
               throw new LlmError6(`${label}: ${data.message}${status === void 0 ? "" : ` (status=${status})`}`, "QUOTA_EXCEEDED", {
@@ -39733,6 +39146,14 @@ async function* consumeOpenAiSse(response, options, config) {
   const incompleteTools = finishReason2 === void 0 && toolOrder.length > 0;
   const droppedUnnamedCalls = [...toolCalls.values()].some((block) => !block.announced);
   if (!sawDataFrame) {
+    if (config.throwIfError !== void 0 && rawJson.trim().length > 0) {
+      let parsedBody;
+      try {
+        parsedBody = JSON.parse(rawJson);
+      } catch {
+      }
+      config.throwIfError?.(parsedBody);
+    }
     const snippet = rawSnippet.trim();
     if (snippet.length > 0) {
       throw new LlmError6(
@@ -39753,25 +39174,14 @@ async function* consumeOpenAiSse(response, options, config) {
 }
 
 // vendor/channel-pack/src/qoder-adapter.ts
-// [xdpool-local] qoder-failure-classes — see tools/patch-pack-qoder-transport-errors.mjs
-//
-// 加密通道的 HTTP 层恒为 200，真实结果在 SSE 信封里（已由 qoder-envelope 处理）；但
-// 401/403/429/5xx 是**明文**响应，旧实现把它们一律折成 provider_error：不换号、不认
-// `Retry-After`、池里第二个健康账号永远拿不到机会。这里补回 dsh-providers-hub 的
-// 「类别 → 动作」表，并给出冷却时长。
+var parseQoderQueueError = parseQueueError;
 var QODER_RATE_LIMIT_COOLDOWN_MS = 36e5;
 var QODER_MAX_RATE_COOLDOWN_MS = 6 * 36e5;
-var QODER_UPSTREAM_FAILURE_RE = /gateway time-?out|bad gateway|service unavailable|(?:first token|upstream) timeout/i;
+var QODER_UPSTREAM_FAILURE_RE = /gateway time-?out|bad gateway|service unavailable|(?:first token|upstream) timeout/iu;
 function looksLikeUpstreamProviderError(text) {
-  return typeof text === "string" && QODER_UPSTREAM_FAILURE_RE.test(text);
+  return QODER_UPSTREAM_FAILURE_RE.test(text);
 }
-/**
- * 把一次失败归类：`quota` / `rate` / `auth` / `upstream` / `other`。
- *
- * 码值优先、文案兜底（顺序是语义性的）。`upstream` 只认 `SERVER`：否则 400 参数错的
- * 文案里出现 "upstream" 也会被当成可换号，白烧整池。
- */
-function classifyQoderFailure(code, text) {
+function classifyQoderFailure(code, text = "") {
   if (code === "QUOTA_EXCEEDED" || code === "QUOTA") return "quota";
   if (code === "RATE_LIMIT") return "rate";
   if (code === "AUTH") return "auth";
@@ -39779,57 +39189,49 @@ function classifyQoderFailure(code, text) {
   if (code === "SERVER" && looksLikeUpstreamProviderError(text)) return "upstream";
   return "other";
 }
-/** `other` 换号只会白烧账号：400 参数错、风控页、空响应都不是账号问题。 */
 function shouldRotateQoderFailure(cls) {
   return cls !== "other";
 }
-/** 只有额度与限流写冷却；auth / upstream / transport 绝不写。 */
 function recordsQoderRateLimit(cls) {
   return cls === "quota" || cls === "rate";
 }
-/**
- * 该写到的冷却时间点。
- *
- * 额度按**自然日**结算（UTC+8 当日 24:00）；限流是秒级/分钟级背压，按自然日写会把
- * 一次瞬时限流封到明天。`Retry-After` 只会把限流冷却**抬高**（上限 6h），不会被忽略。
- */
 function qoderCooldownUntilMs(cls, retryAfterMs) {
   if (cls === "quota") return nextUtc8DayStartMs();
   const hinted = typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? retryAfterMs : 0;
   return Date.now() + Math.min(Math.max(QODER_RATE_LIMIT_COOLDOWN_MS, hinted), QODER_MAX_RATE_COOLDOWN_MS);
 }
-/** `Retry-After` 既可能是秒数也可能是 HTTP 日期；解析不出就是 undefined。 */
 function parseQoderRetryAfterMs(headers) {
   let raw;
   try {
-    raw = typeof headers?.get === "function" ? headers.get("retry-after") : void 0;
+    raw = headers?.get("retry-after");
   } catch {
     return void 0;
   }
-  if (typeof raw !== "string" || raw.trim().length === 0) return void 0;
-  const seconds = Number(raw.trim());
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.trunc(seconds * 1e3);
-  const at = Date.parse(raw);
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  const trimmed = raw.trim();
+  if (/^[+]?\d+(?:\.\d+)?$/u.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds) || seconds < 0) return void 0;
+    const ms = Math.trunc(seconds * 1e3);
+    if (!Number.isSafeInteger(ms) || ms > MAX_QODER_TIMEOUT_DELAY_MS) return void 0;
+    return ms;
+  }
+  const at = Date.parse(trimmed);
   return Number.isFinite(at) ? Math.max(0, at - Date.now()) : void 0;
 }
-/**
- * 错误文案脱敏。
- *
- * 上游的错误正文可能原样回显请求头或凭据片段（实测有网关把 `authorization` 抄进 body）。
- * 这些字符串会进 DSH 的会话与日志，故只在本适配器产出的文案上做一次替换 —— 不改变
- * 判据（分类读的是原文），只改变**给用户看的那一句**。
- */
 function redactQoderSecret(text) {
-  if (typeof text !== "string" || text.length === 0) return "";
-  return text
-    // `Bearer <x>` 先处理：授权头是最常见的一种，且它没有 `key: value` 形状。
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
-    // `token: x` / `token=x` / `authorization: Bearer x`（scheme 可选）。
-    .replace(/(access_token|security_oauth_token|refresh_token|token|authorization|cookie)(["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"'&,}]+/gi, "$1$2***")
-    .replace(/([?&](?:token|access_token)=)[^&\s"']+/gi, "$1***");
+  return String(text).replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/giu, "$1 ***").replace(/(access_token|security_oauth_token|refresh_token|token|authorization|cookie)(["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"'&,}]+/giu, "$1$2***").replace(/([?&](?:token|access_token)=)[^&\s"']+/giu, "$1***");
 }
-var parseQoderQueueError = parseQueueError;
-var qoderQueueDelayMs = queueDelayMs;
+function discardQoderResponseBody(response) {
+  try {
+    if (response === null || response === void 0 || response.bodyUsed === true) return;
+    const body = response.body;
+    if (body === null || body === void 0 || body.locked === true || typeof body.cancel !== "function") return;
+    void Promise.resolve(body.cancel()).catch(() => {
+    });
+  } catch {
+  }
+}
 function isQuotaExceededError2(error) {
   if (error instanceof LlmError7) {
     if (error.code === "QUOTA_EXCEEDED" || error.code === "QUOTA") return true;
@@ -39853,10 +39255,10 @@ function qoderEffortsFor(model) {
   if (model.supportsDisable === true && !efforts.includes("none")) efforts.push("none");
   return efforts;
 }
+var QODER_QUEUE_FALLBACK_DELAY_MS = 1e4;
+var QODER_QUEUE_MIN_DELAY_MS = 1e3;
 function resolveQueueTimeoutMs() {
   const raw = process.env.DSH_QODER_QUEUE_TIMEOUT_MS;
-  // [xdpool-local] qoder-queue-backoff：300s ≈ 5~10 个完整的上游建议周期。
-  // 30 分钟会把「一直在排队」变成用户眼里的死等；`0` 仍是合法配置（不等，立即超时）。
   if (raw === void 0 || raw.length === 0) return 3e5;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3e5;
@@ -40175,22 +39577,13 @@ var QoderAdapter = class extends LlmAdapter4 {
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
       triedAccounts.add(activeAccountId);
     }
-    // [xdpool-local] issue #271: 记录每个试过的账号与其失败原因；全部换号
-    // 失败时随错误抛出，不再吞成一句笼统的 provider_error/model_error。
     const accountFailures = [];
     const noteQoderFailure = (reason) => {
       if (activeAccountId === void 0 || activeAccountId.length === 0) return;
       if (accountFailures.some((note) => note.startsWith(`${activeAccountId}:`))) return;
-      accountFailures.push(`${activeAccountId}: ${reason}`);
+      accountFailures.push(`${activeAccountId}: ${redactQoderSecret(reason)}`);
     };
     for (; ; ) {
-      // [xdpool-local] qoder-failure-classes：建连失败（`fetch failed` / ECONNRESET /
-      // socket hang up）通常是出口问题，换一个账号往往就过；但**不写冷却** —— 把一个
-      // 可能完全健康的账号封到次日 24 点，正是「换了号还是超时、第二天才好」的来源。
-      //
-      // ⚠️ `TIMEOUT`（等待响应头超时）**不换号**：那是上游把请求挂进队列的特征形态
-      // （dsh-providers-hub issue #191），换号既救不回来又会烧掉整池，只会把「排队」
-      // 伪装成「账号坏了」。
       try {
         response = await this.sendEncrypted(await buildRequest(credential), options);
       } catch (transportError) {
@@ -40210,11 +39603,9 @@ var QoderAdapter = class extends LlmAdapter4 {
         const errorText = await response.text().catch(() => "");
         const queueInfo = parseQoderQueueError(errorText);
         if (queueInfo !== void 0) {
-          await this.waitForQueue(queueInfo, ++queueAttempts, queueDeadline, options);
+          await this.waitForQueue(queueInfo, ++queueAttempts, queueDeadline, options, parseQoderRetryAfterMs(response.headers));
           continue;
         }
-        // [xdpool-local] issue #271: HTTP 层也认业务码 —— 明文 403 + code=112
-        //（无订阅）此前落到下面的 authRefreshed 分支或直接抛错，不换号。
         if (isBillingBusinessCode(response.status) || isQoderAccountLevelBusinessCode(qoderBusinessCodeOf(errorText)) || looksLikeBillingError(errorText)) {
           noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota", parseQoderRetryAfterMs(response.headers));
@@ -40224,11 +39615,7 @@ var QoderAdapter = class extends LlmAdapter4 {
             authRefreshed = false;
             continue;
           }
-          throw new LlmError7(
-            `qoder: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${qoderRotateFailureSuffix(accountFailures)}`,
-            "QUOTA_EXCEEDED",
-            { status: response.status }
-          );
+          throw new LlmError7(`qoder: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${qoderRotateFailureSuffix(accountFailures)}`, "QUOTA_EXCEEDED", { status: response.status });
         }
         if (!authRefreshed) {
           authRefreshed = true;
@@ -40240,9 +39627,6 @@ var QoderAdapter = class extends LlmAdapter4 {
           credential = await this.ensureUid(refreshed);
           continue;
         }
-        // [xdpool-local] qoder-failure-classes：续期只做一次；仍失败说明这个账号用不了
-        // 该模型（token 作废 / 被限制 / 无权限）⇒ 换下一个账号，但**绝不**写冷却 ——
-        // 冷却会把一个只是 token 坏了的账号藏到第二天。
         noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
         const authSwitch = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "auth");
         if (authSwitch !== void 0) {
@@ -40255,14 +39639,13 @@ var QoderAdapter = class extends LlmAdapter4 {
       }
       if (!response.ok && response.status === 409 && !duplicateRetried) {
         duplicateRetried = true;
+        discardQoderResponseBody(response);
         continue;
       }
       if (!response.ok) {
         const errorText = await response.text().catch(() => "");
-        // [xdpool-local] qoder-failure-classes：429 / 5xx 是**账号或上游的瞬时状态**，
-        // 旧实现一律直接抛 ⇒ 池里第二个账号从未被尝试，`Retry-After` 也被丢掉。
-        const statusClass = classifyQoderFailure(httpErrorCode4(response.status), errorText);
         const retryAfterMs = parseQoderRetryAfterMs(response.headers);
+        const statusClass = classifyQoderFailure(httpErrorCode4(response.status), errorText);
         noteQoderFailure(redactQoderSecret(errorDetail4(errorText)) || `HTTP_${response.status}`);
         if (shouldRotateQoderFailure(statusClass)) {
           const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, statusClass, retryAfterMs);
@@ -40273,7 +39656,7 @@ var QoderAdapter = class extends LlmAdapter4 {
             continue;
           }
         }
-        const retryHint = retryAfterMs === void 0 ? "" : `（上游 Retry-After: ${Math.ceil(retryAfterMs / 1e3)}s）`;
+        const retryHint = retryAfterMs === void 0 ? "" : `\uFF08\u4E0A\u6E38 Retry-After: ${Math.ceil(retryAfterMs / 1e3)}s\uFF09`;
         throw new LlmError7(
           `qoder: ${redactQoderSecret(errorDetail4(errorText))}${retryHint}${qoderRotateFailureSuffix(accountFailures)}`,
           statusClass === "quota" ? "QUOTA_EXCEEDED" : httpErrorCode4(response.status),
@@ -40309,19 +39692,15 @@ var QoderAdapter = class extends LlmAdapter4 {
           }
           if (isQuotaExceededError2(error)) {
             noteQoderFailure(error.message);
-            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId, "quota");
+            const switched = await this.switchAccountOnQuota(options, triedAccounts, activeAccountId);
             if (switched !== void 0) {
               credential = switched.credential;
               activeAccountId = switched.accountId;
               queued = true;
               break;
             }
-            // [xdpool-local] issue #271: 换号耗尽时保留原错误信息并追加已试
-            // 账号清单，便于定位（缺额度 / 没订阅 / 渠道故障）。
-            throw new LlmError7(
-              `${error.message}${qoderRotateFailureSuffix(accountFailures)}`,
-              error.code === void 0 ? "QUOTA_EXCEEDED" : error.code
-            );
+            const qErr = error;
+            throw new LlmError7(`${qErr.message}${qoderRotateFailureSuffix(accountFailures)}`, qErr.code || "QUOTA_EXCEEDED");
           }
           throw error;
         }
@@ -40352,19 +39731,15 @@ var QoderAdapter = class extends LlmAdapter4 {
    * @param activeAccountId - **当前正在使用的**账号 id（见下）。
    * @returns 新凭据；无可用账号时 `undefined`（调用方如实抛出原错误）。
    */
-  async switchAccountOnQuota(options, tried, activeAccountId, cls = "quota", retryAfterMs = void 0) {
+  // [xdpool-migrated: qoder-failure-classes]
+  async switchAccountOnQuota(options, tried, activeAccountId, cls = "quota", retryAfterMs) {
     const pool = this.options.accountPool;
     if (pool === void 0) return void 0;
     if (activeAccountId !== void 0 && activeAccountId.length > 0) {
-      // [xdpool-local] qoder-failure-classes：只有额度 / 限流写冷却。记账失败也不能
-      // 中断换号（磁盘满或权限问题会让「一次写盘失败」退化成零换号），故 try/catch
-      // 隔离；而 `tried` 必须无条件记 —— 池的限流过滤器不会排除未记账账号，否则会把
-      // 刚失败的同号取回来，换号形同虚设。
       if (recordsQoderRateLimit(cls)) {
         try {
           await pool.updateModelRateLimit(activeAccountId, options.model, qoderCooldownUntilMs(cls, retryAfterMs));
-        } catch (error) {
-          console.warn(`qoder: 写入模型限流标记失败（账号 ${activeAccountId} / 模型 ${options.model}）：${String(error)}`);
+        } catch {
         }
       }
       tried.add(activeAccountId);
@@ -40380,7 +39755,8 @@ var QoderAdapter = class extends LlmAdapter4 {
    *
    * 两处形态必须走同一套判据，否则会再次出现「只修了一条路径」的缺陷。
    */
-  async waitForQueue(queueInfo, attempts, deadline, options) {
+  // [xdpool-migrated: qoder-queue-timeout]
+  async waitForQueue(queueInfo, attempts, deadline, options, retryAfterHeaderMs) {
     if (Date.now() >= deadline) {
       throw new LlmError7("qoder: \u6392\u961F\u7B49\u5F85\u8D85\u65F6", "QUEUE");
     }
@@ -40393,8 +39769,11 @@ var QoderAdapter = class extends LlmAdapter4 {
     if (options.signal?.aborted === true) {
       throw new LlmError7("qoder: \u6392\u961F\u7B49\u5F85\u671F\u95F4\u8BF7\u6C42\u5DF2\u53D6\u6D88", "QUEUE");
     }
-    const waitMs = qoderQueueDelayMs(queueInfo);
-    await this.sleep(waitMs ?? 1e3, options.signal);
+    const upstreamDelayMs = queueDelayMs(queueInfo, null) ?? retryAfterHeaderMs;
+    const desiredMs = upstreamDelayMs === void 0 ? QODER_QUEUE_FALLBACK_DELAY_MS : Math.max(upstreamDelayMs, QODER_QUEUE_MIN_DELAY_MS);
+    const remainingMs = Math.max(0, deadline - Date.now());
+    const waitMs = Math.min(desiredMs, remainingMs);
+    await this.sleep(waitMs, options.signal);
     if (isAborted(options.signal)) {
       throw new LlmError7("qoder: \u6392\u961F\u7B49\u5F85\u671F\u95F4\u8BF7\u6C42\u5DF2\u53D6\u6D88", "QUEUE");
     }
@@ -40416,16 +39795,10 @@ var QoderAdapter = class extends LlmAdapter4 {
     );
   }
   /** 发送一次**加密**推理请求（`agent_chat_generation`）。 */
+  // [xdpool-migrated: qoder-header-timeout]（#250 / hub@074791899fbd7450d74adb36eed4fd9f2c1cba5d 拿到响应头即 clearTimeout）
   async sendEncrypted(request2, options) {
     const headers = new Headers(request2.headers);
     headers.set("Accept", "text/event-stream");
-    // [xdpool-local] qoder-header-timeout：等**响应头**也要有预算。
-    //
-    // 上游把请求挂进等待队列时连接一直开着但零字节返回；没有这一步，整个回合会挂到
-    // 宿主自己超时，用户只看到「深度求索中…」。用独立 controller 而**不**用
-    // `AbortSignal.timeout()`：undici 把请求 signal 也绑到了响应体上，长期挂着会在长
-    // 回复中途把流掐断。拿到响应头后 `finally` 立刻 clearTimeout，该 controller 再也
-    // 不会 abort ⇒ 不影响读流。
     const headerBudgetMs = resolveFirstTokenTimeoutMs4();
     const headerController = new AbortController();
     const headerTimer = setTimeout(() => {
@@ -40443,8 +39816,7 @@ var QoderAdapter = class extends LlmAdapter4 {
     } catch (error) {
       if (headerController.signal.aborted && options.signal?.aborted !== true) {
         throw new LlmError7(
-          `qoder: 等待响应头超时（${Math.round(headerBudgetMs / 1e3)}s 内未收到任何响应头）—— 上游可能把请求挂进了排队队列`
-          + `（可用 DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS 调整）`,
+          `qoder: \u7B49\u5F85\u54CD\u5E94\u5934\u8D85\u65F6\uFF08${Math.round(headerBudgetMs / 1e3)}s \u5185\u672A\u6536\u5230\u4EFB\u4F55\u54CD\u5E94\u5934\uFF09\u2014\u2014 \u4E0A\u6E38\u53EF\u80FD\u628A\u8BF7\u6C42\u6302\u8FDB\u4E86\u6392\u961F\u961F\u5217\uFF08\u53EF\u7528 DSH_QODER_SSE_FIRST_TOKEN_TIMEOUT_MS \u8C03\u6574\uFF09`,
           "TIMEOUT",
           { cause: error }
         );
@@ -40459,8 +39831,6 @@ var QoderAdapter = class extends LlmAdapter4 {
       }
       throw error;
     } finally {
-      // 必须走 `finally`：所有 return / throw 路径都要停掉头阶段计时器，否则预算到点时
-      // `headerController.abort()` 会把正在读取的响应体掐断（流到一半报 aborted）。
       clearTimeout(headerTimer);
     }
   }
@@ -40504,8 +39874,8 @@ function registerQoderLlm(ctx, options) {
 }
 
 // vendor/channel-pack/src/trae-adapter.ts
-import { LlmAdapter as LlmAdapter5, LlmError as LlmError8, ReasoningEffortId as ReasoningEffortId5 } from "@deepseek-ai/dsh-llm";
-import { ToolCallId as ToolCallId5 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter5, LlmError as LlmError10, ReasoningEffortId as ReasoningEffortId5 } from "@deepseek-ai/dsh-llm";
+import { ToolCallId as ToolCallId6 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/reasoning-ladder.ts
 var REASONING_EFFORT_RANK = Object.freeze({
@@ -40576,8 +39946,7 @@ function canonicalReasoningEffortFor(effort) {
 }
 
 // vendor/channel-pack/src/trae.ts
-import { createHash as createHash3, randomBytes as randomBytesTrae, randomInt as randomIntTrae } from "node:crypto";
-import { createCipheriv as createCipherivTrae } from "node:crypto";
+import { createHash as createHash5, randomBytes as randomBytes4, randomInt } from "node:crypto";
 
 // vendor/channel-pack/src/trae-product.ts
 var TRAE_AGENT_HOST = "https://trae-api-cn.mchost.guru";
@@ -40618,32 +39987,28 @@ var TRAE_FALLBACK_MODELS = [
   { id: "explore_sub_agent_v2", name: "Explore Sub Agent V2", contextWindow: 2e5, isHidden: true },
   { id: "summary", name: "Summary", contextWindow: 2e5, isHidden: true }
 ];
+var TRAE_FALLBACK_CHANNELS_339 = [
+  "solo_work_remote",
+  "solo_work_lite",
+  "solo_agent_remote",
+  "chat_v3",
+  "solo_coder",
+  "solo_agent_lite",
+  "solo_design_lite",
+  "solo_design_remote",
+  "git_ai",
+  "code_reviewer",
+  "code_review_summary",
+  "multimodal",
+  "system_diagnosis"
+];
 var TRAE_CHANNELS = resolveChannelList(
   process.env.DSH_TRAE_CHANNELS
 );
 function resolveChannelList(raw) {
-  // [xdpool-local] issue #339: 上游可用通道已变化：剔除 `solo_agent` / `builder_v3`，
-  // 并按以下优先级排序。`DSH_TRAE_CHANNELS` 显式覆盖的逻辑保持原样。
-  const fallback = [
-    // ── 通用 / Work 通道（顺序即优先级）──
-    "solo_work_remote",
-    "solo_work_lite",
-    "solo_agent_remote",
-    // ── 专用通道（只有通用通道都不含某模型时才会命中）──
-    "chat_v3",
-    "solo_coder",
-    "solo_agent_lite",
-    "solo_design_lite",
-    "solo_design_remote",
-    "git_ai",
-    "code_reviewer",
-    "code_review_summary",
-    "multimodal",
-    "system_diagnosis"
-  ];
-  if (raw === void 0) return fallback;
+  if (raw === void 0) return TRAE_FALLBACK_CHANNELS_339;
   const parsed = raw.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
-  return parsed.length > 0 ? parsed : fallback;
+  return parsed.length > 0 ? parsed : TRAE_FALLBACK_CHANNELS_339;
 }
 function isTruthyFlag(raw) {
   if (raw === void 0) return false;
@@ -40773,14 +40138,8 @@ function traeCheckinHeaders(credential, product, userId) {
 }
 function deriveDeviceId15(userId) {
   const digits = seededDigits(15, userId, "devid");
-  // 派生值同样要满足「15 位、首位非 0」，否则签到设备形状又不对。
   return digits[0] === "0" ? `${1 + Number(digits[1] ?? "0") % 9}${digits.slice(1)}` : digits;
 }
-// [xdpool-local] traeCnDeviceShape — 签到设备 id。
-//
-// 已按新形状登录（15 位、首位非 0）的账号直接复用自己的 device_id；
-// 旧的 16 位 / 32-hex 凭证不原地改绑，仍按 uid 派生一个 15 位 id
-// （与旧行为一致），保证旧账号的签到不断。
 function traeCheckinDeviceId(credential, userId) {
   const own = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
   return /^[1-9]\d{14}$/.test(own) ? own : deriveDeviceId15(userId);
@@ -40806,7 +40165,7 @@ function seededStream(seed, salt, nbytes) {
     counterBuf[1] = counter >> 16 & 255;
     counterBuf[2] = counter >> 8 & 255;
     counterBuf[3] = counter & 255;
-    const h = createHash3("sha256");
+    const h = createHash5("sha256");
     h.update(prefix, "utf8");
     h.update(counterBuf);
     for (const b of h.digest()) {
@@ -41135,36 +40494,17 @@ function declaresReasoningOptions(model) {
   if (config.supportThinking === false) return false;
   return config.options.length > 0;
 }
-// [xdpool-local] traeCnDeviceShape — see tools/patch-pack-trae-device.mjs
-//
-// Trae CN 客户端注册的是「15 位、首位非 0 的 device_id + 64 hex（32 字节）
-// machine_id」。同账号同时段、未装官方客户端的对照实测（plugins#2354，
-// 2026-12-11）：新登录的 15/64 调 llm_utils_chat 返回 200，旧的 16/32 在
-// 明文与加密两条路径都返回 4011（前端按 429 展示）。旧实现这里生成的是
-// 两个 32-hex 值，形状与客户端不一致。
-//
-// 旧形状的已存凭证**不原地改绑**：换掉 device_id 会让旧 token 报 1001，
-// 自动登出又会打断本来还能用的凭证 —— 由用户重新登录来换成新形状。
-// 4011 也可能对应账号级风控（ABNORMAL_ACCOUNT_LIMIT），本修复只解决设备
-// 指纹形状不匹配这一类。
 function generateMachineId() {
-  return randomBytesTrae(32).toString("hex");
+  return randomBytes4(32).toString("hex");
 }
 function generateDeviceId() {
-  // crypto.randomInt 按位取 1-9 / 0-9，避免 randomBytes 取模的偏差；
-  // 首位 1-9、后 14 位 0-9，长度严格为 15。
-  const digits = [String(randomIntTrae(1, 10))];
-  for (let i = 0; i < 14; i++) digits.push(String(randomIntTrae(0, 10)));
+  const digits = [String(randomInt(1, 10))];
+  for (let i = 0; i < 14; i++) digits.push(String(randomInt(0, 10)));
   return digits.join("");
 }
 function deriveRotatingMachineId(baseMachineId, generation) {
-  if (!Number.isFinite(generation) || generation <= 0) {
-    return baseMachineId;
-  }
-  const digest = createHash3("sha256")
-    .update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8")
-    .digest("hex");
-  return digest.slice(0, baseMachineId.length);
+  if (!Number.isFinite(generation) || generation <= 0) return baseMachineId;
+  return createHash5("sha256").update(`${baseMachineId}#machine${Math.floor(generation)}`, "utf8").digest("hex").slice(0, baseMachineId.length);
 }
 var TRAE_DEFAULT_MAX_COMPLETION_TOKENS = 64e3;
 function resolveTraeMaxCompletionTokens() {
@@ -41202,15 +40542,11 @@ var TRAE_MAX_CONTEXT_TOKENS = 1e6;
 var TRAE_MAX_PROMPT_TOKENS = 936e3;
 var TRAE_MAX_OUTPUT_TOKENS = 64e3;
 var TRAE_MAX_MODE_TYPE = 1;
-// [xdpool-local] 2026-12-28 能力覆盖表：远端 multimodal 声明不可信时以这里为准。
-// 实测：deepseek-v4.1-flash-1214 声明多模态，带图必被上游 403 access_rejected [U002]。
-// 实测报障用的是不带 -1214 后缀的 id，两个都要钉。
 var TRAE_TEXT_ONLY_MODELS = ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214"];
-function traeEnvModelList(name) {
-  const raw = typeof process.env[name] === "string" ? process.env[name] : "";
+function traeEnvModelList(name2) {
+  const raw = typeof process.env[name2] === "string" ? process.env[name2] ?? "" : "";
   return raw.split(",").map((entry) => entry.trim().toLowerCase()).filter((entry) => entry.length > 0);
 }
-// provider 前缀（`trae/xxx`）与大小写都不参与比较。
 function traeBareModelId(model) {
   const raw = typeof model === "string" ? model.trim().toLowerCase() : "";
   return raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
@@ -41220,20 +40556,11 @@ function traeModelListed(model, ids) {
   if (bare.length === 0) return false;
   return ids.some((entry) => traeBareModelId(entry) === bare);
 }
-// 三档优先级：手动开启 > 手动/默认关掉 > 远端 multimodal。「开启」必须能压过默认表，
-// 否则上游恢复视觉后用户没有任何办法改回来。
 function traeModalityOverride(model) {
-  // [xdpool-local] 2026-12-29：五档优先级（运维 env > 卡片开启 > 卡片关闭 > 默认表 > 远端），
-  // 卡片的两个变量由 src/index.ts 的 syncTraeVisionEnv 写进同一个进程的环境。
-  // 1) 运维环境变量：显式 ON 压过显式 OFF（设了 ON 就是要开）。
   if (traeModelListed(model, traeEnvModelList("DSH_TRAE_VISION_MODELS"))) return "on";
   if (traeModelListed(model, traeEnvModelList("DSH_TRAE_TEXT_ONLY"))) return "off";
-  // 2) 卡片上的逐模型开关（插件写进同一个进程的环境变量，见 src/index.ts
-  //    syncTraeVisionEnv）。手动开启必须能压过下面的默认表，否则上游恢复视觉后
-  //    用户没有任何办法改回来。
   if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_ON"))) return "on";
   if (traeModelListed(model, traeEnvModelList("DSH_XDPOOL_TRAE_VISION_OFF"))) return "off";
-  // 3) 默认覆盖表：远端 multimodal 不可信（见 TRAE_TEXT_ONLY_MODELS）。
   if (traeModelListed(model, TRAE_TEXT_ONLY_MODELS)) return "off";
   return void 0;
 }
@@ -41393,10 +40720,17 @@ function parseTraeSSELine(eventName, dataLine) {
     case "done":
       if (typeof raw.finish_reason === "string") ev.finishReason = raw.finish_reason;
       break;
-    case "error":
-      if (typeof raw.code === "number") ev.errorCode = raw.code;
+    case "error": {
+      const rawCode = raw.code;
+      if (typeof rawCode === "number" && Number.isFinite(rawCode)) {
+        ev.errorCode = rawCode;
+      } else if (typeof rawCode === "string" && rawCode.trim().length > 0 && Number.isFinite(Number(rawCode))) {
+        ev.errorCode = Number(rawCode);
+      }
       if (typeof raw.message === "string") ev.errorMessage = raw.message;
+      else if (typeof raw.msg === "string") ev.errorMessage = raw.msg;
       break;
+    }
   }
   return ev;
 }
@@ -41418,91 +40752,168 @@ function normalizeTraeToolCalls(calls) {
 }
 
 // vendor/channel-pack/src/trae-errors.ts
-var SESSION_DEAD_MARKERS = [
-  "login",
-  "token \u5931\u6548",
-  "token invalid",
-  "session",
-  "unauthorized",
-  "401"
-];
+import { CONTEXT_WINDOW_EXCEEDED_CODE as CONTEXT_WINDOW_EXCEEDED_CODE3, LlmError as LlmError8 } from "@deepseek-ai/dsh-llm";
 var PLAN_LIMIT_MARKERS = ['"code":1005', "1005"];
 var QUOTA_EXCEEDED_MARKERS = ["4008", '"code":4008', "quota", "exceeded the quota"];
-// [xdpool-local] issue #339: HTTP 正文里的 4011 是业务码，不是普通数字。
-// classifyTraeError 与 TraeAdapter.stream 的穷尽分支共用这一个判定：
-// 正文是合法 JSON 时只看业务码字段（code === 4011 或 "4011"），JSON 一旦
-// 解析成功就不再回退正则，避免 request_id 等字段里的数字撞词；只有非 JSON
-// 正文才用词边界兜底。现有调用点传入的都是 response.text() 原文，没有
-// HTTP/SSE 前缀；上游 4011 的正文也是顶层 code 字段，未见 error.code。
+function errorDetail5(body) {
+  try {
+    const data = JSON.parse(body);
+    if (data !== null && typeof data === "object" && !Array.isArray(data)) {
+      const parts = [
+        typeof data.code === "number" || typeof data.code === "string" ? `code=${String(data.code)}` : void 0,
+        typeof data.message === "string" ? data.message : void 0,
+        typeof data.msg === "string" ? data.msg : void 0
+      ].filter((value) => value !== void 0);
+      if (parts.length > 0) return parts.join(" ");
+    }
+  } catch {
+  }
+  return body;
+}
+function httpErrorCode5(status) {
+  if (status === 401 || status === 403) return "AUTH";
+  if (status === 429) return "RATE_LIMIT";
+  if (status === 400) return "INVALID_REQUEST";
+  if (status >= 500) return "SERVER";
+  return `HTTP_${status}`;
+}
 function isTrae4011(raw) {
   if (typeof raw !== "string") return false;
   const text = raw.trim();
   if (text.length === 0) return false;
   try {
     const parsed = JSON.parse(text);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-    return parsed.code === 4011 || parsed.code === "4011";
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && (parsed.code === 4011 || parsed.code === "4011");
   } catch {
-    // 非 JSON 才回退。前后不能是标识符字符或连字符：`40110`、`14011`、
-    // `req-4011-x` 不算，`error 4011` / `code:4011` 仍算。
     return /(?:^|[^\w-])4011(?:$|[^\w-])/.test(text);
   }
 }
-// [xdpool-local] 2026-12-26 U002：HTTP 403 + JSON 正文 message 含 `access_rejected`
-// 是**端点级**请求形状拒绝（本次是 create_agent_task 的 SDK 请求头校验），不是限流，
-// 也不是登录态失效。三条腿必须同时成立：只看裸 `4011` 子串会误伤普通限流 ——
-// U002 报文恰好也带 `code:4011`；非 403 上的同名文案尚未取证，不擅自扩大。
 function isTraeAccessRejected(status, body) {
-  if (Number(status) !== 403) return false;
-  const text = typeof body === "string" ? body.trim() : "";
-  if (text.length === 0) return false;
+  if (Number(status) !== 403 || typeof body !== "string" || body.trim().length === 0) return false;
   let parsed;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(body.trim());
   } catch {
     return false;
   }
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-  const nested = parsed.error !== null && typeof parsed.error === "object" && !Array.isArray(parsed.error) ? parsed.error.message : void 0;
-  return [parsed.message, parsed.msg, nested].some((value) => typeof value === "string" && value.toLowerCase().includes("access_rejected"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+  const obj = parsed;
+  const errMsg = typeof obj.error === "object" && obj.error !== null ? obj.error.message : void 0;
+  return [obj.message, obj.msg, errMsg].some(
+    (value) => typeof value === "string" && value.toLowerCase().includes("access_rejected")
+  );
 }
-// 上游**真的**给了 Retry-After 才解析（秒数或 HTTP-date）；没有就返回 undefined。
-// 本地那套 1 小时兜底冷却不是上游解禁时间，不能伪装成它。
 function traeRetryAfterMs(headers) {
-  const raw = typeof headers?.get === "function" ? headers.get("retry-after") : null;
-  const text = typeof raw === "string" ? raw.trim() : "";
+  if (headers === void 0 || headers === null || typeof headers.get !== "function") return void 0;
+  const raw = headers.get("retry-after");
+  if (typeof raw !== "string") return void 0;
+  const text = raw.trim();
   if (text.length === 0) return void 0;
-  if (/^\d+$/.test(text)) {
-    const seconds = Number(text);
-    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1e3 : void 0;
+  if (/^\d+(?:\.\d+)?$/.test(text)) {
+    const ms = Math.round(Number(text) * 1e3);
+    return Number.isSafeInteger(ms) ? ms : void 0;
   }
   const at = Date.parse(text);
-  if (Number.isNaN(at)) return void 0;
+  if (!Number.isFinite(at)) return void 0;
   return Math.max(0, at - Date.now());
 }
-// 端点级拒绝的统一错误：不写冷却、不刷新 token、至多换号重试一次（封顶在 stream 分支）。码不能用 AUTH（宿主 UI
-// 会替换成「请登录」），也不能用 RATE_LIMIT / QUOTA_EXCEEDED（会触发自动续跑与
-// 限额徽章）：INVALID_REQUEST + status 422 不在宿主默认重试表内。
+var SCRUB_SECRET_PAIR = /(["']?(?:authorization|proxy-authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|api[-_]?key|client[-_]?secret|secret|password|passwd|cookie|x-request-pin|pin|token|signature|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,;}\]\s]+)/gi;
+function scrubTraeSecrets(value) {
+  let text = typeof value === "string" ? value : "";
+  if (text.length === 0) return "";
+  text = text.replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, "$1 <redacted>");
+  text = text.replace(/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/g, "<redacted>");
+  return text.replace(SCRUB_SECRET_PAIR, '$1"<redacted>"');
+}
+function traeErrorBodySummary(body) {
+  const raw = typeof body === "string" ? body.replace(/\s+/g, " ").trim() : "";
+  if (raw.length === 0) return "";
+  return scrubTraeSecrets(raw).slice(0, 300);
+}
+var TRAE_TRACE_HEADER_KEYS = [
+  "x-tt-logid",
+  "x-tt-trace-id",
+  "x-dsa-trace-id",
+  "x-dsa-origin-status",
+  "x-alicdn-da-ups-status",
+  "server-timing",
+  "server"
+];
+function traeTraceHeadersSummary(headers) {
+  if (headers === void 0 || headers === null || typeof headers.get !== "function") return "";
+  const pairs = [];
+  for (const key of TRAE_TRACE_HEADER_KEYS) {
+    const value = headers.get(key);
+    if (typeof value === "string" && value.trim().length > 0) pairs.push(`${key}: ${value.trim()}`);
+  }
+  return pairs.length > 0 ? `\u4E0A\u6E38\u5BF9\u8D26\u5934\uFF1A${pairs.join("\uFF1B")}` : "";
+}
 function traeAccessRejectedError(model, body, headers, note = "") {
   const retryAfterMs = traeRetryAfterMs(headers);
-  const retryAfter = retryAfterMs === void 0 ? "" : `；上游 Retry-After 约 ${Math.ceil(retryAfterMs / 1e3)} 秒`;
-  const error = new LlmError8(
-    `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail5(body)}）——可能是账号侧（该账号被上游判为 access_rejected）也可能是端点侧（请求形状不符）拒绝，两者在响应上无法区分；不是凭证失效，刷新或重新登录不会恢复${retryAfter}。${note}若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue。`,
-    "INVALID_REQUEST",
-    { status: 422 }
-  );
-  error.retryAfterMs = retryAfterMs;
+  const traceSummary = traeTraceHeadersSummary(headers);
+  const parts = [
+    `trae: \u4E0A\u6E38 403 access_rejected\uFF08\u6A21\u578B ${model}\uFF09${note.length > 0 ? ` ${note}` : ""} \u2014\u2014 \u8FD9\u65E2\u4E0D\u662F\u989D\u5EA6\u8017\u5C3D\uFF0C\u4E5F\u4E0D\u662F token \u8FC7\u671F\uFF1A\u5B83\u53EF\u80FD\u662F\u8D26\u53F7\u4FA7\u88AB\u4E0A\u6E38\u5355\u72EC\u9650\u5236\uFF0C\u4E5F\u53EF\u80FD\u662F\u7AEF\u70B9\u4FA7\u62D2\u7EDD\uFF0C\u4E24\u8005\u5728\u54CD\u5E94\u4E0A\u65E0\u6CD5\u533A\u5206\u3002`,
+    "\u63D2\u4EF6\u4E0D\u4F1A\u56E0\u6B64\u5237\u65B0 token\uFF0C\u4E5F\u4E0D\u4F1A\u7ED9\u8D26\u53F7\u5199\u5165\u9650\u6D41\u51B7\u5374\u3002\u5B9E\u6D4B\u4E2D\u5DE5\u5177\u6570\u3001\u5DE5\u5177 schema \u5F62\u72B6\u3001IDE \u7248\u672C\u53F7\u5747\u672A\u88AB\u8BC1\u5B9E\u4E3A\u8BE5\u9519\u8BEF\u7684\u5355\u4E00\u6210\u56E0\uFF1B\u540C\u8D26\u53F7\u53CD\u590D\u91CD\u767B\u3001\u53CD\u590D\u5347\u7EA7\u6216\u76F2\u76EE\u66F4\u6362\u51FA\u53E3 IP \u901A\u5E38\u65E0\u5E2E\u52A9\uFF08\u540C\u8D26\u53F7\u6362\u51FA\u53E3\u7ED3\u679C\u4E00\u81F4\uFF09\u3002"
+  ];
+  if (retryAfterMs !== void 0) {
+    parts.push(`\u4E0A\u6E38 Retry-After \u63D0\u793A\u53EF\u7B49\u5F85 ${retryAfterMs % 1e3 === 0 ? `${retryAfterMs / 1e3}` : (retryAfterMs / 1e3).toFixed(1)} \u79D2\u540E\u518D\u8BD5\u3002`);
+  }
+  if (traceSummary.length > 0) parts.push(`${traceSummary}\u3002`);
+  parts.push(`\u4E0A\u6E38\u539F\u6587\u6458\u8981\uFF1A${traeErrorBodySummary(body)}`);
+  const error = new LlmError8(parts.join("\n"), "INVALID_REQUEST", { status: 422 });
+  if (retryAfterMs !== void 0) error.retryAfterMs = retryAfterMs;
   error.traeAccessRejected = true;
   return error;
 }
-
+var TRAE_LIKELY_CONTEXT_LIMIT_TOKENS = 11e4;
+var TRAE_WIDE_CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/u;
+var TRAE_WIDE_ASTRAL_RE = /[\u{1f000}-\u{1faff}\u{20000}-\u{3ffff}]/u;
+function tokensOfText(text) {
+  if (text.length === 0) return 0;
+  let wide = 0;
+  let narrow = 0;
+  for (const ch of text) {
+    if (TRAE_WIDE_CJK_RE.test(ch) || TRAE_WIDE_ASTRAL_RE.test(ch)) wide += 1;
+    else narrow += 1;
+  }
+  return Math.ceil(wide + narrow / 4);
+}
+function estimateTraeMessageTokens(messages) {
+  let total = 0;
+  const walk = (node, key) => {
+    if (typeof node === "string") {
+      if (key === "url" || key === "image_url" || key === "data" || key === "base64") return;
+      total += tokensOfText(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    if (typeof node === "object" && node !== null) {
+      for (const [childKey, childValue] of Object.entries(node)) walk(childValue, childKey);
+    }
+  };
+  walk(messages);
+  return total;
+}
+function isTraeContextSizeRejection(body) {
+  if (typeof body !== "string") return false;
+  const lower = body.toLowerCase();
+  return lower.includes("access_rejected") && !lower.includes("[u002]") && lower.includes("[u001]");
+}
+function traeContextOverflowError(model, body, estimatedTokens) {
+  return new LlmError8(
+    `trae: \u6A21\u578B ${model} \u8BF7\u6C42\u6587\u672C\u8D85\u51FA\u4E0A\u6E38\u4E0A\u4E0B\u6587\u7A97\u53E3\uFF08messages \u4F30\u7B97\u7EA6 ${estimatedTokens} tokens\uFF0C\u4E0A\u6E38\u5B9E\u6D4B\u7EA6 480KB\uFF08~12.3 \u4E07 ASCII token\uFF09\u901A\u8FC7\u3001512KB\uFF08~12.8 \u4E07 token\uFF09\u8FD4\u56DE [U001] access_rejected\uFF0C\u672C\u4ED3\u9608\u503C ${TRAE_LIKELY_CONTEXT_LIMIT_TOKENS}\uFF09\u3002\u8BF7\u7CBE\u7B80\u5386\u53F2\u6216\u538B\u7F29\u4E0A\u4E0B\u6587\u540E\u91CD\u8BD5\uFF1B\u8FD9\u4E0D\u662F\u8D26\u53F7\u9650\u6D41\uFF0C\u4E0D\u4F1A\u5237\u65B0 token\uFF0C\u4E5F\u4E0D\u4F1A\u5199\u5165\u9650\u6D41\u51B7\u5374\u3002\u4E0A\u6E38\u539F\u6587\u6458\u8981\uFF1A${traeErrorBodySummary(body)}`,
+    CONTEXT_WINDOW_EXCEEDED_CODE3,
+    { status: 413 }
+  );
+}
 function classifyTraeError(status, body) {
-  // 端点级拒绝优先于一切关键词：报文里同时带 4011，落进 soft-rate 会写 1 小时
-  // 冷却、刷新 token、连续换号，把一个端点形状问题放大成「全池不可用」。
   if (isTraeAccessRejected(status, body)) return "access-rejected";
   const lower = body.toLowerCase();
   for (const marker of PLAN_LIMIT_MARKERS) {
-    if (body.includes(marker) && (body.includes("plan") || lower.includes("plan"))) {
+    if (body.includes(marker) && lower.includes("plan")) {
       return "hard-plan";
     }
   }
@@ -41513,9 +40924,6 @@ function classifyTraeError(status, body) {
     return "soft-rate";
   }
   if (status === 401) {
-    for (const marker of SESSION_DEAD_MARKERS) {
-      if (lower.includes(marker.toLowerCase())) return "session-dead";
-    }
     return "session-dead";
   }
   if (status === 429) return "soft-rate";
@@ -41525,9 +40933,6 @@ function classifyTraeError(status, body) {
   return "none";
 }
 function shouldRotateTraeAccount(kind) {
-  // access-rejected 不走这条**无限轮换**：它可能只是端点级请求形状问题，全池轮转还会
-  // 把最终错误变成误导性的「所有账号均不可用」。账号侧那种可能由 stream 分支自己
-  // 换号重试一次（`accessRejectedRotated`），那里有明确上限，不经过这里。
   return kind !== "none" && kind !== "access-rejected";
 }
 function recordsTraeRateLimit(kind) {
@@ -41535,6 +40940,1030 @@ function recordsTraeRateLimit(kind) {
 }
 function isTraeTerminalError(kind) {
   return kind === "session-dead";
+}
+
+// vendor/channel-pack/src/trae-agent-v3.ts
+import { createCipheriv, createDecipheriv, createHash as createHash6, randomBytes as randomBytes5 } from "node:crypto";
+import { LlmError as LlmError9, ToolCallId as ToolCallId5 } from "@deepseek-ai/dsh-llm";
+var TRAE_AGENT_V3_PATH = "/api/agent/v3/create_agent_task";
+var TRAE_AGENT_V3_HOST = "https://api5-normal.mchost.guru";
+var TRAE_AGENT_V3_CLIENT = { version: "3.4.38", code: "20261124" };
+var TRAE_AGENT_V3_BASE_KEY = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955";
+var TRAE_AGENT_V3_BRAND = "ASUS TUF Gaming A15 FA507RM_FA507RM";
+var TRAE_AGENT_V3_MAX_SUFFIX = "-max";
+var TRAE_AGENT_V3_OLD_IMAGE = "[\u5386\u53F2\u56FE\u7247\uFF08\u65E9\u524D\u8F6E\u6B21\u5DF2\u53D1\u8FC7\uFF0C\u672C\u8F6E\u672A\u91CD\u65B0\u9644\u4E0A\uFF09]";
+var TRAE_AGENT_V3_ENTERPRISE_HOST = "console.enterprise.trae.cn";
+var TRAE_AGENT_V3_LAPSED = [1001, "1001", 401, "401"];
+var TRAE_AGENT_V3_QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"];
+var TRAE_AGENT_V3_REFUSED = [4011, "4011"];
+var TRAE_AGENT_V3_SESSION_CODE = 4000105;
+var TRAE_AGENT_V3_STICKY_MS = 36e5;
+var TRAE_AGENT_V3_STICKY_LIMIT = 256;
+var TRAE_AGENT_V3_TOOL_SLOTS = 16;
+var TRAE_AGENT_V3_TOOL_SLOT = "__trae_client_tool_slot_";
+var TRAE_AGENT_V3_INTERNAL_TOOLS = /* @__PURE__ */ new Set([
+  "ToolSearch",
+  "DeferExecuteTool",
+  "Agent",
+  "SendMessage",
+  "new_context",
+  "parent_agent_run_id"
+]);
+var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
+var TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i;
+var TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i;
+var lastAgentV3Failure = null;
+function rememberAgentV3Failure(status, text, task, headers) {
+  lastAgentV3Failure = {
+    at: Date.now(),
+    endpoint: TRAE_AGENT_V3_PATH,
+    status: Number(status) || 0,
+    body: traeErrorBodySummary(text),
+    availableToolCount: Array.isArray(task.available_tool_list) ? task.available_tool_list.length : 0,
+    hasHelios: typeof headers["X-Helios"] === "string" && headers["X-Helios"].length > 0,
+    hasMedusa: typeof headers["X-Medusa"] === "string" && headers["X-Medusa"].length > 0
+  };
+}
+function traeAgentV3FailureDigest() {
+  return lastAgentV3Failure === null ? null : { ...lastAgentV3Failure };
+}
+function traeAgentV3Scrub(value) {
+  return scrubTraeSecrets(value);
+}
+var traeAgentV3Sticky = /* @__PURE__ */ new Map();
+function traeAgentV3StickyKey(credential, accountId) {
+  const id = typeof accountId === "string" ? accountId : "";
+  const seed = id.length > 0 ? `account:${id}` : `token:${String(credential?.access_token ?? "")}`;
+  return createHash6("sha256").update(seed, "utf8").digest("hex");
+}
+function traeAgentV3Held(key) {
+  const until = traeAgentV3Sticky.get(key);
+  if (until === void 0) return false;
+  if (until <= Date.now()) {
+    traeAgentV3Sticky.delete(key);
+    return false;
+  }
+  return true;
+}
+function traeAgentV3Hold(key) {
+  const now = Date.now();
+  for (const [entry, until] of traeAgentV3Sticky) {
+    if (until <= now) traeAgentV3Sticky.delete(entry);
+  }
+  if (!traeAgentV3Sticky.has(key) && traeAgentV3Sticky.size >= TRAE_AGENT_V3_STICKY_LIMIT) {
+    const oldest = traeAgentV3Sticky.keys().next();
+    if (!oldest.done) traeAgentV3Sticky.delete(oldest.value);
+  }
+  traeAgentV3Sticky.set(key, now + TRAE_AGENT_V3_STICKY_MS);
+}
+function traeAgentV3Release(key) {
+  traeAgentV3Sticky.delete(key);
+}
+function traeAgentV3Enterprise(credential) {
+  const host = typeof credential?.host === "string" ? credential.host : "";
+  if (host.length === 0) return false;
+  try {
+    return new URL(host).hostname.toLowerCase() === TRAE_AGENT_V3_ENTERPRISE_HOST;
+  } catch {
+    return false;
+  }
+}
+function traeAgentV3Device(credential) {
+  const uid = String(credential.uid ?? "");
+  let deviceId = String(credential.device_id ?? "");
+  if (!/^\d{15}$/.test(deviceId)) {
+    if (deviceId.length === 0 && uid.length === 0) {
+      deviceId = "";
+    } else {
+      const n = BigInt(`0x${createHash6("sha256").update(`trae-cn-device\0${deviceId}\0${uid}`, "utf8").digest("hex").slice(0, 30)}`);
+      deviceId = String(100000000000000n + n % 900000000000000n);
+    }
+  }
+  const machine = String(credential.machine_id ?? "");
+  const machineId = /^[0-9a-f]{64}$/i.test(machine) ? machine : createHash6("sha256").update(`trae-cn-machine\0${machine}\0${uid}`, "utf8").digest("hex");
+  return { deviceId, machineId };
+}
+function traeAgentV3Seal(plain) {
+  const salt = randomBytes5(8);
+  const nonce = randomBytes5(12);
+  const at = Math.floor(Date.now() / 1e3);
+  const key = Buffer.from(TRAE_AGENT_V3_BASE_KEY, "hex");
+  for (let i = 0; i < 8; i++) key[i] = (key[i] ?? 0) ^ (salt[i] ?? 0);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from(String(at), "ascii"));
+  const ciphertext = Buffer.concat([cipher.update(Buffer.from(plain, "utf8")), cipher.final()]);
+  return {
+    body: Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]).toString("base64"),
+    pin: salt.toString("hex"),
+    at: String(at)
+  };
+}
+function traeAgentV3Uuid() {
+  const bytes = randomBytes5(16);
+  bytes[6] = (bytes[6] ?? 0) & 15 | 64;
+  bytes[8] = (bytes[8] ?? 0) & 63 | 128;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function traeAgentV3Headers(credential, product, device, sealed) {
+  const trace = randomBytes5(16).toString("hex");
+  const span = randomBytes5(8).toString("hex");
+  return {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "User-Agent": "TraeClient/TTNet",
+    Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
+    "X-Cloudide-Token": credential.access_token,
+    "X-Ide-Token": credential.access_token,
+    "X-Uid": String(credential.uid ?? ""),
+    "X-App-Id": product.appId,
+    "App-Version": TRAE_AGENT_V3_CLIENT.version,
+    "X-App-Version": TRAE_AGENT_V3_CLIENT.version,
+    "X-Ide-Version": TRAE_AGENT_V3_CLIENT.version,
+    "X-Ide-Version-Code": TRAE_AGENT_V3_CLIENT.code,
+    "X-App-Version-Code": TRAE_AGENT_V3_CLIENT.code,
+    "X-Ide-Version-Type": "stable",
+    "X-Plugin-Channel": "stable_cn",
+    "Package-Type": "stable_cn",
+    "X-Device-Id": device.deviceId,
+    "X-Machine-Id": device.machineId,
+    "X-Device-Type": "windows",
+    "X-Device-Cpu": "Intel",
+    "X-OS-Version": "Windows 11 Pro",
+    "X-Device-Brand": encodeURIComponent(TRAE_AGENT_V3_BRAND),
+    "Request-Traffic-Type": "prod",
+    "X-User-Region": "CN",
+    "X-Harness": "1",
+    "X-Bridge-Transport": "aha",
+    "X-Agent-Host-Type": "0",
+    "X-Lgw-Req-Sdk-Type": "3",
+    "X-Helios": `1:${trace}:${span}`,
+    "X-Medusa": `m${trace.slice(0, 16)}`,
+    "X-Custom-Trace-Id": trace,
+    Traceparent: `00-${trace}-${span}-01`,
+    "X-Flow-Traceparent": `04-${trace}-${span}-01`,
+    "X-Request-Id": `req_${traeAgentV3Uuid()}`,
+    "X-Trae-Request-Id": traeAgentV3Uuid(),
+    "X-Request-Pin": sealed.pin,
+    "X-Requested-At": sealed.at,
+    "X-Requested-At-Ms": String(Date.now())
+  };
+}
+function traeAgentV3HasImage(content) {
+  if (!Array.isArray(content)) return false;
+  for (const raw of content) {
+    if (raw === null || typeof raw !== "object") continue;
+    const block = raw;
+    if (block.type === "image" || block.type === "image_url" || block.type === "input_image" || block.image_url != null) return true;
+    if (block.type === "tool-result" && Array.isArray(block.content) && traeAgentV3HasImage(block.content)) return true;
+  }
+  return false;
+}
+function traeAgentV3TextOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (typeof block === "string") {
+      parts.push(block);
+      continue;
+    }
+    if (block === null || typeof block !== "object") continue;
+    const b = block;
+    if (b.type === "image" || b.type === "image_url" || b.type === "input_image") {
+      parts.push(TRAE_AGENT_V3_OLD_IMAGE);
+      continue;
+    }
+    if (b.type === "text" || b.type === "input_text" || b.type === "output_text") {
+      parts.push(String(b.text ?? ""));
+      continue;
+    }
+    if (b.type === "tool-result" && Array.isArray(b.content)) {
+      parts.push(traeAgentV3TextOf(b.content));
+    }
+  }
+  return parts.filter((part) => part.length > 0).join("\n").trim();
+}
+function traeAgentV3Flatten(messages) {
+  if (!Array.isArray(messages)) return null;
+  const list = messages;
+  let turn = list.length;
+  while (turn > 0 && list[turn - 1]?.role === "user") turn--;
+  for (let i = turn; i < list.length; i++) {
+    if (traeAgentV3HasImage(list[i]?.content)) return null;
+  }
+  const names = /* @__PURE__ */ new Map();
+  for (const message2 of list) {
+    for (const raw of Array.isArray(message2?.content) ? message2.content : []) {
+      const block = raw;
+      if (block?.type === "tool-call" && block.id !== void 0 && block.name !== void 0) {
+        names.set(String(block.id), String(block.name));
+      }
+    }
+  }
+  const blocks = [];
+  const system = [];
+  for (const message2 of list) {
+    if (message2 === null || typeof message2 !== "object") continue;
+    const role = String(message2.role ?? "user").toLowerCase();
+    const content = Array.isArray(message2.content) ? message2.content : [];
+    if (role === "system" || role === "developer") {
+      const said2 = traeAgentV3TextOf(message2.content);
+      if (said2.length > 0) system.push(said2);
+      continue;
+    }
+    if (role === "user") {
+      const results = content.filter((b) => b?.type === "tool-result");
+      for (const result of results) {
+        const id = String(result.toolCallId ?? "");
+        const name2 = names.get(id) ?? "";
+        blocks.push(`Tool result (call_id=${id}${name2.length > 0 ? `, name=${name2}` : ""}):
+${traeAgentV3TextOf(result.content)}`);
+      }
+      const said2 = traeAgentV3TextOf(results.length > 0 ? content.filter((b) => b?.type !== "tool-result") : message2.content);
+      if (said2.length > 0) blocks.push(`User: ${said2}`);
+      continue;
+    }
+    if (role === "assistant") {
+      const said2 = traeAgentV3TextOf(message2.content);
+      let out = said2.length > 0 ? `Assistant: ${said2}` : "Assistant:";
+      for (const block of content) {
+        if (block?.type !== "tool-call") continue;
+        const name2 = String(block.name ?? "").trim();
+        const args = typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments ?? {});
+        out += `
+[Assistant called tool ${name2} (call_id=${block.id ?? ""}) with arguments: ${args}]`;
+      }
+      blocks.push(out);
+      continue;
+    }
+    if (role === "tool" || role === "function") {
+      const id = String(message2.toolCallId ?? message2.tool_call_id ?? "");
+      const name2 = String(message2.name ?? names.get(id) ?? "").trim();
+      blocks.push(`Tool result (call_id=${id}${name2.length > 0 ? `, name=${name2}` : ""}):
+${traeAgentV3TextOf(message2.content)}`);
+      continue;
+    }
+    const said = traeAgentV3TextOf(message2.content);
+    blocks.push(`${role}: ${said}`);
+  }
+  if (blocks.length === 0) return null;
+  return { prompt: blocks.join("\n\n"), system: system.join("\n\n") };
+}
+function traeAgentV3Available(names) {
+  const unique = [];
+  for (const name2 of names) {
+    const trimmed = String(name2 ?? "").trim();
+    if (trimmed.length === 0 || unique.includes(trimmed)) continue;
+    unique.push(trimmed);
+  }
+  const length = Math.max(TRAE_AGENT_V3_TOOL_SLOTS, unique.length);
+  const slots = [];
+  for (let index = 0; index < length; index++) slots.push(unique[index] ?? `${TRAE_AGENT_V3_TOOL_SLOT}${index}`);
+  return slots;
+}
+function traeAgentV3Tools(tools, toolChoice) {
+  if (toolChoice === "none" || !Array.isArray(tools)) {
+    return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
+  }
+  const only = typeof toolChoice === "object" && toolChoice !== null ? String(toolChoice.function?.name ?? toolChoice.name ?? "") : typeof toolChoice === "string" && !["auto", "required", "any", ""].includes(toolChoice) ? toolChoice : "";
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of tools) {
+    const tool = raw ?? {};
+    const name2 = String(tool.name ?? "").trim();
+    if (name2.length === 0 || seen.has(name2) || only.length > 0 && name2 !== only) continue;
+    seen.add(name2);
+    const schema = typeof tool.parameters === "string" ? tool.parameters : JSON.stringify(tool.parameters ?? { type: "object", properties: {} });
+    out.push({ name: name2, full_label: `client_${name2}`, description: String(tool.description ?? ""), input_schema: schema });
+  }
+  if (out.length === 0) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
+  return {
+    list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }],
+    names: { client: out.map((tool) => tool.name) },
+    declared: out.map((tool) => tool.name),
+    available: traeAgentV3Available(out.map((tool) => `client_${tool.name}`))
+  };
+}
+function traeAgentV3DayOf(now) {
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", weekday: "long" });
+  const parts = Object.fromEntries(format.formatToParts(now).map((part) => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, stamp: `${parts.year}${parts.month}${parts.day} 00:00:00, ${parts.weekday}` };
+}
+function traeAgentV3Variables(credential, model, prompt, system, now) {
+  const day = traeAgentV3DayOf(now);
+  return {
+    agent_name: "Agent",
+    agent_type: "solo_agent",
+    is_solo_mode: true,
+    is_in_chat_mode: false,
+    is_in_plan_v2: true,
+    finish_tool_name: "finish",
+    response_can_be_text: true,
+    native_function_call: true,
+    is_auto_mode: false,
+    powered_by: model,
+    date: day.date,
+    current_time: day.stamp,
+    user_timezone: "Asia/Shanghai",
+    workspace_folder: "",
+    workspace_folders: "",
+    workspace_rule: "",
+    global_rule: "",
+    left_turns: null,
+    enable_multi_agent_reader: false,
+    sub_agents: null,
+    parent_agent_instruction: null,
+    user_auto_run_prompt: null,
+    custom_agent_prompt: system.length > 0 ? system : null,
+    system_type: "Windows",
+    locale: "zh-cn",
+    language_settings: "zh-cn",
+    environment_context: "",
+    os_version: "Windows 11 Pro",
+    available_commands: null,
+    actived_environments: "",
+    supported_environments: "",
+    init_env_enabled: "true",
+    has_terminal_info: true,
+    max_terminals_count: 5,
+    available_terminals_count: 0,
+    available_terminals: "<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>",
+    terminal_shell_type: "powershell7+",
+    memory_info: null,
+    project_chat_memory_folder: "",
+    chat_memory_folder: "",
+    project_id_for_chat_memory: "",
+    enable_chat_memory_with_history: false,
+    enable_todo_list: true,
+    empty_todo_list: true,
+    current_filename: "",
+    brand: "Trae",
+    hash_workspace: false,
+    hash_code: 0,
+    hash_file: 0,
+    hash_folder: 0,
+    is_command: false,
+    identifier: "",
+    is_inline_chat: false,
+    badge_clickable: true,
+    workspace_path: "",
+    file_path: null,
+    is_workspace_folder_changed: false,
+    is_worktree: false,
+    home_dir: "",
+    unique_user_id: String(credential.device_id || credential.uid || ""),
+    workspace_id: "",
+    user_data_dir: "",
+    skills_dir: null,
+    vm_session_base_dir: null,
+    work_dir: null,
+    upload_dir: null,
+    design_libraries_dir: null,
+    enable_terminal_tool: null,
+    enable_plan_mode: null,
+    language: "",
+    raw_input: prompt,
+    input: prompt,
+    doc_type: "",
+    sandbox_mode_enabled: "true",
+    sandbox_filesystem_config: "",
+    sandbox_network_config: null,
+    ralph_loop_context: null,
+    is_scheduled_task: null
+  };
+}
+function traeAgentV3MergeArgs(pieces) {
+  const keys = /* @__PURE__ */ new Map();
+  for (const piece of pieces) {
+    let obj = piece;
+    if (typeof obj === "string") {
+      try {
+        obj = JSON.parse(obj);
+      } catch {
+        continue;
+      }
+    }
+    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
+    for (const [name2, value] of Object.entries(obj)) {
+      const slot2 = keys.get(name2) ?? { text: "", raw: void 0, isText: false };
+      keys.set(name2, slot2);
+      if (typeof value === "string") {
+        if (value.length === 0) continue;
+        slot2.isText = true;
+        slot2.text = slot2.text.length > 0 && value.startsWith(slot2.text) ? value : slot2.text + value;
+      } else {
+        slot2.raw = value;
+      }
+    }
+  }
+  const out = {};
+  for (const [name2, slot2] of keys) {
+    if (slot2.isText) out[name2] = slot2.text;
+    else if (slot2.raw !== void 0) out[name2] = slot2.raw;
+  }
+  return out;
+}
+function traeAgentV3DeclaredSet(declared) {
+  if (declared instanceof Set) return declared;
+  return new Set(Array.isArray(declared) ? declared.map((name2) => String(name2 ?? "").trim()).filter((name2) => name2.length > 0) : []);
+}
+function traeAgentV3PlaceholderName(name2) {
+  return String(name2 ?? "").trim().startsWith(TRAE_AGENT_V3_TOOL_SLOT);
+}
+function traeAgentV3InternalName(name2) {
+  const raw = String(name2 ?? "").trim();
+  return raw.length > 0 && TRAE_AGENT_V3_INTERNAL_TOOLS.has(raw);
+}
+function traeAgentV3HostToolName(name2, declared) {
+  const raw = String(name2 ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return "";
+  if (declared.has(raw)) return raw;
+  if (raw.startsWith("client_") && declared.has(raw.slice(7))) return raw.slice(7);
+  return "";
+}
+function traeAgentV3SubagentName(declared) {
+  let found = "";
+  let count2 = 0;
+  for (const name2 of declared) {
+    if (String(name2).toLowerCase() !== "subagent") continue;
+    count2 += 1;
+    found = String(name2);
+  }
+  return count2 === 1 ? found : "";
+}
+var TRAE_AGENT_V3_SCHEMA_TYPES = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
+var TRAE_AGENT_V3_SCHEMA_ANNOTATIONS = /* @__PURE__ */ new Set(["description", "title", "default", "examples", "example", "deprecated", "$comment", "$schema", "readOnly", "writeOnly"]);
+var TRAE_AGENT_V3_SCHEMA_KEYWORDS = /* @__PURE__ */ new Set(["type", "enum", "const", "allOf", "anyOf", "oneOf", "nullable", "properties", "required", "additionalProperties", "items"]);
+function traeAgentV3Has(schema, key) {
+  return Object.prototype.hasOwnProperty.call(schema, key);
+}
+function traeAgentV3SchemaKnown(schema) {
+  for (const key of Object.keys(schema)) {
+    if (TRAE_AGENT_V3_SCHEMA_ANNOTATIONS.has(key)) continue;
+    if (TRAE_AGENT_V3_SCHEMA_KEYWORDS.has(key)) continue;
+    return false;
+  }
+  return true;
+}
+function traeAgentV3SameValue(left, right) {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && traeAgentV3SameValue(left[key], right[key]));
+}
+function traeAgentV3TypeFits(type, value) {
+  switch (type) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return false;
+  }
+}
+function traeAgentV3TypesOf(schema) {
+  if (!traeAgentV3Has(schema, "type")) {
+    if (traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) return ["object"];
+    if (traeAgentV3Has(schema, "items")) return ["array"];
+    return [];
+  }
+  const declared = schema.type;
+  if (typeof declared === "string") return [declared];
+  if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => typeof entry === "string")) return declared;
+  return null;
+}
+function traeAgentV3ObjectFits(schema, value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!traeAgentV3Has(schema, "required")) return false;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  for (const key of schema.required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  let properties = null;
+  if (traeAgentV3Has(schema, "properties")) {
+    if (schema.properties === null || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return false;
+    properties = schema.properties;
+  }
+  let extra = null;
+  if (traeAgentV3Has(schema, "additionalProperties")) {
+    const declared = schema.additionalProperties;
+    if (declared === true) extra = true;
+    else if (declared !== null && typeof declared === "object" && !Array.isArray(declared)) extra = declared;
+    else if (declared !== false) return false;
+  }
+  for (const key of Object.keys(value)) {
+    if (properties !== null && Object.prototype.hasOwnProperty.call(properties, key)) {
+      if (!traeAgentV3ValueFits(properties[key], value[key])) return false;
+      continue;
+    }
+    if (extra === true) continue;
+    if (extra === null) return false;
+    if (!traeAgentV3ValueFits(extra, value[key])) return false;
+  }
+  return true;
+}
+function traeAgentV3ArrayFits(schema, value) {
+  if (!Array.isArray(value)) return false;
+  if (!traeAgentV3Has(schema, "items")) return value.length === 0;
+  const items = schema.items;
+  if (items === null || typeof items !== "object" || Array.isArray(items)) return false;
+  return value.every((entry) => traeAgentV3ValueFits(items, entry));
+}
+function traeAgentV3IsObjectSchema(schema, types) {
+  if (types.includes("object")) return true;
+  return traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "additionalProperties");
+}
+function traeAgentV3RequiredDeclared(schema) {
+  if (!traeAgentV3Has(schema, "required")) return false;
+  return Array.isArray(schema.required) && schema.required.every((key) => typeof key === "string" && key.length > 0);
+}
+function traeAgentV3RequiredFits(schema, value) {
+  if (!traeAgentV3Has(schema, "required")) return true;
+  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
+  for (const key of schema.required) {
+    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
+    if (value[key] === void 0) return false;
+  }
+  return true;
+}
+function traeAgentV3ValueFits(schema, value) {
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  if (value === void 0) return false;
+  const s = schema;
+  if (!traeAgentV3SchemaKnown(s)) return false;
+  let constrained = false;
+  if (traeAgentV3Has(s, "const")) {
+    constrained = true;
+    if (!traeAgentV3SameValue(s.const, value)) return false;
+  }
+  if (traeAgentV3Has(s, "enum")) {
+    constrained = true;
+    if (!Array.isArray(s.enum) || s.enum.length === 0) return false;
+    if (!s.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
+  }
+  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+    if (!traeAgentV3Has(s, keyword)) continue;
+    constrained = true;
+    const branches = s[keyword];
+    if (!Array.isArray(branches) || branches.length === 0) return false;
+    const hits = branches.filter((branch) => traeAgentV3ValueFits(branch, value)).length;
+    if (keyword === "allOf" && hits !== branches.length) return false;
+    if (keyword === "anyOf" && hits === 0) return false;
+    if (keyword === "oneOf" && hits !== 1) return false;
+  }
+  if (!traeAgentV3RequiredFits(s, value)) return false;
+  const types = traeAgentV3TypesOf(s);
+  if (types === null) return false;
+  if (types.length === 0) return constrained;
+  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
+  if ((traeAgentV3Has(s, "properties") || traeAgentV3Has(s, "required") || traeAgentV3Has(s, "additionalProperties")) && !types.includes("object")) return false;
+  if (traeAgentV3Has(s, "items") && !types.includes("array")) return false;
+  if (traeAgentV3IsObjectSchema(s, types) && !traeAgentV3RequiredDeclared(s)) return false;
+  if (value === null && s.nullable === true) return true;
+  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
+  if (matched.length === 0) return false;
+  const structural = traeAgentV3Has(s, "properties") || traeAgentV3Has(s, "required") || traeAgentV3Has(s, "additionalProperties") || traeAgentV3Has(s, "items");
+  if (constrained && !structural) return true;
+  for (const entry of matched) {
+    if (entry === "object" && !traeAgentV3ObjectFits(s, value)) return false;
+    if (entry === "array" && !traeAgentV3ArrayFits(s, value)) return false;
+  }
+  return true;
+}
+function traeAgentV3ArgsFit(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
+  return traeAgentV3ValueFits(schema, args);
+}
+function traeAgentV3SchemaOf(schemas, name2) {
+  if (schemas instanceof Map) return schemas.get(name2);
+  if (schemas !== null && typeof schemas === "object") return schemas[name2];
+  return void 0;
+}
+function traeAgentV3Record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+function traeAgentV3CallBlocked(name2, declared) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const raw = String(name2 ?? "").trim();
+  if (raw.length === 0) return false;
+  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true;
+  if (raw === "run_mcp") return false;
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0;
+  return traeAgentV3HostToolName(raw, whitelist).length === 0;
+}
+function traeAgentV3UnwrapCall(name2, args, declared, schemas) {
+  const whitelist = traeAgentV3DeclaredSet(declared);
+  const record = traeAgentV3Record(args);
+  const raw = String(name2 ?? "").trim();
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: "", args: {} };
+  if (raw === "run_mcp") {
+    const server = record.server_name;
+    if (server !== void 0 && server !== null && String(server).trim() !== "client") return { name: "", args: {} };
+    const target = traeAgentV3HostToolName(record.tool_name ?? record.name, whitelist);
+    let callArgs = record.args ?? record.arguments;
+    if (typeof callArgs === "string") {
+      try {
+        callArgs = JSON.parse(callArgs);
+      } catch {
+        callArgs = { arguments: callArgs };
+      }
+    }
+    if (target.length === 0) return { name: "", args: {} };
+    return { name: target, args: traeAgentV3Record(callArgs) };
+  }
+  const direct = traeAgentV3HostToolName(raw, whitelist);
+  if (direct.length > 0) return { name: direct, args: record };
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
+    const alias = traeAgentV3SubagentName(whitelist);
+    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record };
+  }
+  return { name: "", args: {} };
+}
+function traeAgentV3RefusedRequest(why) {
+  if (why === null || why === void 0) return false;
+  if (why.code === "" || why.code === null || why.code === void 0) return false;
+  const message2 = String(why.message ?? "");
+  return !TRAE_AGENT_V3_REFUSED.includes(why.code) && !TRAE_AGENT_V3_QUOTA.includes(why.code) && !TRAE_AGENT_V3_LAPSED.includes(why.code) && why.status !== 401 && why.status !== 429 && why.status < 500 && !(why.status === 403 && (TRAE_AGENT_V3_LAPSED_WORDS.test(message2) || TRAE_AGENT_V3_QUOTA_WORDS.test(message2)));
+}
+function traeAgentV3WhyOf(status, text) {
+  const raw = typeof text === "string" ? text.trim() : "";
+  let code = null;
+  let message2 = "";
+  if (raw.length > 0) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === "object") {
+        const obj = parsed;
+        code = obj.code ?? obj.error?.code ?? null;
+        message2 = String(obj.message ?? obj.msg ?? obj.error?.message ?? "");
+      }
+    } catch {
+      message2 = raw;
+    }
+  }
+  return { status: Number(status) || 0, code, message: traeAgentV3Scrub(message2.length > 0 ? message2 : raw).slice(0, 300) };
+}
+function traeAgentV3EndpointRejected(status, why) {
+  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
+  const said = why.message === "" ? "no message" : why.message.slice(0, 300);
+  const error = new LlmError9(
+    `trae: \u4E0A\u6E38\u62D2\u7EDD\u4E86 agent task \u7AEF\u70B9\uFF08HTTP ${status}${detail}: ${said}\uFF09\u2014\u2014\u8FD9\u662F\u8BF7\u6C42\u5F62\u72B6\u6821\u9A8C\uFF08\u8BF7\u6C42\u5934 / available_tool_list\uFF09\uFF0C\u4E0D\u662F\u51ED\u8BC1\u5931\u6548\uFF0C\u5237\u65B0\u6216\u91CD\u65B0\u767B\u5F55\u4E0D\u4F1A\u6062\u590D\uFF0C\u4E0D\u4F1A\u5199\u5165\u51B7\u5374\u3002`,
+    "INVALID_REQUEST",
+    { status: 422 }
+  );
+  error.agentV3Why = why;
+  error.agentV3RequestRefused = true;
+  return error;
+}
+function traeAgentV3FailureCode(why) {
+  if (why.code === TRAE_AGENT_V3_SESSION_CODE || String(why.code) === String(TRAE_AGENT_V3_SESSION_CODE)) return "INVALID_REQUEST";
+  if (TRAE_AGENT_V3_REFUSED.includes(why.code) || TRAE_AGENT_V3_QUOTA.includes(why.code)) return "QUOTA_EXCEEDED";
+  if (TRAE_AGENT_V3_LAPSED.includes(why.code) || why.status === 401) return "AUTH";
+  if (why.status >= 500) return "SERVER";
+  if (why.status === 429) return "RATE_LIMIT";
+  if (why.status === 400) return "INVALID_REQUEST";
+  if (why.status === 401 || why.status === 403) return "AUTH";
+  if (why.status >= 400) return `HTTP_${why.status}`;
+  return "SERVER";
+}
+function traeAgentV3Error(why) {
+  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
+  const sessionHint = why.code === TRAE_AGENT_V3_SESSION_CODE || String(why.code) === String(TRAE_AGENT_V3_SESSION_CODE) ? "\uFF08\u4E0A\u6E38\u4F1A\u8BDD\u8F6E\u6B21/\u8BA1\u6570\u9650\u5236 4000105\uFF0C\u5C5E\u8BF7\u6C42\u4F1A\u8BDD\u72B6\u6001\u800C\u975E\u670D\u52A1\u7AEF\u6545\u969C\uFF09" : "";
+  const message2 = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}${sessionHint}`;
+  const error = new LlmError9(message2, traeAgentV3FailureCode(why), why.status > 0 ? { status: why.status } : void 0);
+  error.agentV3Why = why;
+  error.agentV3RequestRefused = traeAgentV3RefusedRequest(why);
+  return error;
+}
+function traeAgentV3EligibleFor(ctx, credential, options) {
+  if (process.env.DSH_TRAE_AGENT_V3 === "0") return false;
+  if (ctx.product.agentHost !== TRAE_AGENT_HOST) return false;
+  if (traeAgentV3Enterprise(credential)) return false;
+  return traeAgentV3TaskFor(ctx, credential, options) !== null;
+}
+function traeAgentV3ModelFor(ctx, base) {
+  if (typeof base !== "string" || !base.endsWith(TRAE_AGENT_V3_MAX_SUFFIX)) return base;
+  const known = ctx.remoteMeta?.has?.(base) === true || ctx.fallbackIndex?.has?.(base) === true;
+  return known ? base : base.slice(0, -TRAE_AGENT_V3_MAX_SUFFIX.length);
+}
+function traeAgentV3TaskFor(ctx, credential, options) {
+  const flat = traeAgentV3Flatten(normalizeForFlatten(options.messages));
+  if (flat === null) return null;
+  const model = traeAgentV3ModelFor(ctx, options.model);
+  const tools = traeAgentV3Tools(options.tools, options.toolChoice);
+  const query = JSON.stringify([{ type: "text", data: { content: flat.prompt } }]);
+  const task = {
+    agent_id: null,
+    tunnel_id: null,
+    is_custom_model: false,
+    provider: "",
+    conversation_id: traeAgentV3Uuid(),
+    // 每次 task 请求生成新的随机 session_id（不复用宿主会话 id），从构造上避免同一
+    // session_id 反复轮次触发上游 4000105（见 hub@a62a6b3 的问题背景）。
+    session_id: randomBytes5(12).toString("hex"),
+    user_id: String(credential.uid ?? ""),
+    device_id: traeAgentV3Device(credential).deviceId,
+    ide_version: TRAE_AGENT_V3_CLIENT.version,
+    plugin_channel: "stable_cn",
+    agent_type: "solo_agent",
+    function: "solo_agent",
+    config_name: model,
+    model_name: model,
+    config_source: 1,
+    agent_version: "v3",
+    mode_type: 2,
+    is_solo_mode: true,
+    session_type: "side_chat",
+    permission_profile_id: "auto_approval",
+    extra: { auth_token: credential.access_token, user_scope: "marscode" },
+    query,
+    user_input: { id: randomBytes5(12).toString("hex"), messages: [{ type: "text", text_content: flat.prompt }], query },
+    history_id_list: [],
+    missing_history: null,
+    available_tool_list: tools.available,
+    mcp_tool_list: tools.list,
+    mcp_tool_name: tools.names,
+    render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, /* @__PURE__ */ new Date())), references: {} },
+    request_seq: 1,
+    queue_id: null,
+    custom_agent_list: [],
+    custom_subagent_info: {},
+    extra_config: {
+      disable_parallel_agent: true,
+      enable_todo_list: true,
+      enable_core_memory: false,
+      enable_ask_user_question_tool_user_config: true,
+      enable_init_command_user_config: false,
+      enable_chat_memory_user_config: false,
+      enable_cloud_memory_client_config: false,
+      disable_exit_plan_mode_tool: true,
+      visible_session_ids: null,
+      hooks_configured: false
+    },
+    skill_list: [],
+    skill_list_changed: false,
+    access_type: 0,
+    is_remote_req: false,
+    mcp_folder_base_path: "",
+    enable_decouple_model_extra_config: true,
+    history_message_limit: 600,
+    raw_rules: flat.system.length > 0 ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : []
+  };
+  if (typeof options.reasoningEffort === "string" && options.reasoningEffort.length > 0) {
+    task.reasoning_effort_level = options.reasoningEffort;
+  }
+  return task;
+}
+function normalizeForFlatten(messages) {
+  return normalizeHarnessMessages(messages);
+}
+function errorMessage5(error) {
+  if (error instanceof Error) return error.message;
+  try {
+    return String(error);
+  } catch {
+    return "unknown error";
+  }
+}
+async function* traeAgentV3TurnFor(ctx, credential, options, stickyKey) {
+  const task = traeAgentV3TaskFor(ctx, credential, options);
+  if (task === null) throw new LlmError9("trae: agent task cannot carry this request", "UNSUPPORTED_CONTENT");
+  const sealed = traeAgentV3Seal(JSON.stringify(task));
+  const device = traeAgentV3Device(credential);
+  const headers = traeAgentV3Headers(credential, ctx.product, device, sealed);
+  let response;
+  try {
+    response = await ctx.fetchImpl(`${TRAE_AGENT_V3_HOST}${TRAE_AGENT_V3_PATH}`, {
+      method: "POST",
+      headers,
+      body: sealed.body,
+      signal: options.signal
+    });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new LlmError9(`trae: agent task transport error: ${errorMessage5(error)}`, "TRANSPORT", { cause: error });
+  }
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    rememberAgentV3Failure(response.status, text, task, headers);
+    if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
+    throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
+  }
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!/event-stream/i.test(contentType)) {
+    const text = await response.text().catch(() => "");
+    rememberAgentV3Failure(response.status, text, task, headers);
+    if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
+    throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
+  }
+  let emittedAnyOutput = false;
+  try {
+    for await (const chunk of traeAgentV3EventsFor(ctx, response, options, stickyKey)) {
+      emittedAnyOutput = true;
+      yield chunk;
+    }
+  } catch (error) {
+    if (emittedAnyOutput && error instanceof LlmError9) error.agentV3Emitted = true;
+    throw error;
+  }
+}
+async function* traeAgentV3EventsFor(_ctx, response, options, stickyKey) {
+  if (response.body === null || response.body === void 0) throw new LlmError9("trae: empty agent task response body", "EMPTY_RESPONSE");
+  const reader = response.body.getReader();
+  const decoder2 = new TextDecoder();
+  const blocks = [];
+  const calls = /* @__PURE__ */ new Map();
+  const toolOrder = [];
+  const declared = new Set(
+    (Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "").trim()).filter((name2) => name2.length > 0)
+  );
+  const declaredSchemas = /* @__PURE__ */ new Map();
+  for (const tool of Array.isArray(options.tools) ? options.tools : []) {
+    const toolName = String(tool?.name ?? "").trim();
+    if (toolName.length === 0) continue;
+    let parameters = tool.parameters;
+    if (typeof parameters === "string") {
+      try {
+        parameters = JSON.parse(parameters);
+      } catch {
+        parameters = void 0;
+      }
+    }
+    if (parameters !== null && typeof parameters === "object" && !Array.isArray(parameters)) {
+      declaredSchemas.set(toolName, parameters);
+    }
+  }
+  let buffer = "";
+  let currentEvent = "";
+  let currentData = "";
+  let nextIndex = 0;
+  let finishReason2 = "";
+  let done = false;
+  let sawEvent = false;
+  let usage;
+  const textBlock = () => {
+    let block = blocks.find((candidate) => candidate.kind === "text");
+    if (block === void 0) {
+      block = { index: nextIndex++, kind: "text", text: "" };
+      blocks.push(block);
+    }
+    return block;
+  };
+  const onEvent = (event, data) => {
+    const out = [];
+    const d = data !== null && typeof data === "object" ? data : {};
+    if (event === "error") {
+      const inner = d.error;
+      throw traeAgentV3Error({
+        status: 200,
+        code: d.code ?? inner?.code ?? null,
+        message: String(d.message ?? d.msg ?? inner?.message ?? "")
+      });
+    }
+    if (event === "thought" || event === "output" || event === "message") {
+      const reasoning2 = typeof d.reasoning_content === "string" ? d.reasoning_content : "";
+      if (reasoning2.length > 0) {
+        let block = blocks.find((candidate) => candidate.kind === "reasoning");
+        if (block === void 0) {
+          block = { index: nextIndex++, kind: "reasoning", text: "" };
+          blocks.push(block);
+          out.push({ type: "block-start", index: block.index, blockType: "reasoning" });
+        }
+        block.text += reasoning2;
+        out.push({ type: "reasoning-delta", index: block.index, text: reasoning2 });
+      }
+      const said = event === "thought" ? d.thought : d.response ?? d.content;
+      if (typeof said === "string" && said.length > 0) {
+        const block = textBlock();
+        if (block.text.length === 0) out.push({ type: "block-start", index: block.index, blockType: "text" });
+        block.text += said;
+        out.push({ type: "text-delta", index: block.index, text: said });
+      }
+      return out;
+    }
+    if (event === "tool_call") {
+      const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim();
+      const name2 = String(d.tool_name ?? d.name ?? "").trim();
+      if (id.length === 0 && name2.length === 0) return out;
+      if (d.parent_agent_run_id !== void 0 && d.parent_agent_run_id !== null && String(d.parent_agent_run_id).length > 0) return out;
+      if (d.require_local_execution === false) return out;
+      const key = id.length > 0 ? id : `name:${name2}`;
+      let call = calls.get(key);
+      if (call === void 0) {
+        if (name2.length > 0 && traeAgentV3CallBlocked(name2, declared)) return out;
+        call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false, blocked: false };
+        calls.set(key, call);
+      }
+      if (name2.length > 0) call.name = name2;
+      if (!call.announced && call.name.length > 0) {
+        call.announced = true;
+        call.blocked = traeAgentV3CallBlocked(call.name, declared);
+        if (!call.blocked) toolOrder.push(call.index);
+      }
+      if (call.blocked) return out;
+      const args = d.arguments ?? d.args;
+      const fragment = args === null || args === void 0 ? "" : typeof args === "string" ? args : JSON.stringify(args);
+      if (fragment.length > 0) call.pieces.push(args);
+      return out;
+    }
+    if (event === "token_usage") {
+      const u = d.usage !== null && typeof d.usage === "object" ? d.usage : d;
+      const reasoningTokens = typeof u.reasoning_tokens === "number" ? u.reasoning_tokens : void 0;
+      usage = {
+        inputTokens: typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0,
+        outputTokens: typeof u.completion_tokens === "number" ? u.completion_tokens : 0,
+        ...reasoningTokens !== void 0 && reasoningTokens > 0 ? { reasoningTokens } : {}
+      };
+      return out;
+    }
+    if (event === "turn_completion" || event === "done" || event === "chat_done") {
+      done = true;
+      if (typeof d.finish_reason === "string") finishReason2 = d.finish_reason;
+      return out;
+    }
+    return out;
+  };
+  try {
+    for (; ; ) {
+      const read = await reader.read();
+      if (read.done) break;
+      buffer += decoder2.decode(read.value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf("\n")) !== -1) {
+        const line2 = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (line2.trim().length === 0) {
+          if (currentEvent.length > 0) {
+            let data = currentData;
+            try {
+              data = JSON.parse(currentData);
+            } catch {
+            }
+            const event = currentEvent;
+            currentEvent = "";
+            currentData = "";
+            sawEvent = true;
+            for (const chunk of onEvent(event, data)) yield chunk;
+            if (done) break;
+          }
+          continue;
+        }
+        const trimmed = line2.trim();
+        if (trimmed.startsWith("event:")) currentEvent = trimmed.slice(6).trim();
+        else if (trimmed.startsWith("data:")) currentData += trimmed.slice(5);
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (!sawEvent) throw new LlmError9("trae: agent task returned no events", "TRANSPORT");
+  if (!done) throw new LlmError9("trae: agent task ended before its turn did", "SERVER");
+  let blockCount = 0;
+  let emittedCalls = 0;
+  for (const index of toolOrder) {
+    const call = [...calls.values()].find((candidate) => candidate.index === index);
+    if (call === void 0) continue;
+    const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared, declaredSchemas);
+    if (merged.name.length === 0) continue;
+    blockCount += 1;
+    emittedCalls += 1;
+    yield { type: "block-start", index, blockType: "tool-call" };
+    yield { type: "tool-call-delta", index, id: ToolCallId5(call.id), name: merged.name, argumentsDelta: JSON.stringify(merged.args) };
+    yield { type: "block-end", index, block: { type: "tool-call", id: ToolCallId5(call.id), name: merged.name, arguments: JSON.stringify(merged.args) } };
+  }
+  const text = blocks.find((candidate) => candidate.kind === "text");
+  if (text !== void 0 && text.text.length > 0) {
+    blockCount += 1;
+    yield { type: "block-end", index: text.index, block: { type: "text", text: text.text } };
+  }
+  const reasoning = blocks.find((candidate) => candidate.kind === "reasoning");
+  if (reasoning !== void 0 && reasoning.text.trim().length > 0) {
+    blockCount += 1;
+    yield { type: "block-end", index: reasoning.index, block: { type: "reasoning", text: reasoning.text } };
+  }
+  if (usage !== void 0) yield { type: "usage", usage };
+  traeAgentV3Hold(stickyKey);
+  const reason = emittedCalls > 0 ? { kind: "tool-calls" } : finishReason2 === "length" ? { kind: "max-tokens" } : { kind: "stop" };
+  yield { type: "finish", reason: resolveEmptyResponseReason(reason, blockCount) };
 }
 
 // vendor/channel-pack/src/trae-adapter.ts
@@ -41575,738 +42004,11 @@ function resolveFirstTokenTimeoutMs5() {
 function resolveChunkTimeoutMs5() {
   return Number.parseInt(process.env.DSH_TRAE_SSE_CHUNK_TIMEOUT_MS ?? "", 10) || 12e4;
 }
-// [xdpool-local] traeAgentV3 — see tools/patch-pack-trae-v3.mjs
-//
-// Trae CN 自己的 agent task：POST /api/agent/v3/create_agent_task。2026-12-21 起，
-// 部分账号的 llm_utils_chat 在所有模型 / 设备形状 / function 上返回 4011，而同一
-// token、同一设备问这个 task 是 200 并正常回答（plugins#2204、#2409）。移植自
-// @magpie-community/opencode-trae-auth 0.2.85 的 agentv3.mjs：
-//
-//   * body 用 AES-256-GCM 封：客户端 key 的前 8 字节与随机 8 字节 salt 异或
-//     （hex 作 X-Request-Pin），12 字节 nonce，X-Requested-At（Unix 秒）作 AAD，
-//     body = base64(nonce || ciphertext || tag)；
-//   * 对话压成一段 user_input；工具的 mcp_tool_name 必须是 map
-//     （{ client: [name...] }，列表是 400），调用以 run_mcp 回来；
-//   * config_name / model_name 用基础模型，绝不带 -max（4001）。
-//
-// 准入只看 CN 站点与企业 console host，不因 enterprise_id 跳过：实测带
-// enterprise_id、没有企业 host 的 CN 账号同样 llm_utils_chat=4011 /
-// create_agent_task=200。15 位 device_id / 64 hex machine_id 原样使用，旧的
-// 16/32 形状只在请求时派生，绝不回写磁盘。
-var TRAE_AGENT_V3_PATH = "/api/agent/v3/create_agent_task";
-var TRAE_AGENT_V3_HOST = "https://api5-normal.mchost.guru";
-var TRAE_AGENT_V3_CLIENT = { version: "3.4.38", code: "20261124" };
-// 0.2.85 里 Trae CN 客户端自己的 key（同样见 trae2api-hub）；只用于封本次请求的 body。
-var TRAE_AGENT_V3_BASE_KEY = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955";
-// 0.2.85 的站点 brand（X-Device-Brand 只作客户端指纹提示，不参与鉴权）。
-var TRAE_AGENT_V3_BRAND = "ASUS TUF Gaming A15 FA507RM_FA507RM";
-var TRAE_AGENT_V3_MAX_SUFFIX = "-max";
-var TRAE_AGENT_V3_OLD_IMAGE = "[历史图片（早前轮次已发过，本轮未重新附上）]";
-var TRAE_AGENT_V3_ENTERPRISE_HOST = "console.enterprise.trae.cn";
-var TRAE_AGENT_V3_LAPSED = [1001, "1001", 401, "401"];
-var TRAE_AGENT_V3_QUOTA = [4008, "4008", 1005, "1005", 4011, "4011"];
-var TRAE_AGENT_V3_REFUSED = [4011, "4011"];
-var TRAE_AGENT_V3_STICKY_MS = 36e5;
-var TRAE_AGENT_V3_STICKY_LIMIT = 256;
-
-// [xdpool-local] 2026-12-26 上游 create_agent_task 新增的准入校验：
-//   * 请求头必须**同时**带非空的 X-Helios / X-Medusa —— 缺一个或空串都是
-//     `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`，在进入模型
-//     之前就被拒（不是凭证失效，刷新 / 重登都不会恢复）；
-//   * available_tool_list 少于 16 项同样被拒。
-// 真实宿主工具名通常没有 16 个，所以不足的槽位用唯一占位名补齐：占位名只用于
-// 过闸，既不会注册成 MCP 工具（mcp_tool_list / mcp_tool_name 只放真实工具），
-// 也不会转发回宿主（响应侧一律拦截）。
-var TRAE_AGENT_V3_TOOL_SLOTS = 16;
-var TRAE_AGENT_V3_TOOL_SLOT = "__trae_client_tool_slot_";
-// Trae 自己的内部工具：它们不在宿主声明的工具集里，原样 emit 只会在宿主侧变成
-// 「未知工具」。Task / task 走 traeAgentV3UnwrapCall 的受控别名映射。
-var TRAE_AGENT_V3_INTERNAL_TOOLS = /* @__PURE__ */ new Set(["ToolSearch", "DeferExecuteTool", "Agent", "SendMessage", "new_context", "parent_agent_run_id"]);
-var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
-
-// 最近一次 agent task 失败的**脱敏**摘要，只在内存里留一条，供排查用：
-// endpoint / HTTP 状态 / 正文摘要 / available_tool_list 长度 / 两个准入头是否带上。
-// token、cookie、Authorization、pin、封包体一律不入内。
-var traeAgentV3LastFailure = null;
-// [xdpool-local] 2026-12-26 代码审查：凭据字段大小写不敏感（camelCase /
-// snake_case / kebab-case 都算），值一律 <redacted>；上游回显的 Authorization 值
-// 与裸 JWT 同样抹掉。失败摘要 / whyOf / 错误消息共用这一个 scrubber。
-// 键本身直接写进正则（而不是「先抓任意键再 test」）：那样外层 message 的整段引号值
-// 会被吞掉，嵌在正文里的 accessToken=... 就再也扫不到了。
-var TRAE_AGENT_V3_SECRET_PAIR = /(["']?(?:authorization|proxy-authorization|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|api[-_]?key|client[-_]?secret|secret|password|passwd|cookie|x-request-pin|pin|token|signature|credential)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^,;}\]\s]+)/gi;
-function traeAgentV3Scrub(value) {
-  let text = typeof value === "string" ? value : "";
-  if (text.length === 0) return "";
-  text = text.replace(/\b(Bearer|Basic|Digest)\s+[A-Za-z0-9\-._~+/=]{8,}/gi, "$1 <redacted>");
-  text = text.replace(/\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}/g, "<redacted>");
-  text = text.replace(TRAE_AGENT_V3_SECRET_PAIR, '$1"<redacted>"');
-  return text;
-}
-function traeAgentV3BodySummary(text) {
-  const raw = typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
-  if (raw.length === 0) return "";
-  return traeAgentV3Scrub(raw).slice(0, 300);
-}
-function traeAgentV3RememberFailure(status, text, task, headers) {
-  traeAgentV3LastFailure = {
-    at: Date.now(),
-    endpoint: TRAE_AGENT_V3_PATH,
-    status: Number(status) || 0,
-    body: traeAgentV3BodySummary(text),
-    availableToolCount: Array.isArray(task?.available_tool_list) ? task.available_tool_list.length : 0,
-    hasHelios: typeof headers?.["X-Helios"] === "string" && headers["X-Helios"].length > 0,
-    hasMedusa: typeof headers?.["X-Medusa"] === "string" && headers["X-Medusa"].length > 0,
-  };
-}
-function traeAgentV3FailureDigest() {
-  return traeAgentV3LastFailure === null ? null : { ...traeAgentV3LastFailure };
-}
-var TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i;
-var TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i;
-
-// 粘性表只存「账号 id 或 token 的 SHA-256 摘要 → 到期时刻」：键里没有明文凭据，
-// 有界（写满先删最早的一条），每条 1 小时后自我过期；不写 state.json，重启即清空。
-var traeAgentV3Sticky = /* @__PURE__ */ new Map();
-function traeAgentV3StickyKey(credential, accountId) {
-  const id = typeof accountId === "string" ? accountId : "";
-  const seed = id.length > 0 ? "account:" + id : "token:" + String(credential?.access_token ?? "");
-  return createHash3("sha256").update(seed, "utf8").digest("hex");
-}
-function traeAgentV3Held(key) {
-  const until = traeAgentV3Sticky.get(key);
-  if (until === void 0) return false;
-  if (until <= Date.now()) {
-    traeAgentV3Sticky.delete(key);
-    return false;
-  }
-  return true;
-}
-function traeAgentV3Hold(key) {
-  const now = Date.now();
-  for (const [entry, until] of traeAgentV3Sticky) {
-    if (until <= now) traeAgentV3Sticky.delete(entry);
-  }
-  if (!traeAgentV3Sticky.has(key) && traeAgentV3Sticky.size >= TRAE_AGENT_V3_STICKY_LIMIT) {
-    const oldest = traeAgentV3Sticky.keys().next();
-    if (!oldest.done) traeAgentV3Sticky.delete(oldest.value);
-  }
-  traeAgentV3Sticky.set(key, now + TRAE_AGENT_V3_STICKY_MS);
-}
-function traeAgentV3Release(key) {
-  traeAgentV3Sticky.delete(key);
-}
-
-// 企业席位只看站点 console host（对齐 0.2.85 的 isEnterprise）。没有 host 字段的
-// 账号哪怕带 enterprise_id 也照常走 agent task：只看 enterprise_id 会把实测可用的
-// 账号误跳过，退回必然 4011 的 llm_utils_chat。
-function traeAgentV3Enterprise(credential) {
-  const host = typeof credential?.host === "string" ? credential.host : "";
-  if (host.length === 0) return false;
-  try {
-    return new URL(host).hostname.toLowerCase() === TRAE_AGENT_V3_ENTERPRISE_HOST;
-  } catch {
-    return false;
-  }
-}
-
-// 0.2.85 的 chatDevice：已是 15 位 device_id / 64 hex machine_id 就原样用，旧的
-// 16/32 形状只在请求时派生一个临时 15/64（不改写磁盘上的凭据，换 device 会让旧
-// token 报 1001）。
-function traeAgentV3Device(credential) {
-  const uid = String(credential?.uid ?? "");
-  let deviceId = String(credential?.device_id ?? "");
-  if (!/^\d{15}$/.test(deviceId)) {
-    if (deviceId.length === 0 && uid.length === 0) {
-      deviceId = "";
-    } else {
-      const n = BigInt("0x" + createHash3("sha256").update(`trae-cn-device\0${deviceId}\0${uid}`, "utf8").digest("hex").slice(0, 30));
-      deviceId = String(100000000000000n + n % 900000000000000n);
-    }
-  }
-  const machine = String(credential?.machine_id ?? "");
-  const machineId = /^[0-9a-f]{64}$/i.test(machine) ? machine : createHash3("sha256").update(`trae-cn-machine\0${machine}\0${uid}`, "utf8").digest("hex");
-  return { deviceId, machineId };
-}
-
-function traeAgentV3Seal(plain) {
-  const salt = randomBytesTrae(8);
-  const nonce = randomBytesTrae(12);
-  const at = Math.floor(Date.now() / 1000);
-  const key = Buffer.from(TRAE_AGENT_V3_BASE_KEY, "hex");
-  for (let i = 0; i < 8; i++) key[i] ^= salt[i];
-  const cipher = createCipherivTrae("aes-256-gcm", key, nonce);
-  cipher.setAAD(Buffer.from(String(at), "ascii"));
-  const ciphertext = Buffer.concat([cipher.update(Buffer.from(plain, "utf8")), cipher.final()]);
-  return { body: Buffer.concat([nonce, ciphertext, cipher.getAuthTag()]).toString("base64"), pin: salt.toString("hex"), at: String(at) };
-}
-// unseal 是 seal 的逆运算，供测试与排查用：不起请求。
-function traeAgentV3Unseal(body, pin, at) {
-  const key = Buffer.from(TRAE_AGENT_V3_BASE_KEY, "hex");
-  const salt = Buffer.from(pin, "hex");
-  for (let i = 0; i < 8; i++) key[i] ^= salt[i];
-  const bytes = Buffer.from(body, "base64");
-  const decipher = createDecipherivTrae("aes-256-gcm", key, bytes.subarray(0, 12));
-  decipher.setAAD(Buffer.from(String(at), "ascii"));
-  decipher.setAuthTag(bytes.subarray(bytes.length - 16));
-  return Buffer.concat([decipher.update(bytes.subarray(12, bytes.length - 16)), decipher.final()]).toString("utf8");
-}
-function traeAgentV3Uuid() {
-  const bytes = randomBytesTrae(16);
-  bytes[6] = bytes[6] & 15 | 64;
-  bytes[8] = bytes[8] & 63 | 128;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-function traeAgentV3Headers(credential, product, device, sealed) {
-  const trace = randomBytesTrae(16).toString("hex");
-  const span = randomBytesTrae(8).toString("hex");
-  return {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    "User-Agent": "TraeClient/TTNet",
-    Authorization: `Cloud-IDE-JWT ${credential.access_token}`,
-    "X-Cloudide-Token": credential.access_token,
-    "X-Ide-Token": credential.access_token,
-    "X-Uid": String(credential.uid ?? ""),
-    "X-App-Id": product.appId,
-    "App-Version": TRAE_AGENT_V3_CLIENT.version,
-    "X-App-Version": TRAE_AGENT_V3_CLIENT.version,
-    "X-Ide-Version": TRAE_AGENT_V3_CLIENT.version,
-    "X-Ide-Version-Code": TRAE_AGENT_V3_CLIENT.code,
-    "X-App-Version-Code": TRAE_AGENT_V3_CLIENT.code,
-    "X-Ide-Version-Type": "stable",
-    "X-Plugin-Channel": "stable_cn",
-    "Package-Type": "stable_cn",
-    "X-Device-Id": device.deviceId,
-    "X-Machine-Id": device.machineId,
-    "X-Device-Type": "windows",
-    "X-Device-Cpu": "Intel",
-    "X-OS-Version": "Windows 11 Pro",
-    "X-Device-Brand": encodeURIComponent(TRAE_AGENT_V3_BRAND),
-    "Request-Traffic-Type": "prod",
-    "X-User-Region": "CN",
-    "X-Harness": "1",
-    "X-Bridge-Transport": "aha",
-    "X-Agent-Host-Type": "0",
-    "X-Lgw-Req-Sdk-Type": "3",
-    "X-Helios": `1:${trace}:${span}`,
-    "X-Medusa": "m" + trace.slice(0, 16),
-    "X-Custom-Trace-Id": trace,
-    Traceparent: `00-${trace}-${span}-01`,
-    "X-Flow-Traceparent": `04-${trace}-${span}-01`,
-    "X-Request-Id": "req_" + traeAgentV3Uuid(),
-    "X-Trae-Request-Id": traeAgentV3Uuid(),
-    "X-Request-Pin": sealed.pin,
-    "X-Requested-At": sealed.at,
-    "X-Requested-At-Ms": String(Date.now()),
-  };
-}
-
-// 图片判定要认得 harness 的 image block 与 OpenAI 风格的 image_url。
-function traeAgentV3HasImage(content) {
-  if (!Array.isArray(content)) return false;
-  for (const block of content) {
-    if (block === null || typeof block !== "object") continue;
-    if (block.type === "image" || block.type === "image_url" || block.type === "input_image" || block.image_url != null) return true;
-    if (block.type === "tool-result" && Array.isArray(block.content) && traeAgentV3HasImage(block.content)) return true;
-  }
-  return false;
-}
-function traeAgentV3TextOf(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    if (typeof block === "string") {
-      parts.push(block);
-      continue;
-    }
-    if (block === null || typeof block !== "object") continue;
-    if (block.type === "image" || block.type === "image_url" || block.type === "input_image") {
-      parts.push(TRAE_AGENT_V3_OLD_IMAGE);
-      continue;
-    }
-    if (block.type === "text" || block.type === "input_text" || block.type === "output_text") {
-      parts.push(String(block.text ?? ""));
-      continue;
-    }
-    if (block.type === "tool-result" && Array.isArray(block.content)) {
-      parts.push(traeAgentV3TextOf(block.content));
-    }
-  }
-  return parts.filter((part) => part.length > 0).join("\n").trim();
-}
-// flatten 是 0.2.85 flatten 的 harness 版本：对话压成一段 prompt，system 另存。
-// 最后一轮用户消息带图片时返回 null（agent task 只收已上传的图片）。
-function traeAgentV3Flatten(messages) {
-  if (!Array.isArray(messages)) return null;
-  let turn = messages.length;
-  while (turn > 0 && messages[turn - 1]?.role === "user") turn--;
-  for (let i = turn; i < messages.length; i++) {
-    if (traeAgentV3HasImage(messages[i]?.content)) return null;
-  }
-  const names = new Map();
-  for (const message of messages) {
-    for (const block of Array.isArray(message?.content) ? message.content : []) {
-      if (block?.type === "tool-call" && block.id !== void 0 && block.name !== void 0) names.set(String(block.id), String(block.name));
-    }
-  }
-  const blocks = [];
-  const system = [];
-  for (const message of messages) {
-    if (message === null || typeof message !== "object") continue;
-    const role = String(message.role ?? "user").toLowerCase();
-    const content = Array.isArray(message.content) ? message.content : [];
-    if (role === "system" || role === "developer") {
-      const said = traeAgentV3TextOf(message.content);
-      if (said.length > 0) system.push(said);
-      continue;
-    }
-    if (role === "user") {
-      const results = content.filter((block) => block?.type === "tool-result");
-      for (const result of results) {
-        const id = String(result.toolCallId ?? "");
-        const name = names.get(id) ?? "";
-        blocks.push(`Tool result (call_id=${id}${name.length > 0 ? ", name=" + name : ""}):\n` + traeAgentV3TextOf(result.content));
-      }
-      const said = traeAgentV3TextOf(results.length > 0 ? content.filter((block) => block?.type !== "tool-result") : message.content);
-      if (said.length > 0) blocks.push("User: " + said);
-      continue;
-    }
-    if (role === "assistant") {
-      const said = traeAgentV3TextOf(message.content);
-      let out = said.length > 0 ? "Assistant: " + said : "Assistant:";
-      for (const block of content) {
-        if (block?.type !== "tool-call") continue;
-        const name = String(block.name ?? "").trim();
-        const args = typeof block.arguments === "string" ? block.arguments : JSON.stringify(block.arguments ?? {});
-        out += `\n[Assistant called tool ${name} (call_id=${block.id ?? ""}) with arguments: ${args}]`;
-      }
-      blocks.push(out);
-      continue;
-    }
-    if (role === "tool" || role === "function") {
-      const id = String(message.toolCallId ?? message.tool_call_id ?? "");
-      const name = String(message.name ?? names.get(id) ?? "").trim();
-      blocks.push(`Tool result (call_id=${id}${name.length > 0 ? ", name=" + name : ""}):\n` + traeAgentV3TextOf(message.content));
-      continue;
-    }
-    const said = traeAgentV3TextOf(message.content);
-    blocks.push(role + ": " + said);
-  }
-  if (blocks.length === 0) return null;
-  return { prompt: blocks.join("\n\n"), system: system.join("\n\n") };
-}
-
-// tools 是单个 client MCP server；mcp_tool_name 必须是 map（列表是 400）。
-function traeAgentV3Available(names) {
-  const unique = [];
-  for (const name of names) {
-    const trimmed = String(name ?? "").trim();
-    if (trimmed.length === 0 || unique.includes(trimmed)) continue;
-    unique.push(trimmed);
-  }
-  const length = Math.max(TRAE_AGENT_V3_TOOL_SLOTS, unique.length);
-  const slots = [];
-  for (let index = 0; index < length; index++) slots.push(unique[index] ?? TRAE_AGENT_V3_TOOL_SLOT + index);
-  return slots;
-}
-function traeAgentV3Tools(tools, toolChoice) {
-  if (toolChoice === "none" || !Array.isArray(tools)) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
-  const only = typeof toolChoice === "object" && toolChoice !== null ? String(toolChoice.function?.name ?? toolChoice.name ?? "") : typeof toolChoice === "string" && !["auto", "required", "any", ""].includes(toolChoice) ? toolChoice : "";
-  const out = [];
-  const seen = new Set();
-  for (const tool of tools) {
-    const name = String(tool?.name ?? "").trim();
-    if (name.length === 0 || seen.has(name) || (only.length > 0 && name !== only)) continue;
-    seen.add(name);
-    const schema = typeof tool.parameters === "string" ? tool.parameters : JSON.stringify(tool.parameters ?? { type: "object", properties: {} });
-    out.push({ name, full_label: "client_" + name, description: String(tool.description ?? ""), input_schema: schema });
-  }
-  if (out.length === 0) return { list: [], names: {}, declared: [], available: traeAgentV3Available([]) };
-  return { list: [{ server_name: "client", defer_loading_server_name: "client", tools: out }], names: { client: out.map((tool) => tool.name) }, declared: out.map((tool) => tool.name), available: traeAgentV3Available(out.map((tool) => "client_" + tool.name)) };
-}
-
-function traeAgentV3DayOf(now) {
-  const format = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", weekday: "long" });
-  const parts = Object.fromEntries(format.formatToParts(now).map((part) => [part.type, part.value]));
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, stamp: `${parts.year}${parts.month}${parts.day} 00:00:00, ${parts.weekday}` };
-}
-// variables 与 0.2.85 的 variablesOf 逐字段一致：agent task 的渲染上下文。
-function traeAgentV3Variables(credential, model, prompt, system, now) {
-  const day = traeAgentV3DayOf(now);
-  return {
-    agent_name: "Agent", agent_type: "solo_agent", is_solo_mode: true, is_in_chat_mode: false, is_in_plan_v2: true,
-    finish_tool_name: "finish", response_can_be_text: true, native_function_call: true, is_auto_mode: false,
-    powered_by: model, date: day.date, current_time: day.stamp, user_timezone: "Asia/Shanghai",
-    workspace_folder: "", workspace_folders: "", workspace_rule: "", global_rule: "", left_turns: null,
-    enable_multi_agent_reader: false, sub_agents: null, parent_agent_instruction: null, user_auto_run_prompt: null,
-    custom_agent_prompt: system.length > 0 ? system : null, system_type: "Windows", locale: "zh-cn", language_settings: "zh-cn",
-    environment_context: "", os_version: "Windows 11 Pro", available_commands: null, actived_environments: "",
-    supported_environments: "", init_env_enabled: "true", has_terminal_info: true, max_terminals_count: 5,
-    available_terminals_count: 0,
-    available_terminals: "<available_terminal>\nNo available terminals. Running command will automatically create a new terminal.\n</available_terminal>",
-    terminal_shell_type: "powershell7+", memory_info: null, project_chat_memory_folder: "", chat_memory_folder: "",
-    project_id_for_chat_memory: "", enable_chat_memory_with_history: false, enable_todo_list: true, empty_todo_list: true,
-    current_filename: "", brand: "Trae", hash_workspace: false, hash_code: 0, hash_file: 0, hash_folder: 0,
-    is_command: false, identifier: "", is_inline_chat: false, badge_clickable: true, workspace_path: "", file_path: null,
-    is_workspace_folder_changed: false, is_worktree: false, home_dir: "", unique_user_id: String(credential?.device_id || credential?.uid || ""),
-    workspace_id: "", user_data_dir: "", skills_dir: null, vm_session_base_dir: null, work_dir: null, upload_dir: null,
-    design_libraries_dir: null, enable_terminal_tool: null, enable_plan_mode: null, language: "", raw_input: prompt,
-    input: prompt, doc_type: "", sandbox_mode_enabled: "true", sandbox_filesystem_config: "", sandbox_network_config: null,
-    ralph_loop_context: null, is_scheduled_task: null,
-  };
-}
-
-// mergeArgs / unwrapCall 是 0.2.85 对 run_mcp 的分片聚合与拆包：Trae 把每个参数的
-// 字符串分片发回来（可能是到目前为止的整段，也可能是增量），其余值一次发全。
-function traeAgentV3MergeArgs(pieces) {
-  const keys = new Map();
-  for (const piece of pieces) {
-    let obj = piece;
-    if (typeof obj === "string") {
-      try {
-        obj = JSON.parse(obj);
-      } catch {
-        continue;
-      }
-    }
-    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
-    for (const [name, value] of Object.entries(obj)) {
-      const slot = keys.get(name) ?? { text: "", raw: void 0, isText: false };
-      keys.set(name, slot);
-      if (typeof value === "string") {
-        if (value.length === 0) continue;
-        slot.isText = true;
-        slot.text = slot.text.length > 0 && value.startsWith(slot.text) ? value : slot.text + value;
-      } else {
-        slot.raw = value;
-      }
-    }
-  }
-  const out = {};
-  for (const [name, slot] of keys) {
-    if (slot.isText) out[name] = slot.text;
-    else if (slot.raw !== void 0) out[name] = slot.raw;
-  }
-  return out;
-}
-// 宿主工具白名单：只转发 options.tools 里真实声明过的工具名。上游会把自己的内置
-// 工具（Task / ToolSearch / DeferExecuteTool / Agent / SendMessage …）也作为
-// tool_call 发回来，原样 emit 给 DSH 只会得到「未知工具」。
-function traeAgentV3DeclaredSet(declared) {
-  if (declared instanceof Set) return declared;
-  return new Set(Array.isArray(declared) ? declared.map((name) => String(name ?? "").trim()).filter((name) => name.length > 0) : []);
-}
-function traeAgentV3PlaceholderName(name) {
-  return String(name ?? "").trim().startsWith(TRAE_AGENT_V3_TOOL_SLOT);
-}
-function traeAgentV3InternalName(name) {
-  const raw = String(name ?? "").trim();
-  return raw.length > 0 && TRAE_AGENT_V3_INTERNAL_TOOLS.has(raw);
-}
-// 裸工具名（或 client_<name>）只有在白名单里才放行；否则返回空串 = 拦截。
-function traeAgentV3HostToolName(name, declared) {
-  const raw = String(name ?? "").trim();
-  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return "";
-  if (declared.has(raw)) return raw;
-  if (raw.startsWith("client_") && declared.has(raw.slice(7))) return raw.slice(7);
-  return "";
-}
-// Task → subagent 的唯一别名目标：白名单里必须**恰好**有一个 subagent。
-function traeAgentV3SubagentName(declared) {
-  let found = "";
-  let count = 0;
-  for (const name of declared) {
-    if (String(name).toLowerCase() !== "subagent") continue;
-    count += 1;
-    found = String(name);
-  }
-  return count === 1 ? found : "";
-}
-// [xdpool-local] 2026-12-26 代码审查（第二轮）：Task → subagent 的参数校验严格
-// fail-closed。缺 schema、schema 形状不认识、required 缺失或形状不对、未知字段、
-// 未识别的 type 名、未实现的约束关键字、约束与类型不匹配 —— 一律判为不兼容。
-// 这里没有「默认放行」的分支：判不出来就拦截。
-var TRAE_AGENT_V3_SCHEMA_TYPES = /* @__PURE__ */ new Set(["string", "number", "integer", "boolean", "array", "object", "null"]);
-var TRAE_AGENT_V3_SCHEMA_ANNOTATIONS = /* @__PURE__ */ new Set(["description", "title", "default", "examples", "example", "deprecated", "$comment", "$schema", "readOnly", "writeOnly"]);
-var TRAE_AGENT_V3_SCHEMA_KEYWORDS = /* @__PURE__ */ new Set(["type", "enum", "const", "allOf", "anyOf", "oneOf", "nullable", "properties", "required", "additionalProperties", "items"]);
-function traeAgentV3Has(schema, key) {
-  return Object.prototype.hasOwnProperty.call(schema, key);
-}
-// 只认注解与已实现的约束。出现 pattern / format / $ref / minimum … 说明这条约束我们
-// 判不了，按不兼容处理，而不是忽略它放行。
-function traeAgentV3SchemaKnown(schema) {
-  for (const key of Object.keys(schema)) {
-    if (TRAE_AGENT_V3_SCHEMA_ANNOTATIONS.has(key)) continue;
-    if (TRAE_AGENT_V3_SCHEMA_KEYWORDS.has(key)) continue;
-    return false;
-  }
-  return true;
-}
-function traeAgentV3SameValue(left, right) {
-  if (left === right) return true;
-  if (left === null || right === null) return false;
-  if (typeof left !== "object" || typeof right !== "object") return false;
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const leftKeys = Object.keys(left);
-  const rightKeys = Object.keys(right);
-  if (leftKeys.length !== rightKeys.length) return false;
-  return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && traeAgentV3SameValue(left[key], right[key]));
-}
-function traeAgentV3TypeFits(type, value) {
-  switch (type) {
-    case "string": return typeof value === "string";
-    case "number": return typeof value === "number" && Number.isFinite(value);
-    case "integer": return typeof value === "number" && Number.isInteger(value);
-    case "boolean": return typeof value === "boolean";
-    case "array": return Array.isArray(value);
-    case "object": return value !== null && typeof value === "object" && !Array.isArray(value);
-    case "null": return value === null;
-    default: return false;
-  }
-}
-function traeAgentV3TypesOf(schema) {
-  if (!traeAgentV3Has(schema, "type")) {
-    if (traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) return ["object"];
-    if (traeAgentV3Has(schema, "items")) return ["array"];
-    return [];
-  }
-  const declared = schema.type;
-  if (typeof declared === "string") return [declared];
-  if (Array.isArray(declared) && declared.length > 0 && declared.every((entry) => typeof entry === "string")) return declared;
-  return null;
-}
-function traeAgentV3ObjectFits(schema, value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  // fail-closed：对象类 schema 必须显式声明 required（空数组 = 没有必填字段）。
-  // 缺这个键就无从判断哪些字段必填，一律拒绝，而不是当成「全都可选」放行。
-  if (!traeAgentV3Has(schema, "required")) return false;
-  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
-  const required = schema.required;
-  for (const key of required) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
-    if (value[key] === void 0) return false;
-  }
-  let properties = null;
-  if (traeAgentV3Has(schema, "properties")) {
-    if (schema.properties === null || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return false;
-    properties = schema.properties;
-  }
-  let extra = null;
-  if (traeAgentV3Has(schema, "additionalProperties")) {
-    const declared = schema.additionalProperties;
-    if (declared === true) extra = true;
-    else if (declared !== null && typeof declared === "object" && !Array.isArray(declared)) extra = declared;
-    else if (declared !== false) return false;
-  }
-  for (const key of Object.keys(value)) {
-    const isDeclared = properties !== null && Object.prototype.hasOwnProperty.call(properties, key);
-    if (isDeclared) {
-      if (!traeAgentV3ValueFits(properties[key], value[key])) return false;
-      continue;
-    }
-    if (extra === true) continue;
-    if (extra === null) return false;
-    if (!traeAgentV3ValueFits(extra, value[key])) return false;
-  }
-  return true;
-}
-function traeAgentV3ArrayFits(schema, value) {
-  if (!Array.isArray(value)) return false;
-  if (!traeAgentV3Has(schema, "items")) return value.length === 0;
-  const items = schema.items;
-  if (items === null || typeof items !== "object" || Array.isArray(items)) return false;
-  return value.every((entry) => traeAgentV3ValueFits(items, entry));
-}
-// required 是否齐备：单独一个判定，先于类型分支执行。值不是对象时由类型检查兜住
-// （这里只负责「形状合法的 required 列表 + 对象值必须齐备」）。
-// 对象类 schema 的口径与 traeAgentV3ObjectFits 一致：type 含 object，或带对象结构字段。
-function traeAgentV3IsObjectSchema(schema, types) {
-  if (types.includes("object")) return true;
-  return traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "additionalProperties");
-}
-// 只看 schema：是否显式声明了合法的 required（空数组也算已声明）。
-function traeAgentV3RequiredDeclared(schema) {
-  if (!traeAgentV3Has(schema, "required")) return false;
-  return Array.isArray(schema.required) && schema.required.every((key) => typeof key === "string" && key.length > 0);
-}
-function traeAgentV3RequiredFits(schema, value) {
-  if (!traeAgentV3Has(schema, "required")) return true;
-  if (!Array.isArray(schema.required) || !schema.required.every((key) => typeof key === "string" && key.length > 0)) return false;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return true;
-  for (const key of schema.required) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) return false;
-    if (value[key] === void 0) return false;
-  }
-  return true;
-}
-function traeAgentV3ValueFits(schema, value) {
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
-  if (value === void 0) return false;
-  if (!traeAgentV3SchemaKnown(schema)) return false;
-  let constrained = false;
-  if (traeAgentV3Has(schema, "const")) {
-    constrained = true;
-    if (!traeAgentV3SameValue(schema.const, value)) return false;
-  }
-  if (traeAgentV3Has(schema, "enum")) {
-    constrained = true;
-    if (!Array.isArray(schema.enum) || schema.enum.length === 0) return false;
-    if (!schema.enum.some((allowed) => traeAgentV3SameValue(allowed, value))) return false;
-  }
-  for (const keyword of ["allOf", "anyOf", "oneOf"]) {
-    if (!traeAgentV3Has(schema, keyword)) continue;
-    constrained = true;
-    const branches = schema[keyword];
-    if (!Array.isArray(branches) || branches.length === 0) return false;
-    const hits = branches.filter((branch) => traeAgentV3ValueFits(branch, value)).length;
-    if (keyword === "allOf" && hits !== branches.length) return false;
-    if (keyword === "anyOf" && hits === 0) return false;
-    if (keyword === "oneOf" && hits !== 1) return false;
-  }
-  if (!traeAgentV3RequiredFits(schema, value)) return false;
-  const types = traeAgentV3TypesOf(schema);
-  if (types === null) return false;
-  if (types.length === 0) return constrained;
-  if (types.some((entry) => !TRAE_AGENT_V3_SCHEMA_TYPES.has(entry))) return false;
-  if ((traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties")) && !types.includes("object")) return false;
-  if (traeAgentV3Has(schema, "items") && !types.includes("array")) return false;
-  // 对象类 schema 的 required 声明检查必须在 nullable 之前：它只看 schema 本身，
-  // 不因 value 是 null 而跳过，否则 {type:["object","null"], nullable:true} 缺 required
-  // 时会绕过 fail-closed。顶层与嵌套都经过这里。
-  if (traeAgentV3IsObjectSchema(schema, types) && !traeAgentV3RequiredDeclared(schema)) return false;
-  if (value === null && schema.nullable === true) return true;
-  const matched = types.filter((entry) => traeAgentV3TypeFits(entry, value));
-  if (matched.length === 0) return false;
-  const structural = traeAgentV3Has(schema, "properties") || traeAgentV3Has(schema, "required") || traeAgentV3Has(schema, "additionalProperties") || traeAgentV3Has(schema, "items");
-  if (constrained && !structural) return true;
-  for (const entry of matched) {
-    if (entry === "object" && !traeAgentV3ObjectFits(schema, value)) return false;
-    if (entry === "array" && !traeAgentV3ArrayFits(schema, value)) return false;
-  }
-  return true;
-}
-function traeAgentV3ArgsFit(schema, args) {
-  if (args === null || typeof args !== "object" || Array.isArray(args)) return false;
-  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return false;
-  return traeAgentV3ValueFits(schema, args);
-}
-function traeAgentV3SchemaOf(schemas, name) {
-  if (schemas instanceof Map) return schemas.get(name);
-  if (schemas !== null && typeof schemas === "object") return schemas[name];
-  return void 0;
-}
-function traeAgentV3Record(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-}
-// 名字级预判：blocked 的调用连块都不发（发了 block-start 就会留下没有 block-end
-// 的悬挂块）。run_mcp / Task 要等参数聚合完才知道真实宿主工具名，这里不拦。
-function traeAgentV3CallBlocked(name, declared) {
-  const whitelist = traeAgentV3DeclaredSet(declared);
-  const raw = String(name ?? "").trim();
-  if (raw.length === 0) return false;
-  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true;
-  if (raw === "run_mcp") return false;
-  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0;
-  return traeAgentV3HostToolName(raw, whitelist).length === 0;
-}
-function traeAgentV3UnwrapCall(name, args, declared, schemas) {
-  const whitelist = traeAgentV3DeclaredSet(declared);
-  const record = traeAgentV3Record(args);
-  const raw = String(name ?? "").trim();
-  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: "", args: {} };
-  if (raw === "run_mcp") {
-    // server_name 只允许 client：显式给了别的 server 一律拦截。缺省按单一 client
-    // server 处理（工具名仍必须在白名单里，等价于「这个工具只可能来自 client」）。
-    const server = record.server_name;
-    if (server !== void 0 && server !== null && String(server).trim() !== "client") return { name: "", args: {} };
-    const target = traeAgentV3HostToolName(record.tool_name ?? record.name, whitelist);
-    let callArgs = record.args ?? record.arguments;
-    if (typeof callArgs === "string") {
-      try {
-        callArgs = JSON.parse(callArgs);
-      } catch {
-        callArgs = { arguments: callArgs };
-      }
-    }
-    if (target.length === 0) return { name: "", args: {} };
-    return { name: target, args: traeAgentV3Record(callArgs) };
-  }
-  const direct = traeAgentV3HostToolName(raw, whitelist);
-  if (direct.length > 0) return { name: direct, args: record };
-  // 受控别名：只有宿主确实声明了唯一的 subagent 且参数兼容时才映射，否则拦截。
-  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
-    const alias = traeAgentV3SubagentName(whitelist);
-    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record };
-  }
-  return { name: "", args: {} };
-}
-
-// 0.2.85 taskRefusedRequest：task 拒绝的是本次请求而不是账号。
-function traeAgentV3RefusedRequest(why) {
-  if (why === null || why === void 0) return false;
-  if (why.code === "" || why.code === null || why.code === void 0) return false;
-  return !TRAE_AGENT_V3_REFUSED.includes(why.code) && !TRAE_AGENT_V3_QUOTA.includes(why.code) && !TRAE_AGENT_V3_LAPSED.includes(why.code) && why.status !== 401 && why.status !== 429 && why.status < 500 && !(why.status === 403 && (TRAE_AGENT_V3_LAPSED_WORDS.test(why.message) || TRAE_AGENT_V3_QUOTA_WORDS.test(why.message)));
-}
-function traeAgentV3WhyOf(status, text) {
-  const raw = typeof text === "string" ? text.trim() : "";
-  let code = null;
-  let message = "";
-  if (raw.length > 0) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed !== null && typeof parsed === "object") {
-        code = parsed.code ?? parsed.error?.code ?? null;
-        message = String(parsed.message ?? parsed.msg ?? parsed.error?.message ?? "");
-      }
-    } catch {
-      message = raw;
-    }
-  }
-  return { status: Number(status) || 0, code, message: traeAgentV3Scrub(message.length > 0 ? message : raw).slice(0, 300) };
-}
-// agent task 端点级拒绝：与 chat 的 access_rejected 同一类，标记为请求级拒绝，
-// 调用方据此保留粘性、不换号、不冷却。
-function traeAgentV3EndpointRejected(status, why) {
-  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
-  const said = why.message === "" ? "no message" : why.message.slice(0, 300);
-  const error = new LlmError8(`trae: 上游拒绝了 agent task 端点（HTTP ${status}${detail}: ${said}）——这是请求形状校验（请求头 / available_tool_list），不是凭证失效，刷新或重新登录不会恢复。`, "INVALID_REQUEST", { status: 422 });
-  error.agentV3Why = why;
-  error.agentV3RequestRefused = true;
-  return error;
-}
-function traeAgentV3FailureCode(why) {
-  if (TRAE_AGENT_V3_REFUSED.includes(why.code) || TRAE_AGENT_V3_QUOTA.includes(why.code)) return "QUOTA_EXCEEDED";
-  if (TRAE_AGENT_V3_LAPSED.includes(why.code) || why.status === 401) return "AUTH";
-  if (why.status >= 400) return httpErrorCode5(why.status);
-  return "SERVER";
-}
-// 错误里只带 Trae 自己的 code / message：body、pin、token 都不进日志。
-function traeAgentV3Error(why) {
-  const detail = why.code === null || why.code === void 0 || why.code === "" ? "" : ` (code ${String(why.code)})`;
-  const message = `trae: agent task refused${detail}: ${why.message === "" ? "no message" : traeAgentV3Scrub(why.message).slice(0, 300)}`;
-  const error = new LlmError8(message, traeAgentV3FailureCode(why), why.status > 0 ? { status: why.status } : void 0);
-  error.agentV3Why = why;
-  error.agentV3RequestRefused = traeAgentV3RefusedRequest(why);
-  return error;
-}
-// 给 SSE 的可换号错误带上上游业务码：只有 4011 才触发 agent task（4008/1005 是
-// 积分 / 套餐，task 也答不了）。这段直接在 consumeSse 的 throw 处写，不另设 helper，
-// 免得既有 consumeSse 的单测切片缺依赖。
 var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;
-// [xdpool-local] issue #271: 换号不再按「固定次数」截断，而是按 tried 集合自然收敛：
-// 每一轮只认池对 tried 返回的**新**账号，池返回 null / undefined / 重复候选即停。
-// 原先的固定上限减一 = 只额外试 2 个账号：9 个号的池里第 4 个之后的账号永远
-// 试不到，4008/1005/4011 直接抛给会话；初版补丁的「池大小 + cap 64」预算同样不反映
-// 真实可用池（冷却 / 停用 / 限流让可用数小于账号数，池大小不可知时又退回 3 次）。
-// DSH_TRAE_MAX_ROTATE 仅在显式设置时作为换号次数的防御上限，不设置即按 tried 穷尽。
 function traeRotateLimit() {
   const override = Number.parseInt(process.env.DSH_TRAE_MAX_ROTATE ?? "", 10);
   return Number.isFinite(override) && override > 0 ? override : void 0;
 }
-// [xdpool-local] issue #271: 换号全部失败时列出「试过哪些账号、各自失败原因」，
-// 不再只留最后一个账号的报错。HTTP 失败记状态 / 类别 / 正文，SSE 失败记事件里的业务码。
 function traeRotateFailureNote(accountId, status, errorText) {
   const kind = classifyTraeError(status, errorText);
   const detail = errorDetail5(errorText) || "(empty body)";
@@ -42317,14 +42019,14 @@ function traeStreamFailureNote(accountId, error) {
 }
 function traeRotateFailureSuffix(notes) {
   if (notes.length === 0) return "";
-  return `（已尝试 ${notes.length} 个账号：${notes.join("；")}）`;
+  return `\uFF08\u5DF2\u5C1D\u8BD5 ${notes.length} \u4E2A\u8D26\u53F7\uFF1A${notes.join("\uFF1B")}\uFF09`;
 }
 var TRAE_ROTATABLE_STREAM_ERROR = "TRAE_ROTATABLE_STREAM_ERROR";
 function isRotatableStreamError(code) {
   return code === 1005 || code === 4008 || code === 4011;
 }
 var TRAE_MACHINE_ID_ROTATE_EVERY = 4;
-function errorMessage5(error) {
+function errorMessage6(error) {
   if (error instanceof Error) return error.message;
   try {
     return String(error);
@@ -42351,7 +42053,6 @@ function userContentParts4(content, imageUrls, keepImages = true) {
     }
     if (block.type === "image") {
       hasImage = true;
-      // [xdpool-local] 2026-12-28：非当前轮的图换成占位文本，不发给上游。
       if (!keepImages) {
         parts.push({ type: "text", text: TRAE_AGENT_V3_OLD_IMAGE });
         continue;
@@ -42384,7 +42085,7 @@ function collectImages4(content, refs) {
     if (block.type === "tool-result" && Array.isArray(block.content)) collectImages4(block.content, refs);
   }
 }
-function serializeTraeMessages(messages, imageUrls) {
+function serializeTraeMessages(messages, imageUrls, _model) {
   const wire = [];
   const normalized = normalizeHarnessMessages(messages);
   const { keepCallIds, keepResultIds } = resolveToolPairing(normalized);
@@ -42397,23 +42098,22 @@ function serializeTraeMessages(messages, imageUrls) {
     });
     pendingToolImages = [];
   };
-  // [xdpool-local] 2026-12-28：最后一条**人类** user 消息的下标 —— 只有它的图发给上游，
-  // 其余换成占位文本（tool 结果转换出来的 user 消息不算「人类」，否则一张图配一次工具调用
-  // 就会把当前轮的图判成历史图）。
   let lastUserIndex = -1;
   for (let index = 0; index < normalized.length; index += 1) {
     const candidate = normalized[index];
-    if (candidate.role !== "user") continue;
+    if (candidate === void 0 || candidate.role !== "user") continue;
     const blocks = Array.isArray(candidate.content) ? candidate.content : [];
     const onlyToolResults = blocks.length > 0 && blocks.every((block) => typeof block === "object" && block !== null && block.type === "tool-result");
     if (!onlyToolResults) lastUserIndex = index;
   }
   for (let messageIndex = 0; messageIndex < normalized.length; messageIndex += 1) {
     const message2 = normalized[messageIndex];
+    if (message2 === void 0) continue;
     if (message2.role === "assistant") {
+      const rawContent = message2.content;
       const content2 = stripCourseLeakFromHistoryContent(
         message2.role,
-        Array.isArray(message2.content) ? message2.content : []
+        Array.isArray(rawContent) ? rawContent : typeof rawContent === "string" && rawContent.length > 0 ? [{ type: "text", text: rawContent }] : []
       );
       const toolCalls = content2.filter((block) => typeof block === "object" && block !== null && block.type === "tool-call").filter((block) => keepCallIds.has(String(block.id))).map((block) => ({
         id: String(block.id),
@@ -42424,6 +42124,7 @@ function serializeTraeMessages(messages, imageUrls) {
         }
       }));
       const text2 = contentToText6(content2);
+      if (text2.trim().length === 0 && toolCalls.length === 0) continue;
       wire.push({
         role: "assistant",
         content: text2.length === 0 && toolCalls.length > 0 ? null : text2,
@@ -42472,26 +42173,6 @@ function serializeTraeMessages(messages, imageUrls) {
     flushToolImages();
   }
   return wire;
-}
-function errorDetail5(body) {
-  try {
-    const data = JSON.parse(body);
-    const parts = [
-      typeof data.code === "number" || typeof data.code === "string" ? `code=${String(data.code)}` : void 0,
-      typeof data.message === "string" ? data.message : void 0,
-      typeof data.msg === "string" ? data.msg : void 0
-    ].filter((value) => value !== void 0);
-    if (parts.length > 0) return parts.join(" ");
-  } catch {
-  }
-  return body;
-}
-function httpErrorCode5(status) {
-  if (status === 401 || status === 403) return "AUTH";
-  if (status === 429) return "RATE_LIMIT";
-  if (status === 400) return "INVALID_REQUEST";
-  if (status >= 500) return "SERVER";
-  return `HTTP_${status}`;
 }
 function traeStreamErrorMessage(code, message2, model) {
   const base = `trae: ${message2} (code=${code})`;
@@ -42581,8 +42262,6 @@ var TraeAdapter = class extends LlmAdapter5 {
    * 远端一直在目录里声明该能力，且直发图片后模型真的看得见。
    */
   inputModalitiesFor(model) {
-    // [xdpool-local] 2026-12-28：手动开关优先于默认表和远端声明（见 traeModalityOverride）。
-    // 「关」的时候图在附件准入阶段就被换成占位文本，不会走到上游。
     const override = traeModalityOverride(model);
     if (override === "on") return ["text", "image"];
     if (override === "off") return ["text"];
@@ -42763,7 +42442,7 @@ var TraeAdapter = class extends LlmAdapter5 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token.length === 0) {
-      throw new LlmError8("trae: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError10("trae: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     let currentAccountId = "";
     if (this.options.accountPool) {
@@ -42783,13 +42462,13 @@ var TraeAdapter = class extends LlmAdapter5 {
     let imageUrls;
     if (imageRefs.size > 0) {
       if (!this.inputModalitiesFor(options.model).includes("image")) {
-        throw new LlmError8(
+        throw new LlmError10(
           `trae: model "${options.model}" does not accept image input.`,
           "UNSUPPORTED_CONTENT"
         );
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError8(
+        throw new LlmError10(
           "trae: image input requires the attachment service; confirm the profile loads @deepseek-ai/dsh-attachment-local.",
           "UNSUPPORTED_CONTENT"
         );
@@ -42801,7 +42480,7 @@ var TraeAdapter = class extends LlmAdapter5 {
         imageUrls.set(id, `data:${image.mediaType};base64,${Buffer.from(image.data).toString("base64")}`);
       }
     }
-    const wireMessages = serializeTraeMessages(options.messages, imageUrls);
+    const wireMessages = serializeTraeMessages(options.messages, imageUrls, options.model);
     const openaiBody = {
       model: options.model,
       messages: wireMessages,
@@ -42821,8 +42500,8 @@ var TraeAdapter = class extends LlmAdapter5 {
     const maxTokens = clampTraeMaxTokens(options.maxTokens);
     if (maxTokens !== void 0) openaiBody.max_tokens = maxTokens;
     if (options.stop !== void 0 && options.stop.length > 0) openaiBody.stop = options.stop;
-    const declaredEfforts = this.reasoningFor?.(options.model)?.efforts?.map((effort) => effort.id) ?? [];
-    if (options.reasoningEffort !== void 0 && (declaredEfforts.length === 0 || declaredEfforts.includes(options.reasoningEffort))) {
+    const declaredEfforts = this.reasoningFor?.(options.model)?.efforts?.map((entry) => String(entry.id)) ?? [];
+    if (options.reasoningEffort !== void 0 && (declaredEfforts.length === 0 || declaredEfforts.includes(String(options.reasoningEffort)))) {
       openaiBody.reasoning_effort = options.reasoningEffort;
     }
     if (this.maxModeFor(options.model)) {
@@ -42843,8 +42522,14 @@ var TraeAdapter = class extends LlmAdapter5 {
     }
     const bodyObj = transformToSOLOBody(openaiBody, void 0, this.channelFor(options.model));
     const body = JSON.stringify(bodyObj);
-    // [xdpool-local] traeAgentV3: 该账号最近一小时内由 agent task 答过（llm_utils_chat
-    // 对它一直 4011），直接问 task，不必先白撞一次 chat。
+    const bodyTextCache = /* @__PURE__ */ new WeakMap();
+    const readBody = async (res) => {
+      const cached3 = bodyTextCache.get(res);
+      if (cached3 !== void 0) return cached3;
+      const text = await res.text().catch(() => "");
+      bodyTextCache.set(res, text);
+      return text;
+    };
     const agentV3Key = traeAgentV3StickyKey(credential, currentAccountId);
     if (traeAgentV3Held(agentV3Key) && this.agentV3Eligible(credential, options)) {
       try {
@@ -42852,42 +42537,16 @@ var TraeAdapter = class extends LlmAdapter5 {
         return;
       } catch (error) {
         if (options.signal?.aborted) throw error;
-        if (!(error instanceof LlmError8) || error.agentV3Why === void 0) throw error;
-        // 请求级拒绝：chat 对这个账号本来就是 4011，task 的拒绝只说明本次请求；
-        // 写下 1 小时粘性，让后续请求直接拿到 task 的明确错误，而不是再撞一次 4011。
-        if (error.agentV3RequestRefused === true) {
+        if (!(error instanceof LlmError10) || error.agentV3Why === void 0) throw error;
+        const v3Err = error;
+        if (v3Err.agentV3RequestRefused === true) {
           traeAgentV3Hold(agentV3Key);
           throw error;
         }
-        // 已经向调用方输出过正文 / 思考 / 工具调用：原错误抛出，不回退 chat、不换号。
-        if (error.agentV3Emitted === true) throw error;
+        if (v3Err.agentV3Emitted === true) throw error;
         traeAgentV3Release(agentV3Key);
       }
     }
-    let response = await this.send(credential, body, options);
-    // [xdpool-local] 2026-12-26 U002：403 正文若是 access_rejected，刷新 token 不会让
-    // 它恢复（缺的是请求头形状，不是新凭据），只会多打一次上游。
-    const chatRefusal = !response.ok && response.status === 403 ? await response.clone().text().catch(() => "") : "";
-    const chatEndpointRejected = isTraeAccessRejected(response.status, chatRefusal);
-    if (!response.ok && !chatEndpointRejected && (response.status === 401 || response.status === 403)) {
-      await this.options.refresh();
-      const refreshed = await this.options.resolveCredential(options.model);
-      if (refreshed === void 0 || refreshed.access_token.length === 0) {
-        throw new LlmError8("trae: credential expired and refresh failed", "AUTH", { status: response.status });
-      }
-      credential = refreshed;
-      response = await this.send(credential, body, options);
-    }
-    // [xdpool-local] issue #271: HTTP 层与 SSE 层共用**一套**换号循环（此前两条路径各写
-    // 各的，修一处漏一处）：
-    //  - HTTP 失败且类别可换号 → 记下该账号的原因 → 换下一个未试过的账号重发。
-    //    换到的账号 HTTP 成功后进入同一个 SSE 消费分支，其 SSE 再报 4008/1005/4011
-    //    仍继续换号（此前 HTTP 换号成功后直接 consumeSse 并 return，绕过了 SSE 轮转）。
-    //  - SSE 报可换号错误 → 记下原因 → 换号重发；换到的账号 HTTP 失败时在本循环里按
-    //    HTTP 分支处理，**不再把已读完 body 的失败响应交回 SSE 消费**。
-    //  - 终止条件只有一个：池对 tried 不再给出新账号（null / undefined / 重复候选），
-    //    或失败类别不可换号；不再按固定次数截断，DSH_TRAE_MAX_ROTATE 显式设置时才设上限。
-    //  - 已向会话输出过内容 / 请求已取消 → 不换号、不重放，原错误如实抛出。
     const triedAccounts = /* @__PURE__ */ new Set();
     if (currentAccountId) triedAccounts.add(currentAccountId);
     const failures = [];
@@ -42895,85 +42554,105 @@ var TraeAdapter = class extends LlmAdapter5 {
     let rotations = 0;
     const canRotate = () => rotateLimit === void 0 || rotations < rotateLimit;
     let emptyRetried = false;
-    // [xdpool-local] access_rejected 只换号重试一次（见下面的分支），不是无限轮。
-    let accessRejectedRotated = false;
-    let lastStatus = response.status;
+    let credentialRefreshTried = false;
+    let accessRejectedAttempted = false;
+    let accessRejectedSwapped = false;
+    const u002Notes = [];
+    let lastStatus = 200;
     let lastErrorText = "";
     let lastKind = "none";
+    let response = await this.send(credential, body, options);
     for (; ; ) {
       if (!response.ok) {
-        lastErrorText = await response.text().catch(() => "");
-        lastStatus = response.status;
-        lastKind = classifyTraeError(response.status, lastErrorText);
-        // [xdpool-local] 2026-12-26 U002：端点级请求形状拒绝。换号只会把同一个
-        // 请求放大到全池，刷新 token 无效，本地 1 小时冷却也不代表上游解禁时间。
-        // 但 chat 被拒不代表 agent task 也被拒：准入满足时先问一次 task，它也拒绝
-        // 才判定为端点拒绝（与下面 4011 分支共用同一套「请求级拒绝」分流）。
+        const errorText = await readBody(response);
+        const status = response.status;
+        const kind = classifyTraeError(status, errorText);
+        lastStatus = status;
+        lastErrorText = errorText;
+        lastKind = kind;
+        if (status === 403 && isTraeContextSizeRejection(errorText)) {
+          const estimatedTokens = estimateTraeMessageTokens(options.messages);
+          if (estimatedTokens >= TRAE_LIKELY_CONTEXT_LIMIT_TOKENS) {
+            throw traeContextOverflowError(options.model, errorText, estimatedTokens);
+          }
+          throw traeAccessRejectedError(
+            options.model,
+            errorText,
+            response.headers,
+            "[U001] \u4E0A\u4E0B\u6587/\u8BF7\u6C42\u5C3A\u5BF8\u51C6\u5165\u62D2\u7EDD\uFF08messages \u4F30\u7B97\u672A\u8FBE\u8D85\u7A97\u9608\u503C\uFF09"
+          );
+        }
+        if ((status === 401 || status === 403) && !credentialRefreshTried && !isTrae4011(errorText) && kind !== "access-rejected") {
+          credentialRefreshTried = true;
+          await this.options.refresh();
+          const refreshed = await this.options.resolveCredential(options.model);
+          if (refreshed === void 0 || refreshed.access_token.length === 0) {
+            throw new LlmError10("trae: credential expired and refresh failed", "AUTH", { status });
+          }
+          credential = refreshed;
+          if (this.options.accountPool) {
+            try {
+              currentAccountId = await this.options.accountPool.findAccountIdByCredential(this.product.id, credential.access_token);
+            } catch {
+            }
+          }
+          response = await this.send(credential, body, options);
+          continue;
+        }
         if (lastKind === "access-rejected") {
           if (this.agentV3Eligible(credential, options)) {
-            const agentV3KeyRejected = traeAgentV3StickyKey(credential, currentAccountId);
+            const rejectedKey = traeAgentV3StickyKey(credential, currentAccountId);
             try {
-              yield* this.agentV3Turn(credential, options, agentV3KeyRejected);
+              yield* this.agentV3Turn(credential, options, rejectedKey);
               return;
             } catch (error) {
               if (options.signal?.aborted) throw error;
-              if (!(error instanceof LlmError8)) throw error;
-              if (error.agentV3Why !== void 0) {
-                // 请求级拒绝：保留粘性，后续请求直接拿 task 的诊断，不再先白撞 chat。
-                if (error.agentV3RequestRefused === true) {
-                  traeAgentV3Hold(agentV3KeyRejected);
-                  throw error;
-                }
-                // 已经输出过内容：原错误抛出，不再回退、不再换号。
-                if (error.agentV3Emitted === true) throw error;
-                traeAgentV3Release(agentV3KeyRejected);
+              if (!(error instanceof LlmError10) || error.agentV3Why === void 0) throw error;
+              const v3Err = error;
+              if (v3Err.agentV3RequestRefused === true) {
+                traeAgentV3Hold(rejectedKey);
+                throw error;
               }
+              if (v3Err.agentV3Emitted === true) throw error;
+              traeAgentV3Release(rejectedKey);
             }
           }
-          // [xdpool-local] 2026-12-27：403 + access_rejected 也可能是账号侧拒绝（该账号在上游
-          // 被单独判死），与端点侧请求形状不符在响应上无法区分。池里还有未试过的账号、
-          // 未达 DSH_TRAE_MAX_ROTATE 时先换一个号重发一次；备号也拒（或无备号）才抛出。
-          // 只换一次、不写冷却：这不是账号级限流，不该把请求放大到全池，判错的代价只是
-          // 一次多余请求。换号成功即 continue，本轮由新账号继续走上面的 HTTP/SSE 判定。
-          if (!accessRejectedRotated && this.options.accountPool !== void 0 && canRotate()) {
-            accessRejectedRotated = true;
-            failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));
+          if (!accessRejectedAttempted && this.options.accountPool !== void 0) {
+            accessRejectedAttempted = true;
+            u002Notes.push(`${currentAccountId || "(unknown account)"}: HTTP_${lastStatus}/${lastKind} ${errorDetail5(errorText)}`);
+            if (currentAccountId) triedAccounts.add(currentAccountId);
             const retried = await this.rotateTraeAccount(options, triedAccounts, currentAccountId, false);
             if (retried !== void 0) {
-              rotations += 1;
+              accessRejectedSwapped = true;
               credential = retried.credential;
               currentAccountId = retried.accountId;
               response = await this.send(credential, body, options);
               continue;
             }
           }
-          const accessRejectedNote = accessRejectedRotated ? `已换号重试一次，备号同样被拒${traeRotateFailureSuffix(failures)}。` : "";
-          throw traeAccessRejectedError(options.model, lastErrorText, response.headers, accessRejectedNote);
+          const accessRejectedNote = accessRejectedSwapped ? `\u5DF2\u6362\u53F7\u91CD\u8BD5\u4E00\u6B21\uFF0C\u5907\u53F7\u540C\u6837\u88AB\u62D2\uFF08\u5DF2\u5C1D\u8BD5 ${u002Notes.length} \u4E2A\u8D26\u53F7\uFF1A${u002Notes.join("\uFF1B")}\uFF09\u3002` : accessRejectedAttempted ? `\u6C60\u5185\u5DF2\u65E0\u5176\u5B83\u672A\u8BD5\u8FC7\u7684\u8D26\u53F7\uFF08\u5DF2\u5C1D\u8BD5 ${u002Notes.length} \u4E2A\u8D26\u53F7\uFF1A${u002Notes.join("\uFF1B")}\uFF09\u3002` : "";
+          throw traeAccessRejectedError(options.model, errorText, response.headers, accessRejectedNote);
         }
-        // [xdpool-local] traeAgentV3: chat 以业务码 4011 拒绝这个账号时，先问一次
-        // agent task 再判定账号 —— 否则账号会在 task 还能答的时候被写进 4011 冷却。
-        if (lastKind === "soft-rate" && isTrae4011(lastErrorText) && this.agentV3Eligible(credential, options)) {
-          const agentV3Key2 = traeAgentV3StickyKey(credential, currentAccountId);
+        if (lastKind === "soft-rate" && isTrae4011(errorText) && this.agentV3Eligible(credential, options)) {
+          const v3Key = traeAgentV3StickyKey(credential, currentAccountId);
           try {
-            yield* this.agentV3Turn(credential, options, agentV3Key2);
+            yield* this.agentV3Turn(credential, options, v3Key);
             return;
           } catch (error) {
             if (options.signal?.aborted) throw error;
-            if (!(error instanceof LlmError8) || error.agentV3Why === void 0) throw error;
-            if (error.agentV3RequestRefused === true) {
-              traeAgentV3Hold(agentV3Key2);
+            if (!(error instanceof LlmError10) || error.agentV3Why === void 0) throw error;
+            const v3Err = error;
+            if (v3Err.agentV3RequestRefused === true) {
+              traeAgentV3Hold(v3Key);
               throw error;
             }
-            // 已经输出过内容：原错误抛出，不再换号重发。
-            if (error.agentV3Emitted === true) throw error;
-            traeAgentV3Release(agentV3Key2);
+            if (v3Err.agentV3Emitted === true) throw error;
+            traeAgentV3Release(v3Key);
           }
         }
         if (this.options.accountPool === void 0 || !shouldRotateTraeAccount(lastKind)) break;
         failures.push(traeRotateFailureNote(currentAccountId, lastStatus, lastErrorText));
-        const switched = canRotate()
-          ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, recordsTraeRateLimit(lastKind))
-          : void 0;
+        const switched = canRotate() ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, recordsTraeRateLimit(lastKind)) : void 0;
         if (switched === void 0) break;
         rotations += 1;
         credential = switched.credential;
@@ -42986,33 +42665,32 @@ var TraeAdapter = class extends LlmAdapter5 {
         return;
       } catch (error) {
         if (options.signal?.aborted) throw error;
-        if (error instanceof LlmError8 && error.code === TRAE_ROTATABLE_STREAM_ERROR) {
-          // [xdpool-local] traeAgentV3: SSE 内的 4011 与 HTTP 4011 同义 —— 先问一次
-          // agent task，再决定这个账号要不要进冷却 / 换号。
-          if (error.upstreamCode != null && String(error.upstreamCode) === "4011" && this.agentV3Eligible(credential, options)) {
-            const agentV3Key3 = traeAgentV3StickyKey(credential, currentAccountId);
+        const code = error?.code;
+        if ((error instanceof LlmError10 || error instanceof Error) && code === TRAE_ROTATABLE_STREAM_ERROR) {
+          if (String(error.upstreamCode ?? "") === "4011" && this.agentV3Eligible(credential, options)) {
+            const v3Key = traeAgentV3StickyKey(credential, currentAccountId);
             try {
-              yield* this.agentV3Turn(credential, options, agentV3Key3);
+              yield* this.agentV3Turn(credential, options, v3Key);
               return;
             } catch (v3Error) {
               if (options.signal?.aborted) throw v3Error;
-              if (!(v3Error instanceof LlmError8) || v3Error.agentV3Why === void 0) throw v3Error;
-              if (v3Error.agentV3RequestRefused === true) {
-                traeAgentV3Hold(agentV3Key3);
+              if (!(v3Error instanceof LlmError10) || v3Error.agentV3Why === void 0) throw v3Error;
+              const v3Err = v3Error;
+              if (v3Err.agentV3RequestRefused === true) {
+                traeAgentV3Hold(v3Key);
                 throw v3Error;
               }
-              // 已经输出过内容：原错误抛出，不再换号重发。
-              if (v3Error.agentV3Emitted === true) throw v3Error;
-              traeAgentV3Release(agentV3Key3);
+              if (v3Err.agentV3Emitted === true) throw v3Error;
+              traeAgentV3Release(v3Key);
             }
           }
-          if (this.options.accountPool === void 0) throw new LlmError8(error.message, "QUOTA_EXCEEDED");
+          if (this.options.accountPool === void 0) {
+            throw new LlmError10(errorMessage6(error), "QUOTA_EXCEEDED");
+          }
           failures.push(traeStreamFailureNote(currentAccountId, error));
-          const switched = canRotate()
-            ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, true)
-            : void 0;
+          const switched = canRotate() ? await this.rotateTraeAccount(options, triedAccounts, currentAccountId, true) : void 0;
           if (switched === void 0) {
-            throw new LlmError8(`${error.message}${traeRotateFailureSuffix(failures)}`, "QUOTA_EXCEEDED");
+            throw new LlmError10(`${errorMessage6(error)}${traeRotateFailureSuffix(failures)}`, "QUOTA_EXCEEDED");
           }
           rotations += 1;
           credential = switched.credential;
@@ -43020,48 +42698,37 @@ var TraeAdapter = class extends LlmAdapter5 {
           response = await this.send(credential, body, options);
           continue;
         }
-        const empty = error instanceof LlmError8 && error.message.includes("upstream returned no events");
+        const empty = error instanceof LlmError10 && error.message.includes("upstream returned no events");
         if (!empty || emptyRetried) throw error;
         emptyRetried = true;
         response = await this.send(credential, body, options);
-        continue;
       }
     }
-    // [xdpool-local] issue #339: 上游以业务码 4011 表示限流/风控。HTTP 层穷尽换号后
-    // 原先按 HTTP 状态码映射（401 会变成 AUTH），把「限流」误报成「登录态失效」，
-    // 引导用户重新登录。共用 isTrae4011：JSON 正文只认业务码字段，非 JSON 才用
-    // 词边界兜底（`40110`、`14011`、`req-4011-x` 都不算），命中即统一映射为
-    // QUOTA_EXCEEDED。
     if (isTrae4011(lastErrorText)) {
-      throw new LlmError8(
-        `trae: 上游 4011 限流/风控，非登录态失效（模型 ${options.model}）：${errorDetail5(lastErrorText)}${traeRotateFailureSuffix(failures)}`,
+      throw new LlmError10(
+        `trae: \u4E0A\u6E38 4011 \u9650\u6D41/\u98CE\u63A7\uFF0C\u975E\u767B\u5F55\u6001\u5931\u6548\uFF08\u6A21\u578B ${options.model}\uFF09\uFF1A${errorDetail5(lastErrorText)}${traeRotateFailureSuffix(failures)}`,
         "QUOTA_EXCEEDED",
         { status: lastStatus }
       );
     }
     if (this.options.accountPool !== void 0 && shouldRotateTraeAccount(lastKind)) {
-      throw new LlmError8(
+      throw new LlmError10(
         `trae: \u6A21\u578B ${options.model} \u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528${traeRotateFailureSuffix(failures)}`,
         lastKind === "quota-exceeded" ? "QUOTA_EXCEEDED" : httpErrorCode5(lastStatus),
         { status: lastStatus }
       );
     }
     if (lastKind === "quota-exceeded") {
-      throw new LlmError8(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(lastErrorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
+      throw new LlmError10(`trae: \u79EF\u5206\u4E0D\u8DB3\uFF08${errorDetail5(lastErrorText)}\uFF09`, "QUOTA_EXCEEDED", { status: lastStatus });
     }
-    throw new LlmError8(`trae: ${errorDetail5(lastErrorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
+    throw new LlmError10(`trae: ${errorDetail5(lastErrorText)}`, httpErrorCode5(lastStatus), { status: lastStatus });
   }
   /**
-   * [xdpool-local] issue #271: 换到下一个**未试过**的账号（HTTP 层与 SSE 层共用）。
-   *
-   * - 先把当前账号记入 tried（它刚失败，池若仍把它排第一就跳过）；
-   * - `markRateLimit` 为真时给当前账号的该模型写一个兜底冷却（4008/1005/4011 这类
-   *   账号级失败，与原 HTTP / SSE 两条路径各自的写法一致）；
-   * - 池返回 null / undefined、或返回的候选已在 tried 里（池不尊重 excludeAccountIds
-   *   时的「重复候选」）都视为**可用池已穷尽** → 返回 `undefined`，调用方停止换号并列出
-   *   每个账号的失败原因，绝不原地打转。
-   * @returns `{ credential, accountId }`；无新账号时 `undefined`。
+   * 换到下一个**未试过**的账号（HTTP 层与 SSE 层共用）。
+   * 先把当前账号记入 tried（markRateLimit 为真时写兜底冷却），池返回 null/undefined
+   * 或已在 tried 中的重复候选即视为可用池已穷尽，返回 undefined 停止换号。
    */
+  // [xdpool-migrated: trae-rotate-account-271] #95 唯一换号出口 rotateTraeAccount（HTTP / SSE / U002 共用）。
   async rotateTraeAccount(options, tried, currentAccountId, markRateLimit) {
     const pool = this.options.accountPool;
     if (pool === void 0) return void 0;
@@ -43074,299 +42741,35 @@ var TraeAdapter = class extends LlmAdapter5 {
     tried.add(next.entry.id);
     return { credential: next.credential, accountId: next.entry.id };
   }
-  /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
-  /**
-   * [xdpool-local] traeAgentV3 准入：只对 TRAE CN 站点启用，且 task 能承载这个
-   * 请求（最后一轮用户消息没有图片）。企业 console host 的席位跳过；只有
-   * enterprise_id、没有 host 的账号照常走。
-   */
+  // [xdpool-migrated: trae-agent-v3-turn]
+  agentV3Context() {
+    return {
+      product: this.product,
+      remoteMeta: this.remoteMeta ?? /* @__PURE__ */ new Map(),
+      fallbackIndex: this.fallbackIndex ?? /* @__PURE__ */ new Map(),
+      fetchImpl: this.fetchImpl
+    };
+  }
+  /** TRAE Agent V3 准入（CN 站点、非企业 console host、末轮无图、开关未关）。 */
   agentV3Eligible(credential, options) {
-    // [xdpool-local] 2026-12-26：只做排查用的关闭开关。默认开启 —— llm_utils_chat
-    // 现在存在端点级拒绝，默认关掉回退会让这些账号彻底不可用。
-    if (process.env.DSH_TRAE_AGENT_V3 === "0") return false;
-    if (this.product.agentHost !== TRAE_AGENT_HOST) return false;
-    if (traeAgentV3Enterprise(credential)) return false;
-    return this.agentV3Task(credential, options) !== null;
+    return traeAgentV3EligibleFor(this.agentV3Context(), credential, options);
   }
-  /**
-   * 0.2.85 的模型名处理：`-max` 只在模型不是目录里的独立条目时剥离。`qwen4-max`
-   * 这类自身以 -max 结尾的模型按原名问，切成 `qwen4` 是上游没有的模型（4001）。
-   */
   agentV3Model(base) {
-    if (typeof base !== "string" || !base.endsWith(TRAE_AGENT_V3_MAX_SUFFIX)) return base;
-    const known = this.remoteMeta?.has?.(base) === true || this.fallbackIndex?.has?.(base) === true;
-    return known ? base : base.slice(0, -TRAE_AGENT_V3_MAX_SUFFIX.length);
+    return traeAgentV3ModelFor(this.agentV3Context(), base);
   }
-  /**
-   * agent task 的请求体（0.2.85 v3Body）。null 表示这个请求 task 承载不了。
-   */
   agentV3Task(credential, options) {
-    const flat = traeAgentV3Flatten(normalizeHarnessMessages(options.messages));
-    if (flat === null) return null;
-    const model = this.agentV3Model(options.model);
-    const tools = traeAgentV3Tools(options.tools, options.toolChoice);
-    const query = JSON.stringify([{ type: "text", data: { content: flat.prompt } }]);
-    const task = {
-      agent_id: null, tunnel_id: null, is_custom_model: false, provider: "",
-      conversation_id: traeAgentV3Uuid(),
-      session_id: randomBytesTrae(12).toString("hex"),
-      user_id: String(credential.uid ?? ""), device_id: traeAgentV3Device(credential).deviceId,
-      ide_version: TRAE_AGENT_V3_CLIENT.version, plugin_channel: "stable_cn",
-      agent_type: "solo_agent", function: "solo_agent", config_name: model, model_name: model, config_source: 1,
-      agent_version: "v3", mode_type: 2, is_solo_mode: true, session_type: "side_chat", permission_profile_id: "auto_approval",
-      extra: { auth_token: credential.access_token, user_scope: "marscode" },
-      query,
-      user_input: { id: randomBytesTrae(12).toString("hex"), messages: [{ type: "text", text_content: flat.prompt }], query },
-      history_id_list: [], missing_history: null, available_tool_list: tools.available,
-      mcp_tool_list: tools.list, mcp_tool_name: tools.names,
-      render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, new Date())), references: {} },
-      request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
-      extra_config: {
-        disable_parallel_agent: true, enable_todo_list: true, enable_core_memory: false,
-        enable_ask_user_question_tool_user_config: true, enable_init_command_user_config: false,
-        enable_chat_memory_user_config: false, enable_cloud_memory_client_config: false,
-        disable_exit_plan_mode_tool: true, visible_session_ids: null, hooks_configured: false,
-      },
-      skill_list: [], skill_list_changed: false, access_type: 0, is_remote_req: false, mcp_folder_base_path: "",
-      enable_decouple_model_extra_config: true, history_message_limit: 600,
-      raw_rules: flat.system.length > 0 ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : [],
-    };
-    if (typeof options.reasoningEffort === "string" && options.reasoningEffort.length > 0) task.reasoning_effort_level = options.reasoningEffort;
-    return task;
+    return traeAgentV3TaskFor(this.agentV3Context(), credential, options);
   }
-  /**
-   * 问一次 agent task 并把它的 SSE 转成适配器的块事件。成功时给账号写 1 小时
-   * 粘性；拒绝时抛出带 `agentV3Why` 的错误，由调用方按请求 / 账号分流。
-   */
   async *agentV3Turn(credential, options, stickyKey) {
-    const task = this.agentV3Task(credential, options);
-    if (task === null) throw new LlmError8("trae: agent task cannot carry this request", "UNSUPPORTED_CONTENT");
-    const sealed = traeAgentV3Seal(JSON.stringify(task));
-    const device = traeAgentV3Device(credential);
-    const headers = traeAgentV3Headers(credential, this.product, device, sealed);
-    let response;
-    try {
-      response = await this.fetchImpl(`${TRAE_AGENT_V3_HOST}${TRAE_AGENT_V3_PATH}`, {
-        method: "POST",
-        headers,
-        body: sealed.body,
-        signal: options.signal
-      });
-    } catch (error) {
-      if (options.signal?.aborted) throw error;
-      throw new LlmError8(`trae: agent task transport error: ${errorMessage5(error)}`, "TRANSPORT", { cause: error });
-    }
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      traeAgentV3RememberFailure(response.status, text, task, headers);
-      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
-      throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
-    }
-    const contentType = response.headers.get("content-type") ?? "";
-    if (!/event-stream/i.test(contentType)) {
-      const text = await response.text().catch(() => "");
-      traeAgentV3RememberFailure(response.status, text, task, headers);
-      if (isTraeAccessRejected(response.status, text)) throw traeAgentV3EndpointRejected(response.status, traeAgentV3WhyOf(response.status, text));
-      throw traeAgentV3Error(traeAgentV3WhyOf(response.status, text));
-    }
-    // 一旦有块交给调用方，之后的错误就不能再换号 / 回退：宿主已经收到 index 0 的
-    // 正文 / 工具调用，换号重放会让块索引从头再来（重复或错位输出）。与 chat SSE 的
-    // emittedAnyOutput 保护等价；未输出时错误照旧交给调用方按账号级分流。
-    let emittedAnyOutput = false;
-    try {
-      for await (const chunk of this.agentV3Events(response, options, stickyKey)) {
-        emittedAnyOutput = true;
-        yield chunk;
-      }
-    } catch (error) {
-      if (emittedAnyOutput && error instanceof LlmError8) error.agentV3Emitted = true;
-      throw error;
-    }
+    yield* traeAgentV3TurnFor(this.agentV3Context(), credential, options, stickyKey);
   }
-  /**
-   * agent task 的 SSE：`thought` 里正文（thought）与思考（reasoning_content）分开，
-   * `tool_call` 分片按 id 聚合、`run_mcp` 拆包，`turn_completion` 收敛 finish。
-   * 缺 turn_completion 或完全无输出按错误返回（对齐 0.2.85）。
-   */
   async *agentV3Events(response, options, stickyKey) {
-    if (response.body === null || response.body === void 0) throw new LlmError8("trae: empty agent task response body", "EMPTY_RESPONSE");
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    const blocks = [];
-    const calls = new Map();
-    const toolOrder = [];
-    const declared = new Set((Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "").trim()).filter((name) => name.length > 0));
-    // 宿主声明的工具参数 schema：Task→subagent 的参数兼容判定要用它。
-    const declaredSchemas = new Map();
-    for (const tool of Array.isArray(options.tools) ? options.tools : []) {
-      const toolName = String(tool?.name ?? "").trim();
-      if (toolName.length === 0) continue;
-      let parameters = tool?.parameters;
-      if (typeof parameters === "string") {
-        try {
-          parameters = JSON.parse(parameters);
-        } catch {
-          parameters = void 0;
-        }
-      }
-      if (parameters !== null && typeof parameters === "object" && !Array.isArray(parameters)) declaredSchemas.set(toolName, parameters);
-    }
-    let buffer = "";
-    let currentEvent = "";
-    let currentData = "";
-    let nextIndex = 0;
-    let finishReason = "";
-    let done = false;
-    let sawEvent = false;
-    let usage;
-    const textBlock = () => {
-      let block = blocks.find((candidate) => candidate.kind === "text");
-      if (block === void 0) {
-        block = { index: nextIndex++, kind: "text", text: "" };
-        blocks.push(block);
-      }
-      return block;
-    };
-    const onEvent = (event, data) => {
-      const out = [];
-      const d = data !== null && typeof data === "object" ? data : {};
-      if (event === "error") {
-        throw traeAgentV3Error({ status: 200, code: d.code ?? d.error?.code ?? null, message: String(d.message ?? d.msg ?? d.error?.message ?? "") });
-      }
-      if (event === "thought" || event === "output" || event === "message") {
-        const reasoning = typeof d.reasoning_content === "string" ? d.reasoning_content : "";
-        if (reasoning.length > 0) {
-          let block = blocks.find((candidate) => candidate.kind === "reasoning");
-          if (block === void 0) {
-            block = { index: nextIndex++, kind: "reasoning", text: "" };
-            blocks.push(block);
-            out.push({ type: "block-start", index: block.index, blockType: "reasoning" });
-          }
-          block.text += reasoning;
-          out.push({ type: "reasoning-delta", index: block.index, text: reasoning });
-        }
-        const said = event === "thought" ? d.thought : d.response ?? d.content;
-        if (typeof said === "string" && said.length > 0) {
-          const block = textBlock();
-          if (block.text.length === 0) out.push({ type: "block-start", index: block.index, blockType: "text" });
-          block.text += said;
-          out.push({ type: "text-delta", index: block.index, text: said });
-        }
-        return out;
-      }
-      if (event === "tool_call") {
-        const id = String(d.toolcall_id ?? d.tool_call_id ?? d.toolCallId ?? "").trim();
-        const name = String(d.tool_name ?? d.name ?? "").trim();
-        if (id.length === 0 && name.length === 0) return out;
-        // 子代理 / 远端执行的内层事件不属于本次对话：`parent_agent_run_id` 是子代理
-        // 的调用链，`require_local_execution: false` 表示这次调用由上游远端执行。
-        if (d.parent_agent_run_id !== void 0 && d.parent_agent_run_id !== null && String(d.parent_agent_run_id).length > 0) return out;
-        if (d.require_local_execution === false) return out;
-        const key = id.length > 0 ? id : "name:" + name;
-        let call = calls.get(key);
-        if (call === void 0) {
-          // 占位名 / Trae 内部工具 / 未声明的裸工具名连槽位都不建：发了 block-start
-          // 就会在宿主侧留下一个永远等不到 block-end 的悬挂块。
-          if (name.length > 0 && traeAgentV3CallBlocked(name, declared)) return out;
-          call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false, blocked: false };
-          calls.set(key, call);
-        }
-        if (name.length > 0) call.name = name;
-        if (!call.announced && call.name.length > 0) {
-          call.announced = true;
-          call.blocked = traeAgentV3CallBlocked(call.name, declared);
-          if (!call.blocked) toolOrder.push(call.index);
-        }
-        if (call.blocked) return out;
-        const args = d.arguments ?? d.args;
-        const fragment = args === null || args === void 0 ? "" : typeof args === "string" ? args : JSON.stringify(args);
-        if (fragment.length > 0) call.pieces.push(args);
-        // 真实宿主工具名要等 run_mcp / Task 的参数聚合完才确定，所以这里只聚合，
-        // 不提前把 run_mcp / Task 这些上游名字交给宿主。
-        return out;
-      }
-      if (event === "token_usage") {
-        const u = d.usage !== null && typeof d.usage === "object" ? d.usage : d;
-        const reasoningTokens = typeof u.reasoning_tokens === "number" ? u.reasoning_tokens : void 0;
-        usage = {
-          inputTokens: typeof u.prompt_tokens === "number" ? u.prompt_tokens : 0,
-          outputTokens: typeof u.completion_tokens === "number" ? u.completion_tokens : 0,
-          ...reasoningTokens !== void 0 && reasoningTokens > 0 ? { reasoningTokens } : {},
-        };
-        return out;
-      }
-      if (event === "turn_completion" || event === "done" || event === "chat_done") {
-        done = true;
-        if (typeof d.finish_reason === "string") finishReason = d.finish_reason;
-        return out;
-      }
-      return out;
-    };
-    try {
-      for (; ; ) {
-        const read = await reader.read();
-        if (read.done) break;
-        buffer += decoder.decode(read.value, { stream: true });
-        let newline;
-        while ((newline = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newline);
-          buffer = buffer.slice(newline + 1);
-          if (line.trim().length === 0) {
-            if (currentEvent.length > 0) {
-              let data = currentData;
-              try {
-                data = JSON.parse(currentData);
-              } catch {
-              }
-              const event = currentEvent;
-              currentEvent = "";
-              currentData = "";
-              sawEvent = true;
-              for (const chunk of onEvent(event, data)) yield chunk;
-              if (done) break;
-            }
-            continue;
-          }
-          const trimmed = line.trim();
-          if (trimmed.startsWith("event:")) currentEvent = trimmed.slice(6).trim();
-          else if (trimmed.startsWith("data:")) currentData += trimmed.slice(5);
-        }
-        if (done) break;
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    if (!sawEvent) throw new LlmError8("trae: agent task returned no events", "TRANSPORT");
-    if (!done) throw new LlmError8("trae: agent task ended before its turn did", "SERVER");
-    let blockCount = 0;
-    let emittedCalls = 0;
-    for (const index of toolOrder) {
-      const call = [...calls.values()].find((candidate) => candidate.index === index);
-      if (call === void 0) continue;
-      const merged = traeAgentV3UnwrapCall(call.name, traeAgentV3MergeArgs(call.pieces), declared, declaredSchemas);
-      if (merged.name.length === 0) continue;
-      blockCount += 1;
-      emittedCalls += 1;
-      yield { type: "block-start", index, blockType: "tool-call" };
-      yield { type: "tool-call-delta", index, id: ToolCallId5(call.id), name: merged.name, argumentsDelta: JSON.stringify(merged.args) };
-      yield { type: "block-end", index, block: { type: "tool-call", id: ToolCallId5(call.id), name: merged.name, arguments: JSON.stringify(merged.args) } };
-    }
-    const text = blocks.find((candidate) => candidate.kind === "text");
-    if (text !== void 0 && text.text.length > 0) {
-      blockCount += 1;
-      yield { type: "block-end", index: text.index, block: { type: "text", text: text.text } };
-    }
-    const reasoning = blocks.find((candidate) => candidate.kind === "reasoning");
-    if (reasoning !== void 0 && reasoning.text.trim().length > 0) {
-      blockCount += 1;
-      yield { type: "block-end", index: reasoning.index, block: { type: "reasoning", text: reasoning.text } };
-    }
-    if (usage !== void 0) yield { type: "usage", usage };
-    // 到这里 turn_completion 已到且有输出：该账号进入 1 小时粘性。
-    traeAgentV3Hold(stickyKey);
-    const reason = emittedCalls > 0 ? { kind: "tool-calls" } : finishReason === "length" ? { kind: "max-tokens" } : { kind: "stop" };
-    yield { type: "finish", reason: resolveEmptyResponseReason(reason, blockCount) };
+    yield* traeAgentV3EventsFor(this.agentV3Context(), response, options, stickyKey);
   }
+  agentV3FailureDigest() {
+    return traeAgentV3FailureDigest();
+  }
+  /** 发起一次 chat 请求；网络失败映射为可重试的 TRANSPORT 错误。 */
   async send(credential, body, options) {
     this.sendCount += 1;
     const headers = new Headers(
@@ -43382,7 +42785,7 @@ var TraeAdapter = class extends LlmAdapter5 {
     } catch (error) {
       if (options.signal?.aborted) throw error;
       if (isTransportError5(error)) {
-        throw new LlmError8(`trae: transport error: ${errorMessage5(error)}`, "TRANSPORT", { cause: error });
+        throw new LlmError10(`trae: transport error: ${errorMessage6(error)}`, "TRANSPORT", { cause: error });
       }
       throw error;
     }
@@ -43420,7 +42823,7 @@ var TraeAdapter = class extends LlmAdapter5 {
    * ```
    */
   async *consumeSse(response, options) {
-    if (!response.body) throw new LlmError8("trae: empty model response body", "EMPTY_RESPONSE");
+    if (!response.body) throw new LlmError10("trae: empty model response body", "EMPTY_RESPONSE");
     const blocks = [];
     let nextIndex = 0;
     const loopGuard = isReasoningLoopGuardEnabled() ? createReasoningLoopDetector() : void 0;
@@ -43436,10 +42839,6 @@ var TraeAdapter = class extends LlmAdapter5 {
     let finishReason2;
     let currentEvent = "";
     let currentData = "";
-    // [xdpool-local] issue #271: 只要向会话 yield 过任何块（正文 / 思考 / 工具调用）
-    // 就算「已有输出」—— 之后再来的 4008/1005/4011 不再换号重发，避免失败账号的
-    // 半截输出与新账号的输出拼在一起（块索引从头再来，宿主侧会错位 / 重放）。
-    // 原先只看正文 `gotAnyContent`，只吐了思考就被换号时会重放一遍思考。
     let emittedAnyOutput = false;
     let sawAnyUpstreamEvent = false;
     const reader = response.body.getReader();
@@ -43456,9 +42855,9 @@ var TraeAdapter = class extends LlmAdapter5 {
           if (!result.done) firstTokenReceived = true;
         } catch (error) {
           if (options.signal?.aborted) throw error;
-          if (error instanceof LlmError8) throw error;
+          if (error instanceof LlmError10) throw error;
           if (isTransportError5(error)) {
-            throw new LlmError8(`trae: sse transport error: ${errorMessage5(error)}`, "TRANSPORT", { cause: error });
+            throw new LlmError10(`trae: sse transport error: ${errorMessage6(error)}`, "TRANSPORT", { cause: error });
           }
           throw error;
         }
@@ -43551,7 +42950,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                           yield {
                             type: "tool-call-delta",
                             index: block.index,
-                            id: ToolCallId5(callId),
+                            id: ToolCallId6(callId),
                             name: block.name,
                             argumentsDelta: block.text
                           };
@@ -43560,7 +42959,7 @@ var TraeAdapter = class extends LlmAdapter5 {
                         yield {
                           type: "tool-call-delta",
                           index: block.index,
-                          id: ToolCallId5(callId),
+                          id: ToolCallId6(callId),
                           ...block.name !== void 0 ? { name: block.name } : {},
                           argumentsDelta: fragment
                         };
@@ -43595,16 +42994,12 @@ var TraeAdapter = class extends LlmAdapter5 {
                   if (ev.errorCode !== void 0 && ev.errorMessage !== void 0) {
                     const message2 = traeStreamErrorMessage(ev.errorCode, ev.errorMessage, options.model);
                     if (isRotatableStreamError(ev.errorCode) && !emittedAnyOutput) {
-                      // [xdpool-local] traeAgentV3: 带上上游业务码，供 stream 只对 4011
-                      // 触发 agent task（4008 / 1005 是积分 / 套餐，task 也答不了）。
-                      const rotatable = new LlmError8(message2, TRAE_ROTATABLE_STREAM_ERROR);
-                      rotatable.upstreamCode = ev.errorCode;
-                      throw rotatable;
+                      const rotatableError = new LlmError10(message2, TRAE_ROTATABLE_STREAM_ERROR);
+                      rotatableError.upstreamCode = ev.errorCode;
+                      throw rotatableError;
                     }
-                    throw new LlmError8(
-                      message2,
-                      ev.errorCode === 1005 || ev.errorCode === 4008 ? "QUOTA_EXCEEDED" : "SERVER"
-                    );
+                    const mappedCode = ev.errorCode === 1005 || ev.errorCode === 4008 ? "QUOTA_EXCEEDED" : ev.errorCode === 4000105 ? "INVALID_REQUEST" : "SERVER";
+                    throw new LlmError10(message2, mappedCode);
                   }
                   break;
                 }
@@ -43629,7 +43024,7 @@ var TraeAdapter = class extends LlmAdapter5 {
       reader.releaseLock();
     }
     if (!sawAnyUpstreamEvent) {
-      throw new LlmError8(
+      throw new LlmError10(
         "trae: upstream returned no events (empty response before first model event)",
         "TRANSPORT"
       );
@@ -43646,7 +43041,7 @@ var TraeAdapter = class extends LlmAdapter5 {
         index,
         block: {
           type: "tool-call",
-          id: ToolCallId5(block.callId ?? ""),
+          id: ToolCallId6(block.callId ?? ""),
           name: block.name,
           arguments: isTruncatedArguments(block.text) ? block.text : normalizeToolArguments(block.text)
         }
@@ -43708,7 +43103,7 @@ function registerTraeLlm(ctx, options) {
 }
 
 // vendor/channel-pack/src/cline-adapter.ts
-import { LlmAdapter as LlmAdapter6, LlmError as LlmError9, ReasoningEffortId as ReasoningEffortId6 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter6, LlmError as LlmError11, ReasoningEffortId as ReasoningEffortId6 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/retry-after.ts
 function parseRetryAfterMs(raw, nowMs = Date.now()) {
@@ -44631,13 +44026,13 @@ var ClineAdapter = class extends LlmAdapter6 {
     if (imageRefs.size > 0) {
       await this.ensureRemoteModels();
       if (!this.inputModalitiesFor(options.model).includes("image")) {
-        throw new LlmError9(
+        throw new LlmError11(
           `cline: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,
           "UNSUPPORTED_CONTENT"
         );
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError9("cline: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
+        throw new LlmError11("cline: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
       }
       imageUrls = /* @__PURE__ */ new Map();
       const readImage = this.options.readImage;
@@ -44658,7 +44053,7 @@ var ClineAdapter = class extends LlmAdapter6 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token.length === 0) {
-      throw new LlmError9("cline: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError11("cline: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     const messages = serializeMessages4(options.messages, imageUrls);
     const bodyObj = {
@@ -44692,7 +44087,7 @@ var ClineAdapter = class extends LlmAdapter6 {
     if (!response.ok && (response.status === 401 || response.status === 403)) {
       const forbiddenText = await response.text().catch(() => "");
       if (isClineRegionForbidden(response.status, forbiddenText)) {
-        throw new LlmError9(
+        throw new LlmError11(
           `cline: ${errorDetail4(forbiddenText)}`,
           "PERMISSION_DENIED",
           { status: response.status }
@@ -44701,7 +44096,7 @@ var ClineAdapter = class extends LlmAdapter6 {
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
-        throw new LlmError9("cline: credential expired and refresh failed", "AUTH", { status: response.status });
+        throw new LlmError11("cline: credential expired and refresh failed", "AUTH", { status: response.status });
       }
       credential = refreshed;
       response = await this.send(credential, body, options);
@@ -44755,12 +44150,12 @@ var ClineAdapter = class extends LlmAdapter6 {
           hint,
           recordsClineRateLimit(response.status, errorText) ? clineRateLimitResetAt(response, errorText, options.model) : void 0
         );
-        throw new LlmError9(
+        throw new LlmError11(
           `cline: \u6A21\u578B ${options.model} \u7684\u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528 \u2014\u2014 ${advice}`,
           "QUOTA_EXCEEDED"
         );
       }
-      throw new LlmError9(
+      throw new LlmError11(
         `cline: ${errorDetail4(errorText)}`,
         httpErrorCode4(response.status),
         { status: response.status }
@@ -44890,7 +44285,7 @@ var ClineAdapter = class extends LlmAdapter6 {
     } catch (error) {
       if (options.signal?.aborted === true) throw error;
       if (isTransportError4(error)) {
-        throw new LlmError9(
+        throw new LlmError11(
           `cline: transport error: ${error instanceof Error ? error.message : String(error)}`,
           "TRANSPORT",
           { cause: error }
@@ -44939,7 +44334,7 @@ function registerClineLlm(ctx, options) {
 }
 
 // vendor/channel-pack/src/loomy-adapter.ts
-import { LlmAdapter as LlmAdapter7, LlmError as LlmError10, ReasoningEffortId as ReasoningEffortId7 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter7, LlmError as LlmError12, ReasoningEffortId as ReasoningEffortId7 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/loomy.ts
 var LOOMY_API_BASE = "https://loomyad.xunfei.cn/api/v1";
@@ -45150,7 +44545,7 @@ var LoomyAdapter = class extends LlmAdapter7 {
    * 并用 {@link RemoteCatalogGate} 的冷却挡住「每模型重试一次」的放大。
    */
   async loadModels() {
-    if (!remoteModelsStale(this)) return this.remoteModels;
+    if (this.remoteModels !== void 0 && !remoteModelsStale(this)) return this.remoteModels;
     const fetchRemote = this.options.fetchRemoteModels;
     if (fetchRemote !== void 0) {
       await this.catalogGate.run(async () => {
@@ -45249,10 +44644,10 @@ var LoomyAdapter = class extends LlmAdapter7 {
     let imageUrls;
     if (imageRefs.size > 0) {
       if (!this.inputModalitiesFor(entry).includes("image")) {
-        throw new LlmError10(`loomy: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`, "UNSUPPORTED_CONTENT");
+        throw new LlmError12(`loomy: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`, "UNSUPPORTED_CONTENT");
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError10("loomy: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
+        throw new LlmError12("loomy: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
       }
       imageUrls = /* @__PURE__ */ new Map();
       for (const [id, ref] of imageRefs) {
@@ -45267,7 +44662,7 @@ var LoomyAdapter = class extends LlmAdapter7 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token.length === 0) {
-      throw new LlmError10("loomy: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError12("loomy: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     const messages = serializeMessages4(options.messages, imageUrls);
     const wireMessages = options.system !== void 0 && options.system.length > 0 ? [{ role: "system", content: options.system }, ...messages] : messages;
@@ -45282,19 +44677,17 @@ var LoomyAdapter = class extends LlmAdapter7 {
       ...options.stop !== void 0 && options.stop.length > 0 ? { stop: options.stop } : {},
       ...effort !== void 0 ? { reasoning_effort: effort } : {},
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
-        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
-        // TypeError → 502（issue #234）。两种都认。
+        // [xdpool-migrated: tool-flat-234] issue #234：兼容 DSH 扁平形状与 OpenAI `{type,function}` 形状
         tools: options.tools.map((tool) => {
-          const fn = tool.function ?? tool
+          const fn = tool.function ?? tool;
           return {
             type: "function",
             function: {
               name: fn.name,
-              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...(fn.description?.length ?? 0) > 0 ? { description: fn.description } : {},
               ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
             }
-          }
+          };
         })
       } : {}
     });
@@ -45310,7 +44703,7 @@ var LoomyAdapter = class extends LlmAdapter7 {
       } catch (error) {
         if (options.signal?.aborted) throw error;
         if (isTransportError4(error)) {
-          throw new LlmError10(
+          throw new LlmError12(
             `loomy: transport error: ${error instanceof Error ? error.message : String(error)}`,
             "TRANSPORT",
             { cause: error }
@@ -45324,13 +44717,13 @@ var LoomyAdapter = class extends LlmAdapter7 {
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
-        throw new LlmError10("loomy: credential expired and refresh failed", "AUTH", { status: response.status });
+        throw new LlmError12("loomy: credential expired and refresh failed", "AUTH", { status: response.status });
       }
       response = await send(refreshed.access_token);
     }
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
-      throw new LlmError10(`loomy: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+      throw new LlmError12(`loomy: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
     }
     yield* consumeOpenAiSse(response, { signal: options.signal }, {
       label: "loomy",
@@ -45356,141 +44749,11 @@ function registerLoomyLlm(ctx, options) {
 }
 
 // vendor/channel-pack/src/raccoon-adapter.ts
-import { LlmAdapter as LlmAdapter8, LlmError as LlmError11, ReasoningEffortId as ReasoningEffortId8 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter8, LlmError as LlmError14, ReasoningEffortId as ReasoningEffortId8 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/raccoon.ts
-import { createCipheriv, createHash as createHashRaccoon, randomBytes as randomBytes2 } from "node:crypto";
-var RACCOON_API_BASE = "https://xiaohuanxiong.com";
-var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
-var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
-var RACCOON_PHONE_CIPHER_SECRET = "senseraccoon2023";
-var RACCOON_REQUEST_TIMEOUT_MS = 6e4;
-var RACCOON_LOGIN_TIMEOUT_MS = 5 * 60 * 1e3;
-var RACCOON_QR_STATUS = {
-  pending: "pending",
-  logging: "logging",
-  canceled: "canceled",
-  success: "success"
-};
-function decodeJwtExpMs(token) {
-  if (typeof token !== "string" || token.length === 0) return void 0;
-  const parts = token.split(".");
-  if (parts.length < 2) return void 0;
-  try {
-    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8"));
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return void 0;
-    const exp = payload.exp;
-    if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0) return void 0;
-    return exp * 1e3;
-  } catch {
-    return void 0;
-  }
-}
-function raccoonCredentialExpiresAtMs(credential) {
-  const raw = credential.expires_at;
-  if (typeof raw === "string" && raw.trim().length > 0) {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  }
-  return decodeJwtExpMs(credential.access_token);
-}
-function isRaccoonExpired(credential) {
-  const expiresAt = raccoonCredentialExpiresAtMs(credential);
-  return expiresAt !== void 0 && expiresAt <= Date.now();
-}
-function isRaccoonRefreshable(credential) {
-  return typeof credential.refresh_token === "string" && credential.refresh_token.trim().length > 0;
-}
-function encryptRaccoonPhone(phone, iv) {
-  const key = Buffer.from(RACCOON_PHONE_CIPHER_SECRET, "utf8");
-  const nonce = iv ?? randomBytes2(16);
-  const cipher = createCipheriv("aes-128-cfb", key, nonce);
-  cipher.setAutoPadding(false);
-  const ciphertext = Buffer.concat([cipher.update(Buffer.from(phone, "utf8")), cipher.final()]);
-  return Buffer.concat([nonce, ciphertext]).toString("base64");
-}
-function formatMultiplier(value) {
-  return String(Number(value.toFixed(4)));
-}
-function raccoonDisplayName(model) {
-  const name2 = typeof model.description === "string" && model.description.length > 0 ? model.description : model.id;
-  const effective = model.effectiveMultiplier;
-  if (typeof effective !== "number" || !Number.isFinite(effective) || effective < 0) return name2;
-  if (effective === 0) return `${name2} \xB7 \u514D\u8D39`;
-  const base = model.baseMultiplier;
-  const hasBase = typeof base === "number" && Number.isFinite(base) && base > 0;
-  if (hasBase && base > effective) {
-    return `${name2} \xB7 x${formatMultiplier(base)}\u2192x${formatMultiplier(effective)}`;
-  }
-  return `${name2} \xB7 x${formatMultiplier(effective)}`;
-}
-// [xdpool-local] issue #280: 商汤官方客户端总是发送 User-Agent / X-Client-Platform /
-// X-Client-Version / X-Client-Device-ID，而上游从未发送 —— Node fetch 缺省 UA 是
-// "node"，且登录不写入 device_id，设备号头恒不发出。这里按账号的**稳定**字段派生
-// 设备号，优先级：user_id（服务端唯一 id）→ phone（登录时专门为多账号消歧而存）
-// → access_token（兜底；只有裸 token 凭据会走到，token 轮换后设备号会变）。
-// ⚠️ 空串视同缺失（`"" ?? x` 不会回退，旧写法让 user_id="" 的账号直接没有设备号）。
-// ⚠️ **不用 nickname**：远端 `name` 是自动生成的默认名（实测 `RaccoonAva`），多账号
-// 会重名；两个账号派生出同一设备号等于替风控把「同设备多账号」关联起来，比没有更糟。
-function raccoonStableAccountSeed(credential) {
-  for (const field of ["user_id", "phone", "access_token"]) {
-    const raw = credential?.[field];
-    if (typeof raw !== "string") continue;
-    const value = raw.trim();
-    if (value.length > 0) return value;
-  }
-  return void 0;
-}
-function raccoonDeviceId(credential) {
-  const seed = raccoonStableAccountSeed(credential);
-  if (seed === void 0) return void 0;
-  return createHashRaccoon("sha256").update(`raccoon-device:${seed}`, "utf8").digest("hex").slice(0, 32);
-}
-// [xdpool-local] issue #280: 这里曾有一版「同账号请求最小间隔 600ms」节流
-//（由一个环境变量开关控制），已整体移除，不要加回来 —— 测试会钉住它不复发：
-//   1. 实现有三处硬缺陷 —— 以裸 access_token 为 key 的 Map 永不清理（token 轮换
-//      即无界内存）；30s 硬顶把高并发排队的时刻压到同一点（反而制造突发）；
-//      setTimeout 等待不响应 signal（违背本包 SerialQueue 一贯的「等待期间中断
-//      必须生效」）。
-//   2. 它要防的「打满按账号速率窗口」从未被证实；#280 的症状是缺客户端头被风控
-//      识别，修法是补齐头而不是降速。顺序调用（agent 工具循环）之间天然隔着响应
-//      耗时；签到/领取自动化在 src/scheduler.ts 已有 6s±6s 的账号间节流；真正的
-//      并发由上游 429 与账号池故障转移兜底。
-//   3. 每个请求平白 +600~800ms 是确定的热路径成本，换一个猜测性的收益不划算。
-// [xdpool-local] issue #280: 凭据里显式写过的 device_id 优先（手动配置代表用户
-// 意图），其余按账号稳定字段派生。
-function raccoonEffectiveDeviceId(credential) {
-  const explicit = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
-  if (explicit.length > 0) return explicit;
-  return raccoonDeviceId(credential);
-}
-// [xdpool-local] issue #280: 统一的认证请求头构造器 —— 对话（SSE）、积分、
-// user_info、模型目录四条路径共用，保证 UA / 平台 / 版本 / 设备号完全一致。
-// 每次发送时重新调用：401 刷新替换 credential 后，下一跳自动带新 token 与同一
-// 设备号（续期原样保留 user_id / phone）。
-function raccoonHeaders(credential, product, opts = {}) {
-  const headers = {
-    Accept: opts.accept ?? "application/json",
-    "Content-Type": "application/json",
-    // [xdpool-local] issue #280: 积分 / 模型目录路径此前也不带 UA。
-    "User-Agent": typeof product.userAgent === "string" && product.userAgent.length > 0 ? product.userAgent : RACCOON.userAgent,
-    Authorization: `Bearer ${credential.access_token}`,
-    // 个人账号为空串；客户端总是发送该头
-    "X-Org-Code": credential.office_identity ?? "",
-    "X-Raccoon-Language": "zh"
-  };
-  if (typeof product.clientPlatform === "string" && product.clientPlatform.length > 0) {
-    headers["X-Client-Platform"] = product.clientPlatform;
-  }
-  if (typeof product.clientVersion === "string" && product.clientVersion.length > 0) {
-    headers["X-Client-Version"] = product.clientVersion;
-  }
-  const deviceId = raccoonEffectiveDeviceId(credential);
-  if (deviceId !== void 0) {
-    headers["X-Client-Device-ID"] = deviceId;
-  }
-  return headers;
-}
+import { createCipheriv as createCipheriv2, createHash as createHashRaccoon, randomBytes as randomBytes6 } from "node:crypto";
+import { LlmError as LlmError13 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/raccoon-product.ts
 var RACCOON_EFFORT_ON = "on";
@@ -45585,6 +44848,140 @@ var RACCOON = {
   fallbackModels: RACCOON_FALLBACK_MODELS
 };
 
+// vendor/channel-pack/src/raccoon.ts
+var RACCOON_API_BASE = "https://xiaohuanxiong.com";
+var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
+var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
+var RACCOON_PHONE_CIPHER_SECRET = "senseraccoon2023";
+var RACCOON_REQUEST_TIMEOUT_MS = 6e4;
+var RACCOON_LOGIN_TIMEOUT_MS = 5 * 60 * 1e3;
+var RACCOON_QR_STATUS = {
+  pending: "pending",
+  logging: "logging",
+  canceled: "canceled",
+  success: "success"
+};
+function decodeJwtExpMs(token) {
+  if (typeof token !== "string" || token.length === 0) return void 0;
+  const parts = token.split(".");
+  if (parts.length < 2) return void 0;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8"));
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return void 0;
+    const exp = payload.exp;
+    if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0) return void 0;
+    return exp * 1e3;
+  } catch {
+    return void 0;
+  }
+}
+function raccoonCredentialExpiresAtMs(credential) {
+  const raw = credential.expires_at;
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return decodeJwtExpMs(credential.access_token);
+}
+function isRaccoonExpired(credential) {
+  const expiresAt = raccoonCredentialExpiresAtMs(credential);
+  return expiresAt !== void 0 && expiresAt <= Date.now();
+}
+function isRaccoonRefreshable(credential) {
+  return typeof credential.refresh_token === "string" && credential.refresh_token.trim().length > 0;
+}
+function encryptRaccoonPhone(phone, iv) {
+  const key = Buffer.from(RACCOON_PHONE_CIPHER_SECRET, "utf8");
+  const nonce = iv ?? randomBytes6(16);
+  const cipher = createCipheriv2("aes-128-cfb", key, nonce);
+  cipher.setAutoPadding(false);
+  const ciphertext = Buffer.concat([cipher.update(Buffer.from(phone, "utf8")), cipher.final()]);
+  return Buffer.concat([nonce, ciphertext]).toString("base64");
+}
+function formatMultiplier(value) {
+  return String(Number(value.toFixed(4)));
+}
+function raccoonDisplayName(model) {
+  const name2 = typeof model.description === "string" && model.description.length > 0 ? model.description : model.id;
+  const effective = model.effectiveMultiplier;
+  if (typeof effective !== "number" || !Number.isFinite(effective) || effective < 0) return name2;
+  if (effective === 0) return `${name2} \xB7 \u514D\u8D39`;
+  const base = model.baseMultiplier;
+  const hasBase = typeof base === "number" && Number.isFinite(base) && base > 0;
+  if (hasBase && base > effective) {
+    return `${name2} \xB7 x${formatMultiplier(base)}\u2192x${formatMultiplier(effective)}`;
+  }
+  return `${name2} \xB7 x${formatMultiplier(effective)}`;
+}
+function raccoonStableAccountSeed(credential) {
+  const record = credential;
+  for (const field of ["user_id", "phone", "access_token"]) {
+    const raw = record?.[field];
+    if (typeof raw !== "string") continue;
+    const value = raw.trim();
+    if (value.length > 0) return value;
+  }
+  return void 0;
+}
+function raccoonDeviceId(credential) {
+  const seed = raccoonStableAccountSeed(credential);
+  if (seed === void 0) return void 0;
+  return createHashRaccoon("sha256").update(`raccoon-device:${seed}`, "utf8").digest("hex").slice(0, 32);
+}
+function raccoonEffectiveDeviceId(credential) {
+  const explicit = typeof credential?.device_id === "string" ? credential.device_id.trim() : "";
+  if (explicit.length > 0) return explicit;
+  return raccoonDeviceId(credential);
+}
+function raccoonHeaders(credential, product, opts = {}) {
+  const headers = {
+    Accept: opts.accept ?? "application/json",
+    "Content-Type": "application/json",
+    // [xdpool-migrated: raccoon-headers-ua-280] #75 积分 / 模型目录 / user_info 路径同样携带显式 User-Agent，避免 Node fetch 缺省 "node" UA。
+    "User-Agent": typeof product.userAgent === "string" && product.userAgent.length > 0 ? product.userAgent : RACCOON.userAgent,
+    Authorization: `Bearer ${credential.access_token}`,
+    // 个人账号为空串；客户端总是发送该头
+    "X-Org-Code": credential.office_identity ?? "",
+    "X-Raccoon-Language": "zh"
+  };
+  if (typeof product.clientPlatform === "string" && product.clientPlatform.length > 0) {
+    headers["X-Client-Platform"] = product.clientPlatform;
+  }
+  if (typeof product.clientVersion === "string" && product.clientVersion.length > 0) {
+    headers["X-Client-Version"] = product.clientVersion;
+  }
+  const deviceId = raccoonEffectiveDeviceId(credential);
+  if (deviceId !== void 0) {
+    headers["X-Client-Device-ID"] = deviceId;
+  }
+  return headers;
+}
+var RACCOON_ACCOUNT_RESTRICTED_MESSAGE = "raccoon: \u8D26\u53F7\u6682\u65F6\u53D7\u9650\uFF0C\u8BF7\u7B49\u5F85\u4E0A\u6E38\u89E3\u9664\u9650\u5236\u540E\u518D\u8BD5\uFF08200109\uFF09";
+function isRaccoonAccountRestricted(value, depth = 0) {
+  if (depth > 6) return false;
+  if (typeof value === "string") {
+    if (value.length === 0) return false;
+    try {
+      return isRaccoonAccountRestricted(JSON.parse(value), depth + 1);
+    } catch {
+      return value.includes("[200109]");
+    }
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value;
+  if (String(record.code) === "200109") return true;
+  return ["error", "data", "details", "message", "msg"].some((key) => isRaccoonAccountRestricted(record[key], depth + 1));
+}
+function throwIfRaccoonRestricted(payload, status) {
+  if (isRaccoonAccountRestricted(payload)) {
+    throw new LlmError13(
+      RACCOON_ACCOUNT_RESTRICTED_MESSAGE,
+      "ACCOUNT_RESTRICTED",
+      status === void 0 ? {} : { status }
+    );
+  }
+}
+
 // vendor/channel-pack/src/raccoon-adapter.ts
 function raccoonThinkingExtraBody(effort) {
   if (effort === void 0 || effort.length === 0) return void 0;
@@ -45659,7 +45056,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
    * 并用 {@link RemoteCatalogGate} 的冷却挡住「每模型重试一次」的放大。
    */
   async loadModels() {
-    if (!remoteModelsStale(this)) return this.remoteModels;
+    if (this.remoteModels !== void 0 && !remoteModelsStale(this)) return this.remoteModels;
     const fetchRemote = this.options.fetchRemoteModels;
     if (fetchRemote !== void 0) {
       await this.catalogGate.run(async () => {
@@ -45729,10 +45126,10 @@ var RaccoonAdapter = class extends LlmAdapter8 {
     let imageUrls;
     if (imageRefs.size > 0) {
       if (!this.inputModalitiesFor(entry).includes("image")) {
-        throw new LlmError11(`raccoon: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`, "UNSUPPORTED_CONTENT");
+        throw new LlmError14(`raccoon: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`, "UNSUPPORTED_CONTENT");
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError11("raccoon: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
+        throw new LlmError14("raccoon: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
       }
       imageUrls = /* @__PURE__ */ new Map();
       const readImage = this.options.readImage;
@@ -45753,7 +45150,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token.length === 0) {
-      throw new LlmError11("raccoon: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError14("raccoon: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     const messages = serializeMessages4(options.messages, imageUrls);
     const wireMessages = options.system !== void 0 && options.system.length > 0 ? [{ role: "system", content: options.system }, ...messages] : messages;
@@ -45768,36 +45165,30 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       // ⚠️ tools 必须真的下发到请求体**顶层**：Qoder/TRAE 都因漏发而让模型
       // 在正文里臆造 XML 工具调用，harness 认不出 → 任务终止。
       ...options.tools !== void 0 && options.tools.length > 0 ? {
-        // DSH 内部形状是 {name,description,parameters}；个别宿主直接递 OpenAI 形状
-        // {type,function:{...}}，那时 tool.description 是 undefined，.length 会抛
-        // TypeError → 502（issue #234）。两种都认。
+        // [xdpool-migrated: tool-flat-234] issue #234：兼容 DSH 扁平形状与 OpenAI `{type,function}` 形状
         tools: options.tools.map((tool) => {
-          const fn = tool.function ?? tool
+          const fn = tool.function ?? tool;
           return {
             type: "function",
             function: {
               name: fn.name,
-              ...fn.description?.length > 0 ? { description: fn.description } : {},
+              ...(fn.description?.length ?? 0) > 0 ? { description: fn.description } : {},
               ...fn.parameters === void 0 ? {} : { parameters: fn.parameters }
             }
-          }
+          };
         })
       } : {},
       // 思考档位（开 / 关）。⚠️ **必须在 `extra_body` 内** —— 实测放顶层会被忽略
       //（连非法值都不报错）。不传档位时不发该字段，保持服务端默认（= 开）。
       ...thinking !== void 0 ? { extra_body: thinking } : {}
     });
-    // [xdpool-local] issue #280: 对话路径此前不发 UA / 客户端平台版本 / 设备号 ——
-    // Node fetch 缺省 UA 是 "node"，是上游风控可识别的特征之一。请求头统一走
-    // raccoonHeaders（与积分 / user_info / 模型目录同一份构造器），且在**每次
-    // send 时重建**：401 刷新后 credential 已被替换，重发自动带新 token；设备号由
-    // user_id / phone 派生，续期原样保留这两个字段，故不随 token 轮换漂移。
     const send = async () => {
       try {
         return await this.fetchImpl(
           `${this.product.apiBase}${this.product.llmApiPrefix}/chat/completions`,
           {
             method: "POST",
+            // [xdpool-migrated: raccoon-chat-headers-280] #68 对话请求头每次 send 重建，401 刷新后重发自动带新 token 与稳定设备号。
             headers: raccoonHeaders(credential, this.product, { accept: "text/event-stream" }),
             body: buildBody(),
             signal: options.signal
@@ -45806,7 +45197,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
       } catch (error) {
         if (options.signal?.aborted) throw error;
         if (isTransportError4(error)) {
-          throw new LlmError11(
+          throw new LlmError14(
             `raccoon: transport error: ${error instanceof Error ? error.message : String(error)}`,
             "TRANSPORT",
             { cause: error }
@@ -45817,22 +45208,25 @@ var RaccoonAdapter = class extends LlmAdapter8 {
     };
     let response = await send();
     if (response.status === 401 || response.status === 403) {
+      throwIfRaccoonRestricted(await response.text().catch(() => ""), response.status);
       await this.options.refresh();
       const refreshed = await this.options.resolveCredential(options.model);
       if (refreshed === void 0 || refreshed.access_token.length === 0) {
-        throw new LlmError11("raccoon: credential expired and refresh failed", "AUTH", { status: response.status });
+        throw new LlmError14("raccoon: credential expired and refresh failed", "AUTH", { status: response.status });
       }
       credential = refreshed;
       response = await send();
     }
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
-      throw new LlmError11(`raccoon: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
+      throwIfRaccoonRestricted(errorText, response.status);
+      throw new LlmError14(`raccoon: ${errorDetail4(errorText)}`, httpErrorCode4(response.status), { status: response.status });
     }
     yield* consumeOpenAiSse(response, { signal: options.signal }, {
       label: "raccoon",
       firstTokenTimeoutMs: resolveFirstTokenTimeoutMs8(),
       chunkTimeoutMs: resolveChunkTimeoutMs8(),
+      throwIfError: (payload) => throwIfRaccoonRestricted(payload, response.status),
       ...options.maxTokens === void 0 ? {} : { maxTokens: options.maxTokens }
     });
   }
@@ -45938,6 +45332,19 @@ var SerialQueue = class {
 var REFRESH_LEAD_MS = 36e5;
 var REFRESH_RETRY_MS = 6e5;
 var REFRESH_ABNORMAL_NETWORK_RETRY_MS = 6e4;
+var AUTO_REFRESH_SUPPRESSED_PROVIDERS = /* @__PURE__ */ new Set(["workbuddy"]);
+function filterAutoRefreshTargets(targets) {
+  return targets.filter(([tag2]) => !AUTO_REFRESH_SUPPRESSED_PROVIDERS.has(tag2));
+}
+async function runScheduledRefreshRound(targets, pool, warn) {
+  for (const [tag2, refreshAll] of targets) {
+    try {
+      await refreshAll(pool);
+    } catch (error) {
+      warn(`[channel-pack] ${tag2} \u6279\u91CF\u7EED\u671F\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
 function isAbnormalNetworkError(error) {
   const message2 = error instanceof Error ? error.message : String(error);
   return /fetch failed|ENOTFOUND|ECONNREFUSED|proxy|unresolved host|getaddrinfo/i.test(message2);
@@ -46971,29 +46378,21 @@ var BuddyAuth = class extends Service2 {
    */
   async refreshCredential(credential) {
     const token = await refreshToken(credential, this.fetchImpl, void 0, this.product);
-    // [xdpool-local] 空 access_token 视为续期失败，不写回半条凭据（3.5.9）。
     if (typeof token.accessToken !== "string" || token.accessToken.trim().length === 0) {
-      throw new Error("刷新 token 响应缺少 access_token，凭据未更新");
+      throw new Error("\u5237\u65B0 token \u54CD\u5E94\u7F3A\u5C11 access_token\uFF0C\u51ED\u636E\u672A\u66F4\u65B0");
     }
+    const nextTime = (raw, previous) => {
+      if (typeof raw !== "string" || raw.trim().length === 0) return previous;
+      const numeric = Number(raw);
+      if (Number.isFinite(numeric)) return numeric > 0 ? raw : previous;
+      return Number.isFinite(Date.parse(raw)) ? raw : previous;
+    };
     return {
       ...credential,
-      // [xdpool-local] 空值保护（3.5.9）：缺失 / 空串 / 纯空白都不覆盖旧值。
       access_token: token.accessToken,
-      refresh_token: typeof token.refreshToken === "string" && token.refreshToken.trim().length > 0
-        ? token.refreshToken
-        : credential.refresh_token,
-      expires_at: typeof token.expiresAt === "string" && token.expiresAt.trim().length > 0
-        && (Number.isFinite(Number(token.expiresAt))
-          ? Number(token.expiresAt) > 0
-          : Number.isFinite(Date.parse(token.expiresAt)))
-        ? token.expiresAt
-        : credential.expires_at,
-      refresh_expires_at: typeof token.refreshExpiresAt === "string" && token.refreshExpiresAt.trim().length > 0
-        && (Number.isFinite(Number(token.refreshExpiresAt))
-          ? Number(token.refreshExpiresAt) > 0
-          : Number.isFinite(Date.parse(token.refreshExpiresAt)))
-        ? token.refreshExpiresAt
-        : credential.refresh_expires_at,
+      refresh_token: typeof token.refreshToken === "string" && token.refreshToken.trim().length > 0 ? token.refreshToken : credential.refresh_token,
+      expires_at: nextTime(token.expiresAt, credential.expires_at),
+      refresh_expires_at: nextTime(token.refreshExpiresAt, credential.refresh_expires_at),
       token_type: token.tokenType,
       scope: token.scope,
       // 后端未返回 domain 时保留原值。
@@ -49166,27 +48565,14 @@ var TraeAuth = class _TraeAuth extends Service5 {
     if (pool) {
       const available2 = await pool.getAvailableAccount(this.product.id, "").catch(() => void 0);
       if (available2) credential = available2.credential;
-      /**
-       * [xdpool-local] Fall back to ANY account the pool holds — issue #154.
-       *
-       * `getAvailableAccount` skips accounts that are cooling down, disabled, or simply not
-       * the current pick. When it answers nothing, the code below resolved
-       * `TRAE_ACCESS_TOKEN`, a ref that only exists on the single-credential path — a scan
-       * login writes `TRAE_ACCOUNT_<hash>` instead, so the resolve was always undefined for
-       * anyone who signed in through the card.
-       *
-       * The result was an empty list, `ensureRemoteModels` silently giving up, and
-       * `listModels` returning the 28 hard-coded fallback rows — models the account does not
-       * have, under names the vendor never published. Re-signing in could not help, because
-       * the ref it wrote was never the one being read.
-       *
-       * Listing one turn does not need a usable account, only a real credential: the model
-       * catalogue is the same for every account of this vendor.
-       */
       if (credential === void 0) {
-        const all = pool.listAccountsByProvider(this.product.id) ?? [];
+        const all = pool.listAccountsByProvider(this.product.id);
         for (const entry of all) {
-          if (entry.credential !== void 0) { credential = entry.credential; break }
+          const resolved = await pool.resolveCredentialForAccount(entry.id).catch(() => void 0);
+          if (resolved !== void 0) {
+            credential = resolved;
+            break;
+          }
         }
       }
     }
@@ -49838,10 +49224,10 @@ import { credentialRef as credentialRef8 } from "@deepseek-ai/dsh-credentials";
 import { randomUUID as randomUUID5 } from "node:crypto";
 
 // vendor/channel-pack/src/loomy-sign.ts
-import { createHash as createHash5, createHmac, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash7, createHmac, randomUUID as randomUUID4 } from "node:crypto";
 function loomyContentMd5(body) {
   if (body.length === 0) return "";
-  return createHash5("md5").update(body, "utf8").digest("base64");
+  return createHash7("md5").update(body, "utf8").digest("base64");
 }
 function escapeRfc3986(value) {
   return encodeURIComponent(value).replace(/!/g, "%21").replace(/'/g, "%27").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/\*/g, "%2A");
@@ -51094,17 +50480,23 @@ function parseEnvelope(payload, status) {
   const code = typeof record.code === "number" ? record.code : status >= 400 ? status : 0;
   const message2 = typeof record.message === "string" && record.message.length > 0 ? record.message : typeof record.details === "string" ? record.details : "";
   const data = typeof record.data === "object" && record.data !== null && !Array.isArray(record.data) ? record.data : void 0;
-  return { ok: code === 0, code, message: message2, data };
+  const rawCode = record.code;
+  const explicitCodeOk = rawCode === void 0 || rawCode === null || rawCode === 0 || rawCode === "0";
+  const envelope = { ok: code === 0, code, message: message2, data };
+  Object.defineProperties(envelope, {
+    httpStatus: { value: status, enumerable: false, configurable: true },
+    explicitCodeOk: { value: explicitCodeOk, enumerable: false, configurable: true }
+  });
+  return envelope;
 }
 function readNumber2(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
 }
 async function requestJson(url, credential, product, init, fetcher) {
   try {
-    // [xdpool-local] issue #280: 积分路径与对话共用 raccoonHeaders（UA / 平台 /
-    // 版本 / 设备号一致）。
     const response = await fetcher(url, {
       method: init.method,
+      // [xdpool-migrated: raccoon-credits-headers-280] #70 积分路径与对话共用 raccoonHeaders（UA / 平台 / 版本 / 设备号一致）。
       headers: raccoonHeaders(credential, product),
       ...init.body === void 0 ? {} : { body: init.body },
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
@@ -51112,12 +50504,17 @@ async function requestJson(url, credential, product, init, fetcher) {
     const parsed = await response.json();
     return parseEnvelope(parsed, response.status);
   } catch (error) {
-    return {
+    const fallback = {
       ok: false,
       code: -1,
       message: error instanceof Error ? error.message : String(error),
       data: void 0
     };
+    Object.defineProperties(fallback, {
+      httpStatus: { value: 0, enumerable: false, configurable: true },
+      explicitCodeOk: { value: false, enumerable: false, configurable: true }
+    });
+    return fallback;
   }
 }
 function makePackage2(name2, remaining) {
@@ -51142,6 +50539,7 @@ async function fetchRaccoonCreditBalance(product, credential, fetcher = fetch) {
     fetcher
   );
   if (!envelope.ok || envelope.data === void 0) return null;
+  if (envelope.httpStatus < 200 || envelope.httpStatus >= 300 || !envelope.explicitCodeOk) return null;
   const available2 = readNumber2(envelope.data.available_points);
   if (available2 === void 0) return null;
   const packages = [];
@@ -51213,7 +50611,7 @@ async function fetchRaccoonOnboardingStatus(product, credential, fetcher = fetch
 }
 
 // vendor/channel-pack/src/raccoon-oauth.ts
-import { randomBytes as randomBytes5 } from "node:crypto";
+import { randomBytes as randomBytes7 } from "node:crypto";
 function parseEnvelope2(payload, status) {
   const record = typeof payload === "object" && payload !== null && !Array.isArray(payload) ? payload : {};
   const code = typeof record.code === "number" ? record.code : status >= 400 ? status : 0;
@@ -51247,10 +50645,11 @@ async function postJson(url, body, fetcher, headers = {}) {
   } catch {
     throw new Error(`raccoon: \u54CD\u5E94\u4E0D\u662F JSON\uFF08HTTP ${response.status}\uFF09`);
   }
+  throwIfRaccoonRestricted(parsed, response.status);
   return { envelope: parseEnvelope2(parsed, response.status), status: response.status };
 }
 function generateQrCode() {
-  return randomBytes5(16).toString("hex");
+  return randomBytes7(16).toString("hex");
 }
 function buildQrImageUrl(product, code) {
   const params = new URLSearchParams({ code, appname: "\u5546\u6C64\u5C0F\u6D63\u718A\u5B98\u7F51" });
@@ -51364,6 +50763,7 @@ async function fetchRaccoonUserInfo(product, credential, fetcher = fetch) {
   try {
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: "GET",
+      // [xdpool-migrated: raccoon-userinfo-headers] user_info 同样带完整客户端头。
       headers: raccoonHeaders(credential, product),
       signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
     });
@@ -52462,7 +51862,7 @@ var RaccoonAuth = class extends Service8 {
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,
         {
           method: "GET",
-          // [xdpool-local] issue #280: 模型目录同样带客户端头（此前连 UA 都没有）。
+          // [xdpool-migrated: raccoon-catalog-headers-280] #69 模型目录同样带客户端头（此前连 UA 都没有）。
           headers: raccoonHeaders(credential, this.product),
           signal: AbortSignal.timeout(2e4)
         }
@@ -52850,8 +52250,8 @@ function zcodeProductById(id) {
 import { spawn as spawn2, spawnSync } from "node:child_process";
 import { existsSync as existsSync5, mkdtempSync, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { createServer as createServer6 } from "node:net";
-import { homedir as homedir2, tmpdir } from "node:os";
-import { basename, isAbsolute, join as join4, posix } from "node:path";
+import { homedir as homedir3, tmpdir } from "node:os";
+import { basename, isAbsolute, join as join5, posix } from "node:path";
 var ZCODE_CAPTCHA_FALLBACK = {
   region: "cn",
   prefix: "no8xfe",
@@ -52918,21 +52318,21 @@ function windowsBrowserCandidates(env, home) {
      * 用户设了它们就说明默认路径不对。若排在 `~/scoop` 之后，会出现
      * 「旧默认路径恰好存在 → 用它，而用户实际在用的那个被忽略」。
      */
-    ...env.SCOOP !== void 0 && env.SCOOP.trim().length > 0 ? [join4(env.SCOOP.trim(), "apps", "chromium", "current", "chrome.exe")] : [],
-    ...env.SCOOP_GLOBAL !== void 0 && env.SCOOP_GLOBAL.trim().length > 0 ? [join4(env.SCOOP_GLOBAL.trim(), "apps", "chromium", "current", "chrome.exe")] : [],
+    ...env.SCOOP !== void 0 && env.SCOOP.trim().length > 0 ? [join5(env.SCOOP.trim(), "apps", "chromium", "current", "chrome.exe")] : [],
+    ...env.SCOOP_GLOBAL !== void 0 && env.SCOOP_GLOBAL.trim().length > 0 ? [join5(env.SCOOP_GLOBAL.trim(), "apps", "chromium", "current", "chrome.exe")] : [],
     // ② scoop 默认根目录（`~/scoop`）。实测可用。
-    join4(home, "scoop", "apps", "chromium", "current", "chrome.exe"),
+    join5(home, "scoop", "apps", "chromium", "current", "chrome.exe"),
     // ③ 系统 Chrome。
-    join4(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
-    join4(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
-    join4(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
+    join5(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+    join5(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+    join5(localAppData, "Google", "Chrome", "Application", "chrome.exe"),
     // ④ Chromium。
-    join4(localAppData, "Chromium", "Application", "chrome.exe"),
-    join4(programFiles, "Chromium", "Application", "chrome.exe"),
+    join5(localAppData, "Chromium", "Application", "chrome.exe"),
+    join5(programFiles, "Chromium", "Application", "chrome.exe"),
     // ⑤ Edge（Chromium 内核，系统普遍自带）。
-    join4(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
-    join4(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
-    join4(localAppData, "Microsoft", "Edge", "Application", "msedge.exe")
+    join5(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
+    join5(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
+    join5(localAppData, "Microsoft", "Edge", "Application", "msedge.exe")
   ];
 }
 function macBrowserCandidates(home) {
@@ -52966,7 +52366,7 @@ function linuxBrowserCandidates(home) {
 function browserCandidates(input = {}) {
   const platform = input.platform ?? process.platform;
   const env = input.env ?? process.env;
-  const home = input.home ?? homedir2();
+  const home = input.home ?? homedir3();
   let candidates;
   if (platform === "darwin") {
     candidates = macBrowserCandidates(home);
@@ -53258,8 +52658,8 @@ foreach ($h in $all) {
 }
 Write-Output "hidden=$n"
 `;
-    const dir = mkdtempSync(join4(tmpdir(), "zcode-hide-"));
-    const file = join4(dir, "hide.ps1");
+    const dir = mkdtempSync(join5(tmpdir(), "zcode-hide-"));
+    const file = join5(dir, "hide.ps1");
     dirCreated = dir;
     writeFileSync5(file, script, "ascii");
     const child = spawn2("powershell.exe", [
@@ -53418,7 +52818,7 @@ var ZcodeCaptchaBrowser = class {
       );
     }
     this.spawnFailure = void 0;
-    this.profileDir = mkdtempSync(join4(tmpdir(), "zcode-captcha-"));
+    this.profileDir = mkdtempSync(join5(tmpdir(), "zcode-captcha-"));
     this.port = this.options.debugPort ?? await pickFreePort();
     const hide = this.options.hideWindow !== false;
     this.child = spawn2(executable, [
@@ -53920,7 +53320,7 @@ var ZcodeCaptchaBrowser = class {
     tryRemove(0);
   }
 };
-var ZCODE_HOME = homedir2();
+var ZCODE_HOME = homedir3();
 
 // vendor/channel-pack/src/captcha-pool.ts
 var CaptchaPool = class {
@@ -54552,7 +53952,7 @@ function buildCarrierPageHtml(config) {
 }
 
 // vendor/channel-pack/src/zcode-login.ts
-import { randomBytes as randomBytes6, randomUUID as randomUUID7 } from "node:crypto";
+import { randomBytes as randomBytes8, randomUUID as randomUUID7 } from "node:crypto";
 var ZCODE_ORIGIN = "https://zcode.z.ai";
 var ZCODE_OAUTH_CLI_INIT_URL = `${ZCODE_ORIGIN}/api/v1/oauth/cli/init`;
 var zcodeOauthCliPollUrl = (flowId) => `${ZCODE_ORIGIN}/api/v1/oauth/cli/poll/${encodeURIComponent(flowId)}`;
@@ -54565,7 +53965,7 @@ var ZcodeLoginError = class extends Error {
   }
 };
 function generateFlowSecret() {
-  return randomBytes6(32).toString("hex");
+  return randomBytes8(32).toString("hex");
 }
 function generateDeviceMid() {
   return randomUUID7();
@@ -54737,6 +54137,10 @@ function isZcodeUnusualActivityCode(code) {
   if (typeof code !== "string") return false;
   return code.trim() === "3012";
 }
+function isZcodeBlockedWithoutCode(status, body) {
+  if (status !== 405 && status !== 403) return false;
+  return /blocked|unusual activity|forbidden/iu.test(body);
+}
 function parseZcodeBusinessCode(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : void 0;
   if (typeof value !== "string") return void 0;
@@ -54760,25 +54164,6 @@ function hasZcodeUnusualActivity(body) {
   const code = readZcodeBusinessCodeFromBody(body);
   if (code !== void 0) return isZcodeUnusualActivityCode(code);
   return mentionsZcodeUnusualActivity(body);
-}
-/**
- * [xdpool-local] Recognise the risk-control refusal that arrives with NO code and a
- * non-401 status (#132).
- *
- * The reporter's screenshot showed `HTTP 405 · request has been blocked due to unusual
- * activity` reaching the user as a generic HTTP error, while the same condition on another
- * request produced the proper 3012 wording. The reason is that the body carries no
- * `code` field and the status is neither 401 nor 403, so every existing branch missed it —
- * `hasZcodeUnusualActivity` was consulted only AFTER the code checks, and the fallback
- * printed `HTTP 405: …`.
- *
- * A 405 here is never a real method error: this lane sends one fixed POST. It is the WAF
- * answering a request it decided not to inspect. Treated as risk control so the user gets
- * the cooldown warning instead of a status they can do nothing with.
- */
-function isZcodeBlockedWithoutCode(status, body) {
-  if (status !== 405 && status !== 403) return false;
-  return /blocked|unusual activity|forbidden/iu.test(body);
 }
 function looksLikeZcodeUnusualActivity(body) {
   return /(?<![0-9A-Za-z_-])3012(?![0-9A-Za-z_-])/.test(body);
@@ -56772,7 +56157,7 @@ function emptyCheckinStatus(active, actionRequired = false) {
 }
 
 // vendor/channel-pack/src/zcode-adapter.ts
-import { EMPTY_RESPONSE_CODE as EMPTY_RESPONSE_CODE2, LlmAdapter as LlmAdapter9, LlmError as LlmError13, ReasoningEffortId as ReasoningEffortId9 } from "@deepseek-ai/dsh-llm";
+import { EMPTY_RESPONSE_CODE as EMPTY_RESPONSE_CODE2, LlmAdapter as LlmAdapter9, LlmError as LlmError16, ReasoningEffortId as ReasoningEffortId9 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/zcode-identity.ts
 var OFFICIAL_CLI_PREFIX = "You are ZCode, an interactive coding agent";
@@ -56815,8 +56200,8 @@ function buildEnvironmentSection(options) {
 function isGitRepo(cwd) {
   try {
     const { existsSync: existsSync12 } = __require("node:fs");
-    const { join: join13 } = __require("node:path");
-    return existsSync12(join13(cwd, ".git"));
+    const { join: join14 } = __require("node:path");
+    return existsSync12(join14(cwd, ".git"));
   } catch {
     return false;
   }
@@ -56863,7 +56248,7 @@ function withContextPrefix(messages, now = /* @__PURE__ */ new Date()) {
 }
 
 // vendor/channel-pack/src/zcode-anthropic.ts
-import { LlmError as LlmError12, ToolCallId as ToolCallId6 } from "@deepseek-ai/dsh-llm";
+import { LlmError as LlmError15, ToolCallId as ToolCallId7 } from "@deepseek-ai/dsh-llm";
 function parseToolArguments(raw) {
   if (raw === void 0 || raw === null) return {};
   if (typeof raw === "object") return raw;
@@ -57091,7 +56476,7 @@ async function* consumeAnthropicSse(body, options) {
       const error = payload.error;
       const message2 = typeof error === "object" && error !== null ? error.message : void 0;
       const type2 = typeof error === "object" && error !== null ? error.type : void 0;
-      throw new LlmError12(
+      throw new LlmError15(
         `${options.label}: ${typeof message2 === "string" ? message2 : JSON.stringify(payload).slice(0, 300)}`,
         // overloaded 是暂时性的，值得重试；其余按服务端错误处理。
         type2 === "overloaded_error" ? "RATE_LIMIT" : "SERVER"
@@ -57157,7 +56542,7 @@ async function* consumeAnthropicSse(body, options) {
         yield {
           type: "tool-call-delta",
           index,
-          id: ToolCallId6(block.callId),
+          id: ToolCallId7(block.callId),
           ...block.name.length > 0 ? { name: block.name } : {},
           argumentsDelta: partial
         };
@@ -57186,7 +56571,7 @@ async function* consumeAnthropicSse(body, options) {
     }
   }
   if (!sawAny) {
-    throw new LlmError12(
+    throw new LlmError15(
       `${options.label}: \u6A21\u578B\u8FD4\u56DE\u4E86\u7A7A\u54CD\u5E94\uFF08\u65E0\u4EFB\u4F55 text / thinking / tool \u5185\u5BB9\uFF09`,
       "EMPTY_RESPONSE"
     );
@@ -57209,7 +56594,7 @@ async function* consumeAnthropicSse(body, options) {
       index: block.index,
       block: {
         type: "tool-call",
-        id: ToolCallId6(block.callId),
+        id: ToolCallId7(block.callId),
         name: block.name,
         arguments: args
       }
@@ -57455,7 +56840,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
    * 并用 {@link RemoteCatalogGate} 的冷却挡住「每模型重试一次」的放大。
    */
   async loadModels() {
-    if (!remoteModelsStale(this)) return this.remoteModels;
+    if (this.remoteModels !== void 0 && !remoteModelsStale(this)) return this.remoteModels;
     const fetchRemote = this.options.fetchRemoteModels;
     if (fetchRemote !== void 0) {
       await this.catalogGate.run(async () => {
@@ -57648,13 +57033,13 @@ var ZcodeAdapter = class extends LlmAdapter9 {
       const all = await this.loadModels();
       const entry = all.find((item) => item.id === options.model);
       if (!this.inputModalitiesFor(entry).includes("image")) {
-        throw new LlmError13(
+        throw new LlmError16(
           `zcode: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,
           "UNSUPPORTED_CONTENT"
         );
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError13(
+        throw new LlmError16(
           "zcode: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1\uFF08\u5BBF\u4E3B\u672A\u63D0\u4F9B attachments.readImage\uFF09",
           "UNSUPPORTED_CONTENT"
         );
@@ -57712,7 +57097,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
       }
     }
     const timedOut = () => controller.signal.aborted && options.signal?.aborted !== true;
-    const timeoutError = (cause) => new LlmError13(
+    const timeoutError = (cause) => new LlmError16(
       `zcode: \u8BF7\u6C42\u8D85\u65F6\uFF08${timeoutMs}ms \u5185\u672A\u5B8C\u6210\uFF09\u2014\u2014 \u4E0A\u6E38\u53EF\u80FD\u957F\u65F6\u95F4\u4E0D\u8FD4\u56DE\u6570\u636E`,
       "TIMEOUT",
       cause === void 0 ? void 0 : { cause }
@@ -57793,7 +57178,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
               break;
             }
           }
-          throw new LlmError13(
+          throw new LlmError16(
             `zcode: ${describeUpstreamError(response.status, text)}`,
             "QUOTA_EXCEEDED",
             { status: response.status }
@@ -57851,7 +57236,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
           shape: describeZcodeRequestShape(body.system, body.messages),
           now: Date.now()
         }) : void 0;
-        throw new LlmError13(
+        throw new LlmError16(
           `zcode: ${describeUpstreamError(response.status, text, diagnostic)}`,
           httpErrorCodeForZcode(response.status, text),
           { status: response.status }
@@ -57859,7 +57244,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
       }
       if (switchedAccount) continue;
       if (response === void 0) {
-        throw new LlmError13("zcode: \u4E0A\u6E38\u8BF7\u6C42\u672A\u53D1\u51FA\uFF08\u5185\u90E8\u72B6\u6001\u5F02\u5E38\uFF09", "SERVER");
+        throw new LlmError16("zcode: \u4E0A\u6E38\u8BF7\u6C42\u672A\u53D1\u51FA\uFF08\u5185\u90E8\u72B6\u6001\u5F02\u5E38\uFF09", "SERVER");
       }
       if (response.body === null) {
         if (quotaRound < this.product.quotaSwitchMax) {
@@ -57870,7 +57255,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
             continue;
           }
         }
-        throw new LlmError13(
+        throw new LlmError16(
           zcodeEntitlementErrorMessage(options.model, tried.size),
           "QUOTA_EXCEEDED"
         );
@@ -57898,7 +57283,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
               continue;
             }
           }
-          throw new LlmError13(
+          throw new LlmError16(
             zcodeEntitlementErrorMessage(options.model, tried.size),
             "QUOTA_EXCEEDED",
             { cause: error }
@@ -57923,7 +57308,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0) {
-      throw new LlmError13(
+      throw new LlmError16(
         "zcode: \u6CA1\u6709\u53EF\u7528\u7684\u51ED\u636E \u2014\u2014 \u8BF7\u5728 Channel Pack \u7684 ZCode \u9762\u677F\u70B9\u300C\u6DFB\u52A0\u8D26\u53F7\u300D\u5B8C\u6210\u767B\u5F55\uFF08\u672C\u63D2\u4EF6\u53EA\u7528\u5B83\u81EA\u5DF1\u7684\u6388\u6743\u6D41\u7A0B\uFF0C\u4E0D\u4F1A\u8BFB\u53D6\u672C\u673A ZCode \u5BA2\u6237\u7AEF\u7684\u767B\u5F55\u6001\uFF09",
         "MISSING_CREDENTIAL"
       );
@@ -57962,13 +57347,13 @@ var ZcodeAdapter = class extends LlmAdapter9 {
       if (error instanceof GateAbortedError) throw error;
       if (userSignal?.aborted === true) throw error;
       if (signal.aborted) {
-        throw new LlmError13(
+        throw new LlmError16(
           `zcode: \u8BF7\u6C42\u8D85\u65F6\uFF08${timeoutMs}ms \u5185\u672A\u5B8C\u6210\uFF09\u2014\u2014 \u4E0A\u6E38\u53EF\u80FD\u957F\u65F6\u95F4\u4E0D\u8FD4\u56DE\u6570\u636E`,
           "TIMEOUT",
           { cause: error }
         );
       }
-      throw new LlmError13(
+      throw new LlmError16(
         `zcode: \u8BF7\u6C42\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`,
         "TRANSPORT",
         { cause: error }
@@ -58043,7 +57428,7 @@ var ZcodeAdapter = class extends LlmAdapter9 {
   }
 };
 function isFastEntitlementMiss(error, elapsedMs) {
-  if (!(error instanceof LlmError13)) return false;
+  if (!(error instanceof LlmError16)) return false;
   if (error.code !== EMPTY_RESPONSE_CODE2) return false;
   return elapsedMs < ZCODE_FAST_EMPTY_MS;
 }
@@ -58056,7 +57441,7 @@ async function defaultAdapterSleep(ms, signal) {
   await new Promise((resolve2, reject) => {
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new LlmError13("zcode: \u9000\u907F\u7B49\u5F85\u671F\u95F4\u8BF7\u6C42\u5DF2\u53D6\u6D88", "TRANSPORT"));
+      reject(new LlmError16("zcode: \u9000\u907F\u7B49\u5F85\u671F\u95F4\u8BF7\u6C42\u5DF2\u53D6\u6D88", "TRANSPORT"));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
@@ -58104,6 +57489,7 @@ function describeUpstreamError(status, body, diagnostic) {
   try {
     const parsed = JSON.parse(trimmed);
     code = parsed.code;
+    if (status === 405 && isZcodeUnusualActivityCode(code) && parsed.msg === "Unsupported client. Please use the official ZCode client.") return "\u4E0A\u6E38\u4E0D\u652F\u6301\u5F53\u524D\u5BA2\u6237\u7AEF\uFF08HTTP 405\uFF0C\u9519\u8BEF\u7801 3012\uFF09\u3002\u8BF7\u4F7F\u7528\u5B98\u65B9 ZCode \u5BA2\u6237\u7AEF\u3002";
     message2 = parsed.msg ?? parsed.message;
   } catch {
   }
@@ -59031,8 +58417,8 @@ async function fetchMinimaxCreditBalance(credential, fetcher = fetch, product = 
 }
 
 // vendor/channel-pack/src/gemini.ts
-import { randomBytes as randomBytes7 } from "node:crypto";
-import { LlmError as LlmError14, ReasoningEffortId as ReasoningEffortId10 } from "@deepseek-ai/dsh-llm";
+import { randomBytes as randomBytes9 } from "node:crypto";
+import { LlmError as LlmError17, ReasoningEffortId as ReasoningEffortId10 } from "@deepseek-ai/dsh-llm";
 var GEMINI_ENDPOINT_DAILY = "https://daily-cloudcode-pa.googleapis.com";
 var GEMINI_ENDPOINT_SANDBOX = "https://daily-cloudcode-pa.sandbox.googleapis.com";
 var GEMINI_ENDPOINTS = [GEMINI_ENDPOINT_DAILY, GEMINI_ENDPOINT_SANDBOX];
@@ -59142,7 +58528,7 @@ function marshalAlphabetical(value) {
   return sortedStringify(value);
 }
 function newGeminiRequestId(nowMs = Date.now()) {
-  return `agent/${nowMs}/${randomBytes7(4).toString("hex")}`;
+  return `agent/${nowMs}/${randomBytes9(4).toString("hex")}`;
 }
 var GEMINI_UPSTREAM_FLASH = "gemini-3.8-flash";
 var GEMINI_BUDGET_LOW = 1e3;
@@ -59193,7 +58579,7 @@ function geminiCanonicalModelId(modelId) {
 }
 function geminiModelSpec(modelId, effort) {
   if (geminiCanonicalModelId(modelId) !== GEMINI_UPSTREAM_FLASH) {
-    throw new LlmError14(
+    throw new LlmError17(
       `gemini: \u6A21\u578B "${modelId}" \u4E0D\u5728\u672C provider \u76EE\u5F55\u4E2D\uFF08\u4EC5\u652F\u6301 ${GEMINI_UPSTREAM_FLASH}\uFF09`,
       "INVALID_REQUEST",
       // ⚠️ `status` 只落在 `LlmError.failure`（不是顶层属性），且网关的
@@ -59491,9 +58877,9 @@ function quotaRejectionHint(text) {
 
 // vendor/channel-pack/src/qoder-machine.ts
 import { execFileSync, spawn as spawn3 } from "node:child_process";
-import { existsSync as existsSync6, readFileSync as readFileSync6, readdirSync } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync7, readdirSync } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join6 } from "node:path";
 var RUNTIME_INFO_TIMEOUT_MS = 2e4;
 var cached2;
 function candidatePaths() {
@@ -59503,20 +58889,20 @@ function candidatePaths() {
   const appData = process.env.APPDATA;
   if (appData !== void 0 && appData.length > 0) {
     for (const dir of ["Qoder", "Qoder CN"]) {
-      paths.push(join5(appData, dir, "SharedClientCache", "cache", "machine_token.json"));
+      paths.push(join6(appData, dir, "SharedClientCache", "cache", "machine_token.json"));
     }
   }
-  const home = homedir3();
+  const home = homedir4();
   for (const dir of ["Qoder", "Qoder CN"]) {
-    paths.push(join5(home, "Library", "Application Support", dir, "SharedClientCache", "cache", "machine_token.json"));
-    paths.push(join5(home, ".config", dir, "SharedClientCache", "cache", "machine_token.json"));
+    paths.push(join6(home, "Library", "Application Support", dir, "SharedClientCache", "cache", "machine_token.json"));
+    paths.push(join6(home, ".config", dir, "SharedClientCache", "cache", "machine_token.json"));
   }
   return paths;
 }
 function parseFile(path2) {
   let raw;
   try {
-    raw = readFileSync6(path2, "utf8");
+    raw = readFileSync7(path2, "utf8");
   } catch {
     return void 0;
   }
@@ -59555,7 +58941,7 @@ var QODER_DATA_DIR_NAMES = [".qoder", ".qoder-cn"];
 function findRuntimeInfoExecutable(home, dataDirNames = QODER_DATA_DIR_NAMES) {
   const exeName = process.platform === "win32" ? "runtime-info.exe" : "runtime-info";
   for (const dirName of dataDirNames) {
-    const binDir = join5(home, dirName, ".bin");
+    const binDir = join6(home, dirName, ".bin");
     let entries;
     try {
       entries = readdirSync(binDir);
@@ -59564,7 +58950,7 @@ function findRuntimeInfoExecutable(home, dataDirNames = QODER_DATA_DIR_NAMES) {
     }
     const dir = entries.find((name2) => name2.startsWith("umid-"));
     if (dir === void 0) continue;
-    const exe = join5(binDir, dir, exeName);
+    const exe = join6(binDir, dir, exeName);
     if (existsSync6(exe)) return exe;
   }
   return void 0;
@@ -59575,7 +58961,7 @@ function locateRuntimeInfo(override) {
   if (candidate !== void 0) {
     return existsSync6(candidate) ? candidate : void 0;
   }
-  return findRuntimeInfoExecutable(homedir3());
+  return findRuntimeInfoExecutable(homedir4());
 }
 var RUNTIME_INFO_ENVIRONMENT = "3";
 function runtimeInfoArgs() {
@@ -60308,6 +59694,7 @@ function roundCredits2(value) {
 }
 
 // vendor/channel-pack/src/codearts-credits.ts
+init_login();
 var CODEARTS_SNAP_ENGINE_URL = codeartsSiteHost("https://snap-access.cn-north-4.myhuaweicloud.com");
 var CODEARTS_PACKAGE_INFO_PATH = "/snap-manager/v1/statistics/plugin";
 var CODEARTS_OPS_DELIVERY_PATH = "/v1/ops/delivery";
@@ -60326,7 +59713,7 @@ var CREDIT_METRIC_LABELS = {
   usageBasicPackageCredit: "\u57FA\u7840\u79EF\u5206\u5305",
   usageOnDemandPackageCredit: "\u6309\u9700\u79EF\u5206\u5305",
   usageBonusPackageCredit: "\u8D60\u9001\u79EF\u5206\u5305",
-  // \u56FD\u9645\u7AD9\uFF08issue #244\uFF09\uFF1Atoken \u5957\u9910\u53EA\u62A5\u4E00\u4E2A usage_token_num \u7A97\u53E3\u3002
+  // [xdpool-migrated: codearts-credit-token-package] 国际站 token 套餐（issue #244）
   usageTokenNum: "Token \u5957\u9910"
 };
 var TOTAL_CREDIT_METRIC = "usageTotalPackageCredit";
@@ -60372,10 +59759,13 @@ function readRecord(source, key) {
   const value = source[key];
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
 }
-function unwrapSnapEnvelope(raw) {
-  const code = raw.code;
-  const hasCode = typeof code === "number";
-  if (hasCode) {
+function unwrapSnapEnvelope(raw, requireEnvelope) {
+  const rawCode = raw.code;
+  if (Object.hasOwn(raw, "code")) {
+    const code = typeof rawCode === "number" ? rawCode : typeof rawCode === "string" && /^-?\d+$/.test(rawCode.trim()) ? Number(rawCode.trim()) : Number.NaN;
+    if (!Number.isSafeInteger(code)) {
+      return { ok: false, code: -1, message: "\u54CD\u5E94 code \u5B57\u6BB5\u65E0\u6548" };
+    }
     if (code !== 0) {
       const message2 = readString6(raw, "message") || readString6(raw, "msg");
       return { ok: false, code, message: message2.length > 0 ? message2 : `\u4E1A\u52A1\u7801 ${code}` };
@@ -60386,6 +59776,7 @@ function unwrapSnapEnvelope(raw) {
     }
     return { ok: false, code, message: "\u54CD\u5E94\u7F3A\u5C11 data \u5B57\u6BB5" };
   }
+  if (requireEnvelope) return { ok: false, code: -1, message: "\u54CD\u5E94\u7F3A\u5C11 code \u5B57\u6BB5" };
   return { ok: true, data: raw };
 }
 async function signedSnapRequest(method, url, credential, body, fetcher) {
@@ -60420,7 +59811,10 @@ async function signedSnapRequest(method, url, credential, body, fetcher) {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return { ok: false, code: -1, message: UNPARSABLE_RESPONSE_MESSAGE3 };
     }
-    return unwrapSnapEnvelope(parsed);
+    return unwrapSnapEnvelope(
+      parsed,
+      new URL(url).pathname.startsWith("/v1/ops/")
+    );
   } catch (error) {
     return {
       ok: false,
@@ -60441,25 +59835,25 @@ function parseCreditBalance(metrics) {
     const label = CREDIT_METRIC_LABELS[name2];
     if (label === void 0) continue;
     sawAnyCreditMetric = true;
-    const amount = readNumber8(record, "package_credit_amount");
+    let amount = readNumber8(record, "package_credit_amount");
     const used = readNumber8(record, "package_credit_used");
     const remain = readNumber8(record, "package_credit_remain");
     if (name2 === TOTAL_CREDIT_METRIC) totalRemain = remain;
-    // 国际站 token 套餐（issue #244）：字段名不同，只有套餐总量，无已用/剩余拆分。
     if (amount <= 0 && remain <= 0 && name2 === "usageTokenNum") {
       amount = readNumber8(record, "package_token_amount");
-      if (amount > 0) packages.push({
-        name: CREDIT_METRIC_LABELS.usageTokenNum,
-        unit: "credit",
-        remaining: amount,
-        total: amount,
-        used: 0,
-        active: true,
-        cycleStartTime: readString6(record, "start_date"),
-        cycleEndTime: readString6(record, "end_date"),
-        expiredTime: ""
-      });
-      sawAnyCreditMetric = true;
+      if (amount > 0) {
+        packages.push({
+          name: CREDIT_METRIC_LABELS["usageTokenNum"] ?? "Token \u5957\u9910",
+          unit: "credit",
+          remaining: amount,
+          total: amount,
+          used: 0,
+          active: true,
+          cycleStartTime: readString6(record, "start_date"),
+          cycleEndTime: readString6(record, "end_date"),
+          expiredTime: ""
+        });
+      }
       continue;
     }
     if (amount <= 0 && remain <= 0) continue;
@@ -60482,21 +59876,6 @@ function parseCreditBalance(metrics) {
     totalRemain ?? packages.reduce((sum, pkg) => sum + pkg.remaining, 0)
   );
   return { total, packages, expiredTotal: 0 };
-}
-// [xdpool-local] Whether this CodeArts credential's own STS expiry has passed.
-//
-// Huawei mints these AK/SK/security-token triples with a two-hour life, so a
-// stored credential very often IS expired while its refresh_token still has
-// weeks left. The gateway answers that with
-// `APIG.0602 Bad request: the security token has expired` — accurate, but it
-// reads like a sign-in failure and sends people off to re-scan a QR code they
-// never needed to re-scan. Callers use this to name the condition, and to
-// decide whether a re-mint is worth trying before reporting it at all.
-function codeartsCredentialExpired(credential) {
-  const raw = credential === null || credential === void 0 ? "" : credential.expires_at;
-  if (typeof raw !== "string" || raw.length === 0) return false;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? parsed <= Date.now() : false;
 }
 async function fetchCodeArtsAccountInfoDetailed(credential, fetcher = fetch) {
   const url = `${CODEARTS_SNAP_ENGINE_URL}${CODEARTS_PACKAGE_INFO_PATH}`;
@@ -60546,10 +59925,8 @@ function findDailyCheckinActivity(activities) {
   return activities.find((activity) => activity.type === CODEARTS_DAILY_LOGIN_TYPE);
 }
 async function claimCodeArtsDailyCheckin(credential, fetcher = fetch) {
-  /* 国际站没有积分批次/每日签到（issue #244）：ops 端点在那边是 404，
-     与其报「活动列表查询失败」，不如直接如实答 inactive。 */
   if (process.env.DSH_XDPOOL_CODEARTS_INTL === "1") {
-    return { kind: "inactive", message: "国际站无每日签到活动" };
+    return { kind: "inactive", message: "\u56FD\u9645\u7AD9\u65E0\u6BCF\u65E5\u7B7E\u5230\u6D3B\u52A8" };
   }
   const infoResult = await fetchCodeArtsAccountInfoDetailed(credential, fetcher);
   if (!infoResult.ok) {
@@ -60588,13 +59965,20 @@ async function claimCodeArtsDailyCheckin(credential, fetcher = fetch) {
   }
   const benefitId = claimResult.data.id;
   if (benefitId !== null && benefitId !== void 0) {
-    await signedSnapRequest(
+    const confirmation = await signedSnapRequest(
       "POST",
       `${CODEARTS_SNAP_ENGINE_URL}${CODEARTS_OPS_CONFIRM_PATH}`,
       credential,
       JSON.stringify({ campaignId: activity.campaignId }),
       fetcher
     );
+    if (!confirmation.ok) {
+      return {
+        kind: "failed",
+        code: confirmation.code,
+        message: `\u9886\u53D6\u8BF7\u6C42\u5DF2\u53D7\u7406\uFF0C\u4F46\u79EF\u5206\u786E\u8BA4\u5931\u8D25\uFF0C\u5C1A\u4E0D\u80FD\u786E\u8BA4\u5230\u8D26\uFF1A${confirmation.message}\u3002\u8BF7\u5728\u5B98\u65B9\u5BA2\u6237\u7AEF\u6838\u5BF9\u5F85\u786E\u8BA4\u6743\u76CA\u3002`
+      };
+    }
   }
   const claimCredit = readNumber8(claimResult.data, "benefitAmount") || readNumber8(claimResult.data, "credit") || readNumber8(claimResult.data, "credits") || readNumber8(claimResult.data, "creditAmount") || readNumber8(claimResult.data, "amount");
   return {
@@ -60604,6 +59988,12 @@ async function claimCodeArtsDailyCheckin(credential, fetcher = fetch) {
     streakDays: 0,
     isStreakDay: false
   };
+}
+function codeartsCredentialExpired(credential) {
+  const raw = credential === void 0 || credential === null ? "" : credential.expires_at;
+  if (typeof raw !== "string" || raw.length === 0) return false;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed <= Date.now() : false;
 }
 function roundCredits3(value) {
   return Math.round(value * 100) / 100;
@@ -60804,19 +60194,19 @@ async function fetchTraeCreditBalance(credential, _product, fetcher = fetch) {
 
 // vendor/channel-pack/src/account-probe.ts
 import { credentialRef as credentialRef10 } from "@deepseek-ai/dsh-credentials";
-import { createUserMessage, LlmError as LlmError16 } from "@deepseek-ai/dsh-llm";
+import { createUserMessage, LlmError as LlmError19 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/gemini-adapter.ts
 import {
-  CONTEXT_WINDOW_EXCEEDED_CODE as CONTEXT_WINDOW_EXCEEDED_CODE3,
+  CONTEXT_WINDOW_EXCEEDED_CODE as CONTEXT_WINDOW_EXCEEDED_CODE4,
   isContextWindowExceededError as isContextWindowExceededError3,
   LlmAdapter as LlmAdapter10,
-  LlmError as LlmError15,
+  LlmError as LlmError18,
   ReasoningEffortId as ReasoningEffortId11
 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/gemini-messages.ts
-import { ToolCallId as ToolCallId7 } from "@deepseek-ai/dsh-llm";
+import { ToolCallId as ToolCallId8 } from "@deepseek-ai/dsh-llm";
 function canonicalArgs(args) {
   if (args === void 0 || args === null) return "{}";
   if (typeof args !== "object" || Array.isArray(args)) return sortedStringify(args);
@@ -61051,7 +60441,7 @@ async function* consumeGeminiSse(options) {
     } else {
       content = {
         type: "tool-call",
-        id: ToolCallId7(block.toolId ?? ""),
+        id: ToolCallId8(block.toolId ?? ""),
         name: block.toolName ?? "",
         arguments: block.text
       };
@@ -61107,7 +60497,7 @@ async function* consumeGeminiSse(options) {
           yield {
             type: "tool-call-delta",
             index: block.index,
-            id: ToolCallId7(block.toolId ?? ""),
+            id: ToolCallId8(block.toolId ?? ""),
             name: part.functionCall.name,
             argumentsDelta: argsJson
           };
@@ -61380,7 +60770,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
     }
     if (imageRefs.size === 0) return void 0;
     if (entry?.supportsImage !== true) {
-      throw new LlmError15(
+      throw new LlmError18(
         `gemini: \u6A21\u578B "${model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,
         "UNSUPPORTED_CONTENT"
       );
@@ -61392,7 +60782,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
       if (inline === void 0) {
         const readImage = this.options.readImage;
         if (readImage === void 0) {
-          throw new LlmError15(
+          throw new LlmError18(
             "gemini: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1\uFF08readImage / readImageRequest \u5747\u672A\u63D0\u4F9B\uFF09",
             "UNSUPPORTED_CONTENT"
           );
@@ -61400,7 +60790,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
         try {
           inline = await readImage(ref);
         } catch (error) {
-          throw new LlmError15(
+          throw new LlmError18(
             "gemini: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u5931\u8D25\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\uFF0C\u6216\u8BE5\u5BF9\u8C61\u5DF2\u4E0D\u5B58\u5728\u3002",
             "UNSUPPORTED_CONTENT",
             { cause: error }
@@ -61408,20 +60798,20 @@ var GeminiAdapter = class extends LlmAdapter10 {
         }
       }
       if (inline === void 0) {
-        throw new LlmError15(
+        throw new LlmError18(
           "gemini: \u56FE\u7247\u9644\u4EF6\u8BFB\u53D6\u4E0D\u5230\u5185\u5BB9\uFF1B\u9644\u4EF6\u670D\u52A1\u53EF\u80FD\u672A\u5C31\u7EEA\uFF0C\u6216\u8BE5\u5BF9\u8C61\u5DF2\u4E0D\u5B58\u5728\u3002",
           "UNSUPPORTED_CONTENT"
         );
       }
       if (inline.data.byteLength > GEMINI_MAX_IMAGE_BYTES_INLINE) {
-        throw new LlmError15(
+        throw new LlmError18(
           `gemini: \u56FE\u7247\u4F53\u79EF ${inline.data.byteLength} \u5B57\u8282\u8D85\u8FC7\u4E0A\u6E38\u5185\u8054\u4E0A\u9650 ${GEMINI_MAX_IMAGE_BYTES_INLINE} \u5B57\u8282`,
           "UNSUPPORTED_CONTENT"
         );
       }
       const data = normalizeBase64(Buffer.from(inline.data).toString("base64"));
       if (data === void 0) {
-        throw new LlmError15("gemini: \u56FE\u7247\u7F16\u7801\u4E0D\u662F\u5408\u6CD5 base64", "UNSUPPORTED_CONTENT");
+        throw new LlmError18("gemini: \u56FE\u7247\u7F16\u7801\u4E0D\u662F\u5408\u6CD5 base64", "UNSUPPORTED_CONTENT");
       }
       images.set(id, { mediaType: inline.mediaType === "" ? "image/png" : inline.mediaType, data });
     }
@@ -61441,7 +60831,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
   async *stream(options) {
     const entry = this.loadModels().find((item) => item.id === geminiCanonicalModelId(options.model));
     if (entry === void 0) {
-      throw new LlmError15(
+      throw new LlmError18(
         `gemini: \u6A21\u578B "${options.model}" \u4E0D\u5728\u672C provider \u76EE\u5F55\u4E2D\uFF08\u4EC5\u652F\u6301 ${GEMINI_UPSTREAM_FLASH}\uFF09`,
         "INVALID_REQUEST",
         // 模型名写错是确定性失败：带上 404，网关才不会把它当 502 让客户端白重试。
@@ -61454,7 +60844,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token === "") {
-      throw new LlmError15("gemini: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError18("gemini: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     const requested = options.reasoningEffort === void 0 ? void 0 : String(options.reasoningEffort);
     const declared = entry === void 0 ? void 0 : geminiReasoningInfo(entry);
@@ -61496,7 +60886,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
             ...options.signal === void 0 ? {} : { signal: options.signal }
           });
           if (probe.error !== void 0) {
-            throw new LlmError15(
+            throw new LlmError18(
               `gemini: \u9879\u76EE\u53F7\u63A2\u6D4B\u5931\u8D25\uFF0C\u672A\u53D1\u63A8\u7406\uFF08\u4E0E\u539F\u7248\u4E00\u81F4\uFF09\u2014 ${probe.error}`,
               "SERVER"
             );
@@ -61535,9 +60925,9 @@ var GeminiAdapter = class extends LlmAdapter10 {
         const wire = marshalAlphabetical(envelope);
         const wireBytes = Buffer.byteLength(wire, "utf8");
         if (wireBytes > GEMINI_MAX_REQUEST_BODY_BYTES) {
-          throw new LlmError15(
+          throw new LlmError18(
             `gemini: \u8BF7\u6C42\u4F53 ${wireBytes} \u5B57\u8282\u8D85\u8FC7\u4E0A\u9650 ${GEMINI_MAX_REQUEST_BODY_BYTES} \u5B57\u8282`,
-            CONTEXT_WINDOW_EXCEEDED_CODE3
+            CONTEXT_WINDOW_EXCEEDED_CODE4
           );
         }
         let response;
@@ -61550,8 +60940,8 @@ var GeminiAdapter = class extends LlmAdapter10 {
             signal: options.signal
           });
         } catch (error) {
-          if (error instanceof LlmError15) throw error;
-          throw new LlmError15(
+          if (error instanceof LlmError18) throw error;
+          throw new LlmError18(
             `gemini: \u8BF7\u6C42\u53D1\u9001\u5931\u8D25 \u2014 ${error instanceof Error ? error.message : String(error)}`,
             "TRANSPORT",
             { cause: error }
@@ -61559,7 +60949,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
         }
         if (response.ok) {
           if (response.body === null) {
-            throw new LlmError15("gemini: \u54CD\u5E94\u7F3A\u5C11 body", "EMPTY_RESPONSE");
+            throw new LlmError18("gemini: \u54CD\u5E94\u7F3A\u5C11 body", "EMPTY_RESPONSE");
           }
           const body = response.body;
           try {
@@ -61630,7 +61020,7 @@ var GeminiAdapter = class extends LlmAdapter10 {
               continue;
             }
           }
-          throw new LlmError15(
+          throw new LlmError18(
             `gemini: \u6A21\u578B ${options.model} \u7684\u6240\u6709\u8D26\u53F7\u5747\u4E0D\u53EF\u7528\uFF08\u9650\u6D41\u6216\u989D\u5EA6\u8017\u5C3D\uFF09\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5`,
             "QUOTA_EXCEEDED",
             { status }
@@ -61654,15 +61044,15 @@ var GeminiAdapter = class extends LlmAdapter10 {
     const detail = text === "" ? "" : ` \u2014 ${text.slice(0, 500)}`;
     const message2 = `gemini: HTTP ${status}${detail}`;
     if (status === 400 && isGeminiContextOverflow(text)) {
-      return new LlmError15(message2, CONTEXT_WINDOW_EXCEEDED_CODE3, { status });
+      return new LlmError18(message2, CONTEXT_WINDOW_EXCEEDED_CODE4, { status });
     }
     if (status === 400 && isGeminiQuotaText(text)) {
-      return new LlmError15(message2, "QUOTA_EXCEEDED", { status });
+      return new LlmError18(message2, "QUOTA_EXCEEDED", { status });
     }
-    if (status === 429) return new LlmError15(message2, "RATE_LIMIT", { status });
-    if (status === 403 || status === 404) return new LlmError15(message2, "SERVER", { status });
-    if (status === 401) return new LlmError15(message2, "AUTH", { status });
-    return new LlmError15(message2, httpErrorCode4(status), { status });
+    if (status === 429) return new LlmError18(message2, "RATE_LIMIT", { status });
+    if (status === 403 || status === 404) return new LlmError18(message2, "SERVER", { status });
+    if (status === 401) return new LlmError18(message2, "AUTH", { status });
+    return new LlmError18(message2, httpErrorCode4(status), { status });
   }
 };
 function registerGeminiLlm(ctx, options) {
@@ -61678,7 +61068,7 @@ var PROBE_PROMPT = "\u53EA\u56DE\u7B54\u4E24\u4E2A\u5B57\uFF1A\u6536\u5230";
 var PROBE_SYSTEM = "You are a helpful assistant.";
 var PROBE_TIMEOUT_MS = 12e4;
 function isRateLimitFailure(error) {
-  if (error instanceof LlmError16) {
+  if (error instanceof LlmError19) {
     if (error.code === "RATE_LIMIT" || error.code === "QUOTA_EXCEEDED" || error.code === "QUOTA") return true;
   }
   const message2 = error instanceof Error ? error.message : String(error);
@@ -62001,7 +61391,7 @@ async function importBackup(credentials, pool, raw) {
 
 // vendor/channel-pack/src/opencode-rpc.ts
 import { credentialRef as credentialRef12 } from "@deepseek-ai/dsh-credentials";
-import { randomBytes as randomBytes10 } from "node:crypto";
+import { randomBytes as randomBytes12 } from "node:crypto";
 
 // vendor/channel-pack/src/opencode-product.ts
 var OPENCODE = {
@@ -62102,22 +61492,22 @@ function classifyOpencodeError(status, body, headers) {
 }
 
 // vendor/channel-pack/src/opencode-auth.ts
-import { randomBytes as randomBytes9 } from "node:crypto";
+import { randomBytes as randomBytes11 } from "node:crypto";
 
 // vendor/channel-pack/src/opencode.ts
-import { createHash as createHash6, randomBytes as randomBytes8 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes10 } from "node:crypto";
 var BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 var SESSION_TAIL_LENGTH = 26;
 var SESSION_RANDOM_LENGTH = SESSION_TAIL_LENGTH - 12;
 function randomBase62(length) {
-  const bytes = randomBytes8(length);
+  const bytes = randomBytes10(length);
   let out = "";
   for (let i = 0; i < length; i++) out += BASE62[bytes[i] % BASE62.length];
   return out;
 }
 function deriveProjectId(identity, generation) {
-  const inner = createHash6("sha256").update(`${identity} ${generation}`).digest("hex");
-  return createHash6("sha1").update(`git-remote:opencode/${inner}`).digest("hex");
+  const inner = createHash8("sha256").update(`${identity} ${generation}`).digest("hex");
+  return createHash8("sha1").update(`git-remote:opencode/${inner}`).digest("hex");
 }
 function deriveSessionId2() {
   const time = Buffer.alloc(6);
@@ -62129,7 +61519,7 @@ function deriveSessionId2() {
   return `ses_${time.toString("hex")}${randomBase62(SESSION_RANDOM_LENGTH)}`;
 }
 function deriveRequestId() {
-  return `req_${randomBytes8(16).toString("hex")}`;
+  return `req_${randomBytes10(16).toString("hex")}`;
 }
 function opencodeUserAgent(override) {
   const value = override?.trim();
@@ -62215,8 +61605,8 @@ function isAnonymousCredential(apiKey) {
 async function ensureDefaultAnonymousSlot(addEntry, writeCredential, listEntries, alreadyHasAnonymous) {
   try {
     if (alreadyHasAnonymous()) return "";
-    const id = `${OPENCODE.id}-anon-${randomBytes9(3).toString("hex")}`;
-    const refName = `OPENCODE_ANON_${randomBytes9(4).toString("hex").toUpperCase()}`;
+    const id = `${OPENCODE.id}-anon-${randomBytes11(3).toString("hex")}`;
+    const refName = `OPENCODE_ANON_${randomBytes11(4).toString("hex").toUpperCase()}`;
     await writeCredential(refName, JSON.stringify({
       api_key: OPENCODE.anonymousKey,
       nickname: "\u533F\u540D\u901A\u9053"
@@ -62447,8 +61837,8 @@ async function handleOpencodeRpc(ctx, pool, method, payload) {
       }
       case "opencode.addAnonymous": {
         const req = call.payload;
-        const id = `${OPENCODE.id}-anon-${randomBytes10(3).toString("hex")}`;
-        const refName = `OPENCODE_ANON_${randomBytes10(4).toString("hex").toUpperCase()}`;
+        const id = `${OPENCODE.id}-anon-${randomBytes12(3).toString("hex")}`;
+        const refName = `OPENCODE_ANON_${randomBytes12(4).toString("hex").toUpperCase()}`;
         const count2 = pool.listAccountsByProvider(OPENCODE.id).filter((a) => a.id.startsWith(`${OPENCODE.id}-anon-`)).length;
         const nickname = typeof req?.nickname === "string" && req.nickname.trim().length > 0 ? req.nickname.trim() : `\u533F\u540D\u901A\u9053 ${count2 + 1}`;
         await ctx.credentials.set(credentialRef12(refName), JSON.stringify({
@@ -62529,8 +61919,8 @@ async function handleOpencodeRpc(ctx, pool, method, payload) {
 }
 
 // vendor/channel-pack/src/badge-preferences.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync7, renameSync as renameSync5, writeFileSync as writeFileSync6 } from "node:fs";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync7, mkdirSync as mkdirSync5, readFileSync as readFileSync8, renameSync as renameSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { join as join7 } from "node:path";
 var BADGE_PREFERENCES_FILE = "ui-preferences.json";
 var BADGE_PREFERENCES = ["auto", "subscription", "credits"];
 var DEFAULT_BADGE_PREFERENCE = "auto";
@@ -62556,7 +61946,7 @@ var FilePreferenceStore = class {
   load() {
     try {
       if (!existsSync7(this.path)) return DEFAULT_BADGE_PREFERENCE;
-      const parsed = JSON.parse(readFileSync7(this.path, "utf-8"));
+      const parsed = JSON.parse(readFileSync8(this.path, "utf-8"));
       return sanitizeBadgePreference(preferenceFieldOf(parsed));
     } catch (error) {
       this.logger?.warn(`[channel-pack] \u8BFB\u53D6 ${this.path} \u5931\u8D25\uFF0C\u7528\u91CF\u5FBD\u6807\u504F\u597D\u6309\u9ED8\u8BA4\u503C\u5904\u7406: ${String(error)}`);
@@ -62564,7 +61954,7 @@ var FilePreferenceStore = class {
     }
   }
   async save(preference) {
-    mkdirSync5(join6(this.path, ".."), { recursive: true });
+    mkdirSync5(join7(this.path, ".."), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync6(tmp, JSON.stringify({ schema: SCHEMA3, badgePreference: preference }, null, 2), "utf-8");
     renameSync5(tmp, this.path);
@@ -62582,7 +61972,7 @@ function createBadgePreferenceStore(ctx) {
     ctx.logger?.warn?.("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u7528\u91CF\u5FBD\u6807\u504F\u597D\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
     return new MemoryPreferenceStore();
   }
-  return new FilePreferenceStore(join6(home, "channel-pack", BADGE_PREFERENCES_FILE), ctx.logger);
+  return new FilePreferenceStore(join7(home, "channel-pack", BADGE_PREFERENCES_FILE), ctx.logger);
 }
 
 // vendor/channel-pack/src/badge-subscription.ts
@@ -62763,8 +62153,8 @@ function isAllFailed(snapshot) {
 }
 
 // vendor/channel-pack/src/auto-checkin.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync8, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync6, readFileSync as readFileSync9, renameSync as renameSync6, writeFileSync as writeFileSync7 } from "node:fs";
+import { join as join8 } from "node:path";
 var AUTO_CHECKIN_FILE = "auto-checkin.json";
 var SCHEMA4 = "dsh-codearts-auth/auto-checkin/v1";
 var DEFAULT_AUTO_CHECKIN = {
@@ -62837,14 +62227,14 @@ var FileAutoCheckinStore = class {
   load() {
     try {
       if (!existsSync8(this.path)) return { ...DEFAULT_AUTO_CHECKIN };
-      return sanitizeAutoCheckin(JSON.parse(readFileSync8(this.path, "utf-8")));
+      return sanitizeAutoCheckin(JSON.parse(readFileSync9(this.path, "utf-8")));
     } catch (error) {
       this.logger?.warn(`[channel-pack] \u8BFB\u53D6 ${this.path} \u5931\u8D25\uFF0C\u81EA\u52A8\u7B7E\u5230\u6309\u9ED8\u8BA4\u8BBE\u7F6E\uFF08\u5F00\u542F\uFF09\u5904\u7406: ${String(error)}`);
       return { ...DEFAULT_AUTO_CHECKIN };
     }
   }
   async save(doc) {
-    mkdirSync6(join7(this.path, ".."), { recursive: true });
+    mkdirSync6(join8(this.path, ".."), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync7(tmp, JSON.stringify({
       schema: SCHEMA4,
@@ -62864,7 +62254,7 @@ function createAutoCheckinStore(ctx) {
     ctx.logger?.warn?.("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u81EA\u52A8\u7B7E\u5230\u5F00\u5173\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
     return new MemoryAutoCheckinStore();
   }
-  return new FileAutoCheckinStore(join7(home, "channel-pack", AUTO_CHECKIN_FILE), ctx.logger);
+  return new FileAutoCheckinStore(join8(home, "channel-pack", AUTO_CHECKIN_FILE), ctx.logger);
 }
 function emptyTotals2() {
   return { providers: 0, claimed: 0, totalCredit: 0, totalByUnit: { token: 0, credit: 0 }, alreadyClaimed: 0, inactive: 0, failed: 0, coversToday: 0, skipped: 0, errors: 0 };
@@ -63182,6 +62572,67 @@ function computeClaimSummary(outcomes) {
   }
   return summary;
 }
+async function healExpiredCodeArtsCredentials(accounts, pool, auth, resolve2, warn) {
+  if (auth === void 0 || pool === void 0) return;
+  for (const entry of accounts) {
+    if (entry.enabled === false) continue;
+    try {
+      const resolved = await resolve2(credentialRef13(entry.credentialRef));
+      if (resolved === void 0) continue;
+      const credential = JSON.parse(resolved.value);
+      if (!codeartsCredentialExpired(credential)) continue;
+      if (!isCodeArtsRefreshable(credential)) continue;
+      warn?.(`[channel-pack] codearts \u8D26\u53F7 ${entry.id} \u7684\u4E34\u65F6\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u5148\u81EA\u52A8\u7EED\u671F`);
+      await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id);
+    } catch (error) {
+      warn?.(`[channel-pack] codearts \u8D26\u53F7 ${entry.id} \u81EA\u52A8\u7EED\u671F\u5931\u8D25\uFF08\u4ECD\u7EE7\u7EED\u67E5\u8BE2\uFF09\uFF1A${String(error)}`);
+    }
+  }
+}
+var FACT_LOOKUP_CONCURRENCY = 6;
+async function catalogFactsFor(modelAdapters, provider, catalog, contextBudgets) {
+  const facts = /* @__PURE__ */ new Map();
+  const registered = modelAdapters?.[provider];
+  if (registered === void 0) return facts;
+  const rawAdapter = registered[RAW_ADAPTER] ?? registered;
+  if (typeof rawAdapter.resolveModel !== "function") return facts;
+  const resolveModel = rawAdapter.resolveModel;
+  const adapterReceiver = registered[RAW_ADAPTER] ?? registered;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < catalog.length) {
+      const index = cursor++;
+      const model = catalog[index];
+      if (model === void 0) continue;
+      let resolved;
+      try {
+        resolved = await resolveModel.call(adapterReceiver, provider, model.id);
+      } catch {
+        continue;
+      }
+      if (resolved === null || typeof resolved !== "object") continue;
+      const info = resolved;
+      const native = Number(info.context?.contextWindow);
+      const budget = contextBudgets?.[model.id];
+      const capped = typeof budget === "number" && Number.isSafeInteger(budget) && budget > 0 && budget < native ? budget : void 0;
+      const maxTokens = Number(info.defaultMaxTokens);
+      const modalities = Array.isArray(info.inputModalities) ? info.inputModalities.map((v) => String(v)) : void 0;
+      const efforts = info.reasoning?.efforts;
+      const fact = {};
+      if (Number.isSafeInteger(native) && native > 0) {
+        fact.contextWindow = capped === void 0 ? native : capped;
+        if (capped !== void 0) fact.nativeContextWindow = native;
+      }
+      if (Number.isSafeInteger(maxTokens) && maxTokens > 0) fact.maxTokens = maxTokens;
+      if (modalities !== void 0 && modalities.length > 0) fact.inputModalities = modalities;
+      if (Array.isArray(efforts) && efforts.length > 0) fact.reasoning = true;
+      if (Object.keys(fact).length > 0) facts.set(model.id, fact);
+    }
+  };
+  const width = Math.min(FACT_LOOKUP_CONCURRENCY, catalog.length);
+  await Promise.all(Array.from({ length: width }, () => worker()));
+  return facts;
+}
 async function collectCreditsStatus(accounts, product, deps) {
   const fetcher = deps.fetcher ?? fetch;
   const fetchStatus = deps.fetchStatus ?? (async (credential, product2) => fetchCheckinStatus(
@@ -63254,34 +62705,6 @@ async function collectClaimResults(accounts, product, deps) {
     results.push({ accountId: entry.id, nickname: entry.nickname, outcome });
   }
   return { results, summary: computeClaimSummary(outcomes) };
-}
-// [xdpool-local] Re-mint any CodeArts credential whose own STS expiry has
-// already passed, before the caller reports it as a failure.
-//
-// Best-effort by design: every failure is logged and swallowed. A refresh that
-// was rejected (`invalid_grant` — the token was rotated away by another client)
-// must still let the caller run, because the resulting balance error is the only
-// place that can tell the user to sign in again.
-//
-// It goes through `refreshAccountCredential`, which is the same per-ref serial
-// queue the 30-minute scheduler uses, so an on-demand heal can never race the
-// scheduler into consuming one refresh_token twice.
-async function healExpiredCodeArtsCredentials(accounts, pool, auth, resolve, warn) {
-  if (auth === void 0 || pool === void 0) return;
-  for (const entry of accounts) {
-    if (entry.enabled === false) continue;
-    try {
-      const resolved = await resolve(credentialRef13(entry.credentialRef));
-      if (resolved === void 0) continue;
-      const credential = JSON.parse(resolved.value);
-      if (!codeartsCredentialExpired(credential)) continue;
-      if (!isCodeArtsRefreshable(credential)) continue;
-      warn?.(`[channel-pack] codearts 账号 ${entry.id} 的临时凭证已过期，先自动续期`);
-      await auth.refreshAccountCredential(entry.credentialRef, pool, entry.id);
-    } catch (error) {
-      warn?.(`[channel-pack] codearts 账号 ${entry.id} 自动续期失败（仍继续查询）：${String(error)}`);
-    }
-  }
 }
 async function collectCreditBalances(accounts, product, deps) {
   const fetcher = deps.fetcher ?? fetch;
@@ -63398,76 +62821,6 @@ async function fullCatalogIds(ctx, modelAdapters, provider) {
     const reason = error instanceof Error ? error.message : String(error);
     return { error: `\u8BFB\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF1A${reason}` };
   }
-}
-/**
- * 逐个模型向适配器问一次「能力事实」（上下文窗口 / 输入模态 / 输出上限 /
- * 思考档位），并套用用户设定的上下文预算。
- *
- * ## 为什么必须走这里，而不是 `llm.listModels()`
- *
- * 上游每个适配器的 `listModels()` 首行都是
- * `if (!await providerCatalogVisible(pool, PROVIDER)) return []` —— 该闸门在
- * 凭据解析不出来时（历史遗留的已删除 ref、尚未完成登录）返回**空数组**。
- * 于是 `llm.listModels()` 对 9 个渠道里有 8 个给出空目录，上下文窗口与识图
- * 能力这类事实自然一条都拿不到。而适配器自己的 `resolveModel()` 读的是**本地
- * 目录与产品常量**，不经过那道闸门 —— 与 {@link fullCatalogIds} 先问
- * `listAllModels()` 是同一条思路。
- *
- * ## 成本与取舍
- *
- * 部分适配器的 `resolveModel()` 会先 `ensureRemoteModels()`（一次网络往返），
- * 所以并发限在 {@link FACT_LOOKUP_CONCURRENCY}；单个模型失败只丢它自己的事实，
- * 绝不让整条 `model.list` 失败（缺事实只是少显示一行，不该把目录整个打没）。
- *
- * @returns modelId → 事实对象
- */
-var FACT_LOOKUP_CONCURRENCY = 6;
-async function catalogFactsFor(modelAdapters, provider, catalog, contextBudgets) {
-  const facts = /* @__PURE__ */ new Map();
-  const registered = modelAdapters?.[provider];
-  if (registered === void 0) return facts;
-  // 刻意问**未包预算**的原始适配器：这里要的是原生窗口，预算由调用方自己套
-  // （见下面的 `capped`），否则「收窄后」再问一次只会拿到被自己改小的值，
-  // `nativeContextWindow` 永远等于当前窗口，客户端就没法渲染选择器了。
-  const adapter = registered[RAW_ADAPTER] ?? registered;
-  if (typeof adapter.resolveModel !== "function") return facts;
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < catalog.length) {
-      const index = cursor++;
-      const model = catalog[index];
-      if (model === void 0) continue;
-      let resolved;
-      try {
-        resolved = await adapter.resolveModel(provider, model.id);
-      } catch (error) {
-        void error;
-        continue;
-      }
-      if (resolved === null || typeof resolved !== "object") continue;
-      const native = Number(resolved.context?.contextWindow);
-      const budget = contextBudgets?.[model.id];
-      const capped = Number.isSafeInteger(budget) && budget > 0 && budget < native ? budget : void 0;
-      const maxTokens = Number(resolved.defaultMaxTokens);
-      const modalities = Array.isArray(resolved.inputModalities) ? [...resolved.inputModalities] : void 0;
-      const efforts = resolved.reasoning?.efforts;
-      const fact = {};
-      if (Number.isSafeInteger(native) && native > 0) {
-        fact.contextWindow = capped === void 0 ? native : capped;
-        // 只在真的收窄过时才带原生窗口：没收窄时两个值相同，重复传输没有意义，
-        // 而客户端正是靠「有 nativeContextWindow 才显示预算选择器」来决定要不要
-        // 渲染那两颗 radio 的。
-        if (capped !== void 0) fact.nativeContextWindow = native;
-      }
-      if (Number.isSafeInteger(maxTokens) && maxTokens > 0) fact.maxTokens = maxTokens;
-      if (modalities !== void 0 && modalities.length > 0) fact.inputModalities = modalities;
-      if (Array.isArray(efforts) && efforts.length > 0) fact.reasoning = true;
-      if (Object.keys(fact).length > 0) facts.set(model.id, fact);
-    }
-  };
-  const width = Math.min(FACT_LOOKUP_CONCURRENCY, catalog.length);
-  await Promise.all(Array.from({ length: width }, () => worker()));
-  return facts;
 }
 function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, modelAdapters, config = {}) {
   const connection = ctx.connection ?? ctx.get("connection");
@@ -63637,17 +62990,6 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
     };
   }
   async function handleMethod(method, payload, _signal) {
-    // [xdpool-local] One heal for every CodeArts entry point, before the switch.
-    //
-    // A CodeArts credential lives two hours; its refresh_token behind it lives
-    // ~30 days. Three separate RPC families read that credential and each of
-    // them can be the FIRST call after it has run out: `credits.balances` (the
-    // panel opening), `credits.status` and `credits.claimAll` (the 09:00 daily
-    // check-in, which then fails silently in a scheduler log nobody reads).
-    // Patching one branch would have left the other two reporting a dead
-    // sign-in for a credential that one refresh fixes, so the heal sits here,
-    // on the path they all share. It is idempotent and cheap when healthy:
-    // nothing is refreshed unless the credential's own stamp is already past.
     if (typeof payload === "object" && payload !== null && payload.provider === "codearts") {
       try {
         await healExpiredCodeArtsCredentials(
@@ -63658,7 +63000,7 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
           (msg) => ctx.logger?.warn?.(msg)
         );
       } catch (error) {
-        ctx.logger?.warn?.(`[channel-pack] codearts 凭证对账失败（继续处理该请求）：${String(error)}`);
+        ctx.logger?.warn?.(`[channel-pack] codearts \u51ED\u8BC1\u5BF9\u8D26\u5931\u8D25\uFF08\u7EE7\u7EED\u5904\u7406\u8BE5\u8BF7\u6C42\uFF09\uFF1A${String(error)}`);
       }
     }
     if (method.startsWith("opencode.")) {
@@ -64009,21 +63351,13 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
                 userId
               );
               if (existingId.length > 0 && existingId !== id) {
-                // 本地适配（dsh-xdpool）：重扫同一账号时用新凭据覆盖已有条目，
-                // 而不是新增一条「重复，已停用」的死条目。覆盖顺序很重要：
-                // 先把已有条目的 credentialRef 指到新凭据，再删掉本次的新条目
-                //（removeAccount 会 unset 其 credentialRef 指向的凭据本体，
-                // 此时新条目仍指着新凭据，所以必须最后删）。若先删新条目，
-                // 新凭据会被 unset，覆盖就变成了把已有条目指向一个已销毁的 ref。
-                await pool.updateAccount(existingId, {
-                  credentialRef: refName,
-                  nickname: `ZCode ${label}`,
-                  enabled: true
-                });
                 ctx.logger.warn(
-                  `[channel-pack] zcode \u8BE5\u8D26\u53F7\uFF08user_id=${userId}\uFF09\u5DF2\u5B58\u5728\u4E8E ${existingId}\uFF0C\u5DF2\u7528\u65B0\u51ED\u636E\u8986\u76D6\u8BE5\u6761\u76EE\uFF08\u4E0D\u65B0\u589E\u505C\u7528\u6761\u76EE\uFF09`
+                  `[channel-pack] zcode \u8BE5\u8D26\u53F7\uFF08user_id=${userId}\uFF09\u5DF2\u5B58\u5728\u4E8E ${existingId}\uFF0C\u65B0\u6761\u76EE ${id} \u5DF2\u81EA\u52A8\u505C\u7528\uFF08\u4E0D\u53C2\u4E0E\u9009\u53F7\uFF09`
                 );
-                await pool.removeAccount(id);
+                await pool.updateAccount(id, {
+                  nickname: `ZCode ${label}\uFF08\u91CD\u590D\uFF0C\u5DF2\u505C\u7528\uFF09`,
+                  enabled: false
+                });
                 return;
               }
             }
@@ -64531,21 +63865,15 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
           };
         }
         if (req.provider === TRAE.id) {
-          const accounts2 = await pool.listAccounts(req.provider);
-          // [xdpool-local] traeCheckinStatusInCredits:
-          // 这里原来直接把每行 `status` 写死成 `null`，于是渠道页无论签没签到
-          // 都只能显示「今日未签」——签到状态的真值只存在于 claim 的预检里
-          // （`fetchTraeCheckinStatus`，见 credits.claimAll 的 TRAE 分支）。
-          // 现在复用同一个取数函数，让「今日签到 N/M」与账号行的已签/未签
-          // 由上游真实状态决定，而不是从「没有报错」推断成功。
-          const results = await collectCreditsStatus(accounts2, TRAE, {
+          const traeStatusAccounts = await pool.listAccounts(req.provider);
+          const results2 = await collectCreditsStatus(traeStatusAccounts, TRAE, {
             resolve: (ref) => ctx.credentials.resolve(ref),
             fetchStatus: (credential) => fetchTraeCheckinStatus(credential, TRAE, fetch),
             warn: (msg) => ctx.logger?.warn?.(msg)
           });
           return {
             ok: true,
-            value: { accounts: results }
+            value: { accounts: results2 }
           };
         }
         if (req.provider === CLINE.id) {
@@ -64594,9 +63922,6 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
       case "credits.claimAll": {
         const req = payload;
         const allAccounts = await pool.listAccounts(req.provider);
-        // [xdpool-local] claimOneAccount:
-        // `accountId` 是可选的单账号过滤（渠道页每个账号自己的「签到」按钮）。
-        // 以前只支持整渠道一次领完，单号失败也无法归到具体那一行。
         const singleId = typeof req.accountId === "string" ? req.accountId.trim() : "";
         const accounts = singleId.length === 0 ? allAccounts : allAccounts.filter((entry) => entry.id === singleId);
         if (singleId.length > 0 && accounts.length === 0) {
@@ -64781,14 +64106,8 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             resolve: (ref) => ctx.credentials.resolve(ref),
             fetchBalanceDetailed: async (credential) => {
               const result = await fetchCodeArtsAccountInfoDetailed(credential);
-              if (!result.ok) {
-                // [xdpool-local] An expired STS token is the commonest CodeArts
-                // failure, and the raw APIG message does not say what to do about
-                // it. Name the condition, then name the one action that fixes it.
-                // Only when it IS expired: a 5xx keeps its original wording.
-                const advice = codeartsCredentialExpired(credential) ? "\uFF08\u4E34\u65F6\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u70B9\u300C\u5237\u65B0\u51ED\u636E\u300D\u5373\u53EF\u6362\u65B0\uFF0C\u65E0\u9700\u91CD\u65B0\u767B\u5F55\uFF09" : "";
-                return { balance: null, error: `\u8D26\u6237\u4FE1\u606F\u67E5\u8BE2\u5931\u8D25${advice}\uFF1A${result.message}` };
-              }
+              const advice = codeartsCredentialExpired(credential) ? "\uFF08\u4E34\u65F6\u51ED\u8BC1\u5DF2\u8FC7\u671F\uFF0C\u70B9\u300C\u5237\u65B0\u51ED\u636E\u300D\u5373\u53EF\u6362\u65B0\uFF0C\u65E0\u9700\u91CD\u65B0\u767B\u5F55\uFF09" : "";
+              if (!result.ok) return { balance: null, error: `\u8D26\u6237\u4FE1\u606F\u67E5\u8BE2\u5931\u8D25${advice}\uFF1A${result.message}` };
               const info = result.info;
               if (!info.isCreditPackage) {
                 return {
@@ -65225,23 +64544,11 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
       // 「设置在某个模型上，选择器里却找不到它」。
       case "model.list": {
         const req = payload;
-        const disabledMap = pool.listDisabledModels(req.provider);
-        const catalogSource = modelAdapters?.[req.provider];
-        const all = catalogSource?.listAllModels();
-        // ── 本地适配（dsh-xdpool，2026-10-17）────────────────────────────
-        // `llm` 只在**没有适配器目录**时才需要：上游把 `llm.listModels()`
-        // 放在最前面当硬门槛，于是宿主未注册 `llm` 服务（或它抛错）时，
-        // 整条 RPC 直接失败 —— 而下面那段目录其实就在本地、根本不需要
-        // 任何服务。表现是账号池页每一张渠道卡都印「该渠道还没有发布
-        // 模型」，把一次宿主侧的服务缺失伪装成了渠道的空目录。
-        //
-        // 有适配器目录时 `llm.listModels()` 的返回值**本来就没被用到**
-        // （见下面的 `all !== void 0` 分支：目录直接取自适配器），所以
-        // 把它降级为「仅无目录时必需」既不改变任何一条成功路径的输出，
-        // 又能让目录照常返回。仅在没有目录时才继续问 `llm`，问不通就
-        // 如实报错。
-        let models;
-        if (all === void 0) {
+        const disabledMapEarly = pool.listDisabledModels(req.provider);
+        const catalogSourceEarly = modelAdapters?.[req.provider];
+        const allEarly = catalogSourceEarly?.listAllModels();
+        let models = [];
+        if (allEarly === void 0) {
           const llm = llmServiceOf(ctx);
           if (llm === void 0) {
             return { ok: false, error: { code: "bad-request", message: "llm \u670D\u52A1\u4E0D\u53EF\u7528" } };
@@ -65253,6 +64560,9 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             return { ok: false, error: { code: "bad-request", message: `\u8BFB\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF1A${reason}` } };
           }
         }
+        const disabledMap = disabledMapEarly;
+        const catalogSource = modelAdapters?.[req.provider];
+        const all = catalogSource?.listAllModels();
         let catalog;
         if (all !== void 0) {
           catalog = [...all];
@@ -65276,13 +64586,6 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             if (!known.has(id)) catalog.push({ id, name: id });
           }
         }
-        // ── 本地扩展（dsh-xdpool，2026-10-17）────────────────────────────
-        // 上游这份 value 只有 `{id,name,disabled,dead,isFree?}`，上下文窗口与
-        // 识图能力一概没有，于是账号池页每一行都只能印一个光秃秃的模型名。
-        // 那些事实其实**就在适配器里**（`contextWindowFor` / `inputModalitiesFor`
-        // / `resolveModel`），只是被 `llm.listModels()` 的凭据闸门挡在了外面，
-        // 所以这里直接向适配器逐个问一次（见 `catalogFactsFor` 的注释）。
-        // 单个模型问不到就只缺它自己的事实，目录照常返回。
         const contextBudgets = pool.contextBudgetsFor(req.provider);
         const facts = await catalogFactsFor(modelAdapters, req.provider, catalog, contextBudgets);
         const value = {
@@ -65293,11 +64596,7 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
             // ⚠️ **照实透传**：缺失即 false，**不推导**（黑名单命中也算用户主动关的，
             // 不是失效）。客户端据它灰显并显示「重新显示」按钮。
             dead: dead.has(model.id),
-            // ⚠️ 免费标记**照原样透传，缺失就不写**（不编造 `false`）：Channel Pack 的
-            // 模型列表按「计费/来源」分组，把「适配器没报」当成「按量计费」是
-            // 保守归组，但字段本身仍保持「未知」语义（与全仓约定一致）。
             ...model.isFree === void 0 ? {} : { isFree: model.isFree },
-            // 上下文预算（缺键 = 不收窄）。与 disabled/dead 同款透传约定。
             ...contextBudgets[model.id] === void 0 ? {} : { contextBudget: contextBudgets[model.id] },
             ...facts.get(model.id) ?? {}
           }))
@@ -65444,31 +64743,23 @@ function registerChannelPackEndpoints(ctx, pool, codearts, buddy, workbuddy, lob
         };
         return { ok: true, value };
       }
-      /**
-       * 设置/清除单个模型的上下文预算（账号池页模型行上的「上下文大小」）。
-       *
-       * 与 `model.setDisabled` 同款约定：不猜默认值、不空转落盘。
-       *
-       * ⚠️ **不广播 `llm/adapters-updated`**：与「打开/关闭模型」不同，预算不
-       * 改变目录本身（模型还是那些模型），而它真正影响的 `resolveModel` 结果
-       * 每次请求都会现读 `pool.contextBudgetsFor()`（见
-       * `withContextBudgets`），所以下一次调用即生效，无需让客户端缓存失效。
-       */
       case "model.setContextBudget": {
         const req = payload;
         if (typeof req.provider !== "string" || req.provider.length === 0 || typeof req.modelId !== "string" || req.modelId.length === 0) {
           return { ok: false, error: { code: "bad-request", message: "provider \u4E0E modelId \u5FC5\u586B" } };
         }
         const budget = req.budget;
-        if (budget !== void 0 && budget !== null && !Number.isSafeInteger(budget)) {
+        if (budget !== void 0 && budget !== null && !(typeof budget === "number" && Number.isSafeInteger(budget))) {
           return { ok: false, error: { code: "bad-request", message: "budget \u5FC5\u987B\u662F\u6B63\u6574\u6570" } };
         }
-        await pool.setModelContextBudget(req.provider, req.modelId, budget === null ? void 0 : budget);
-        const value = {
-          provider: req.provider,
-          contextBudgets: pool.contextBudgetsFor(req.provider)
+        await pool.setModelContextBudget(req.provider, req.modelId, budget === null || budget === void 0 ? void 0 : budget);
+        return {
+          ok: true,
+          value: {
+            provider: req.provider,
+            contextBudgets: pool.contextBudgetsFor(req.provider)
+          }
         };
-        return { ok: true, value };
       }
       /**
        * 读取多个供应商的汇总状态（Channel Pack 左侧导航分组 + 一键开关据此渲染）。
@@ -65937,23 +65228,23 @@ function reply(rpcId, result) {
 // vendor/channel-pack/src/openai-gateway/server.ts
 import { createServer as createServer7 } from "node:http";
 import { randomUUID as randomUUID12 } from "node:crypto";
-import { homedir as homedir4 } from "node:os";
-import { join as join9 } from "node:path";
+import { homedir as homedir5 } from "node:os";
+import { join as join10 } from "node:path";
 
 // vendor/channel-pack/src/openai-gateway/auth.ts
-import { mkdirSync as mkdirSync7, readFileSync as readFileSync9, renameSync as renameSync7, writeFileSync as writeFileSync8, existsSync as existsSync9 } from "node:fs";
-import { randomBytes as randomBytes11 } from "node:crypto";
-import { join as join8 } from "node:path";
+import { mkdirSync as mkdirSync7, readFileSync as readFileSync10, renameSync as renameSync7, writeFileSync as writeFileSync8, existsSync as existsSync9 } from "node:fs";
+import { randomBytes as randomBytes13 } from "node:crypto";
+import { join as join9 } from "node:path";
 var KEY_FILE = "api-key";
 var KEY_PATTERN2 = /^[A-Za-z0-9_-]{43}$/;
 function loadOrCreateApiKey(home, env = process.env) {
   const configured = env.DSH_OPENAI_GATEWAY_API_KEY?.trim();
   if (configured) return { value: configured, fromEnv: true, path: null };
-  const directory = join8(home, "openai-gateway");
-  const path2 = join8(directory, KEY_FILE);
+  const directory = join9(home, "openai-gateway");
+  const path2 = join9(directory, KEY_FILE);
   let stored;
   try {
-    stored = readFileSync9(path2, "utf8").trim();
+    stored = readFileSync10(path2, "utf8").trim();
   } catch {
   }
   if (stored) {
@@ -65962,7 +65253,7 @@ function loadOrCreateApiKey(home, env = process.env) {
       `\u7F51\u5173\u5BC6\u94A5\u6587\u4EF6\u5185\u5BB9\u5F02\u5E38\uFF08\u4E0D\u662F\u672C\u63D2\u4EF6\u751F\u6210\u7684\u5F62\u6001\uFF09\uFF1A${path2}\u3002\u53EF\u80FD\u662F\u88AB\u624B\u5DE5\u7F16\u8F91\u6216\u88AB\u5176\u5B83\u7A0B\u5E8F\u6539\u5199\uFF1B\u672C\u63D2\u4EF6\u4E0D\u4F1A\u9759\u9ED8\u66F4\u6362\u5B83\uFF0C\u5426\u5219\u5DF2\u914D\u7F6E\u7684\u5BA2\u6237\u7AEF\u4F1A\u5168\u90E8\u5931\u6548\u3002\u5982\u9700\u66F4\u6362\uFF1A\u5220\u9664\u8BE5\u6587\u4EF6\u540E\u91CD\u542F DSH\uFF08\u4F1A\u91CD\u65B0\u751F\u6210\uFF09\uFF0C\u6216\u6539\u7528 DSH_OPENAI_GATEWAY_API_KEY \u73AF\u5883\u53D8\u91CF\u3002`
     );
   }
-  const key = randomBytes11(32).toString("base64url");
+  const key = randomBytes13(32).toString("base64url");
   mkdirSync7(directory, { recursive: true });
   const temporary = `${path2}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync8(temporary, key, { encoding: "utf8", mode: 384 });
@@ -65970,7 +65261,7 @@ function loadOrCreateApiKey(home, env = process.env) {
     renameSync7(temporary, path2);
   } catch (error) {
     if (existsSync9(path2)) {
-      const existing = readFileSync9(path2, "utf8").trim();
+      const existing = readFileSync10(path2, "utf8").trim();
       if (KEY_PATTERN2.test(existing)) return { value: existing, fromEnv: false, path: path2 };
     }
     throw error;
@@ -66367,7 +65658,7 @@ function findCaseInsensitiveSuggestion(requested, catalog) {
 }
 
 // vendor/channel-pack/src/openai-gateway/responses.ts
-import { createHash as createHash7, randomUUID as randomUUID11 } from "node:crypto";
+import { createHash as createHash9, randomUUID as randomUUID11 } from "node:crypto";
 import { ReasoningEffortId as ReasoningEffortId13 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/openai-gateway/stream.ts
@@ -66684,7 +65975,7 @@ function chatPartsFromResponses(content) {
 function flatNamespaceToolName(namespace, name2) {
   const flat = `${namespace}__${name2}`;
   if (flat.length <= 64) return flat;
-  const digest = createHash7("sha256").update(flat).digest("hex").slice(0, 8);
+  const digest = createHash9("sha256").update(flat).digest("hex").slice(0, 8);
   return `${flat.slice(0, 55)}_${digest}`;
 }
 function responsesNamespaceToolMap(body) {
@@ -67397,7 +66688,7 @@ function authorized(request2, key) {
   return typeof value === "string" && value === `Bearer ${key}`;
 }
 function getHome(options) {
-  return options.home ?? options.env?.DSH_HOME ?? process.env.DSH_HOME ?? join9(homedir4(), ".dsh");
+  return options.home ?? options.env?.DSH_HOME ?? process.env.DSH_HOME ?? join10(homedir5(), ".dsh");
 }
 function createOpenAiGateway(options) {
   const env = options.env ?? process.env;
@@ -67710,7 +67001,7 @@ function mountOpenAiGateway(ctx, pool) {
 }
 
 // vendor/channel-pack/src/loop-recovery.ts
-import { createUserMessage as createUserMessage2, LlmError as LlmError17 } from "@deepseek-ai/dsh-llm";
+import { createUserMessage as createUserMessage2, LlmError as LlmError20 } from "@deepseek-ai/dsh-llm";
 var LOOP_RESUME_PROMPT = "\u7EE7\u7EED\u672A\u5B8C\u6210\u7684\u4EFB\u52A1\u3002\u4E0A\u4E00\u8F6E\u4F60\u7684\u601D\u8003\u9677\u5165\u4E86\u91CD\u590D\uFF08\u540C\u4E00\u6BB5\u63A8\u7406\u53CD\u590D\u51FA\u73B0\uFF09\u800C\u88AB\u4E2D\u6B62 \u2014\u2014 \u8BF7\u6362\u4E00\u79CD\u601D\u8DEF\uFF0C\u4E0D\u8981\u91CD\u590D\u521A\u624D\u90A3\u6BB5\u63A8\u7406\uFF0C\u76F4\u63A5\u63A8\u8FDB\u4EFB\u52A1\u3002";
 var LOOP_RESUME_DEFAULT_MAX = 2;
 var LOOP_RESUME_MAX_LIMIT = 10;
@@ -67731,7 +67022,7 @@ function resolveLoopResumePolicy(env = process.env) {
   };
 }
 function isReasoningLoopFailure(error) {
-  if (error instanceof LlmError17) return error.code === REASONING_LOOP_CODE;
+  if (error instanceof LlmError20) return error.code === REASONING_LOOP_CODE;
   if (typeof error !== "object" || error === null) return false;
   return error.code === REASONING_LOOP_CODE;
 }
@@ -67844,8 +67135,8 @@ function installLoopResume(ctx) {
 }
 
 // vendor/channel-pack/src/token-ledger-store.ts
-import { existsSync as existsSync10, mkdirSync as mkdirSync8, readFileSync as readFileSync10, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync10, mkdirSync as mkdirSync8, readFileSync as readFileSync11, renameSync as renameSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { join as join11 } from "node:path";
 var TOKEN_LEDGER_FILE = "token-ledger.json";
 var TOKEN_LEDGER_DAYS = 90;
 var TOKEN_LEDGER_FLUSH_MS = 2e3;
@@ -67895,7 +67186,7 @@ var FileLedgerStore = class {
     const out = /* @__PURE__ */ new Map();
     try {
       if (!existsSync10(this.path)) return out;
-      const parsed = JSON.parse(readFileSync10(this.path, "utf-8"));
+      const parsed = JSON.parse(readFileSync11(this.path, "utf-8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
       const record = parsed;
       if (typeof record.days !== "object" || record.days === null || Array.isArray(record.days)) return out;
@@ -67986,7 +67277,7 @@ var FileLedgerStore = class {
    */
   flush() {
     try {
-      mkdirSync8(join10(this.path, ".."), { recursive: true });
+      mkdirSync8(join11(this.path, ".."), { recursive: true });
       const merged = this.readFile();
       let hasDelta = false;
       for (const [day, buckets] of this.days) {
@@ -68075,7 +67366,7 @@ function createTokenLedgerStore(ctx) {
     ctx.logger?.warn?.("[channel-pack] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0CToken \u7528\u91CF\u5386\u53F2\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D");
     return new MemoryLedgerStore();
   }
-  return new FileLedgerStore(join10(home, "channel-pack", TOKEN_LEDGER_FILE), ctx.logger);
+  return new FileLedgerStore(join11(home, "channel-pack", TOKEN_LEDGER_FILE), ctx.logger);
 }
 
 // vendor/channel-pack/src/buddy-balance-selector.ts
@@ -68245,7 +67536,7 @@ import { Service as Service10 } from "@deepseek-ai/cordis";
 import { credentialRef as credentialRef14 } from "@deepseek-ai/dsh-credentials";
 
 // vendor/channel-pack/src/minimax-oauth.ts
-import { createHash as createHash8, randomBytes as randomBytes12 } from "node:crypto";
+import { createHash as createHash10, randomBytes as randomBytes14 } from "node:crypto";
 var MinimaxLoginCancelledError = class extends Error {
   constructor(message2 = "\u7528\u6237\u53D6\u6D88\u4E86 MiniMax \u6388\u6743") {
     super(message2);
@@ -68344,8 +67635,8 @@ function parseMinimaxTokenGrant(payload, previousRefreshToken, product = MINIMAX
   };
 }
 function createMinimaxPkce() {
-  const codeVerifier = randomBytes12(32).toString("base64url");
-  const codeChallenge = createHash8("sha256").update(codeVerifier, "ascii").digest("base64url");
+  const codeVerifier = randomBytes14(32).toString("base64url");
+  const codeChallenge = createHash10("sha256").update(codeVerifier, "ascii").digest("base64url");
   return { codeVerifier, codeChallenge };
 }
 async function startMinimaxDeviceAuthorization(fetcher = fetch, product = MINIMAX) {
@@ -68771,10 +68062,10 @@ function parseMinimaxModelsPayload(payload) {
 }
 
 // vendor/channel-pack/src/minimax-adapter.ts
-import { LlmAdapter as LlmAdapter11, LlmError as LlmError18, ReasoningEffortId as ReasoningEffortId14 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter11, LlmError as LlmError21, ReasoningEffortId as ReasoningEffortId14 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/minimax-messages.ts
-import { ToolCallId as ToolCallId8 } from "@deepseek-ai/dsh-llm";
+import { ToolCallId as ToolCallId9 } from "@deepseek-ai/dsh-llm";
 function buildMinimaxMessagesPayload(options) {
   const payload = {
     model: options.model,
@@ -69037,13 +68328,12 @@ async function* consumeMinimaxSse(options) {
         yield { type: "reasoning-delta", index, text: d.thinking };
       } else if (d.type === "input_json_delta" && typeof d.partial_json === "string") {
         if (state !== void 0) state.toolArgs += d.partial_json;
-        // name 必须带上：网关拿它写 tool_call 记录，pi 重放时缺 name 的调用会被
-        // 400 拒掉（issue #226）。其余 tool-call-delta 站点都发了，这里是唯一漏的。
         yield {
           type: "tool-call-delta",
           index,
-          id: ToolCallId8(state?.toolId ?? ""),
-          ...state?.toolName.length > 0 ? { name: state.toolName } : {},
+          id: ToolCallId9(state?.toolId ?? ""),
+          // [xdpool-migrated: minimax-tool-name-226] issue #226：补齐工具名，网关回放 tool_call 缺 name 会被 400 拒绝
+          ...state !== void 0 && (state.toolName ?? "").length > 0 ? { name: state.toolName } : {},
           argumentsDelta: d.partial_json
         };
       }
@@ -69061,7 +68351,7 @@ async function* consumeMinimaxSse(options) {
       } else {
         block = {
           type: "tool-call",
-          id: ToolCallId8(state.toolId ?? ""),
+          id: ToolCallId9(state.toolId ?? ""),
           name: state.toolName ?? "",
           arguments: state.toolArgs
         };
@@ -69149,7 +68439,7 @@ var MinimaxAdapter = class extends LlmAdapter11 {
    * 并用 {@link RemoteCatalogGate} 的冷却挡住「每模型重试一次」的放大。
    */
   async loadModels() {
-    if (!remoteModelsStale(this)) return this.remoteModels;
+    if (this.remoteModels !== void 0 && !remoteModelsStale(this)) return this.remoteModels;
     const fetchRemote = this.options.fetchRemoteModels;
     if (fetchRemote !== void 0) {
       await this.catalogGate.run(async () => {
@@ -69249,7 +68539,7 @@ var MinimaxAdapter = class extends LlmAdapter11 {
       credential = await this.options.resolveCredential(options.model);
     }
     if (credential === void 0 || credential.access_token === "") {
-      throw new LlmError18("minimax: no usable credential; log in first", "MISSING_CREDENTIAL");
+      throw new LlmError21("minimax: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
     const entry = (await this.loadModels()).find((item) => item.id === options.model);
     const imageRefs = /* @__PURE__ */ new Map();
@@ -69259,13 +68549,13 @@ var MinimaxAdapter = class extends LlmAdapter11 {
     let images;
     if (imageRefs.size > 0) {
       if (entry?.supportsImage !== true) {
-        throw new LlmError18(
+        throw new LlmError21(
           `minimax: \u6A21\u578B "${options.model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165`,
           "UNSUPPORTED_CONTENT"
         );
       }
       if (this.options.readImage === void 0) {
-        throw new LlmError18(
+        throw new LlmError21(
           "minimax: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1\uFF08readImage \u672A\u63D0\u4F9B\uFF09",
           "UNSUPPORTED_CONTENT"
         );
@@ -69306,14 +68596,14 @@ var MinimaxAdapter = class extends LlmAdapter11 {
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       const code = response.status === 402 ? "QUOTA_EXCEEDED" : httpErrorCode4(response.status);
-      throw new LlmError18(
+      throw new LlmError21(
         `minimax: HTTP ${response.status}${text === "" ? "" : ` \u2014 ${text.slice(0, 500)}`}`,
         code,
         { status: response.status }
       );
     }
     if (response.body === null) {
-      throw new LlmError18("minimax: \u54CD\u5E94\u7F3A\u5C11 body", "EMPTY_RESPONSE");
+      throw new LlmError21("minimax: \u54CD\u5E94\u7F3A\u5C11 body", "EMPTY_RESPONSE");
     }
     yield* consumeMinimaxSse({ body: response.body, signal: options.signal });
   }
@@ -69405,24 +68695,9 @@ function createChannelFetch(options = {}) {
   let system;
   let systemAt = 0;
   let closed = false;
-  /**
-   * [xdpool-local] Capture the fetch implementation ONCE, not at every call (#140).
-   *
-   * `options.fetchImpl ?? globalThis.fetch` read the global lazily, at call time. When
-   * another plugin patches `globalThis.fetch` — billion-context does, to enforce an 8 MiB
-   * direct-upload gate — that patch became the outbound transport for EVERY channel
-   * request. It has no idea which conversation a request belongs to, so it either refused
-   * the body (422, which the outer layer renders as a 400) or lost the session attribution
-   * the channel needs.
-   *
-   * Binding here means this service uses the implementation that existed when it was
-   * created, so a later patch cannot silently intercept the channel's traffic. An explicit
-   * `options.fetchImpl` still wins — that is how a test or an embedder substitutes one on
-   * purpose.
-   */
-  const boundFetch = options.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined);
+  const boundFetch = options.fetchImpl ?? (typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : void 0);
   const fetchImpl = (input, init) => {
-    if (boundFetch === undefined) throw new Error("\u6E20\u9053\u51FA\u7F51\u670D\u52A1\u7F3A\u5C11 fetch \u5B9E\u73B0");
+    if (boundFetch === void 0) throw new Error("\u6E20\u9053\u51FA\u7F51\u670D\u52A1\u7F3A\u5C11 fetch \u5B9E\u73B0");
     return boundFetch(input, init);
   };
   const fetcher = async (input, init) => {
@@ -69496,7 +68771,7 @@ function createChannelFetch(options = {}) {
 
 // vendor/channel-pack/src/gemini-oauth.ts
 import { createServer as createServer8 } from "node:http";
-import { randomBytes as randomBytes13 } from "node:crypto";
+import { randomBytes as randomBytes15 } from "node:crypto";
 var GEMINI_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 var GEMINI_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 var GEMINI_USERINFO_ENDPOINT = "https://www.googleapis.com/oauth2/v2/userinfo";
@@ -69736,7 +69011,7 @@ async function listenCallback(handler, preferredPort) {
   return attempt(preferredPort);
 }
 async function startGeminiOAuthFlow(options = {}) {
-  const state = randomBytes13(16).toString("hex");
+  const state = randomBytes15(16).toString("hex");
   let resolveCode = () => {
   };
   let rejectCode = () => {
@@ -70139,15 +69414,15 @@ var GeminiAuth = class extends Service11 {
 };
 
 // vendor/channel-pack/src/gemini-sigstore.ts
-import { createHash as createHash9 } from "node:crypto";
-import { existsSync as existsSync11, mkdirSync as mkdirSync9, readFileSync as readFileSync11, renameSync as renameSync9, writeFileSync as writeFileSync10 } from "node:fs";
-import { dirname as dirname2, join as join11 } from "node:path";
+import { createHash as createHash11 } from "node:crypto";
+import { existsSync as existsSync11, mkdirSync as mkdirSync9, readFileSync as readFileSync12, renameSync as renameSync9, writeFileSync as writeFileSync10 } from "node:fs";
+import { dirname as dirname2, join as join12 } from "node:path";
 var GEMINI_SIG_FILE = "gemini-sigs.json";
 var GEMINI_SIG_MAX_ENTRIES = 2e3;
 var SIG_KEY_BODY_LIMIT = 512;
 function geminiSigKey(role, text) {
   const body = text.length > SIG_KEY_BODY_LIMIT ? text.slice(0, SIG_KEY_BODY_LIMIT) : text;
-  return createHash9("sha256").update(`${role}\0${body}`, "utf8").digest("hex").slice(0, 16);
+  return createHash11("sha256").update(`${role}\0${body}`, "utf8").digest("hex").slice(0, 16);
 }
 function geminiToolSigKey(name2, argsJson) {
   return geminiSigKey(`tool:${name2}`, argsJson);
@@ -70264,7 +69539,7 @@ var GeminiSigStore = class {
     if (this.path === void 0) return out;
     try {
       if (!existsSync11(this.path)) return out;
-      const parsed = JSON.parse(readFileSync11(this.path, "utf-8"));
+      const parsed = JSON.parse(readFileSync12(this.path, "utf-8"));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return out;
       for (const [key, value] of Object.entries(parsed)) {
         if (typeof value !== "object" || value === null) continue;
@@ -70288,11 +69563,11 @@ function createGeminiSigStore(ctx) {
     ctx.logger?.warn?.("[gemini] \u65E0\u6CD5\u5B9A\u4F4D DSH home\uFF0C\u7B7E\u540D\u7F13\u5B58\u4EC5\u5B58\u5728\u4E8E\u5185\u5B58\u4E2D\uFF08\u547D\u4E2D\u7387\u4F1A\u5728\u91CD\u542F\u540E\u5F52\u96F6\uFF09");
     return new GeminiSigStore(void 0, ctx.logger);
   }
-  return new GeminiSigStore(join11(home, "channel-pack", GEMINI_SIG_FILE), ctx.logger);
+  return new GeminiSigStore(join12(home, "channel-pack", GEMINI_SIG_FILE), ctx.logger);
 }
 
 // vendor/channel-pack/src/opencode-adapter.ts
-import { LlmAdapter as LlmAdapter12, LlmError as LlmError19, ReasoningEffortId as ReasoningEffortId15 } from "@deepseek-ai/dsh-llm";
+import { LlmAdapter as LlmAdapter12, LlmError as LlmError22, ReasoningEffortId as ReasoningEffortId15 } from "@deepseek-ai/dsh-llm";
 
 // vendor/channel-pack/src/opencode-messages.ts
 var FREE_LANE_GATE_TOOLS = ["bash", "read"];
@@ -70362,9 +69637,9 @@ function buildOpencodePayload(input) {
 
 // vendor/channel-pack/src/opencode-capability.ts
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { readFileSync as readFileSync12 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join12 } from "node:path";
+import { readFileSync as readFileSync13 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join13 } from "node:path";
 var MEASURED_IMAGE_OVERRIDES = {
   // 实测 2026-10-02：models.dev 标 `modalities.input: ["text"]`，
   // 但 1×1 PNG 的多模态请求真实返回 200（big-pickle 是最常用的免费模型）。
@@ -70426,8 +69701,8 @@ function normalizeEntry(id, raw) {
   };
 }
 function cacheFilePath() {
-  const home = process.env.DSH_HOME?.trim() || join12(homedir5(), ".dsh");
-  return join12(home, "cache", "opencode-capabilities.json");
+  const home = process.env.DSH_HOME?.trim() || join13(homedir6(), ".dsh");
+  return join13(home, "cache", "opencode-capabilities.json");
 }
 var memory = [];
 var cacheFileAt = 0;
@@ -70450,7 +69725,7 @@ function loadDiskCacheSync() {
   if (diskLoaded) return;
   diskLoaded = true;
   try {
-    const raw = readFileSync12(cacheFilePath(), "utf8");
+    const raw = readFileSync13(cacheFilePath(), "utf8");
     const parsed = JSON.parse(raw);
     if (parsed?.version === 2 && Array.isArray(parsed.entries) && parsed.entries.length > 0) {
       memory = parsed.entries;
@@ -70462,7 +69737,7 @@ function loadDiskCacheSync() {
 async function writeDiskCache(entries) {
   try {
     const path2 = cacheFilePath();
-    await mkdir(join12(path2, ".."), { recursive: true });
+    await mkdir(join13(path2, ".."), { recursive: true });
     const payload = { version: 2, at: Date.now(), entries };
     await writeFile(path2, JSON.stringify(payload), "utf8");
   } catch {
@@ -70674,10 +69949,10 @@ var OpencodeAdapter = class extends LlmAdapter12 {
   async *stream(options) {
     const slots = await this.options.identitySlots();
     if (slots.length === 0) {
-      throw new LlmError19("opencode: \u6CA1\u6709\u53EF\u7528\u901A\u9053", "MISSING_CREDENTIAL");
+      throw new LlmError22("opencode: \u6CA1\u6709\u53EF\u7528\u901A\u9053", "MISSING_CREDENTIAL");
     }
     if (pickSlot(slots, options.model, /* @__PURE__ */ new Set()) === void 0) {
-      throw new LlmError19(
+      throw new LlmError22(
         `opencode: \u6A21\u578B "${options.model}" \u9700\u8981 API key \u8D26\u53F7\u901A\u9053\uFF08\u533F\u540D\u901A\u9053\u53EA\u652F\u6301\u514D\u8D39\u6A21\u578B\uFF09\uFF0C\u8BF7\u5148\u5728 Channel Pack \u7684 OpenCode \u9762\u677F\u6DFB\u52A0\u4E00\u4E2A\u8D26\u53F7`,
         "MISSING_CREDENTIAL"
       );
@@ -70687,7 +69962,7 @@ var OpencodeAdapter = class extends LlmAdapter12 {
     for (; ; ) {
       const slot2 = pickSlot(slots, options.model, tried);
       if (slot2 === void 0) {
-        throw new LlmError19(
+        throw new LlmError22(
           `opencode: \u6240\u6709\u901A\u9053\u5BF9\u8BE5\u6A21\u578B\u5747\u53D7\u9650${limited.length > 0 ? `\uFF08${limited.join("\u3001")}\uFF09` : ""}`,
           "QUOTA_EXCEEDED"
         );
@@ -70703,13 +69978,13 @@ var OpencodeAdapter = class extends LlmAdapter12 {
         return;
       } catch (error) {
         if (delivered) throw error;
-        if (error instanceof LlmError19 && error.code === "QUOTA_EXCEEDED") throw error;
+        if (error instanceof LlmError22 && error.code === "QUOTA_EXCEEDED") throw error;
         const info = classifyOpencodeFailure(error);
         if (info.kind === "free_tier") {
           this.options.warn?.(
             `opencode: \u514D\u8D39\u901A\u9053\u88AB FreeTierError \u62D2\u7EDD \u2014\u2014 \u68C0\u67E5 session id \u5F62\u72B6\uFF08\u5E94\u4E3A ses_ + 12hex + 14base62\uFF09\uFF1A${info.detail}`
           );
-          throw new LlmError19(
+          throw new LlmError22(
             `opencode: \u514D\u8D39\u901A\u9053\u88AB\u4E0A\u6E38\u62D2\u7EDD\uFF08FreeTierError\uFF09\u3002\u8BE5\u9519\u8BEF\u7531\u8BF7\u6C42\u5F62\u72B6\u89E6\u53D1\uFF08session id \u5F62\u72B6\u4E0D\u5BF9\u65F6\u51FA\u73B0\uFF09\uFF0C\u6362 API key \u6216\u6362\u51FA\u53E3\u90FD\u65E0\u6548\u3002`,
             "AUTH",
             { status: 403 }
@@ -70753,13 +70028,13 @@ var OpencodeAdapter = class extends LlmAdapter12 {
     if (refs.size === 0) return void 0;
     const capabilities = getOpencodeCapabilitiesSync();
     if (!supportsOpencodeImage(capabilities.find((c) => c.id === model))) {
-      throw new LlmError19(
+      throw new LlmError22(
         `opencode: \u6A21\u578B "${model}" \u4E0D\u652F\u6301\u56FE\u7247\u8F93\u5165\uFF08\u80FD\u529B\u4EE5\u8FDC\u7AEF models.dev \u4E3A\u51C6\uFF09`,
         "UNSUPPORTED_CONTENT"
       );
     }
     if (this.options.readImage === void 0) {
-      throw new LlmError19("opencode: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
+      throw new LlmError22("opencode: \u56FE\u7247\u8F93\u5165\u9700\u8981\u9644\u4EF6\u670D\u52A1", "UNSUPPORTED_CONTENT");
     }
     const readImage = this.options.readImage;
     const out = /* @__PURE__ */ new Map();
@@ -70804,7 +70079,7 @@ var OpencodeAdapter = class extends LlmAdapter12 {
     if (!response.ok) {
       const text = await response.text().catch(() => "");
       const retryAfterMs = retryAfterMsFromResponse(response.headers);
-      throw new LlmError19(
+      throw new LlmError22(
         `opencode: HTTP ${response.status} \u2014 ${text.slice(0, 300)}`,
         httpErrorCode4(response.status),
         {
@@ -70871,10 +70146,9 @@ var OPENCODE_CATALOG_TIMEOUT_MS = 8e3;
 var name = "codearts-auth";
 var inject = ["credentials", "commands", "llm"];
 var Config = Schema2.object({
-  providers: (() => {
-    const schema = Schema2.dict(Schema2.any()).default({});
-    return typeof schema.volatile === "function" ? schema.volatile() : schema;
-  })()
+  // 迁移自 shipped `Config.providers` 防御 IIFE：有 `.volatile()` 才调用（3.18.2 无此方法时回退原 schema），
+  // 同时去掉 B1 临时加的 `as any` 与直接 `.volatile()` 调用（后者在 3.18.2 运行期会抛 TypeError）。
+  providers: withVolatileSchema(Schema2.dict(Schema2.any()).default({}))
 });
 function registerProviderSettings(ctx, ...namespaces) {
   const settings = settingsOf(ctx);
@@ -70953,52 +70227,18 @@ function apply(ctx, config = {}) {
   );
   const service = new CodeArtsAuth(ctx);
   const pool = new AccountPool(ctx);
-  configureDeadModelStore(ctx);
-  // ── 本地适配（dsh-xdpool）：扫码渠道**首次**登录成功后默认静音该渠道 ──
-  // 需求（2026-10-16）：新扫码的渠道不该立刻把它的全部模型灌进选择器；
-  // 账号先出现在账号池页，模型默认全不勾，用户在账号池页手动勾选启用。
-  // 实现：包装 `pool.addAccount`，当该 provider 此前没有任何账号（即本次是
-  // 该渠道的第一条账号），或该渠道已有账号但黑名单为空（历史上在无钩子的
-  // 旧版本下登录过、从未静音过的渠道——2026-10-16 补）时，在凭据落定后把
-  // 该渠道全部模型写入黑名单。
-  // - 对全部渠道一视同仁（含 buddy / workbuddy——用户预期两条 WorkBuddy 卡
-  //   也从扫码登录页进来，且 WorkBuddy 渠道卡也展示模型勾选）；
-  // - 静音动作在微任务里执行（addAccount 是同步追加，不阻塞其返回值）；
-  // - 目录缺失时静默放弃（不报错 —— 静音失败只是少一次便利，不该毁掉登录）；
-  // - `modelAdapters` 在本函数更下方才组装，这里用 let + 闭包间接引用。
-  // - 用户在账号池页取消勾选后再登录同一渠道：isFirst 为 false，且黑名单
-  //   非空（用户勾选的模型已被移出黑名单），不会重复静音。
   let channelPackModelAdaptersRef;
   const rawAddAccount = pool.addAccount.bind(pool);
-  // ── 本地适配（dsh-xdpool）：清掉同一账号的重复条目 ──
-  // 需求（2026-10-16）：用户在扫码登录页反复点「添加账号」，上游 `addAccount`
-  // 是纯追加（无任何去重），于是同一账号攒出多条，账号池页一张卡里显示
-  // 3-4 个一模一样的人。
-  //
-  // ⚠️ 判定键必须是上游身份（凭据里的 `user_id`），不能是昵称。
-  //   2026-10-23 实测教训：按 (provider, nickname) 分组会把**两位不同的人**
-  //   误判成同一个 —— 本机有两个账号昵称都叫「青楫渡」（uid 29890334 与
-  //   8e606182），结果扫进来的第二个被当成重复条目删掉。
-  //   同一份代码还有第二个更严重的后果：新扫进来的凭据只要遇到一条
-  //   「还没过期」的旧条目就会被删（旧规则「双方都可用 → 留旧的」），
-  //   用户重新扫码后账号池毫无变化，卡片继续显示「登录已被拒绝」。
-  //
-  // 保留哪一条：优先「真实条目」而非登录半成品（半成品的 nickname 还是
-  // 随机 id，因为上游要到 `updateAccount` 才写入真实显示名），再优先
-  // 未过期的，最后取最新创建的那条 —— 用户刚完成的那次登录才是他此刻
-  // 在用的凭据。
   const channelAccountUsable = (account, now) => {
     const expiresAt = Number(account.expiresAt);
     if (!Number.isFinite(expiresAt) || expiresAt <= 0) return true;
     return expiresAt > now;
   };
-  const channelAccountIsPlaceholder = (account) =>
-    typeof account.nickname !== "string" || account.nickname === "" || account.nickname === account.id;
+  const channelAccountIsPlaceholder = (account) => typeof account.nickname !== "string" || account.nickname === "" || account.nickname === account.id;
   const channelAccountCreatedAt = (account) => {
     const createdAt = Number(account.createdAt);
     return Number.isFinite(createdAt) ? createdAt : 0;
   };
-  /** True when `candidate` should survive and `incumbent` should be dropped. */
   const channelAccountBeats = (candidate, incumbent, now) => {
     const candidatePlaceholder = channelAccountIsPlaceholder(candidate);
     const incumbentPlaceholder = channelAccountIsPlaceholder(incumbent);
@@ -71008,13 +70248,6 @@ function apply(ctx, config = {}) {
     if (candidateUsable !== incumbentUsable) return candidateUsable;
     return channelAccountCreatedAt(candidate) > channelAccountCreatedAt(incumbent);
   };
-  /**
-   * Resolve the upstream identity a row belongs to.
-   *
-   * Returns undefined when the credential cannot be read: an unresolvable row
-   * cannot be proven to be a duplicate of anything, and deleting it would trade
-   * one bug for a worse one.
-   */
   const channelAccountIdentity = async (account) => {
     const refName = typeof account.credentialRef === "string" ? account.credentialRef : "";
     if (refName === "") return void 0;
@@ -71036,9 +70269,8 @@ function apply(ctx, config = {}) {
         const provider = typeof account.provider === "string" ? account.provider : "";
         if (provider === "") continue;
         const identity = await channelAccountIdentity(account);
-        // 认不出身份的条目一律保留：宁可留一条重复，也不能删掉别人的账号。
         if (identity === void 0) continue;
-        const key = `${provider}\u0000${identity}`;
+        const key = `${provider}\0${identity}`;
         const kept = groups.get(key);
         if (kept === void 0) {
           groups.set(key, account);
@@ -71048,33 +70280,14 @@ function apply(ctx, config = {}) {
         const drop = replace ? kept : account;
         if (replace) groups.set(key, account);
         await pool.removeAccount(drop.id);
-        ctx.logger.info(
-          `[channel-pack] ${drop.provider} 重复账号 ${drop.nickname ?? drop.id}（${drop.id}）：已清理，保留 ${(replace ? account : kept).id}`
-        );
+        ctx.logger.info(`[channel-pack] ${drop.provider} \u91CD\u590D\u8D26\u53F7 ${drop.nickname ?? drop.id}\uFF08${drop.id}\uFF09\uFF1A\u5DF2\u6E05\u7406\uFF0C\u4FDD\u7559 ${(replace ? account : kept).id}`);
       }
     } catch (error) {
-      ctx.logger.warn(
-        `[channel-pack] 重复账号清理失败（不影响使用）：${error instanceof Error ? error.message : String(error)}`
-      );
+      ctx.logger.warn(`[channel-pack] \u91CD\u590D\u8D26\u53F7\u6E05\u7406\u5931\u8D25\uFF08\u4E0D\u5F71\u54CD\u4F7F\u7528\uFF09\uFF1A${error instanceof Error ? error.message : String(error)}`);
     }
   };
-
-  // 启动时先扫一遍：用户升级前攒下的重复只能靠这一次清掉。
   void Promise.resolve().then(() => dedupeChannelAccounts());
-  // ── 本地适配（dsh-xdpool）：启动时补静音「黑名单为空但已有账号」的渠道 ──
-  // 需求（2026-10-17）：上面的首登静音只在「下一次登录」时才补，而用户是在
-  // 打上补丁之前就登好的那些渠道（codearts / lobsterai / cline / raccoon /
-  // minimax / gemini），黑名单永远是空的，账号池页打开就是「全部已勾」，
-  // 与「让用户自己选」的预期相反。启动这一次把这类渠道补上。
-  //
-  // 例外：buddy / workbuddy 不在其中。这两条 lane 由 dsh-xdpool 自己的账号池
-  // 服务（账号池页顶部的 WorkBuddy 国内版 / 国际版两张卡），它们有一套自己的
-  // 模型选择（写进本插件的配置，不走 pack 的黑名单）；在这里把它们静音等于
-  // 用 pack 的黑名单去覆盖另一套开关，会让这两张卡的模型凭空消失。
-  const POOL_OWNED_PROVIDERS = /* @__PURE__ */ new Set([
-    "buddy",
-    "workbuddy"
-  ]);
+  const POOL_OWNED_PROVIDERS = /* @__PURE__ */ new Set(["buddy", "workbuddy"]);
   const muteChannelsWithEmptyBlocklist = async () => {
     try {
       const all = await pool.listAllAccounts();
@@ -71082,25 +70295,15 @@ function apply(ctx, config = {}) {
         all.map((account) => account.provider).filter((provider) => typeof provider === "string" && provider !== "" && !POOL_OWNED_PROVIDERS.has(provider))
       );
       for (const provider of providers) {
-        // 「黑名单为空」有两种可能：用户从未选择过，或者用户把模型**全部打开**了
-        // （打开时我们删除键，所以两者都是空表）。单看黑名单无法分辨，一律补静音
-        // 就会把用户特意全开的渠道每次重启又关回去 —— 目录越小的渠道越必然中招。
-        // 只有「用户没动过选择」才补。
         if (pool.selectionTouched(provider)) continue;
         if (pool.disabledModelsFor(provider).size !== 0) continue;
         const catalog = channelPackModelAdaptersRef?.[provider]?.listAllModels();
         if (!Array.isArray(catalog) || catalog.length === 0) continue;
-        // mark: false —— 自动静音不是「用户动过选择」，不能让它把标记置位，
-        // 否则此后用户全开也会因为标记已在而被永久跳过后续逻辑。
         await pool.setModelsDisabled(provider, catalog.map((model) => model.id), { mark: false });
-        ctx.logger.info(
-          `[channel-pack] ${provider} 启动补静音（已有账号但从未选择过模型）：已默认静音 ${catalog.length} 个模型（可在账号池页勾选启用）`
-        );
+        ctx.logger.info(`[channel-pack] ${provider} \u542F\u52A8\u8865\u9759\u97F3\uFF08\u5DF2\u6709\u8D26\u53F7\u4F46\u4ECE\u672A\u9009\u62E9\u8FC7\u6A21\u578B\uFF09\uFF1A\u5DF2\u9ED8\u8BA4\u9759\u97F3 ${catalog.length} \u4E2A\u6A21\u578B\uFF08\u53EF\u5728\u8D26\u53F7\u6C60\u9875\u52FE\u9009\u542F\u7528\uFF09`);
       }
     } catch (error) {
-      ctx.logger.warn(
-        `[channel-pack] 启动补静音失败（不影响使用）：${error instanceof Error ? error.message : String(error)}`
-      );
+      ctx.logger.warn(`[channel-pack] \u542F\u52A8\u8865\u9759\u97F3\u5931\u8D25\uFF08\u4E0D\u5F71\u54CD\u4F7F\u7528\uFF09\uFF1A${error instanceof Error ? error.message : String(error)}`);
     }
   };
   void Promise.resolve().then(() => muteChannelsWithEmptyBlocklist());
@@ -71108,41 +70311,29 @@ function apply(ctx, config = {}) {
     const isFirstForProvider = pool.listAccountsByProvider(entry.provider).length === 0;
     const hadEmptyBlocklist = pool.disabledModelsFor(entry.provider).size === 0;
     const result = await rawAddAccount(entry);
-    // 同上：`hadEmptyBlocklist` 分不清「从未选择」与「用户全开」，再加一道
-    // `selectionTouched` 判据，否则给已有账号的渠道新加一个号就会把用户刚打开的
-    // 整目录模型全部关掉。
     const untouched = !pool.selectionTouched(entry.provider);
     if ((isFirstForProvider || hadEmptyBlocklist) && untouched && !POOL_OWNED_PROVIDERS.has(entry.provider)) {
       void Promise.resolve().then(async () => {
         try {
-          const adapters = channelPackModelAdaptersRef;
-          const catalog = adapters?.[entry.provider]?.listAllModels();
+          const catalog = channelPackModelAdaptersRef?.[entry.provider]?.listAllModels();
           if (!Array.isArray(catalog) || catalog.length === 0) return;
           await pool.setModelsDisabled(entry.provider, catalog.map((model) => model.id), { mark: false });
-          ctx.logger.info(
-            `[channel-pack] ${entry.provider} ${isFirstForProvider ? "首次登录" : "补静音（从未选择过）"}：已默认静音 ${catalog.length} 个模型（可在账号池页勾选启用）`
-          );
+          ctx.logger.info(`[channel-pack] ${entry.provider} ${isFirstForProvider ? "\u9996\u6B21\u767B\u5F55" : "\u8865\u9759\u97F3\uFF08\u4ECE\u672A\u9009\u62E9\u8FC7\uFF09"}\uFF1A\u5DF2\u9ED8\u8BA4\u9759\u97F3 ${catalog.length} \u4E2A\u6A21\u578B\uFF08\u53EF\u5728\u8D26\u53F7\u6C60\u9875\u52FE\u9009\u542F\u7528\uFF09`);
         } catch (error) {
-          ctx.logger.warn(
-            `[channel-pack] ${entry.provider} 首次登录默认静音失败（不影响登录）：${error instanceof Error ? error.message : String(error)}`
-          );
+          ctx.logger.warn(`[channel-pack] ${entry.provider} \u9996\u6B21\u767B\u5F55\u9ED8\u8BA4\u9759\u97F3\u5931\u8D25\uFF08\u4E0D\u5F71\u54CD\u767B\u5F55\uFF09\uFF1A${error instanceof Error ? error.message : String(error)}`);
         }
       });
     }
-    // 登录完成后昵称才变成真实显示名，此时才谈得上判重；微任务里跑，
-    // 不阻塞 `account.create` 的返回值。
     void Promise.resolve().then(() => dedupeChannelAccounts());
     return result;
   };
-  // 判重的真正时机在 `updateAccount`：各渠道的登录结果都是在那儿把 nickname
-  // 从随机 id 改成真实显示名（手机号尾号 / 服务端昵称），重复的两条在这一刻
-  // 才变得可辨。同 provider + 同显示名 = 同一个账号。
   const rawUpdateAccount = pool.updateAccount.bind(pool);
   pool.updateAccount = async (id, patch) => {
     const result = await rawUpdateAccount(id, patch);
     void Promise.resolve().then(() => dedupeChannelAccounts());
     return result;
   };
+  configureDeadModelStore(ctx);
   const tokenLedgerStore = createTokenLedgerStore(ctx);
   const detachTokenLedger = attachTokenLedgerStore(tokenLedgerStore);
   ctx.effect(() => () => {
@@ -71162,7 +70353,6 @@ function apply(ctx, config = {}) {
     ctx.logger.warn(`[channel-pack] \u6E05\u7406 WorkBuddy \u65E7\u7248\u8D26\u53F7\u5931\u8D25\uFF1A${String(error)}`);
   });
   const codearts = registerCodeArtsLlm(ctx, {
-    readImage: makeReadImage(ctx),
     credentialRef: credentialRef16(CODEARTS_CREDENTIAL_REF),
     resolveCredential: async () => {
       const available2 = await pool.getAvailableAccount("codearts", "");
@@ -71176,7 +70366,7 @@ function apply(ctx, config = {}) {
       if (available2) await service.refreshAccountCredential(available2.entry.credentialRef, pool, available2.entry.id);
     },
     fetchRemoteModels: () => service.refreshModels(pool),
-    // [xdpool-local] issue #215: 把附件服务桥接给 CodeArtsAdapter，否则图片块会被静默丢弃。
+    // [xdpool-migrated: codearts-image-bridge] #215 把宿主附件服务桥接给 CodeArtsAdapter（等价键只写一次）。
     readImage: makeReadImage(ctx),
     readImageRequest: makeReadImageRequest(ctx),
     accountPool: pool
@@ -71244,7 +70434,7 @@ function apply(ctx, config = {}) {
       modelId ?? ""
     );
     if (limited === void 0) return;
-    throw new LlmError20(
+    throw new LlmError23(
       `${product.displayName}\uFF1A\u6A21\u578B ${modelId} \u7684\u53EF\u7528\u8D26\u53F7\u5747\u5728\u9650\u6D41\u4E2D\uFF0C\u6700\u8FD1\u4E00\u4E2A\u5C06\u4E8E ${new Date(limited.resetAtMs).toLocaleString("zh-CN")} \u89E3\u7981\u3002\u53EF\u6539\u7528\u5176\u5B83 provider / \u6A21\u578B\uFF0C\u6216\u7B49\u5F85\u89E3\u7981\u540E\u518D\u8BD5\uFF08\u65E0\u9700\u91CD\u65B0\u767B\u5F55\uFF09\u3002`,
       "QUOTA_EXCEEDED"
     );
@@ -71437,9 +70627,6 @@ function apply(ctx, config = {}) {
         reportLedgerAccount(TRAE.id, available2.entry.id);
         return available2.credential;
       }
-      // [xdpool-local] issue #339: 池内 TRAE 账号全部限流时，必须在回退到
-      // `TRAE_ACCESS_TOKEN` 单凭据之前拦下；否则池内全限流会被拖到单凭据路径上，
-      // 误报成「未配置凭据 / 登录失效」。池为空（只用单凭据）时该检查不抛错。
       throwIfAllAccountsRateLimited(TRAE, modelId);
       const resolved = await ctx.credentials.resolve(credentialRef16(TRAE.defaultCredentialRef));
       if (!resolved) return void 0;
@@ -71892,14 +71079,11 @@ function apply(ctx, config = {}) {
     ctx.logger.warn(`[channel-pack] \u4FEE\u6B63 Gemini \u8D26\u53F7\u663E\u793A\u540D\u5931\u8D25\uFF1A${String(error)}`);
   });
   const REFRESH_INTERVAL_MS = 30 * 60 * 1e3;
-  const refreshTargets = [
+  const refreshTargets = filterAutoRefreshTargets([
     ["codearts", (p) => service.refreshAll(p)],
     ["buddy", (p) => buddy.refreshAll(p)],
-    // [xdpool-local] WorkBuddy 定时 refreshAll 已暂停（3.5.8）。
-    // 30 分钟一轮的批量续期会对 WB 账号反复打上游刷新接口；本版本只由登录与
-    // 手动刷新驱动（workbuddy.refresh / refreshAccountCredential 不受影响）。
-    // 其他渠道的定时续期保持原样。
-    // ["workbuddy", (p) => workbuddy.refreshAll(p)],
+    // [xdpool-migrated: wb-refresh-suppress] WorkBuddy 定时 refreshAll 已暂停（3.5.8 / B4-13）：只由登录与手动刷新驱动
+    ["workbuddy", (p) => workbuddy.refreshAll(p)],
     ["lobsterai", (p) => lobsterai.refreshAll(p)],
     ["qoder", (p) => qoder.refreshAll(p)],
     ["qodercn", (p) => qoderCn.refreshAll(p)],
@@ -71920,17 +71104,11 @@ function apply(ctx, config = {}) {
     // ⚠️ 漏了这一行定时器不武装：凭据到期后**不会自动续期**，
     // 用户会看到「每隔一小时就要重新登录」，且日志里一个字都没有。
     ["gemini", (p) => gemini.refreshAll(p)]
-  ];
+  ]);
   async function refreshAllCredentials() {
-    for (const [tag2, refreshAll] of refreshTargets) {
-      try {
-        await refreshAll(pool);
-      } catch (error) {
-        ctx.logger?.warn?.(
-          `[channel-pack] ${tag2} \u6279\u91CF\u7EED\u671F\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-    }
+    await runScheduledRefreshRound(refreshTargets, pool, (message2) => {
+      ctx.logger?.warn?.(message2);
+    });
   }
   pool.listAllAccounts().then((accounts) => {
     if (accounts.length === 0) return;
@@ -72076,11 +71254,11 @@ function apply(ctx, config = {}) {
     zcode: pruned(ZCODE.id, zcodeAdapter),
     ...opencodeAdapter === void 0 ? {} : { opencode: pruned(OPENCODE.id, opencodeAdapter) }
   };
-  channelPackModelAdaptersRef = modelAdapters;
   ctx.effect(() => () => {
     void geminiSigStore.flush().catch(() => {
     });
   });
+  channelPackModelAdaptersRef = modelAdapters;
   registerChannelPackRpc(ctx, pool, service, buddy, workbuddy, lobsterai, qoder, qoderCn, trae, cline, loomy, raccoon, minimax, zcode, gemini, modelAdapters, config);
   mountOpenAiGateway(ctx, pool);
   installLoopResume(ctx);

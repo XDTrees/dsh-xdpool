@@ -220,66 +220,61 @@ describe('non-chat endpoints stay free of identity headers', () => {
 })
 
 /**
- * The vendored channel pack, pinned against the shipped bundle.
- *
- * `pack.js` is a build artifact of another repository, so it cannot be imported
- * and driven here; a source assertion is the only thing that survives the next
- * pack refresh. It fails loudly when the vendor update drops the patch, which is
- * the failure mode worth catching — the pool lane fixes all three in code, and a
- * silent revert here would put the 11128 back for every channel account.
+ * Client-identity headers and 11128 phrase sanitization in the vendored TS source
+ * (`vendor/channel-pack/src/buddy-adapter.ts`, BuddyAdapter class scope), aligned
+ * phrase-for-phrase with `src/upstream.ts` BANNED_SYSTEM_PHRASES.
  */
-describe('the vendored channel pack carries the same three fixes', () => {
-  const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+describe('vendored TS BuddyAdapter carries chat client identity + 11128 phrase cleaning', () => {
+  const buddyTs = readFileSync(new URL('../vendor/channel-pack/src/buddy-adapter.ts', import.meta.url), 'utf8')
+  const classStart = buddyTs.indexOf('export class BuddyAdapter')
+  const classEnd = buddyTs.indexOf('\nfunction isCredentialExpired(', classStart)
+  const buddyClass = buddyTs.slice(classStart, classEnd > classStart ? classEnd : undefined)
 
-  it('sends the three conversation headers on its chat completions', () => {
-    for (const name of ['X-Conversation-ID', 'X-Conversation-Request-ID', 'X-Conversation-Message-ID']) {
-      expect(pack, name).toContain(`headers.set("${name}"`)
-    }
+  it('sets X-Conversation-ID / Request-ID / Message-ID headers on chat requests', () => {
+    expect(classStart).toBeGreaterThan(-1)
+    expect(buddyClass).toContain("headers.set('X-Conversation-ID', ")
+    expect(buddyClass).toContain("headers.set('X-Conversation-Request-ID', ")
+    expect(buddyClass).toContain("headers.set('X-Conversation-Message-ID', ")
   })
 
-  it('converts developer to system between serialization and the system prepend', () => {
-    // Scoped by boundaries, not by a fixed window and not by `indexOf` over the
-    // whole file: the bundle ships several adapters with this same shape (the
-    // serialization call appears twice and the system prepend three times), so a
-    // first-match search lands in some other adapter and proves nothing. Take the
-    // BuddyAdapter serialization, then the FIRST prepend after it, and require the
-    // conversion between those two.
-    const serialized = pack.indexOf('serializeMessages2(options.messages, imageUrls)')
+  it('converts developer messages to system before prepending options.system', () => {
+    const serialized = buddyClass.indexOf('serializeMessages(options.messages, imageUrls)')
     expect(serialized).toBeGreaterThan(-1)
-    const prepended = pack.indexOf('messages.unshift({ role: "system", content: options.system })', serialized)
+    const prepended = buddyClass.indexOf("messages.unshift({ role: 'system', content: options.system })", serialized)
     expect(prepended).toBeGreaterThan(serialized)
-    const window = pack.slice(serialized, prepended)
-    expect(window).toContain('if (message.role === "developer") message.role = "system"')
+    const window = buddyClass.slice(serialized, prepended + 200)
+    expect(window).toContain("if (message.role === 'developer') message.role = 'system'")
   })
 
-  it('converts the role in place, without merging or reordering', () => {
-    // The patch is a role swap inside a loop over the existing array. Anything
-    // that filters, sorts or splices would move a mid-conversation rule.
-    const serialized = pack.indexOf('serializeMessages2(options.messages, imageUrls)')
-    const at = pack.indexOf('if (message.role === "developer") message.role = "system"', serialized)
-    const block = pack.slice(at - 120, at + 60)
-    expect(block).toContain('for (const message of messages)')
-    expect(block).not.toMatch(/messages\.(filter|sort|splice|reverse)\(/u)
+  it('rewrites message roles in place via for-loop without reordering or dropping messages', () => {
+    const prepended = buddyClass.indexOf("messages.unshift({ role: 'system', content: options.system })")
+    expect(prepended).toBeGreaterThan(-1)
+    const around = buddyClass.slice(Math.max(0, prepended - 500), prepended + 200)
+    expect(around).toContain('for (const message of messages)')
+    expect(around).not.toMatch(/messages\.(filter|sort|splice|reverse)\(/u)
   })
 
-  it('rewrites both fingerprints after the system prepend', () => {
-    // Bounded the same way, and the order is the point: the host's system text
-    // is PREPENDED, so a rewrite placed before the unshift would run on the
-    // history only and let the fingerprint through untouched.
-    const serialized = pack.indexOf('serializeMessages2(options.messages, imageUrls)')
-    const prepended = pack.indexOf('messages.unshift({ role: "system", content: options.system })', serialized)
-    const fetched = pack.indexOf('this.product.endpoint}/v2/chat/completions', serialized)
-    expect(prepended).toBeGreaterThan(serialized)
-    expect(fetched).toBeGreaterThan(prepended)
-    const window = pack.slice(prepended, fetched)
-    // The gateway's match is a case-insensitive substring, so the phrase itself
-    // has to go — a leading newline only defeats the start-anchored one.
-    expect(window).toContain('"running on DeepSeek Harness"')
-    expect(window).toContain('"DeepSeek Harness web interface"')
-    // The file-reference guidance is the third fingerprint (2026-10-28); the
-    // channel lane has to carry it in the same place as the pool lane, or
-    // channel accounts keep the 11128 the pool lane already clears.
-    expect(window).toContain('"Relative paths are resolved against the workspace root"')
-    expect(window).toContain('message.role === "assistant"')
+  it('applies exact same 6 BANNED_SYSTEM_PHRASES rules as src/upstream.ts on non-assistant text before body construction', () => {
+    const rules: Array<readonly [RegExp, string]> = [
+  [/powered by DeepSeek Harness/gi, "running on DeepSeek Harness"],
+  [/DeepSeek Harness Web GUI/gi, "DeepSeek Harness web interface"],
+  [/Relative paths resolve from the workspace root/gi, "Relative paths are resolved against the workspace root"],
+  [/You are a coding agent running in the Codex CLI, a terminal-based coding assistant/gi, "You are a coding agent running in this environment, a terminal-based coding assistant"],
+  [/You are a coding agent running in the Codex CLI/gi, "You are a coding agent running in this environment"],
+  [/Codex CLI is an open source project led by OpenAI/gi, "This coding agent is an open source project"],
+    ]
+    expect(rules).toHaveLength(6)
+
+    const prepended = buddyClass.indexOf("messages.unshift({ role: 'system', content: options.system })")
+    const bodyObj = buddyClass.indexOf('const bodyObj', prepended)
+    expect(bodyObj).toBeGreaterThan(prepended)
+    const window = buddyClass.slice(prepended, bodyObj)
+    expect(window).toContain("message.role === 'assistant'")
+    expect(window).toContain('for (const message of messages)')
+
+    for (const [pattern, replacement] of rules) {
+      const call = `.replace(${String(pattern)}, '${replacement}')`
+      expect(window, `expected buddy-adapter.ts window to contain ${call}`).toContain(call)
+    }
   })
 })

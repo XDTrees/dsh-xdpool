@@ -37,6 +37,7 @@ import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
 import { resolveImageCapability, type ImageOverride } from './model-visibility.ts'
 import {
   MarvisError,
+  isTransientMarvisInvalidParameter,
   marvisChat,
   nextBeijingMidnight,
   setMarvisWalletObserver,
@@ -735,6 +736,16 @@ export class MarvisHostAdapter extends LlmAdapter {
               } else {
                 marvisFatalAuthOpenids.add(usable.openid)
               }
+              lastFailure = marvisLlmFailure(failure)
+              if (hasNext) break
+              throw lastFailure
+            }
+            if (isTransientMarvisInvalidParameter(failure)) {
+              /**
+               * 3000101（invalid parameter）上游瞬时抖动换号（行为参考 hub@20cee11，clean-room 实现）：
+               * 不写账号冷却 / 配额耗尽 / 设备退避标记；已 emit 内容或已中止的请求在上面已早退；
+               * 全池试完抛原文 INVALID_REQUEST（不落入 QUOTA_EXCEEDED / AUTH 终态）。
+               */
               lastFailure = marvisLlmFailure(failure)
               if (hasNext) break
               throw lastFailure

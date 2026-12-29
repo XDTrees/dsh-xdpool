@@ -897,10 +897,10 @@ async function readMarvisNative(force = false): Promise<MarvisNativeState | unde
 }
 
 /**
- * Marvis 的 system 首行改写设置 —— 卡片上那两个控件。
+ * Marvis 的 system 首行改写设置 —— 卡片上的首行控件。
  *
- * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
- * `always` 每个请求都换首行，`off` 一个字节都不改。
+ * `off`（默认）不改写首行；`always` 每个请求都换首行；`blocked` 为旧配置兼容枚举值，运行时等同 `off`。
+ * 4100406 属于上游网关拒收请求形状，三种模式都不做首行兜底重发。
  */
 type MarvisUskeyModeValue = 'auto' | 'native'
 
@@ -4956,8 +4956,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           ) : null}
 
           {/*
-            Marvis 首行改写：上游按「身份词」过滤 system 首行，被拦时答 4100406。
-            两个开关与 magpie-marvis 一一对应；文本留空就用内置兜底句。
+            Marvis 首行改写：off（默认）不改写；always 每个请求改写；blocked 为兼容旧设置的别名（等同 off）。
+            首行文本仅对「每个请求都改写」生效；4100406 不做首行兜底重发。
           */}
           {isMarvis && marvisFirstLine !== undefined ? (
             <div className="banner">
@@ -4985,7 +4985,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   >
                     <option value="off">{t?.('channelpool.marvisFirstLineOff') ?? '不改写'}</option>
                     <option value="blocked">
-                      {t?.('channelpool.marvisFirstLineBlocked') ?? '被上游拒绝时兜底重发（4100406）'}
+                      {t?.('channelpool.marvisFirstLineBlocked') ?? '兼容旧配置（等同不改写，不重发）'}
                     </option>
                     <option value="always">
                       {t?.('channelpool.marvisFirstLineAlways') ?? '每个请求都改写'}
@@ -5010,7 +5010,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 </span>
                 <span className="banner-d">
                   {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
-                    ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
+                    ?? `首行文本（仅「每个请求都改写」生效；留空用内置默认句）：${marvisFirstLine.effective}`}
                 </span>
                 {/*
                   uskey 生成方式：auto / native；旧设置里的 local 按 auto 处理。

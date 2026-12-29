@@ -1,132 +1,33 @@
 /**
- * 一次不含 `refreshToken` 的续期响应，不能把可用凭据换成空的。
+ * 一次不含 `refreshToken` 的续期响应，不能把可用凭据换成空的（B4-14 / #359-buddy-guard）。
  *
- * `BuddyAuth.refreshCredential()` 把响应字段原样写回，而 `parseTokenData()`
- * 对缺失字段返回 `""`。上游只要有一次没回 `refreshToken`（或回了一串空白），
- * 旧 token 就被覆盖成空串 —— 旧的那份已经花掉、新的那份续不了任何东西，
- * 账号只能重新登录。这是单向门，不是「稍后重试」。
- *
- * 这里测两层：脚本本身幂等且 `--check` 只读；以及从真实 `pack.js` 抽出的
- * `refreshCredential()` 在四种响应形状下的行为（照 `tests/codearts-quota-cooling.test.ts`
- * 的做法执行包内源码，而不是对着字符串许愿）。
+ * B4b 测试口径：旧补丁脚本已退役，不再读取 shipped 产物；行为断言直测 TS
+ * `vendor/channel-pack/src/buddy-auth.ts` 的真实 `BuddyAuth.prototype.refreshCredential`
+ * （仅 mock 外部 `buddy-oauth.ts` 网络函数），源码与迁移门禁断言核对 TS tag 与注册表。
  */
-import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { MIGRATED_MARKERS } from '../scripts/lib/channel-pack-gate.mjs'
+import type { BuddyCredential } from '../vendor/channel-pack/src/buddy.ts'
+import { BuddyAuth } from '../vendor/channel-pack/src/buddy-auth.ts'
 
-const root = join(import.meta.dirname, '..')
-const PACK = join(root, 'vendor', 'channel-pack', 'pack.js')
-const SCRIPT = join(root, 'tools', 'patch-pack-buddy-refresh-token-guard.mjs')
-const MARKER = '// [xdpool-local] 空值保护（3.5.9）'
+const mockState = vi.hoisted(() => ({
+  refreshTokenImpl: async (..._args: unknown[]): Promise<Record<string, unknown>> => {
+    throw new Error('mock refreshToken not configured')
+  },
+}))
 
-function sha(text: string): string {
-  return createHash('sha256').update(text).digest('hex')
-}
-
-/** A throwaway tree shaped as the script expects: `<dir>/vendor/channel-pack/pack.js`. */
-function tree(packText: string): { dir: string; target: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'xdpool-token-guard-'))
-  mkdirSync(join(dir, 'vendor', 'channel-pack'), { recursive: true })
-  const target = join(dir, 'vendor', 'channel-pack', 'pack.js')
-  writeFileSync(target, packText)
-  return { dir, target }
-}
-
-function run(dir: string, ...args: string[]) {
-  return spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8' })
-}
-
-/** 未经本补丁的 `refreshCredential()`：四字段无条件写回。 */
-const UNPATCHED = [
-  'var BuddyAuth = class {',
-  '  async refreshCredential(credential) {',
-  '    const token = await refreshToken(credential, this.fetchImpl, void 0, this.product);',
-  '    return {',
-  '      ...credential,',
-  '      access_token: token.accessToken,',
-  '      refresh_token: token.refreshToken,',
-  '      expires_at: token.expiresAt,',
-  '      refresh_expires_at: token.refreshExpiresAt,',
-  '      token_type: token.tokenType,',
-  '      scope: token.scope',
-  '    };',
-  '  }',
-  '};',
-  '',
-].join('\n')
-
-describe('patch-pack-buddy-refresh-token-guard 幂等', () => {
-  it('只应用一次，重复运行字节不变', () => {
-    const { dir, target } = tree(UNPATCHED)
-    const first = run(dir)
-    expect(first.status, first.stderr).toBe(0)
-    const afterFirst = readFileSync(target, 'utf8')
-    expect(afterFirst).toContain(MARKER)
-    expect(afterFirst).toContain('token.refreshToken.trim().length > 0')
-
-    const second = run(dir)
-    expect(second.status, second.stderr).toBe(0)
-    expect(readFileSync(target, 'utf8')).toBe(afterFirst)
-  })
-
-  it('--check 只报告，不改文件', () => {
-    const { dir, target } = tree(UNPATCHED)
-    const before = sha(readFileSync(target, 'utf8'))
-    const missing = run(dir, '--check')
-    expect(missing.status).toBe(1)
-    expect(missing.stdout).toContain('missing')
-    expect(sha(readFileSync(target, 'utf8'))).toBe(before)
-
-    run(dir)
-    const present = run(dir, '--check')
-    expect(present.status).toBe(0)
-    expect(present.stdout).toContain('present')
-  })
-
-  it('锚点消失时拒绝写入（不能盲改）', () => {
-    const { dir, target } = tree('// pack.js changed shape\n')
-    const result = run(dir)
-    expect(result.status).not.toBe(0)
-    expect(result.stderr).toMatch(/re-derive the patch|refreshToken call/)
-    expect(readFileSync(target, 'utf8')).toBe('// pack.js changed shape\n')
-  })
+vi.mock('../vendor/channel-pack/src/buddy-oauth.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../vendor/channel-pack/src/buddy-oauth.ts')>()
+  return {
+    ...actual,
+    refreshToken: (...args: unknown[]) => mockState.refreshTokenImpl(...args),
+  }
 })
 
-/**
- * 把真实包里的 `BuddyAuth.refreshCredential()` 抽出来执行。
- *
- * 方法体只依赖 `refreshToken()` 与 `this.fetchImpl` / `this.product`，所以用
- * 一个工厂把 `refreshToken` 注入作用域，再把 `this` 绑成空对象即可。取源码
- * 用本补丁的标记定位，避免抓到包里同名但属于其它渠道的实现。
- */
-function loadRefreshCredential() {
-  const text = readFileSync(PACK, 'utf8')
-  const markerAt = text.indexOf(MARKER)
-  if (markerAt < 0) throw new Error(`pack.js is missing ${MARKER} — run the guard script`)
-  const methodAt = text.lastIndexOf('async refreshCredential(credential) {', markerAt)
-  if (methodAt < 0) throw new Error('BuddyAuth.refreshCredential is missing above the marker')
-  const open = text.indexOf('{', methodAt)
-  let depth = 0
-  let end = -1
-  for (let index = open; index < text.length; index += 1) {
-    if (text[index] === '{') depth += 1
-    else if (text[index] === '}') {
-      depth -= 1
-      if (depth === 0) { end = index + 1; break }
-    }
-  }
-  if (end < 0) throw new Error('BuddyAuth.refreshCredential is not closed')
-  const source = text.slice(methodAt, end)
-  /* `method` is not a valid standalone expression; as an object literal it is. */
-  const factory = new Function(
-    'refreshToken',
-    `return ({ ${source} }).refreshCredential;`,
-  ) as unknown as (stub: unknown) => (credential: unknown) => Promise<Record<string, unknown>>
-  return factory
-}
+const root = join(import.meta.dirname, '..')
+const BUDDY_AUTH_TS = join(root, 'vendor', 'channel-pack', 'src', 'buddy-auth.ts')
 
 const CREDENTIAL = {
   access_token: 'access-old',
@@ -138,8 +39,11 @@ const CREDENTIAL = {
   domain: 'copilot.tencent.com',
 }
 
+type RefreshCredentialFn = (this: unknown, credential: BuddyCredential) => Promise<Record<string, unknown>>
+const tsRefreshCredential = (BuddyAuth.prototype as unknown as { refreshCredential: RefreshCredentialFn }).refreshCredential
+
+/** 直测 TS `BuddyAuth.prototype.refreshCredential`，只 mock 外部 `refreshToken()` 网络函数。 */
 function refresher(answer: Record<string, unknown>) {
-  const factory = loadRefreshCredential()
   /* `parseTokenData()` always hands back strings (and a `domain`), so the stub
      mirrors that shape — a missing field arrives as `""`, which is the case
      that matters here. */
@@ -153,11 +57,11 @@ function refresher(answer: Record<string, unknown>) {
     domain: '',
     ...answer,
   }
-  const method = factory(async () => parsed)
-  return async () => await method.call({ fetchImpl: undefined, product: undefined }, { ...CREDENTIAL })
+  mockState.refreshTokenImpl = async () => parsed as Record<string, unknown>
+  return async () => await tsRefreshCredential.call({ fetchImpl: undefined, product: undefined }, { ...CREDENTIAL } as BuddyCredential)
 }
 
-describe('BuddyAuth.refreshCredential 不再把空值写回', () => {
+describe('BuddyAuth.refreshCredential 不再把空值写回（直测 TS 源码）', () => {
   it('响应缺 refreshToken 字段时保留旧值', async () => {
     const next = await refresher({ accessToken: 'access-new', expiresAt: '1800000000000' })()
     expect(next['access_token']).toBe('access-new')
@@ -223,11 +127,19 @@ describe('BuddyAuth.refreshCredential 不再把空值写回', () => {
   })
 })
 
-describe('仓库内的 pack.js 已经打上该补丁', () => {
-  it('标记存在，且脚本 --check 通过', () => {
-    const text = readFileSync(PACK, 'utf8')
-    expect(text).toContain(MARKER)
-    const check = spawnSync(process.execPath, [SCRIPT, '--check'], { cwd: root, encoding: 'utf8' })
-    expect(check.status, check.stdout + check.stderr).toBe(0)
+describe('BuddyAuth 续期保护的 TS 源码标记与迁移门禁注册', () => {
+  it('MIGRATED_MARKERS 注册了 buddy-refresh-guard-359 且要求源码 tag', () => {
+    const entry = MIGRATED_MARKERS.find(e => e.id === 'buddy-refresh-guard-359')
+    expect(entry).toBeDefined()
+    expect(entry!.minCount).toBeGreaterThanOrEqual(1)
+    expect(entry!.minSourceTags).toBeGreaterThanOrEqual(1)
+  })
+
+  it('buddy-auth.ts 含迁移 tag 与空值不写回守卫源码', () => {
+    const ts = readFileSync(BUDDY_AUTH_TS, 'utf8')
+    expect(ts).toContain('// [xdpool-migrated: buddy-refresh-guard-359]')
+    expect(ts).toContain('刷新 token 响应缺少 access_token，凭据未更新')
+    expect(ts).toContain('token.accessToken.trim().length === 0')
+    expect(ts).toContain('token.refreshToken.trim().length > 0')
   })
 })

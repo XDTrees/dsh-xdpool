@@ -562,8 +562,8 @@ export interface Config {
   /**
    * Marvis 的 system 首行改写策略。
    *
-   * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`。`blocked`（默认）只在被拦
-   * 之后换兜底句重发一次；`always` 每个请求都改；`off` 一个字节都不动。
+   * `off`（默认）不改写首行也不兜底重发；`always` 每个请求改写首行；`blocked` 仅作旧配置的
+   * 兼容枚举值保留，运行时等同 `off`。`4100406` 是上游网关对请求形状的拒绝，不做首行重发。
    */
   marvisFirstLineMode?: 'off' | 'blocked' | 'always'
   /**
@@ -858,8 +858,8 @@ export const Config: z<Config> = z.object({
    * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。
    */
   marvisFirstLineMode: asVolatile(
-    z.union(['off', 'blocked', 'always']).default('blocked')
-      .description('Marvis system-prompt first line: off, rewrite only after a 4100406 (blocked), or rewrite every request (always)'),
+    z.union(['off', 'blocked', 'always']).default('off')
+      .description('Marvis system-prompt first line: off (default; "blocked" is a legacy alias of off and never resends on 4100406) or always (rewrite every request)'),
   ),
   marvisFirstLineText: asVolatile(
     z.string().default('')
@@ -2394,7 +2394,7 @@ function canonicalJson(value: unknown): string {
        * 首行改写的读写：卡片改完立刻生效（`current()` 每次现读设置，宿主不用重启）。
        */
       options: async () => ({
-        mode: current().marvisFirstLineMode ?? 'blocked',
+        mode: current().marvisFirstLineMode ?? 'off',
         text: current().marvisFirstLineText ?? '',
         uskeyMode: current().marvisUskeyMode ?? 'auto',
         softCapTokens: current().marvisSoftCapTokens ?? 0,
@@ -3555,7 +3555,7 @@ function canonicalJson(value: unknown): string {
               softCapTokens: () => current().marvisSoftCapTokens ?? 0,
               /** 每次请求现读：卡片上改完立刻生效，不必重启宿主。 */
               firstLine: () => ({
-                mode: current().marvisFirstLineMode ?? 'blocked',
+                mode: current().marvisFirstLineMode ?? 'off',
                 text: current().marvisFirstLineText ?? '',
               }),
               /** 每次请求现读；改设置立刻生效。 */

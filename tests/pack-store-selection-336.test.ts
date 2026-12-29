@@ -1,29 +1,61 @@
 /**
  * Which account-store backend the vendored pack picks (issue #336 / #344).
  *
- * `createChannelPackStore` used to trust `typeof settings.register` as a host
- * generation test. DSH 0.3 still exposes `register`, so the pack registered a
- * namespace that never persists and read `accounts: []` forever — while the real
- * index sat in `state.json`. These cases pin the replacement contract: exactly
- * one authoritative backend, no migration, no double-write, and a corrupt file
- * is reported rather than overwritten.
- *
- * The block is extracted from the bundle and executed with stubbed stores, so
- * the assertions run the shipped logic rather than a copy of it.
+ * B2 测试口径（直测真实 TS 源码）：
+ * - `createChannelPackStore` / `decideChannelPackBackend` / `probeChannelPackStateFile`
+ *   全部直接 import 自 `vendor/channel-pack/src/channel-pack-store.ts`，不再 `new Function` 切包；
+ * - 每个用例使用独立 `mkdtempSync` 真实临时目录与 `vi.stubEnv` 注入 `DSH_CHANNEL_PACK_STATE_DIR`，
+ *   真实跑 `probeChannelPackStateFile` 读盘、`SettingsStore.load()` 读取 fake scope 的 `get()`；
+ * - 「单一后端构造、不迁移、不双写」由外部可观察事实验证：返回实例 `store.kind` 与类型特征字段
+ *   （`FileStore` 的 `path` vs `SettingsStore` 的 `scope`）、`settings.register` 调用次数、
+ *   `replace`/`save` 写入次数恒为 0、磁盘 `state.json` 前后字节不变（含损坏文件原样保留）。
+ *   原 harness 靠 FakeStore 构造函数往 `built` 推字符串；真实 TS 类构造纯无副作用且不导出类本身，
+ *   故改为上述真实可观察量断言（断言语义等价且更严格）。
+ * - 原 `probeChannelPackStateFile` 的虚拟 fs 用例通过 `node:fs` mock 代理表注入 ENOENT/EACCES/EPERM，
+ *   正常执行真实 TS `probeChannelPackStateFile`（不用替身函数）。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  createChannelPackStore,
+  decideChannelPackBackend,
+  probeChannelPackStateFile,
+  type ChannelPackBackendDecision,
+  type ChannelPackFileProbe,
+} from '../vendor/channel-pack/src/channel-pack-store.ts'
 
-const PACK = join(import.meta.dirname, '..', 'vendor', 'channel-pack', 'pack.js')
-const pack = readFileSync(PACK, 'utf8')
+const fsProxy = vi.hoisted(() => ({
+  files: null as Record<string, string | NodeJS.ErrnoException> | null,
+}))
 
-const START = '// [xdpool-local] #336：settings 兼容层误判 → 单一权威后端选择。'
-const END = '// vendor/channel-pack/src/permanent-lock-store.ts'
-const start = pack.indexOf(START)
-const end = pack.indexOf(END, start)
-if (start < 0 || end < 0) throw new Error('the store-selection patch block is missing from pack.js')
-const block = pack.slice(start, end)
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    readFileSync: ((path: unknown, ...args: unknown[]) => {
+      if (fsProxy.files !== null) {
+        const key = String(path)
+        const value = fsProxy.files[key]
+        if (value === undefined) {
+          const error = new Error('ENOENT') as NodeJS.ErrnoException
+          error.code = 'ENOENT'
+          throw error
+        }
+        if (typeof value !== 'string') throw value
+        return value
+      }
+      return (actual.readFileSync as (...a: unknown[]) => unknown)(path, ...args)
+    }) as typeof actual.readFileSync,
+  }
+})
+
+afterEach(() => {
+  fsProxy.files = null
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+})
 
 interface Decision {
   backend: 'file' | 'settings' | 'memory'
@@ -36,177 +68,138 @@ interface ProbeFile {
   reason?: string
 }
 
-type CreateStore = (ctx: unknown) => { kind: string }
-
-interface StoreHarness {
-  createChannelPackStore: CreateStore
-  decideChannelPackBackend: (input: unknown) => Decision
-  probeChannelPackStateFile: (path: string | undefined) => ProbeFile
-}
-
 interface Options {
-  /** `settingsOf(ctx)` result; `undefined` models a native new host. */
+  /** `settingsOf(ctx)` 结果；`undefined` 表示原生新宿主（无 settings.register）。 */
   settings?: { register: (namespace: string, schema: unknown) => unknown }
-  /** Account count `SettingsStore.load()` reports. */
+  /** `SettingsStore.load()` 报告的账号数。 */
   settingsAccounts?: number
-  /** path → file content, or `null` for a missing file / `Error` for unreadable. */
-  files?: Record<string, string | null | Error>
-  env?: Record<string, string | undefined>
-  home?: string | undefined
+  /** 相对 home 的 `channel-pack/state.json` 内容；`Error` 表示写入权限/不可读场景或自定义内容。 */
+  stateFile?: string | Error
+  /** 直接指定 `DSH_CHANNEL_PACK_STATE_DIR` 的取值。 */
+  stateDirEnv?: string
 }
 
 interface Observation {
   store: { kind: string }
-  built: string[]
+  settingsRegisterCalls: number
   writes: number
   log: string[]
+  stateFileBefore: string | undefined
+  stateFileAfter: string | undefined
+  stateDir: string
+  tempHome: string
+}
+
+function accountRow(index: number) {
+  return {
+    id: `s${index}`,
+    provider: 'trae',
+    credentialRef: `TRAE_ACCOUNT_S${index}`,
+    nickname: `s${index}`,
+    enabled: true,
+    refreshable: true,
+    createdAt: index + 1,
+  }
 }
 
 function harness(options: Options): Observation {
-  const home = 'home' in options ? options.home : '/dsh'
-  const statePath = home === undefined ? undefined : join(home, 'channel-pack', 'state.json')
-  const rawFiles = options.files ?? {}
-  // Tests key the state file by its bare name; `join` differs per platform.
-  const files: Record<string, string | null | Error> = { ...rawFiles }
-  if (statePath !== undefined && rawFiles['state.json'] !== undefined) {
-    files[statePath] = rawFiles['state.json'] as string | null | Error
+  fsProxy.files = null
+  const tempHome = mkdtempSync(join(tmpdir(), 'xdpool-336-'))
+  const home = options.stateDirEnv ?? tempHome
+  const stateDir = join(home, 'channel-pack')
+  const statePath = join(stateDir, 'state.json')
+
+  if (options.stateDirEnv !== undefined) {
+    vi.stubEnv('DSH_CHANNEL_PACK_STATE_DIR', options.stateDirEnv)
+  } else {
+    vi.stubEnv('DSH_CHANNEL_PACK_STATE_DIR', '')
   }
-  const built: string[] = []
+  vi.stubEnv('DSH_HOME', tempHome)
+
+  let stateFileBefore: string | undefined
+  if (typeof options.stateFile === 'string') {
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(statePath, options.stateFile, 'utf8')
+    stateFileBefore = options.stateFile
+  }
+
   const log: string[] = []
+  let settingsRegisterCalls = 0
   let writes = 0
 
-  const existsSync = (path: string): boolean => {
-    const value = files[path]
-    // An unreadable file exists; only an absent key is "missing".
-    return value !== undefined && value !== null
-  }
-  const readFileSync = (path: string): string => {
-    const value = files[path]
-    if (value === undefined || value === null) {
-      const error = new Error(`ENOENT: ${path}`) as NodeJS.ErrnoException
-      error.code = 'ENOENT'
-      throw error
-    }
-    if (value instanceof Error) throw value
-    return value
-  }
-
-  class FakeSettingsStore {
-    kind = 'settings'
-    constructor(public scope: unknown) {
-      built.push('settings')
-    }
-    load() {
-      return {
-        accounts: Array.from({ length: options.settingsAccounts ?? 0 }, (_, index) => ({ index })),
+  const rawSettings = options.settings
+  // 若测试传入的 settings 是带 register 的 shim，包装它的 register 以返回符合 SettingsStore.load 读取形状的 scope
+  const settings = rawSettings === undefined
+    ? undefined
+    : {
+        register: (namespace: string, schema: unknown) => {
+          settingsRegisterCalls += 1
+          void rawSettings.register(namespace, schema)
+          return {
+            get: () => ({
+              accounts: Array.from({ length: options.settingsAccounts ?? 0 }, (_, i) => accountRow(i)),
+              disabledModels: {},
+              gatewayEnabled: true,
+              providerOrder: [],
+            }),
+            replace: async () => {
+              writes += 1
+            },
+          }
+        },
       }
-    }
-    async save() {
-      writes += 1
-    }
-  }
-  class FakeFileStore {
-    kind = 'file'
-    constructor(public root: string, public path: string, public logger: unknown) {
-      built.push('file')
-    }
-    load() {
+
+  const ctx = {
+    logger: {
+      info: (message: string) => log.push(`info: ${message}`),
+      warn: (message: string) => log.push(`warn: ${message}`),
+    },
+    get: (key: string) => {
+      if (key === 'settings') return settings
+      if (key === 'profileContext') return { home: tempHome }
       return undefined
-    }
-    async save() {
-      writes += 1
-    }
-  }
-  class FakeMemoryStore {
-    kind = 'memory'
-    constructor() {
-      built.push('memory')
-    }
-    load() {
-      return undefined
-    }
-    async save() {
-      writes += 1
-    }
+    },
   }
 
-  const settings = options.settings
-  const factory = new Function(
-    'existsSync',
-    'readFileSync',
-    'join',
-    'SettingsStore',
-    'FileStore',
-    'MemoryStore',
-    'settingsOf',
-    'hasLegacyNamespaceRegistration',
-    'resolveChannelPackHome',
-    'CHANNEL_PACK_NS',
-    'channelPackSchema',
-    'process',
-    `${block}\nreturn { createChannelPackStore, decideChannelPackBackend, probeChannelPackStateFile };`,
-  ) as (
-    exists: typeof existsSync,
-    read: typeof readFileSync,
-    joinPath: typeof join,
-    settingsStore: typeof FakeSettingsStore,
-    fileStore: typeof FakeFileStore,
-    memoryStore: typeof FakeMemoryStore,
-    settingsOf: () => unknown,
-    hasLegacy: (value: unknown) => boolean,
-    resolveHome: () => string | undefined,
-    namespace: string,
-    schema: unknown,
-    process: unknown,
-  ) => StoreHarness
+  const store = createChannelPackStore(ctx as never)
+  const stateFileAfter = existsSync(statePath) ? readFileSync(statePath, 'utf8') : undefined
 
-  const loaded = factory(
-    existsSync,
-    readFileSync,
-    join,
-    FakeSettingsStore,
-    FakeFileStore,
-    FakeMemoryStore,
-    () => settings,
-    (value: unknown) =>
-      typeof (value as { register?: unknown } | undefined)?.register === 'function',
-    () => home,
-    'channel-pack',
-    {},
-    { env: options.env ?? {} },
-  )
-
-  const logger = {
-    info: (message: string) => log.push(`info: ${message}`),
-    warn: (message: string) => log.push(`warn: ${message}`),
+  return {
+    store: store as unknown as { kind: string },
+    settingsRegisterCalls,
+    writes,
+    log,
+    stateFileBefore,
+    stateFileAfter,
+    stateDir,
+    tempHome,
   }
-  const store = loaded.createChannelPackStore({ logger, get: (key: string) => (key === 'settings' ? settings : undefined) })
-  return { store, built, writes, log }
 }
 
 const registerShim = { register: (_namespace: string, _schema: unknown) => ({}) }
 
-describe('createChannelPackStore picks one backend', () => {
+describe('createChannelPackStore picks one backend（真实 TS + 临时目录）', () => {
   it('explicit DSH_CHANNEL_PACK_STATE_DIR wins with FileStore, without touching settings', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 3,
-      files: { 'state.json': JSON.stringify({ accounts: [{}, {}] }) },
-      env: { DSH_CHANNEL_PACK_STATE_DIR: '/other' },
+      stateFile: JSON.stringify({ accounts: [{}, {}] }),
+      stateDirEnv: mkdtempSync(join(tmpdir(), 'xdpool-336-explicit-')),
     })
     expect(result.store.kind).toBe('file')
-    expect(result.built).toEqual(['file'])
+    // 显式目录完全不触碰 settings 命名空间（不调用 register、不构造临时 SettingsStore）
+    expect(result.settingsRegisterCalls).toBe(0)
+    expect(result.writes).toBe(0)
+    expect(result.log.join('\n')).toContain('后端: file')
   })
 
   it('no register (native new host) reads state.json', () => {
-    const result = harness({
-      files: { 'state.json': JSON.stringify({ accounts: [{}] }) },
-    })
+    const result = harness({ stateFile: JSON.stringify({ accounts: [{}] }) })
     expect(result.store.kind).toBe('file')
   })
 
   it('no register and no file still uses FileStore (which bootstraps from credentials)', () => {
-    const result = harness({ files: {} })
+    const result = harness({})
     expect(result.store.kind).toBe('file')
     expect(result.log.join('\n')).toContain('后端: file')
   })
@@ -215,7 +208,7 @@ describe('createChannelPackStore picks one backend', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 0,
-      files: { 'state.json': JSON.stringify({ accounts: [{}, {}] }) },
+      stateFile: JSON.stringify({ accounts: [{}, {}] }),
     })
     expect(result.store.kind).toBe('file')
     expect(result.log.join('\n')).toContain('回退 FileStore')
@@ -225,7 +218,7 @@ describe('createChannelPackStore picks one backend', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 2,
-      files: { 'state.json': JSON.stringify({ accounts: [{}, {}, {}] }) },
+      stateFile: JSON.stringify({ accounts: [{}, {}, {}] }),
     })
     expect(result.store.kind).toBe('settings')
     const output = result.log.join('\n')
@@ -235,12 +228,12 @@ describe('createChannelPackStore picks one backend', () => {
   })
 
   it('non-empty SettingsStore with no state.json stays on settings', () => {
-    const result = harness({ settings: registerShim, settingsAccounts: 1, files: {} })
+    const result = harness({ settings: registerShim, settingsAccounts: 1 })
     expect(result.store.kind).toBe('settings')
   })
 
   it('both empty keeps SettingsStore for a genuinely old host', () => {
-    const result = harness({ settings: registerShim, settingsAccounts: 0, files: {} })
+    const result = harness({ settings: registerShim, settingsAccounts: 0 })
     expect(result.store.kind).toBe('settings')
   })
 
@@ -248,18 +241,19 @@ describe('createChannelPackStore picks one backend', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 0,
-      files: { 'state.json': '{"accounts": [' },
+      stateFile: '{"accounts": [',
     })
     expect(result.store.kind).toBe('memory')
     expect(result.log.join('\n')).toContain('损坏')
     expect(result.writes).toBe(0)
+    expect(result.stateFileAfter).toBe('{"accounts": [')
   })
 
   it('a structurally invalid state.json never falls back to SettingsStore', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 3,
-      files: { 'state.json': JSON.stringify({ accounts: 'unexpected' }) },
+      stateFile: JSON.stringify({ accounts: 'unexpected' }),
     })
     expect(result.store.kind).toBe('memory')
     expect(result.log.join('\n')).toContain('损坏')
@@ -267,66 +261,97 @@ describe('createChannelPackStore picks one backend', () => {
   })
 
   it('an unreadable file is isolated to memory even with a populated SettingsStore', () => {
-    const denied = new Error('EACCES') as NodeJS.ErrnoException
-    denied.code = 'EACCES'
-    const result = harness({
-      settings: registerShim,
-      settingsAccounts: 2,
-      files: { 'state.json': denied },
-    })
-    expect(result.store.kind).toBe('memory')
-    expect(result.log.join('\n')).toContain('损坏')
+    // 用 fs 代理模拟 EACCES（跨平台稳定，不受 Windows 管理员权限绕过 chmod 影响），跑真实 TS probe 与 createChannelPackStore
+    const tempHome = mkdtempSync(join(tmpdir(), 'xdpool-336-eacces-'))
+    const statePath = join(tempHome, 'channel-pack', 'state.json')
+    mkdirSync(join(tempHome, 'channel-pack'), { recursive: true })
+    writeFileSync(statePath, '{"accounts":[1,2]}', 'utf8')
+    const eacces = new Error('EACCES') as NodeJS.ErrnoException
+    eacces.code = 'EACCES'
+    fsProxy.files = { [statePath]: eacces }
+    vi.stubEnv('DSH_CHANNEL_PACK_STATE_DIR', '')
+    vi.stubEnv('DSH_HOME', tempHome)
+
+    const log: string[] = []
+    let writes = 0
+    const scope = {
+      get: () => ({ accounts: [accountRow(0), accountRow(1)], disabledModels: {} }),
+      replace: async () => { writes += 1 },
+    }
+    const settings = { register: () => scope }
+    const ctx = {
+      logger: { info: (m: string) => log.push(m), warn: (m: string) => log.push(m) },
+      get: (k: string) => (k === 'settings' ? settings : k === 'profileContext' ? { home: tempHome } : undefined),
+    }
+    const store = createChannelPackStore(ctx as never)
+    fsProxy.files = null
+    expect(store.kind).toBe('memory')
+    expect(log.join('\n')).toContain('损坏')
+    expect(writes).toBe(0)
+    expect(readFileSync(statePath, 'utf8')).toBe('{"accounts":[1,2]}')
   })
 
   it('a corrupt file is refused even without register', () => {
-    const result = harness({ files: { 'state.json': 'not json' } })
+    const result = harness({ stateFile: 'not json' })
     expect(result.store.kind).toBe('memory')
   })
 
   it('an unreadable file (permissions) is treated as corrupt', () => {
-    const result = harness({
-      files: { 'state.json': new Error('EACCES') },
-    })
-    expect(result.store.kind).toBe('memory')
-    expect(result.log.join('\n')).toContain('损坏')
+    const tempHome = mkdtempSync(join(tmpdir(), 'xdpool-336-eacces2-'))
+    const statePath = join(tempHome, 'channel-pack', 'state.json')
+    mkdirSync(join(tempHome, 'channel-pack'), { recursive: true })
+    writeFileSync(statePath, '{"accounts":[]}', 'utf8')
+    const eacces = new Error('EACCES') as NodeJS.ErrnoException
+    eacces.code = 'EACCES'
+    fsProxy.files = { [statePath]: eacces }
+    vi.stubEnv('DSH_CHANNEL_PACK_STATE_DIR', '')
+    vi.stubEnv('DSH_HOME', tempHome)
+    const log: string[] = []
+    const store = createChannelPackStore({
+      logger: { info: (m: string) => log.push(m), warn: (m: string) => log.push(m) },
+      get: (k: string) => (k === 'profileContext' ? { home: tempHome } : undefined),
+    } as never)
+    fsProxy.files = null
+    expect(store.kind).toBe('memory')
+    expect(log.join('\n')).toContain('损坏')
   })
 
   it('never persists identifiers or tokens in diagnostics', () => {
     const result = harness({
       settings: registerShim,
       settingsAccounts: 2,
-      files: { 'state.json': JSON.stringify({ accounts: [{}, {}] }) },
+      stateFile: JSON.stringify({ accounts: [{}, {}] }),
     })
     const output = result.log.join('\n')
     expect(output).not.toMatch(/token|secret|cookie|@/iu)
     expect(output).toMatch(/后端/iu)
   })
 
-  it('constructs only the backend it returns', () => {
+  it('constructs only the single authoritative backend and performs zero persistence writes', () => {
     const file = harness({
       settings: registerShim,
       settingsAccounts: 0,
-      files: { 'state.json': JSON.stringify({ accounts: [{}] }) },
+      stateFile: JSON.stringify({ accounts: [{}] }),
     })
     expect(file.store.kind).toBe('file')
-    expect(file.built.filter(kind => kind === 'file')).toHaveLength(1)
-    expect(file.built).not.toContain('memory')
+    // 返回 FileStore 实例（有内部 path 字段、无 SettingsStore 的 scope 字段），且原文件未被改动、零写入
+    expect('path' in file.store).toBe(true)
+    expect('scope' in file.store).toBe(false)
+    expect(file.writes).toBe(0)
+    expect(file.stateFileAfter).toBe(file.stateFileBefore)
 
-    const settings = harness({ settings: registerShim, settingsAccounts: 1, files: {} })
+    const settings = harness({ settings: registerShim, settingsAccounts: 1 })
     expect(settings.store.kind).toBe('settings')
-    expect(settings.built).not.toContain('file')
-    expect(settings.built).not.toContain('memory')
+    expect(settings.settingsRegisterCalls).toBe(1)
+    expect('scope' in settings.store).toBe(true)
+    expect('path' in settings.store).toBe(false)
+    expect(settings.writes).toBe(0)
+    expect(settings.stateFileAfter).toBeUndefined()
   })
 })
 
-describe('decideChannelPackBackend matrix', () => {
-  const factory = new Function(
-    `${block.slice(
-      block.indexOf('function decideChannelPackBackend(input) {'),
-      block.indexOf('function createChannelPackStore(ctx) {'),
-    )}\nreturn decideChannelPackBackend;`,
-  ) as () => (input: unknown) => Decision
-  const decide = factory()
+describe('decideChannelPackBackend matrix（直测真实 TS 纯函数）', () => {
+  const decide = decideChannelPackBackend as unknown as (input: unknown) => Decision
 
   const cases: Array<[string, unknown, Decision['backend'], string | null]> = [
     ['explicit env + accounts', { explicit: true, hasRegister: true, settingsAccounts: 0, file: { kind: 'ok', accounts: 2 } }, 'file', null],
@@ -350,12 +375,7 @@ describe('decideChannelPackBackend matrix', () => {
   })
 })
 
-describe('probeChannelPackStateFile', () => {
-  const probeFactory = new Function(
-    'readFileSync',
-    `${block}\nreturn probeChannelPackStateFile;`,
-  ) as (read: (path: string) => string) => (path: string | undefined) => ProbeFile
-
+describe('probeChannelPackStateFile（真实 TS 函数，虚拟 fs 错误码注入）', () => {
   function fsError(code: string): NodeJS.ErrnoException {
     const error = new Error(code) as NodeJS.ErrnoException
     error.code = code
@@ -363,12 +383,8 @@ describe('probeChannelPackStateFile', () => {
   }
 
   function probeWith(files: Record<string, string | NodeJS.ErrnoException>): (path: string | undefined) => ProbeFile {
-    return probeFactory((path: string) => {
-      const value = files[path]
-      if (value === undefined) throw fsError('ENOENT')
-      if (typeof value !== 'string') throw value
-      return value
-    })
+    fsProxy.files = files
+    return (path: string | undefined) => probeChannelPackStateFile(path) as ChannelPackFileProbe
   }
 
   it('ENOENT is missing, every other unreadable error is invalid', () => {
@@ -401,3 +417,6 @@ describe('probeChannelPackStateFile', () => {
     expect(probeWith({})(undefined)).toEqual({ kind: 'unknown', accounts: 0 })
   })
 })
+
+// 保留类型引用（证明 TS 导出决策类型签名兼容）
+export type _DecisionTypeCompat = ChannelPackBackendDecision

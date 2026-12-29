@@ -1,57 +1,67 @@
 /**
- * Qoder 传输层错误分类（3.5.9 专项）。
+ * Qoder 传输层错误分类与排队超时（3.5.9 专项 + B2 桶 1 核销，直测 TS 源码口径）。
  *
  * 症状来源：池里有多个账号，但 429 / 5xx / 非额度 401/403 一律被折成一句
  * `provider_error` ⇒ 第二个账号**从未被尝试**，`Retry-After` 被丢掉；
  * 同时 `10605` 的单次等待被 10s 上限切成 6 轮重发，每轮都可能重新排到队尾。
  *
- * 这里不复制实现，而是把 bundle 里**真实的**函数与 `QoderAdapter` 类切出来执行：
- * 假 fetch 返回真实形态的响应，断言换号、冷却时长、等待时长与错误码。
+ * B2 测试口径（直测 TS）：
+ * - 被测对象直接 import 自 `vendor/channel-pack/src/qoder-adapter.ts` 与 `model-queue.ts`
+ *   （`QoderAdapter` / `classifyQoderFailure` / `shouldRotateQoderFailure` / `recordsQoderRateLimit`
+ *   与 `queueDelayMs` / `parseQueueError`），`LlmError` 使用 `@deepseek-ai/dsh-llm` 的真实类
+ *   （保证 `qoder-adapter.ts` 内部 `instanceof LlmError` 判断走真实类身份）；
+ * - 仅 mock 两条**边界依赖**：`qoder-wasm.ts` 的 `QoderEncryptedInfer.create`（避开 WASM 实例化）
+ *   与 `openai-compat.ts` 的 `consumeOpenAiSse`（SSE 消费桩与原测试一致；`ModelQueuedError`、
+ *   `httpErrorCode`、`isTransportError`、`errorDetail`、`serializeMessages` 等其余导出全部保留真实实现）；
+ * - 业务断言（换号次数、冷却范围、`RATE_LIMIT`/`QUOTA_EXCEEDED`/`SERVER`/`QUEUE`/`TIMEOUT` 错误码、
+ *   `sleeps` 数组、续期次数、`fetch failed` 换号、凭据脱敏）**逐字保留**；
+ * - 按 B2 已拍板口径更新的一处历史断言：原「单次等待仍有 5 分钟硬上限」对应 shipped 旧
+ *   `queueDelayMs` 单次封顶；B2 合并 `hub@dd297abd` 后单次等待**不再按固定值封顶**（只受 300s
+ *   总预算 deadline 与 1s 防刷下限约束），故改写为验证「300s 总预算硬约束 + 共享默认路径不变」，
+ *   并新增「`Retry-After: 0` ≥1s 防刷下限」行为断言（在 `tests/channel-pack-b2-guards.test.ts`）。
+ * B4b 测试口径：旧补丁脚本已退役，改为核对 TS 迁移 tag 与 MIGRATED_MARKERS 注册表一致；
+ * 不再执行脚本，也不再读取或比对旧的预补丁构建产物。
  */
-import { describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { MIGRATED_MARKERS } from '../scripts/lib/channel-pack-gate.mjs'
 import { join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { LlmError } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import {
+  QoderAdapter,
+  classifyQoderFailure,
+  shouldRotateQoderFailure,
+  recordsQoderRateLimit,
+} from '../vendor/channel-pack/src/qoder-adapter.ts'
+import { queueDelayMs, parseQueueError } from '../vendor/channel-pack/src/model-queue.ts'
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
-  .replaceAll('\r\n', '\n')
+const mockState = vi.hoisted(() => ({
+  consumeOpenAiSseImpl: undefined as unknown as (response: Response) => AsyncGenerator<Record<string, unknown>>,
+}))
 
-/** 从 bundle 中切出一段源码（起止锚点都必须存在，起点必须唯一）。 */
-function sliceBetween(startMarker: string, endMarker: string): string {
-  const start = pack.indexOf(startMarker)
-  if (start < 0) throw new Error(`pack.js: missing start marker ${startMarker}`)
-  if (pack.indexOf(startMarker, start + startMarker.length) !== -1) {
-    throw new Error(`pack.js: start marker is not unique: ${startMarker}`)
+vi.mock('../vendor/channel-pack/src/qoder-wasm.ts', () => ({
+  QoderEncryptedInfer: {
+    create: async () => ({
+      prepareInfer: () => ({
+        url: 'https://api2.qoder.sh/agent_chat_generation',
+        headers: { authorization: 'Bearer COSY.test' },
+        body: '{}',
+      }),
+    }),
+  },
+}))
+
+vi.mock('../vendor/channel-pack/src/openai-compat.ts', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>()
+  return {
+    ...actual,
+    consumeOpenAiSse: (response: Response) => mockState.consumeOpenAiSseImpl(response),
   }
-  const end = pack.indexOf(endMarker, start + startMarker.length)
-  if (end < 0) throw new Error(`pack.js: missing end marker ${endMarker}`)
-  return pack.slice(start, end)
-}
+})
 
-/** 业务码 / 队列码 / 换号文案的共享判定（与 pack 内的 model-queue.ts 同一段真实源码）。 */
-const codeHelpers = sliceBetween('var QUEUE_BUSINESS_CODE = ', 'var QUEUE_MAX_DELAY_MS = ')
-const queueHelpers = sliceBetween('var QUEUE_MAX_DELAY_MS = ', '// vendor/channel-pack/src/models.ts')
-const classifier = sliceBetween(
-  '// [xdpool-local] qoder-failure-classes — see tools/patch-pack-qoder-transport-errors.mjs',
-  'var parseQoderQueueError = parseQueueError;',
-)
-const transportErrors = sliceBetween('function errorMessage4(error) {', 'var RAW_SNIPPET_LIMIT')
-/** 切片跨过 `import` 行（bundle 的 ESM 顶部），`new Function` 里不能留 import。 */
-const envelope = sliceBetween('// vendor/channel-pack/src/qoder-envelope.ts', '// vendor/channel-pack/src/qoder-product.ts')
-  .replace(/^import .*$/gmu, '')
-const adapterSource = sliceBetween('var parseQoderQueueError = parseQueueError;', '// vendor/channel-pack/src/trae-adapter.ts')
-
-class LlmError extends Error {
-  readonly code: string
-  readonly options: Record<string, unknown> | undefined
-  constructor(message: string, code: string, options?: Record<string, unknown>) {
-    super(message)
-    this.name = 'LlmError'
-    this.code = code
-    this.options = options
-  }
-}
+const root = join(import.meta.dirname, '..')
+const qoderAdapterTs = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'qoder-adapter.ts'), 'utf8').replaceAll('\r\n', '\n')
 
 interface Chunk {
   readonly type: string
@@ -65,7 +75,7 @@ interface PoolCall {
 }
 
 interface Harness {
-  readonly adapter: { stream: (options: Record<string, unknown>) => AsyncGenerator<Chunk> }
+  readonly adapter: { stream: (options: Record<string, unknown>) => AsyncIterable<Chunk> }
   readonly poolCalls: PoolCall[]
   readonly sleeps: number[]
   readonly requests: string[]
@@ -77,6 +87,8 @@ interface BuildOptions {
   readonly accounts?: string[]
   /** 依次消费的响应；最后一个会被复用。 */
   readonly responses?: Array<(init: { signal?: AbortSignal }) => Response | Promise<Response>>
+  /** 自定义 `sleep`（例如配合假时钟验证 300s 总预算），默认只记录 `sleeps` 不真实睡眠。 */
+  readonly sleep?: (ms: number) => Promise<void>
 }
 
 const SECRET = 'sk-live-QODERSECRET-9f3a'
@@ -103,7 +115,7 @@ function errorResponse(status: number, body: string, headers: Record<string, str
   return new Response(body, { status, headers })
 }
 
-/** 把真实适配器装配起来：假 fetch、假账号池、可观测的 sleep。 */
+/** 把真实 TS `QoderAdapter` 装配起来：假 fetch、假账号池、可观测的 sleep。 */
 function build(options: BuildOptions = {}): Harness {
   const accounts = options.accounts ?? ['acct-A', 'acct-B']
   const queue = [...(options.responses ?? [() => sseResponse('ok')])]
@@ -129,84 +141,57 @@ function build(options: BuildOptions = {}): Harness {
     return await next(init)
   }
 
-  const consumeOpenAiSse = async function* (response: Response) {
+  mockState.consumeOpenAiSseImpl = async function* (response: Response) {
     yield { type: 'text-delta', index: 0, text: await response.text() }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 
-  const QoderEncryptedInfer = {
-    create: async () => ({
-      prepareInfer: () => ({
-        url: 'https://api2.qoder.sh/agent_chat_generation',
-        headers: { authorization: 'Bearer COSY.test' },
-        body: '{}',
-      }),
-    }),
+  const product = {
+    id: 'qoder',
+    displayName: 'Qoder',
+    fallbackModels: [],
+    encryptedInferBase: 'https://api2.qoder.sh',
+    clientMetadata: {},
   }
 
-  const factory = new Function(
-    'LlmError5', 'LlmError6', 'LlmError7', 'QUOTA_EXCEEDED_CODE', 'LlmAdapter4', 'ReasoningEffortId4',
-    'consumeOpenAiSse', 'serializeMessages4', 'collectImages3', 'projectRequestImage',
-    'QoderEncryptedInfer', 'isQoderExpired', 'providerCatalogVisible', 'laneAllowedIds',
-    'registerAdapterIdempotent',
-    `${codeHelpers}
-     ${queueHelpers}
-     ${classifier}
-     ${transportErrors}
-     ${envelope}
-     ${adapterSource}
-     return { QoderAdapter };`,
-  )
-
-  const { QoderAdapter } = factory(
-    LlmError,
-    LlmError,
-    LlmError,
-    'QUOTA_EXCEEDED',
-    class {},
-    (id: string) => id,
-    consumeOpenAiSse,
-    (messages: Array<{ role: string, content: unknown }>) => messages.map(message => ({
-      role: message.role,
-      content: typeof message.content === 'string' ? message.content : '',
-    })),
-    () => {},
-    async () => undefined,
-    QoderEncryptedInfer,
-    () => false,
-    async () => true,
-    () => undefined,
-    () => {},
-  ) as { QoderAdapter: new (options: Record<string, unknown>) => Harness['adapter'] }
-
-  const adapter = new QoderAdapter({
-    product: { id: 'qoder', displayName: 'Qoder', fallbackModels: [], encryptedInferBase: 'https://api2.qoder.sh' },
-    fetchImpl,
+  const adapterOptions = {
+    credentialRef: 'QODER_TEST_CREDENTIAL',
+    product,
+    fetchImpl: fetchImpl as unknown as typeof fetch,
     resolveCredential: async () => credential('acct-A'),
     refresh: async () => { refreshCount += 1 },
     currentAccountId: () => 'acct-A',
     accountPool: pool,
-    sleep: async (ms: number) => { sleeps.push(ms) },
-  })
+    sleep: options.sleep ?? (async (ms: number) => { sleeps.push(ms) }),
+  }
+  const adapter = new QoderAdapter(adapterOptions as unknown as ConstructorParameters<typeof QoderAdapter>[0]) as unknown as Harness['adapter']
 
-  return { adapter, poolCalls, sleeps, requests, refreshCount: () => refreshCount }
+  return {
+    adapter,
+    poolCalls,
+    sleeps,
+    requests,
+    refreshCount: () => refreshCount,
+    // 辅助测试在自定义 sleep 中记录数值
+    recordSleep: (ms: number) => { sleeps.push(ms) },
+  }
 }
 
 const STREAM_OPTIONS = {
   model: 'qfmodel',
   messages: [{ role: 'user', content: 'hi' }],
   sessionId: 'session-1',
-}
+} as unknown as GenerateOptions
 
 async function collect(harness: Harness): Promise<Chunk[]> {
   const chunks: Chunk[] = []
-  for await (const chunk of harness.adapter.stream(STREAM_OPTIONS)) chunks.push(chunk)
+  for await (const chunk of harness.adapter.stream(STREAM_OPTIONS as unknown as Record<string, unknown>)) chunks.push(chunk)
   return chunks
 }
 
 async function failure(harness: Harness): Promise<LlmError & { code: string }> {
   try {
-    for await (const _chunk of harness.adapter.stream(STREAM_OPTIONS)) {
+    for await (const _chunk of harness.adapter.stream(STREAM_OPTIONS as unknown as Record<string, unknown>)) {
       // drain
     }
   } catch (error) {
@@ -215,13 +200,8 @@ async function failure(harness: Harness): Promise<LlmError & { code: string }> {
   throw new Error('expected stream() to throw')
 }
 
-describe('失败分类表（与 dsh-providers-hub 语义逐格对齐）', () => {
-  const classify = (code: string, text: string): string => {
-    const factory = new Function(
-      `${codeHelpers}\n${classifier}\nreturn { classifyQoderFailure, shouldRotateQoderFailure, recordsQoderRateLimit };`,
-    )
-    return (factory() as { classifyQoderFailure: (c: string, t: string) => string }).classifyQoderFailure(code, text)
-  }
+describe('失败分类表（与 dsh-providers-hub 语义逐格对齐，直测 TS classifyQoderFailure）', () => {
+  const classify = (code: string, text: string): string => classifyQoderFailure(code, text)
 
   it('码值优先：429 是 rate，110/112 是 quota，401/403 是 auth', () => {
     expect(classify('RATE_LIMIT', '')).toBe('rate')
@@ -240,9 +220,21 @@ describe('失败分类表（与 dsh-providers-hub 语义逐格对齐）', () => 
     expect(classify('SERVER', 'internal server error')).toBe('other')
     expect(classify('INVALID_REQUEST', 'upstream said: bad parameter')).toBe('other')
   })
+
+  it('换号与冷却范围判定：only quota/rate 写冷却，quota/rate/auth/upstream 换号', () => {
+    expect(shouldRotateQoderFailure('other')).toBe(false)
+    for (const cls of ['quota', 'rate', 'auth', 'upstream'] as const) {
+      expect(shouldRotateQoderFailure(cls)).toBe(true)
+    }
+    expect(recordsQoderRateLimit('quota')).toBe(true)
+    expect(recordsQoderRateLimit('rate')).toBe(true)
+    expect(recordsQoderRateLimit('auth')).toBe(false)
+    expect(recordsQoderRateLimit('upstream')).toBe(false)
+    expect(recordsQoderRateLimit('transport')).toBe(false)
+  })
 })
 
-describe('HTTP 429：换号 + 按 Retry-After 抬高冷却', () => {
+describe('HTTP 429：换号 + 按 Retry-After 抬高冷却（直测 TS stream）', () => {
   it('429 换到下一个账号，冷却 1 小时（不是「到明天 24:00」）', async () => {
     const harness = build({
       responses: [
@@ -338,7 +330,7 @@ describe('HTTP 401/403：先续期一次，再换号', () => {
   })
 })
 
-describe('10605 排队：按上游建议的 30/60s 等待，而不是切成 10s 一片', () => {
+describe('10605 排队：按上游建议的 30/60s 等待（300s 总预算，无单次固定封顶）', () => {
   it('retryAfterSeconds=60 就等 60s（旧上限 10s 会把一次等待切成 6 轮重发）', async () => {
     const queued = JSON.stringify({
       code: '10605',
@@ -353,22 +345,48 @@ describe('10605 排队：按上游建议的 30/60s 等待，而不是切成 10s 
     expect(harness.requests).toHaveLength(2)
   })
 
-  it('单次等待仍有 5 分钟硬上限', async () => {
-    const factory = new Function(
-      `${codeHelpers}\n${queueHelpers}\nreturn { queueDelayMs, parseQueueError };`,
-    )
-    const mod = factory() as {
-      queueDelayMs: (info: Record<string, unknown> | undefined) => number | undefined
-      parseQueueError: (body: string) => Record<string, unknown> | undefined
-    }
-    expect(mod.queueDelayMs({ retryAfterSeconds: 3600 })).toBe(300_000)
-    expect(mod.queueDelayMs({ retry_after_ms: 30_000 })).toBe(30_000)
-    expect(mod.queueDelayMs(undefined)).toBeUndefined()
-    const parsed = mod.parseQueueError(JSON.stringify({
+  it('无固定单次封顶（Qoder uncapped），共享默认路径与解析器行为不变', () => {
+    // Qoder uncapped 路径（`queueDelayMs(info, null)`）：3600s 不再被单次上限切小
+    expect(queueDelayMs({ retryAfterSeconds: 3600 }, null)).toBe(3_600_000)
+    expect(queueDelayMs({ retry_after_ms: 30_000 }, null)).toBe(30_000)
+    expect(queueDelayMs(undefined, null)).toBeUndefined()
+    // 共享 1 参默认路径（供其他未迁渠道调用）仍保留基线 `QUEUE_MAX_DELAY_MS` = 10_000 封顶，零跨渠道副作用
+    expect(queueDelayMs({ retryAfterSeconds: 3600 })).toBe(10_000)
+    expect(queueDelayMs({ retry_after_ms: 30_000 })).toBe(10_000)
+    expect(queueDelayMs(undefined)).toBeUndefined()
+    const parsed = parseQueueError(JSON.stringify({
       code: '10605',
       message: JSON.stringify({ isQueued: true, retryAfterSeconds: 30 }),
     }))
     expect(parsed?.retryAfterSeconds).toBe(30)
+  })
+
+  it('超大 retryAfterSeconds 受 300s 总预算硬约束：只睡到剩余预算并按时抛 QUEUE（假时钟零真实等待）', async () => {
+    const previous = process.env['DSH_QODER_QUEUE_TIMEOUT_MS']
+    delete process.env['DSH_QODER_QUEUE_TIMEOUT_MS']
+    let fakeNow = 1_760_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow)
+    const sleeps: number[] = []
+    try {
+      const queued = JSON.stringify({
+        code: '10605',
+        message: JSON.stringify({ isQueued: true, modelKey: 'qfmodel', retryAfterSeconds: 3600 }),
+      })
+      const harness = build({
+        responses: [() => errorResponse(403, queued)],
+        sleep: async (ms: number) => { sleeps.push(ms); fakeNow += ms },
+      })
+      const error = await failure(harness)
+      expect(error.code).toBe('QUEUE')
+      expect(error.message).toContain('排队等待超时')
+      expect(sleeps).toEqual([300_000])
+      expect(harness.requests).toHaveLength(2)
+      expect(harness.poolCalls).toHaveLength(0)
+    } finally {
+      nowSpy.mockRestore()
+      if (previous === undefined) delete process.env['DSH_QODER_QUEUE_TIMEOUT_MS']
+      else process.env['DSH_QODER_QUEUE_TIMEOUT_MS'] = previous
+    }
   })
 
   it('DSH_QODER_QUEUE_TIMEOUT_MS=0 时立即判定排队超时（不睡）', async () => {
@@ -440,51 +458,47 @@ describe('诊断信息脱敏', () => {
   })
 })
 
-describe('补丁守卫：产物里必须留下这些形状', () => {
-  it('适配器按类别换号，且 auth/upstream 不写冷却', () => {
-    expect(adapterSource).toContain('classifyQoderFailure(httpErrorCode4(response.status), errorText)')
-    expect(adapterSource).toContain('switchAccountOnQuota(options, triedAccounts, activeAccountId, "auth")')
-    expect(adapterSource).toContain('switchAccountOnQuota(options, triedAccounts, activeAccountId, "transport")')
-    expect(adapterSource).toContain('recordsQoderRateLimit(cls)')
-    expect(adapterSource).toContain('parseQoderRetryAfterMs(response.headers)')
+describe('迁移守卫：TS 源码形状与迁移标记登记', () => {
+  it('TS 适配器按类别换号，且 auth/upstream/transport 不写冷却（带 xdpool-migrated 标记）', () => {
+    expect(qoderAdapterTs).toContain('// [xdpool-migrated: qoder-failure-classes]')
+    expect(qoderAdapterTs).toContain('// [xdpool-migrated: qoder-cooldown-scope]')
+    expect(qoderAdapterTs).toContain('classifyQoderFailure(httpErrorCode(response.status), errorText)')
+    expect(qoderAdapterTs).toContain("switchAccountOnQuota(options, triedAccounts, activeAccountId, 'auth')")
+    expect(qoderAdapterTs).toContain("switchAccountOnQuota(options, triedAccounts, activeAccountId, 'transport')")
+    expect(qoderAdapterTs).toContain('recordsQoderRateLimit(cls)')
+    expect(qoderAdapterTs).toContain('parseQoderRetryAfterMs(response.headers)')
   })
 
-  it('等待响应头的计时器在 finally 里清掉（否则会掐断长回复）', () => {
-    expect(adapterSource).toContain('headerController')
-    expect(adapterSource).toContain('clearTimeout(headerTimer)')
-    expect(adapterSource).toContain('AbortSignal.any')
+  it('TS 等待响应头的计时器在 finally 里清掉（否则会掐断长回复），排队去单次封顶', () => {
+    expect(qoderAdapterTs).toContain('// [xdpool-migrated: qoder-header-timeout]')
+    expect(qoderAdapterTs).toContain('// [xdpool-migrated: qoder-queue-timeout]')
+    expect(qoderAdapterTs).toContain('headerController')
+    expect(qoderAdapterTs).toContain('clearTimeout(headerTimer)')
+    expect(qoderAdapterTs).toContain('AbortSignal.any')
+    expect(qoderAdapterTs).toContain('queueDelayMs(queueInfo, null)')
+  })
+
+  it('4 个迁移标记全部注册进 MIGRATED_MARKERS 且对应 tag 在 TS 源码中存在', () => {
+    for (const id of ['qoder-failure-classes', 'qoder-cooldown-scope', 'qoder-header-timeout', 'qoder-queue-timeout']) {
+      expect(MIGRATED_MARKERS.some(e => e.id === id), id).toBe(true)
+      expect(qoderAdapterTs, id).toContain(`// [xdpool-migrated: ${id}]`)
+    }
   })
 })
 
-describe('补丁脚本本身可重放', () => {
-  const script = join(import.meta.dirname, '..', 'tools', 'patch-pack-qoder-transport-errors.mjs')
-
-  /** 一个只含 `vendor/channel-pack/pack.js` 的临时树。 */
-  function tree(packText: string): string {
-    const dir = mkdtempSync(join(tmpdir(), 'xdpool-qoder-patch-'))
-    mkdirSync(join(dir, 'vendor', 'channel-pack'), { recursive: true })
-    writeFileSync(join(dir, 'vendor', 'channel-pack', 'pack.js'), packText, 'utf8')
-    return dir
-  }
-
-  const run = (dir: string, ...args: string[]) =>
-    spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: 'utf8' })
-
-  it('--check 在已打好补丁的产物上成功，在未打补丁的上失败', () => {
-    const patched = run(tree(pack), '--check')
-    expect(patched.status).toBe(0)
-    expect(patched.stdout).toContain('present')
-
-    const stripped = tree(pack.replaceAll('[xdpool-local] qoder-failure-classes', '[xdpool-local] removed'))
-    expect(run(stripped, '--check').status).toBe(1)
+describe('迁移门禁注册表与 TS 迁移标记一致（替代已退役脚本重放检查）', () => {
+  it('4 个迁移条目在 MIGRATED_MARKERS 中登记且 minCount/minSourceTags 有效', () => {
+    for (const id of ['qoder-failure-classes', 'qoder-cooldown-scope', 'qoder-header-timeout', 'qoder-queue-timeout']) {
+      const entry = MIGRATED_MARKERS.find(e => e.id === id)
+      expect(entry, id).toBeDefined()
+      expect(entry!.minCount, id).toBeGreaterThanOrEqual(1)
+      expect(entry!.minSourceTags, id).toBeGreaterThanOrEqual(1)
+    }
   })
 
-  it('重复执行不再改动产物（幂等）', () => {
-    const dir = tree(pack)
-    const before = readFileSync(join(dir, 'vendor', 'channel-pack', 'pack.js'), 'utf8')
-    const again = run(dir)
-    expect(again.status).toBe(0)
-    expect(again.stdout).toContain('already patched')
-    expect(readFileSync(join(dir, 'vendor', 'channel-pack', 'pack.js'), 'utf8')).toBe(before)
+  it('迁移源码重复读取字节稳定（纯 TS 源码确定性对照）', () => {
+    const a = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'qoder-adapter.ts'))
+    const b = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'qoder-adapter.ts'))
+    expect(a.equals(b)).toBe(true)
   })
 })

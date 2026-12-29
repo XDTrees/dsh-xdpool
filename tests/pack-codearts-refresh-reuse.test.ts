@@ -1,67 +1,87 @@
 /**
- * CodeArts: a CONSUMED refresh token must reach the reconcile path.
- *
- * The report:
- *
- *   CodeArts token request failed: 400 {"error_code":"STS5.1806",
- *   "error_msg":"invalid refresh token: 'the refresh token has been used'"}
- *
- * `requestToken` classifies a refresh failure into "terminal" only for
- * `invalid_grant` and `ExpiredRefreshToken`. `STS5.1806` matched neither, so it
- * became a plain `Error` and skipped the one handler written for it — the caller's
- * `instanceof RefreshTokenExpiredError` branch that re-reads the credential and, when
- * the token changed underneath (a concurrent replay), reconciles instead of marking
- * the account unrefreshable.
- *
- * The consequence of the old shape was not a wrong error message. It was that a
- * RECOVERABLE race presented as a bare 400 on every single request, forever, with the
- * recovery code sitting right there unreachable.
+ * CodeArts refresh-token reuse / STS expiry mapping in oauth.ts:
+ * source structure checks + direct requestToken behavioral matrix (pure local DPoP keys, mocked fetcher).
  */
-import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import {
+  RefreshTokenExpiredError,
+  exchangeRefreshToken,
+  generateDpopKeyPair,
+  requestToken,
+} from '../vendor/channel-pack/src/oauth.ts'
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+const pack = readFileSync(new URL('../vendor/channel-pack/src/oauth.ts', import.meta.url), 'utf8')
 
-describe('the STS5.1806 classification', () => {
-  it('is recognised as a terminal refresh failure', () => {
-    expect(pack).toContain('[xdpool-local] a consumed refresh token is a dead credential')
-    expect(pack).toContain('errorCode.includes("STS5.1806")')
-    // The message text is the fallback: Huawei is not guaranteed to keep the code
-    // stable across STS revisions, but the sentence is what the error actually says.
+function requestTokenBody(): string {
+  const start = pack.lastIndexOf('async function requestToken(', pack.indexOf("errorCode.includes('STS5.1806')"))
+  const end = pack.indexOf('async function exchangeAuthorizationCode(', start)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  return pack.slice(start, end)
+}
+
+async function fakeTokenFetch(status: number, payload: Record<string, unknown>): Promise<typeof fetch> {
+  void status
+  const f = (async () => new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })) as typeof fetch
+  return f
+}
+
+describe('codearts refresh failure keeps terminal STS5.1806 separate from transient DPoP failures', () => {
+  it('keeps STS5.1806 source tag, literal code check, and RefreshTokenExpiredError throw adjacent', () => {
+    expect(pack).toContain('[xdpool-migrated: codearts-sts-expired-oauth]')
+    expect(pack).toContain("errorCode.includes('STS5.1806')")
+    const at = pack.indexOf("errorCode.includes('STS5.1806')")
+    expect(pack.slice(at, at + 500)).toContain('throw new RefreshTokenExpiredError(message)')
+  })
+
+  it('scopes STS5.1806 matching inside requestToken (token endpoint), not only exchangeRefreshToken', () => {
+    const body = requestTokenBody()
+    expect(body).toContain("errorCode.includes('STS5.1806')")
+    expect(body).toContain('CodeArts token request failed')
+    expect(body).toContain('keyPair')
+  })
+
+  it('recognizes invalid_grant and ExpiredRefreshToken for reused/expired refresh tokens', () => {
+    expect(pack).toContain("data?.error === 'invalid_grant'")
+    expect(pack).toContain("errorCode.includes('ExpiredRefreshToken')")
     expect(pack).toContain('refresh token has been used')
   })
 
-  it('still raises the error type the reconcile branch listens for', () => {
-    // If this ever became a plain `throw new Error`, the patch would be pointless —
-    // the whole value is arriving at the handler with the right type.
-    const start = pack.indexOf('errorCode.includes("STS5.1806")')
-    expect(start).toBeGreaterThan(-1)
-    const after = pack.slice(start, start + 400)
-    expect(after).toContain('throw new RefreshTokenExpiredError(message2)')
+  it('still supports normal exchangeRefreshToken export for account refresh flow', () => {
+    expect(typeof exchangeRefreshToken).toBe('function')
+  })
+})
+
+describe('requestToken real behavior with injected fetcher (no network)', () => {
+  it.each([
+    ['pure STS5.1806 code without invalid_grant', { error_code: 'STS5.1806', error_msg: 'The refresh token is invalid' }],
+    ['error_msg containing refresh token has been used', { error_code: 'Custom.Code', error_msg: "invalid refresh token: 'the refresh token has been used'" }],
+    ['error invalid_grant', { error: 'invalid_grant', error_description: 'bad refresh token' }],
+    ['ExpiredRefreshToken error_code', { error_code: 'ExpiredRefreshToken', error_msg: 'expired' }],
+  ])('throws RefreshTokenExpiredError for %s', async (_label, payload) => {
+    const keyPair = await generateDpopKeyPair()
+    const fetcher = await fakeTokenFetch(400, payload)
+    await expect(requestToken({ grant_type: 'refresh_token', refresh_token: 'rt-old' }, keyPair, fetcher))
+      .rejects.toBeInstanceOf(RefreshTokenExpiredError)
   })
 
-  it('is scoped inside the CodeArts token request, not the shared predicate', () => {
-    // `STS5.*` is Huawei's namespace. Classifying it anywhere shared would let
-    // another vendor's coincidentally-similar string mark a working credential dead.
-    //
-    // The enclosing function is `requestToken`. It builds its messages with the
-    // CodeArts prefix, and its credential vocabulary (`dpop_private_key_jwk`) is the
-    // DPoP one only that lane uses — `CLIENT_ID` itself is a module constant, so the
-    // check cannot rely on finding `codearts-agent` inside the body.
-    const stsAt = pack.indexOf('errorCode.includes("STS5.1806")')
-    const fnStart = pack.lastIndexOf('async function requestToken', stsAt)
-    expect(fnStart).toBeGreaterThan(-1)
-    const fnEnd = pack.indexOf('async function exchangeAuthorizationCode', stsAt)
-    expect(fnEnd).toBeGreaterThan(stsAt)
-    const fnBody = pack.slice(fnStart, fnEnd)
-    expect(fnBody).toContain('CodeArts token request failed')
-    expect(fnBody).toContain('keyPair')
-  })
-
-  it('leaves the original two conditions intact', () => {
-    // The patch adds alternatives; it must not replace the vocabulary the pack
-    // already used for every other vendor.
-    expect(pack).toContain('data?.error === "invalid_grant"')
-    expect(pack).toContain('errorCode.includes("ExpiredRefreshToken")')
+  it.each([
+    ['InvalidDPoPHeader', { error_code: 'InvalidDPoPHeader', error_msg: 'bad dpop proof' }],
+    ['unrelated invalid_client', { error: 'invalid_client', error_description: 'client auth failed' }],
+  ])('does NOT mark %s as RefreshTokenExpiredError', async (_label, payload) => {
+    const keyPair = await generateDpopKeyPair()
+    const fetcher = await fakeTokenFetch(400, payload)
+    let caught: unknown
+    try {
+      await requestToken({ grant_type: 'refresh_token', refresh_token: 'rt-old' }, keyPair, fetcher)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(Error)
+    expect(caught).not.toBeInstanceOf(RefreshTokenExpiredError)
   })
 })

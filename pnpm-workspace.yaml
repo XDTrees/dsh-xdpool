@@ -1,6 +1,9 @@
 packages:
   - '.'
 
+autoInstallPeers: false
+
 allowBuilds:
   '@google/genai': false
   protobufjs: false
+  esbuild: true

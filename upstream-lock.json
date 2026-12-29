@@ -1,0 +1,199 @@
+{
+  "schemaVersion": 1,
+  "mirrorsDir": "../_upstreams",
+  "upstreams": {
+    "hub": {
+      "url": "https://github.com/iJetLi/dsh-providers-hub.git",
+      "mirrorDir": "hub",
+      "branch": "master",
+      "remoteRef": "refs/remotes/origin/master",
+      "commit": "75c33e8c33f8614f239cc089797c588ed8db3762",
+      "tag": "v0.3.0-rc.38",
+      "tagCommit": "75c33e8c33f8614f239cc089797c588ed8db3762",
+      "lineageAnchor": "345f0a07b22713c0ae189ca7d8b97ec4f64626c6",
+      "license": "MIT",
+      "buildCommand": "pnpm build:all"
+    },
+    "ofm": {
+      "url": "https://github.com/Ebony-Vinyl/dsh-our-free-model.git",
+      "mirrorDir": "ofm",
+      "branch": "main",
+      "remoteRef": "refs/remotes/origin/main",
+      "commit": "f129b04a09442b6ca5b4aecf0f263fdd97993ebc",
+      "tag": "v3.2.8",
+      "tagCommit": "c3905446d2ce4c44d5fa3c5d34aff2327843b8b8",
+      "cleanPackBaseCommit": "8d6db2f8724f59b8d1915f5cfcc49ad8dedbc219",
+      "license": "MIT core; includes GPL-3.0 / AGPL-3.0-only / Apache-2.0 third-party components — red-line paths are clean-room-only",
+      "licenseRedLinePaths": [
+        "src/o2a/",
+        "src/local-optimize.js",
+        "src/providers/registry.json",
+        "src/token-saver/",
+        "vendor/",
+        "LICENSES/"
+      ]
+    }
+  },
+  "cleanChannelPack": {
+    "upstream": "ofm",
+    "commit": "8d6db2f8724f59b8d1915f5cfcc49ad8dedbc219",
+    "referenceFirstVendorCommitInXdpool": "ef38c7952b38df2d162823cb6ac3c25124d60f55",
+    "referencePackGitBlob": "369f764bd82c0833ec81ce656f1456789aa5c7b0",
+    "referencePackBytes": 2881871,
+    "referencePackSha256": "18c7629f2e65c894b46e24e95b6dfa45397fa1f4490590a645c1e1058264daa9",
+    "sourceDir": "vendor/channel-pack/src",
+    "sourceTsconfig": "vendor/channel-pack/tsconfig.json",
+    "buildEsbuildVersion": "0.24.2",
+    "buildBundledDeps": {
+      "jose": "6.2.9",
+      "undici": "8.11.2"
+    },
+    "localBaselineAdjustments": [
+      "vendor/channel-pack/src/llm-register-compat.ts: inline FALLBACK_IMAGE_PRICING from ofm@8d6db2f src/image-pricing.js (MIT) to remove ../../../src/image-pricing.js cross-tree import",
+      "vendor/channel-pack/src/index.ts: type-only `as any` on Schema.dict(...).default({}) for schemastery >=3.18.4 .volatile() (runtime JS unchanged; shipped pack.js uses a defensive volatile IIFE migrated in later batches)",
+      "vendor/channel-pack/src/qoder-wasm.ts: type-only `as Uint8Array<ArrayBuffer>` cast on crypto.getRandomValues input (runtime JS unchanged)"
+    ]
+  },
+  "protocolRefs": {
+    "marvis-proxy": {
+      "repo": "yy158358/marvis-proxy",
+      "url": "https://github.com/yy158358/marvis-proxy",
+      "commit": "97f6fa4009a095a35a1e5ef4ab3d964c9ccca5c4"
+    },
+    "magpie-marvis": {
+      "repo": "facron2004/magpie-marvis",
+      "url": "https://github.com/facron2004/magpie-marvis",
+      "commit": "572ae59",
+      "mergeCommit": "5a12174",
+      "pr": 10
+    }
+  },
+  "skippedCommits": [
+    {
+      "upstream": "magpie-marvis",
+      "commit": "7093d1d",
+      "pr": 5,
+      "reason": "纯 JS 在线 qimei36 方案（PR #5），与 yy158358/marvis-proxy@97f6fa4 实测结论冲突"
+    },
+    {
+      "upstream": "magpie-marvis",
+      "commit": "364b6a0",
+      "pr": 8,
+      "reason": "纯 JS 在线 qimei36 方案（PR #8），与 yy158358/marvis-proxy@97f6fa4 实测结论冲突"
+    },
+    {
+      "upstream": "magpie-marvis",
+      "commit": "d391177",
+      "pr": 9,
+      "reason": "纯 JS 在线 qimei36 方案（PR #9），与 yy158358/marvis-proxy@97f6fa4 实测结论冲突"
+    },
+    {
+      "upstream": "hub",
+      "commit": "dc66211",
+      "reason": "src/marvis-qimei.ts 向 snowflake.qq.com/ola/v2 每请求在线现申请 qimei36（在线 qimei36 路线，跳过）"
+    },
+    {
+      "upstream": "hub",
+      "commit": "8010916",
+      "reason": "Marvis 4100406 旧身份句清洗路线（已被角色转换 + ply/lsf 打断 + HTTP 400 收口取代）"
+    },
+    {
+      "upstream": "hub",
+      "commit": "62f5b4c",
+      "reason": "Marvis 4100406 旧身份句清洗路线（同上）"
+    },
+    {
+      "upstream": "ofm",
+      "commit": "0388f8c6183d23958c1934d7a1a14dd506dcb7f3",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（ZCode 空确认三件套 1/3）：非基座 ofm@8d6db2f 祖先，依赖 consumeAnthropicSse 没有的 onPayload/allowJsonResponse，与既有 <3s 秒回空换号 + UTC+8 冷却策略冲突并耦合 noteKind，留后续专项评估"
+    },
+    {
+      "upstream": "ofm",
+      "commit": "5e623802229deb5026c88e83b43b5d20fd2f2fcb",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（ZCode 空确认三件套 2/3）：同组空确认不可重试判定改造，与 0388f8c6 / 9e6a370d 强耦合且反转现有空回换号策略，需连同 c45fb51f noteKind 架构整体拍板"
+    },
+    {
+      "upstream": "ofm",
+      "commit": "9e6a370d4bb82359f7f23b99b307daf6575f69d6",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（ZCode 空确认三件套 3/3）：将空确认归类为不可用而非配额，依赖 4 参 switchAccountOnQuota / 扩展信封回调，与现有 QUOTA_EXCEEDED 冷却契约冲突，留专项评估"
+    },
+    {
+      "upstream": "hub",
+      "commit": "bce04447d9ad6a99dac1bd5fdf3f435837f5b5d3",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（WB 11133 三档分流）：目标 historyCorruptFailure / 工具调用记录不完整 / src/token-estimate.ts 在 src 与 shipped 均为 0 或不存在，跨树依赖未 vendored"
+    },
+    {
+      "upstream": "hub",
+      "commit": "a783d35e601d2a2ce92d603209f3b43ef608b621",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（401/403 WWW-Authenticate 可行动文案）：只改未 vendored 的 buddy-compensation.ts（compensation-status 在 src/shipped 均为 0）并新增 www-authenticate.ts，补偿子系统未引入"
+    },
+    {
+      "upstream": "hub",
+      "commit": "52a269f4087284600a355b5864a383438e844766",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（同名 cordis 服务让位到 codearts-auth 命名空间）：用户明确暂缓项，涉及服务命名空间冲突处理，留后续统一评估"
+    },
+    {
+      "upstream": "ofm",
+      "commit": "da71c01901bd850aed1fb75e2c3804ae3fca3b73",
+      "decision": "deferred",
+      "recordedAt": "Step3-B4 (registered in Step4-B5)",
+      "reason": "暂缓（ofm ZCode 4.0 Start Plan 客户端契约）：用户明确暂缓的 ZCode 4.0 大版本契约改动，避免在迁移收尾阶段引入未经评估的客户端指纹变更"
+    }
+  ],
+  "policy": {
+    "cleanRoomOnlyLabel": "clean-room-only",
+    "licenseRedLineAction": "mark-and-exclude-from-auto-patch",
+    "baselineRecoveryNote": "B1 一次性从锁定的干净基线 commit ofm@8d6db2f 恢复 vendor/channel-pack/src（MIT）属于已拍板基座恢复；此后 upstream-sync 从 ofm 后续提交同步增量时，凡路径命中 upstreams.ofm.licenseRedLinePaths（含 vendor/、LICENSES/）一律标为 clean-room-only，禁止直接拷入补丁，须 clean-room 独立重写并人工审批。",
+    "skippedCommitFilter": "任何命中 skippedCommits.commit 前缀的提交在 diff 输出中默认排除出建议增量清单，并单列在 skippedFound 字段供审计",
+    "deferredCommitNote": "skippedCommits 中 decision 为 deferred 的条目为 B4 评审后暂缓（非永久拒绝），同样先排除出建议增量清单以免重复筛查；未来重启评估时先移除对应条目再显式 diff 审阅。"
+  },
+  "moduleMap": {
+    "marvis": {
+      "hub": ["src/marvis.ts", "src/marvis-adapter.ts", "src/marvis-auth.ts", "src/marvis-credits.ts", "src/marvis-device.ts", "src/marvis-messages.ts", "src/marvis-qimei.ts", "src/marvis-uskey.ts"],
+      "ofm": [],
+      "xdpool": ["src/marvis-upstream.ts", "src/marvis-protocol.ts", "src/marvis-refresh.ts", "src/marvis-device.ts", "src/marvis-local-uskey.ts"]
+    },
+    "account-pool": {
+      "hub": ["src/account-pool.ts"],
+      "ofm": ["src/accounts/core/selection.js", "src/accounts/core/queue.js"],
+      "xdpool": ["src/account-store.ts", "src/accounts.ts", "src/pack-accounts.ts", "vendor/channel-pack/src/account-pool.ts"]
+    },
+    "qoder": {
+      "hub": ["src/qoder-adapter.ts", "src/qoder-auth.ts", "src/qoder-credits.ts", "src/qoder-catalog.ts"],
+      "ofm": ["src/accounts/providers/qoder/adapter.js", "src/accounts/providers/qoder/product.js"],
+      "xdpool": ["vendor/channel-pack/src/qoder-adapter.ts", "vendor/channel-pack/src/qoder-auth.ts"]
+    },
+    "buddy": {
+      "hub": ["src/buddy-adapter.ts", "src/buddy-auth.ts"],
+      "ofm": [],
+      "xdpool": ["vendor/channel-pack/src/buddy-auth.ts", "vendor/channel-pack/src/buddy-adapter.ts"]
+    },
+    "store": {
+      "hub": ["src/jet-hub-store.ts"],
+      "ofm": ["src/accounts/core/index-store.js", "src/store.js"],
+      "xdpool": ["vendor/channel-pack/src/channel-pack-store.ts"]
+    },
+    "trae": {
+      "hub": ["src/trae-adapter.ts", "src/trae-errors.ts", "src/trae-agent-task.ts"],
+      "ofm": ["src/accounts/providers/trae/adapter.js", "src/accounts/providers/trae/product.js"],
+      "xdpool": ["vendor/channel-pack/src/trae-adapter.ts", "vendor/channel-pack/src/trae-errors.ts"]
+    },
+    "refresh": {
+      "hub": ["src/refresh.ts", "src/refresh-scheduler.ts"],
+      "ofm": [],
+      "xdpool": ["src/marvis-refresh.ts", "vendor/channel-pack/src/refresh.ts"]
+    }
+  }
+}

@@ -9,10 +9,10 @@ import {
 import { marvisChat } from '../src/marvis-upstream.ts'
 
 /**
- * 首行改写。
+ * 首行改写与 4100406 行为边界。
  *
- * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`；换首行重发才能过。
- * 这里守三件事：改哪一行、改完之后长什么样、以及什么时候**不**该重发。
+ * 4100406 是上游网关对请求形状的拒绝（与首句是否含「身份词」无关），不做首行兜底重发。
+ * 这里守三件事：显式 `always` 时改哪一行、改完之后长什么样、以及 `off`/`blocked` 不改写不重发。
  */
 
 const account = {
@@ -113,34 +113,32 @@ describe('rewriting the first line', () => {
   })
 })
 
-describe('recovering from 4100406', () => {
-  it('rewrites and resends ONCE, with a freshly signed identity', async () => {
+describe('4100406 no longer triggers first-line rewrite resend', () => {
+  it('converts system to user on the wire and never resends on 4100406 even in blocked mode', async () => {
     const calls = recordFetch([
       new Response(INVALID, { status: 403 }),
       new Response(SSE_OK, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
     ])
 
-    const result = await marvisChat({
+    const error = await marvisChat({
       account,
       model: 'main-auto',
       messages: [{ role: 'user', content: 'hi' }],
       system: 'You are an AI agent powered by DeepSeek Harness.\nbe brief',
       firstLine: { mode: 'blocked', text: "You are Marvis, Tencent's AI assistant." },
       signal: new AbortController().signal,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as { status?: number }).status).toBe(400)
+    expect((error as { kind?: string }).kind).toBe('invalid_request')
+    expect((error as Error).message).not.toContain('更普通的开场白')
+    expect(calls).toHaveLength(1)
+    const first = JSON.parse(calls[0]!.body) as { messages: { role: string; content: string }[] }
+    expect(first.messages[0]).toEqual({
+      role: 'user',
+      content: 'You are an AI agent powered by DeepSeek Harness.\nbe brief',
     })
-
-    expect(result.text).toBe('ok')
-    expect(calls).toHaveLength(2)
-
-    const first = JSON.parse(calls[0]!.body) as { messages: { content: string }[] }
-    const second = JSON.parse(calls[1]!.body) as { messages: { content: string }[] }
-    expect(first.messages[0]?.content).toContain('DeepSeek Harness')
-    // 重发那次的首行已经换成兜底句，第二行原样保留。
-    expect(second.messages[0]?.content).toBe("You are Marvis, Tencent's AI assistant.\nbe brief")
-
-    // 换了首行就是换了请求：context 重建，uskey 与 requestid 都必须是新的。
-    expect(calls[1]!.headers['Marvis-Response-ID']).not.toBe(calls[0]!.headers['Marvis-Response-ID'])
-    expect(calls[1]!.headers['Ual-Access-MarvisExt']).not.toBe(calls[0]!.headers['Ual-Access-MarvisExt'])
   })
 
   it('never retries 4100404 — a different first line cannot fix a rejected uskey', async () => {
@@ -169,7 +167,7 @@ describe('recovering from 4100406', () => {
     expect(calls).toHaveLength(1)
   })
 
-  it('rewrites the first request in always mode, and does not resend the same text', async () => {
+  it('still honors explicit legacy always rewrite on the first request, without resending', async () => {
     const calls = recordFetch([
       new Response(INVALID, { status: 403 }),
     ])
@@ -181,9 +179,35 @@ describe('recovering from 4100406', () => {
       firstLine: { mode: 'always', text: 'You are Marvis, Tencent assistant.' },
       signal: new AbortController().signal,
     })).rejects.toThrow(/4100406/u)
-    // 第一次就已经是替换后的文本；再发一次同一句属于白打一次请求，所以只发一次。
     expect(calls).toHaveLength(1)
-    const first = JSON.parse(calls[0]!.body) as { messages: { content: string }[] }
+    const first = JSON.parse(calls[0]!.body) as { messages: { role: string; content: string }[] }
+    expect(first.messages[0]?.role).toBe('user')
     expect(first.messages[0]?.content).toBe('You are Marvis, Tencent assistant.\nbe brief')
+  })
+
+  it('reports the unified 4100406 diagnostic without "change the sentence" advice in always mode', async () => {
+    const calls = recordFetch([new Response(INVALID, { status: 403 })])
+    const error = await marvisChat({
+      account,
+      model: 'main-auto',
+      messages: [{ role: 'user', content: 'hi' }],
+      system: 'You are an AI agent powered by DeepSeek Harness.\nbe brief',
+      firstLine: { mode: 'always', text: "You are Marvis, Tencent's AI assistant." },
+      signal: new AbortController().signal,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as { status?: number }).status).toBe(400)
+    expect((error as { code?: string }).code).toBe('4100406')
+    expect((error as { kind?: string }).kind).toBe('invalid_request')
+    const message = (error as Error).message
+    expect(message).toContain('4100406')
+    expect(message).toContain('诊断：')
+    expect(message).toContain('未自动重发')
+    expect(message).toContain('未触发风控冷却')
+    expect(message).not.toContain('换一句')
+    expect(message).not.toContain('身份词')
+    expect(message).not.toContain('不含任何 agent')
+    expect(calls).toHaveLength(1)
   })
 })
