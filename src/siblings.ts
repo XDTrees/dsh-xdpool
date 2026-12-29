@@ -76,3 +76,26 @@ export function paidAlternativeFor(
   if (model.multiplier !== 0) return undefined
   return paidSiblingOf(model, models)
 }
+
+/**
+ * Every id in `model`'s family: its own, plus the ids of the rows that share its
+ * display name.
+ *
+ * Same family key as `paidSiblingOf` — the display name — because that is how the
+ * gateway groups a product line (`hy3` / `hy3-x`, `deepseek-v4.1-flash` /
+ * `deepseek-v4.1-flash-sg`). Used by the catalogue to keep a whole family on
+ * screen when the user has only ticked one of its rows: the rows differ in price,
+ * not in model, so hiding the rest reads as "my model disappeared".
+ */
+export function familyIdsOf(
+  model: { id: string; name: string },
+  models: readonly SiblingModel[],
+): string[] {
+  const ids = [model.id]
+  for (const candidate of models) {
+    if (candidate.id === model.id) continue
+    if (candidate.name !== model.name) continue
+    ids.push(candidate.id)
+  }
+  return ids
+}
