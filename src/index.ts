@@ -279,7 +279,7 @@ export {
   isAutomationJobKind, isFireHour,
   type AutomationLedger, type AutomationRunSummary, type AutomationStatus, type SchedulerLogger,
 } from './scheduler.ts'
-import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion, type WorkBuddyResourceRow } from './upstream.ts'
+import { regionOf, WorkBuddyUpstreamClient, type WorkBuddyRegion, type WorkBuddyResourceRow, type WorkBuddyUpstreamModel } from './upstream.ts'
 import { createMeterGate, readSpendReport, SPEND_MAX_DAYS, spendDayKey, type SpendReport } from './spend-report.ts'
 import {
   keepFromFor,
@@ -1183,16 +1183,40 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     const regions = {} as Record<WorkBuddyRegion, { source: 'live' | 'fallback'; models: number; error?: string }>
     for (const region of ['cn', 'global'] as const) {
       try {
-        const credential = accounts.find(account => regionOf(account.credential.domain) === region)?.credential
-        if (credential === undefined) {
+        // 同一个区里的**每个**号都问一遍，再按 id 取并集。
+        //
+        // 只问第一个号（原来的写法）有个具体后果：一条产品线带不带免费档，
+        // 不同号看到的不一样（灰度与套餐差异），先挑到的那个号没有免费行，
+        // 整个区的列表就少一行，用户会以为插件把免费模型弄丢了。并集同时也
+        // 让「一个号挂了」只损失它自己的视角，而不是整个区的列表。
+        const credentials = accounts
+          .filter(account => regionOf(account.credential.domain) === region)
+          .map(account => account.credential)
+        if (credentials.length === 0) {
           ctx.logger.info?.(`dsh-xdpool: no ${region} account yet; keeping the static ${region} catalog`)
           regions[region] = { source: 'fallback', models: core.catalogs[region].current().length }
           continue
         }
-        const models = await core.client.fetchModels(credential)
-        core.catalogs[region].updateFromUpstream(models)
-        ctx.logger.info?.(`dsh-xdpool: ${region} catalog seeded with ${models.length} model(s)`)
-        regions[region] = { source: 'live', models: models.length }
+        const seen = new Set<string>()
+        const merged: WorkBuddyUpstreamModel[] = []
+        let lastError: unknown
+        for (const credential of credentials) {
+          try {
+            for (const model of await core.client.fetchModels(credential)) {
+              if (seen.has(model.id)) continue
+              seen.add(model.id)
+              merged.push(model)
+            }
+          } catch (error: unknown) {
+            lastError = error
+          }
+        }
+        if (merged.length === 0) throw lastError ?? new Error('every account returned an empty model list')
+        core.catalogs[region].updateFromUpstream(merged)
+        ctx.logger.info?.(
+          `dsh-xdpool: ${region} catalog seeded with ${merged.length} model(s) from ${credentials.length} account(s)`,
+        )
+        regions[region] = { source: 'live', models: merged.length }
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error)
         core.catalogs[region].noteFetchFailure(message)
