@@ -146,6 +146,42 @@ export interface WorkBuddyCredential {
 }
 
 /**
+ * 提前续期的上限：最多提前五天（移植自 dsh-workbuddy-account 的「自动延期」）。
+ *
+ * 上游的 access token 寿命通常是几天到几十天。固定只提前五分钟续，等于把
+ * 「凭据在某次长时间空闲里过期」交给运气：池子按需取号，一个不常被抽到的
+ * 账号可以几小时不发一次请求，等它被抽到时 token 早已过期，请求先撞一次
+ * 401 才触发续期——而 401 在账单侧会被读成「登录态被拒」，进而把账号标死
+ * 30 分钟。提前量按寿命比例给，就是把这类「用的时候才发现过期」提前到
+ * 「还没轮到它就续好了」。
+ */
+export const RENEWAL_LEAD_CAP_MS = 5 * 24 * 60 * 60 * 1000
+
+/**
+ * 一个凭据此刻该提前多久续期。
+ *
+ * 规则与 `dsh-workbuddy-account` 一致：**剩余寿命的四分之一，封顶五天，下限
+ * 是原本的固定提前量**（默认五分钟）。寿命优先用上游签发的
+ * `lastRefreshAtMs` 推算；桌面端没写过这个字段时退化成「从此刻算起的剩余时间」，
+ * 只会更保守（续得更早一点），不会漏续。
+ *
+ * 到期时间未知（`expiresAtMs <= 0`）时仍按 `floorMs` 处理：调用方那边的语义是
+ * 「必须探测一次」，这里不改变它。
+ */
+export function renewalLeadMs(
+  credential: Pick<WorkBuddyCredential, 'expiresAtMs' | 'lastRefreshAtMs'>,
+  now: number,
+  floorMs: number,
+): number {
+  if (credential.expiresAtMs <= 0) return floorMs
+  const issued = credential.lastRefreshAtMs ?? 0
+  const lifetime = issued > 0 ? credential.expiresAtMs - issued : credential.expiresAtMs - now
+  if (!(lifetime > 0)) return floorMs
+  const quarter = Math.floor(lifetime / 4)
+  return Math.max(floorMs, Math.min(RENEWAL_LEAD_CAP_MS, quarter))
+}
+
+/**
  * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
  *
  * `purgedAt` marks a TOMBSTONE: the account was purged, its credential is gone,
@@ -2205,7 +2241,7 @@ export class WorkBuddyAccountPool {
      */
     if (isChannelPackSource(account.credential.sourcePath)
       && account.credential.expiresAtMs > 0
-      && account.credential.expiresAtMs <= now + this.refreshMarginMs) {
+      && account.credential.expiresAtMs <= now + renewalLeadMs(account.credential, now, this.refreshMarginMs)) {
       return
     }
     if (this.expiryWarmInflight.has(accountId)) return
@@ -3275,7 +3311,8 @@ export class WorkBuddyAccountPool {
        * (`expiresAtMs <= 0`) is still probed: nothing proves it is stale.
        */
       const credential = account.credential
-      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= Date.now() + this.refreshMarginMs) {
+      if (credential.expiresAtMs > 0
+        && credential.expiresAtMs <= Date.now() + renewalLeadMs(credential, Date.now(), this.refreshMarginMs)) {
         return { kind: 'externally-managed' }
       }
       return { kind: 'ok', credential: account.credential }
@@ -3309,7 +3346,8 @@ export class WorkBuddyAccountPool {
     }
     if (this.client === undefined) return 'ok'
     const credential = account.credential
-    const expiring = credential.expiresAtMs <= 0 || credential.expiresAtMs <= Date.now() + this.refreshMarginMs
+    const expiring = credential.expiresAtMs <= 0
+      || credential.expiresAtMs <= Date.now() + renewalLeadMs(credential, Date.now(), this.refreshMarginMs)
     if (!expiring && !force) return 'ok'
     /**
      * A revoked refresh token is never spent again — not after a restart, not

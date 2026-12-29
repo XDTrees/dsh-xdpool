@@ -202,6 +202,25 @@ export class WorkBuddyCatalog {
   }
 
   /**
+   * 展示名去掉 {@link catalogFromUpstream} 追加的「（2）」编号，得到家族键。
+   *
+   * 上游把一条产品线报成**同名多行**（免费一档、付费一档，各自独立限流）。
+   * 挑模型的人眼里那是「同一个模型」，只有 id 与价格不同；所以启用判断也按
+   * 家族来算，否则「勾了 Hy4.1 flash（2）」会把「Hy4.1 flash（1）」当成没勾
+   * 而整行藏掉 —— 用户看到的是自己明明勾过的模型在刷新后消失了（issue: 刷新
+   * 模型列表后免费那条不见了）。
+   */
+  private enabledFamilies(allow: ReadonlySet<string> | undefined): ReadonlySet<string> | undefined {
+    if (allow === undefined) return undefined
+    const families = new Set<string>()
+    for (const model of this.models) {
+      const key = familyKeyOf(model.name)
+      if (key !== undefined && allow.has(model.id)) families.add(key)
+    }
+    return families
+  }
+
+  /**
    * The models DSH should actually offer, after applying the user's selection:
    * disabled models are dropped, the image lists decide image support and a
    * per-model budget caps the advertised window.
@@ -261,8 +280,17 @@ export class WorkBuddyCatalog {
     const images = this.selection.imageModelIds
     const offList = this.selection.imageOffModelIds
     const budgets = this.selection.contextBudgets
+    /*
+     * 家族级启用：勾中家族里的任意一行，整族都算启用。
+     *
+     * 免费行与付费行是两条独立限流的记录，但它们共用同一个展示名；挑模型的人
+     * 不会把「（1）」「（2）」当成两个模型，也不会理解为什么勾了一个另一个就
+     * 消失。按家族判定同时也让「免费那条被限就换付费那条」这条路走得通。
+     */
+    const families = this.enabledFamilies(allow)
     return sortFreeFirst(this.models
-      .filter(model => allow === undefined || allow.has(model.id))
+      .filter(model => allow === undefined || allow.has(model.id)
+        || familyMember(families, model.name))
       .map(model => {
         const next = { ...model }
         /*
@@ -497,6 +525,27 @@ export function mergeModelSelection(held: ModelSelection, next: ModelSelection):
  * is smaller than silently dropping the attachment.
  */
 const KNOWN_VISION_MODEL_IDS: ReadonlySet<string> = new Set(['kimi-k3.2-flash'])
+
+/**
+ * 展示名去掉「（2）」这类编号后的家族键；名字里**没有**编号时返回 undefined。
+ *
+ * 只有被 {@link catalogFromUpstream} 编过号的行才算同一个家族的一端。没有编号
+ * 的原始展示名不构成家族：`hy3` 与 `hy3-x` 是同一个模型的两种写法（别名），
+ * 它们共用展示名但**不是**两条独立计费的行，把别名拉进家族只会让聊天框里多出
+ * 一条重复的模型。判据是「编号存在」，不是「名字相同」。
+ */
+export function familyKeyOf(name: string): string | undefined {
+  const match = /（\d+）\s*$/u.exec(name)
+  if (match === null) return undefined
+  return name.slice(0, match.index).trim()
+}
+
+/** 该行是否属于某个「已启用家族」（见 {@link familyKeyOf}）。 */
+function familyMember(families: ReadonlySet<string> | undefined, name: string): boolean {
+  if (families === undefined) return false
+  const key = familyKeyOf(name)
+  return key !== undefined && families.has(key)
+}
 
 /** Convert one upstream catalog entry into the plugin's model-info shape. */
 export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
