@@ -214,7 +214,8 @@ export class WorkBuddyCatalog {
     if (allow === undefined) return undefined
     const families = new Set<string>()
     for (const model of this.models) {
-      if (allow.has(model.id)) families.add(familyKeyOf(model.name))
+      const key = familyKeyOf(model.name)
+      if (key !== undefined && allow.has(model.id)) families.add(key)
     }
     return families
   }
@@ -289,7 +290,7 @@ export class WorkBuddyCatalog {
     const families = this.enabledFamilies(allow)
     return sortFreeFirst(this.models
       .filter(model => allow === undefined || allow.has(model.id)
-        || (families !== undefined && families.has(familyKeyOf(model.name))))
+        || familyMember(families, model.name))
       .map(model => {
         const next = { ...model }
         /*
@@ -526,13 +527,24 @@ export function mergeModelSelection(held: ModelSelection, next: ModelSelection):
 const KNOWN_VISION_MODEL_IDS: ReadonlySet<string> = new Set(['kimi-k3.2-flash'])
 
 /**
- * 展示名去掉「（2）」这类编号后的家族键。
+ * 展示名去掉「（2）」这类编号后的家族键；名字里**没有**编号时返回 undefined。
  *
- * `catalogFromUpstream` 只给**重名**的行追加编号，所以去掉编号就等于回到上游
- * 原本的展示名 —— 家族判断与 {@link paidSiblingOf} 用的是同一个键。
+ * 只有被 {@link catalogFromUpstream} 编过号的行才算同一个家族的一端。没有编号
+ * 的原始展示名不构成家族：`hy3` 与 `hy3-x` 是同一个模型的两种写法（别名），
+ * 它们共用展示名但**不是**两条独立计费的行，把别名拉进家族只会让聊天框里多出
+ * 一条重复的模型。判据是「编号存在」，不是「名字相同」。
  */
-export function familyKeyOf(name: string): string {
-  return name.replace(/（\d+）\s*$/u, '').trim()
+export function familyKeyOf(name: string): string | undefined {
+  const match = /（\d+）\s*$/u.exec(name)
+  if (match === null) return undefined
+  return name.slice(0, match.index).trim()
+}
+
+/** 该行是否属于某个「已启用家族」（见 {@link familyKeyOf}）。 */
+function familyMember(families: ReadonlySet<string> | undefined, name: string): boolean {
+  if (families === undefined) return false
+  const key = familyKeyOf(name)
+  return key !== undefined && families.has(key)
 }
 
 /** Convert one upstream catalog entry into the plugin's model-info shape. */

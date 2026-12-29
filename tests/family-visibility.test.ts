@@ -26,10 +26,18 @@ function catalogWith(enabledModelIds: string[]) {
 }
 
 describe('familyKeyOf', () => {
-  it('去掉编号，保留原名', () => {
+  it('带编号才算家族成员，去掉编号保留原名', () => {
     expect(familyKeyOf('Hy4.1 flash（2）')).toBe('Hy4.1 flash')
-    expect(familyKeyOf('Hy4.1 flash')).toBe('Hy4.1 flash')
     expect(familyKeyOf('Hy4.1 flash（12）  ')).toBe('Hy4.1 flash')
+    /*
+     * 没有编号的原始展示名不构成家族。
+     *
+     * `hy3` / `hy3-x` 这种同名的别名行共用展示名，但它们不是两条独立计费的
+     * 记录；把「名字相同」当家族键会让别名行被一并列出，聊天框里多出一条重复
+     * 模型（tests/gateway-model-listing.test.ts 直接断言了这一点）。
+     */
+    expect(familyKeyOf('Hy4.1 flash')).toBeUndefined()
+    expect(familyKeyOf('Hy3')).toBeUndefined()
   })
 })
 
