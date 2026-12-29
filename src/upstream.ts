@@ -13,6 +13,7 @@
  */
 
 import type { WorkBuddyCredential } from './accounts.ts'
+import { virtualDeviceHeaders } from './virtual-device.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
@@ -685,6 +686,14 @@ function commonHeaders(credential: WorkBuddyCredential): Record<string, string> 
     'Origin': originReferer(credential),
     'Referer': `${originReferer(credential)}/`,
     'User-Agent': clientUserAgent(credential),
+    /*
+     * 一个账号一台「机器」。
+     *
+     * 池子的多个账号如果共用一份 UA 与一个写死的 device id，上游看到的是同一台
+     * 机器登录了十几个账号——最典型的风控关联信号，一个被限会带着整串一起限。
+     * 这些头由账号身份派生（见 virtual-device.ts），跨重启稳定，不落盘。
+     */
+    ...virtualDeviceHeaders(credential),
   }
 }
 
