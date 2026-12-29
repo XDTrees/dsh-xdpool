@@ -21,6 +21,7 @@ import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
 import { compactWithSummary, estimateMessagesTokens, hardTruncate, type ChatMessage } from './context-budget.ts'
 import { noRetryHeadersFor } from './retry-headers.ts'
+import { bodyBytesOf, ConcurrencyGate, POOL_BUSY_CODE, PoolBusyError } from './concurrency-gate.ts'
 import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog } from './aggregate.ts'
 import { parseProviderModelId } from './providers.ts'
 import {
@@ -112,6 +113,14 @@ export const POOL_MODEL_PREFIX = 'buddy:'
  * channel ids the pool already covers instead of each keeping its own list.
  */
 export const POOL_LANE_CHANNEL_ID = 'buddy'
+/**
+ * 池级并发闸门：一个进程一份，跨请求共享。
+ *
+ * 放在模块级而不是每个 server 一份：shim 可能被重装（热重载、测试里多次
+ * `createShim`），但「此刻有几个请求压在这个号上」是进程事实，不是 server 事实。
+ * 重建闸门等于把在飞计数清零，同一个号又会被放进来一批请求——正是它要防的事。
+ */
+const poolGate = new ConcurrencyGate()
 /**
  * Prefixes reserved for lane routing. A channel must not be listed under one of
  * these, because its rows would then be indistinguishable from the lane that
@@ -1873,9 +1882,31 @@ function withBareModelId(raw: string, modelId: string): string {
     const usageContext: UsageContext | undefined = usageRecorder === undefined
       ? undefined
       : { recorder: usageRecorder, region: region ?? 'cn', model: modelId ?? '(none)', turnId }
+    // 大请求体单飞（见 concurrency-gate.ts）。小请求不占位，直接放行。
+    //
+    // 只拦「上游会因体量断连」这一档：好几个长上下文请求同时进来时，上游不是
+    // 回 429，而是直接 reset 连接，重试同样会被 reset，用户看到的是「换个号
+    // 也不行」。所以这里宁可让第二个大请求排队，也不让它打到上游。
+    let releaseBodySlot: (() => void) | undefined
+    try {
+      releaseBodySlot = await poolGate.acquireBodySlot(bodyBytesOf(poolRaw), controller.signal)
+    } catch (error: unknown) {
+      if (!(error instanceof PoolBusyError)) throw error
+      res.setHeader('x-should-retry', 'false')
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))))
+      writeOpenAIError(res, 503, POOL_BUSY_CODE, error.message)
+      return
+    }
+    try {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (controller.signal.aborted) return
       const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)
+      // 每账号在飞上限：同一个号的第 N+1 个请求在这里排队等空位，而不是一起
+      // 打到上游被判并发超限（那时池子会把整个号冷却掉，白白损失一条通道）。
+      const releaseAccountSlot = account === undefined
+        ? undefined
+        : await poolGate.acquireAccountSlot(account.id, controller.signal)
+      try {
       if (account === undefined) {
         // Ask the POOL why, instead of inferring it from this request alone.
         //
@@ -2099,6 +2130,12 @@ function withBareModelId(raw: string, modelId: string): string {
         `dsh-xdpool: ${account.label} rate-limited on ${modelId ?? '(no model)'} ` +
           `(attempt ${attempt + 1}/${maxAttempts}); rotating`,
       )
+      } finally {
+        releaseAccountSlot?.()
+      }
+    }
+    } finally {
+      releaseBodySlot?.()
     }
     if (last === undefined) {
       recordDecision({ model: `WorkBuddy ${region === 'global' ? '国际版' : '国内版'}`, steps: poolSteps })
