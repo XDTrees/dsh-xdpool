@@ -65,15 +65,18 @@ function installFakeBeacon(): void {
 
 describe('the stored disable list is always a decidable set', () => {
   it('trims, de-duplicates and drops ids the catalogue cannot serve', () => {
-    expect(normalizeMarvisDisabledModels([' gpt-5.4 ', 'gpt-5.4', 'claude-opus-4-6']))
-      .toEqual(['gpt-5.4', 'claude-opus-4-6'])
-    // 旧槽位改名后留在设置里的 id：留着只会让「全开」越点越乱。
+    expect(normalizeMarvisDisabledModels([' hy4-flash ', 'hy4-flash', 'venus-vision-llm']))
+      .toEqual(['hy4-flash', 'venus-vision-llm'])
+    // 旧槽位改名后留在设置里的 id：归一映射到现役槽位，否则留着只会让「全开」越点越乱；
+    // 没有现役槽位的老 id 丢弃。
+    expect(normalizeMarvisDisabledModels(['deepseek-v4-pro-external']))
+      .toEqual(['deepseek-v4.1-flash-external'])
     expect(normalizeMarvisDisabledModels(['main-auto', 'retired-slot-2025'])).toEqual(['main-auto'])
     expect(normalizeMarvisDisabledModels([])).toEqual([])
     expect(normalizeMarvisDisabledModels(undefined)).toEqual([])
-    expect(normalizeMarvisDisabledModels('gpt-5.4')).toEqual(['gpt-5.4'])
+    expect(normalizeMarvisDisabledModels('hy4-flash')).toEqual(['hy4-flash'])
     expect(normalizeMarvisDisabledModels([1, null, {}, 'hunyuan-turbos-vision']))
-      .toEqual(['hunyuan-turbos-vision'])
+      .toEqual(['HY-Vision-2.0-instruct'])
   })
 
   it('never grows past the catalogue it describes', () => {
@@ -85,12 +88,20 @@ describe('the stored disable list is always a decidable set', () => {
 
 describe('the picker is narrowed, not just decorated', () => {
   it('drops every disabled row from listModels', async () => {
-    const models = await adapter(['gpt-5.4', 'claude-opus-4-6']).listModels('marvis')
+    const models = await adapter(['hy4-flash', 'venus-vision-llm']).listModels('marvis')
     const ids = models.map(model => model.id)
-    expect(ids).not.toContain('gpt-5.4')
-    expect(ids).not.toContain('claude-opus-4-6')
+    expect(ids).not.toContain('hy4-flash')
+    expect(ids).not.toContain('venus-vision-llm')
     expect(ids).toContain('main-auto')
     expect(ids).toHaveLength(MARVIS_MODELS.length - 2)
+  })
+
+  it('maps legacy stored ids onto their live slot in listModels', async () => {
+    const ids = (await adapter(['deepseek-v4-pro-external', 'hunyuan-turbos-vision']).listModels('marvis'))
+      .map(model => model.id)
+    expect(ids).not.toContain('deepseek-v4.1-flash-external')
+    expect(ids).not.toContain('HY-Vision-2.0-instruct')
+    expect(ids).toContain('main-auto')
   })
 
   it('publishes the whole roster when nothing is switched off', async () => {
@@ -113,8 +124,8 @@ describe('a stale selection cannot reach the upstream', () => {
     const fetchStub = vi.fn()
     vi.stubGlobal('fetch', fetchStub)
     try {
-      const stream = adapter(['gpt-5.4']).stream({
-        model: 'gpt-5.4',
+      const stream = adapter(['hy4-flash']).stream({
+        model: 'hy4-flash',
         messages: [{ role: 'user', content: 'hi' }],
       })
       const failure = await stream.next().then(
@@ -138,7 +149,7 @@ describe('a stale selection cannot reach the upstream', () => {
     vi.stubGlobal('fetch', fetchStub)
     installFakeBeacon()
     try {
-      const stream = adapter(['gpt-5.4']).stream({
+      const stream = adapter(['hy4-flash']).stream({
         model: 'main-auto',
         messages: [{ role: 'user', content: 'hi' }],
       })
@@ -150,16 +161,51 @@ describe('a stale selection cannot reach the upstream', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('refuses a legacy model id when its legacy slot is disabled and sends the canonical id otherwise', async () => {
+    const fetchStub = vi.fn()
+    vi.stubGlobal('fetch', fetchStub)
+    try {
+      const stream = adapter(['deepseek-v4-pro-external']).stream({
+        model: 'deepseek-v4-pro-external',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      const failure = await stream.next().then(() => undefined, (error: unknown) => error)
+      expect((failure as Error).message).toContain('在 Marvis 卡片上被关闭')
+      expect(fetchStub).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    let capturedBody: Record<string, unknown> | undefined
+    const wireFetch = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      throw new Error('stop-here')
+    })
+    vi.stubGlobal('fetch', wireFetch)
+    installFakeBeacon()
+    try {
+      const stream = adapter([]).stream({
+        model: 'deepseek-v4-pro-external',
+        messages: [{ role: 'user', content: 'hi' }],
+      })
+      await stream.next().catch(() => undefined)
+      expect(capturedBody?.['model']).toBe('deepseek-v4.1-flash-external')
+    } finally {
+      setMarvisBeaconLoaderForTesting(null)
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('the choice lives in the host, so a restart keeps it', () => {
   it('reads the same list back after a settings round-trip', async () => {
     // 卡片 POST 一次 → 路由归一化 → 写设置 → 宿主重启后 `current()` 再读出来。
-    const persisted = normalizeMarvisDisabledModels(['gpt-5.4'])
+    const persisted = normalizeMarvisDisabledModels(['hy4-flash'])
     const reloaded = normalizeMarvisDisabledModels(JSON.parse(JSON.stringify(persisted)))
-    expect(reloaded).toEqual(['gpt-5.4'])
+    expect(reloaded).toEqual(['hy4-flash'])
     const models = await adapter(reloaded).listModels('marvis')
-    expect(models.map(model => model.id)).not.toContain('gpt-5.4')
+    expect(models.map(model => model.id)).not.toContain('hy4-flash')
     expect(models).toHaveLength(MARVIS_MODELS.length - 1)
   })
 

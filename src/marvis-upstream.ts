@@ -661,17 +661,118 @@ export function convertMarvisSystemMessagesToUser(
 /**
  * 上游内容过滤会对 user 文本做去空白/零宽后子串匹配 `ply` / `lsf`（不区分大小写、
  * 无词边界，`reply` / `pixels from` 也会命中）。在首字母后插 U+2060 打断即可放行。
- * 字符类刻意不含 U+2060（仅 `\s\u200B-\u200D`），保证已插入 U+2060 的文本再次执行时不会重复追加。
+ *
+ * 这里只匹配**连续**的目标词，或词内夹零宽字符（`\u200B-\u200D`），不再把普通空白算进去：
+ * 旧正则的 `[\s\u200B-\u200D]*` 会把 `edit calls for changes` 里的 `ls f`、`tools from` 里的
+ * `ls f` 和 `p l y` 当成跨词命中，既多插了无意义字符，也干扰对命中原因的归因。
+ * 字符类刻意不含 U+2060，保证已插入 U+2060 的文本再次执行时不会重复追加。
  */
-const MARVIS_FILTER_PATTERN = /p[\s\u200B-\u200D]*l[\s\u200B-\u200D]*y|l[\s\u200B-\u200D]*s[\s\u200B-\u200D]*f/giu
+const MARVIS_FILTER_PATTERN = /p[\u200B-\u200D]*l[\u200B-\u200D]*y|l[\u200B-\u200D]*s[\u200B-\u200D]*f/giu
 
-export function breakMarvisFilterText(text: string): { text: string; breaks: number } {
+/** Whether a hit sits inside a code identifier (e.g. `apply_patch`); never insert zero-width chars there. */
+function isProtectedMarvisFilterIdentifier(text: string, start: number, end: number): boolean {
+  let wordStart = start
+  let wordEnd = end
+  while (wordStart > 0 && /[A-Za-z0-9_]/.test(text[wordStart - 1] ?? '')) wordStart -= 1
+  while (wordEnd < text.length && /[A-Za-z0-9_]/.test(text[wordEnd] ?? '')) wordEnd += 1
+  const token = text.slice(wordStart, wordEnd)
+  // Any underscore identifier (including `apply_patch`, the SDK tool name the model must copy
+  // verbatim) is left untouched; single words like `reply` / `lsf` are still broken.
+  return token.includes('_')
+}
+
+function breakMarvisFilterSegment(text: string): { text: string; breaks: number } {
   let breaks = 0
-  const next = text.replace(MARVIS_FILTER_PATTERN, (m) => {
+  const next = text.replace(MARVIS_FILTER_PATTERN, (match: string, offset: number) => {
+    if (isProtectedMarvisFilterIdentifier(text, offset, offset + match.length)) return match
     breaks += 1
-    return m[0] + '\u2060' + m.slice(1)
+    return match[0] + '\u2060' + match.slice(1)
   })
   return { text: next, breaks }
+}
+
+/**
+ * Insert U+2060 into `ply` / `lsf` hits in plain text, but skip fenced code blocks, inline code
+ * spans, and underscore identifiers (`apply_patch`, SDK names) so copied SDK snippets stay valid.
+ */
+export function breakMarvisFilterText(text: string): { text: string; breaks: number } {
+  let out = ''
+  let breaks = 0
+  let i = 0
+  const n = text.length
+  const appendPlain = (segment: string): void => {
+    if (segment === '') return
+    const r = breakMarvisFilterSegment(segment)
+    breaks += r.breaks
+    out += r.text
+  }
+  const findFence = (lineStart: number): { start: number; char: string; len: number } | undefined => {
+    let p = lineStart
+    while (p < n && (text[p] === ' ' || text[p] === '\t')) p += 1
+    if (p >= n) return undefined
+    const char = text[p]
+    if (char !== '`' && char !== '~') return undefined
+    let len = 0
+    while (text[p + len] === char) len += 1
+    if (len < 3) return undefined
+    return { start: p, char, len }
+  }
+  while (i < n) {
+    const atLineStart = i === 0 || text[i - 1] === '\n'
+    if (atLineStart) {
+      const fence = findFence(i)
+      if (fence !== undefined) {
+        out += text.slice(i, fence.start)
+        const fenceText = fence.char.repeat(fence.len)
+        const openingLineEnd = text.indexOf('\n', fence.start)
+        let closeEnd = n
+        if (openingLineEnd !== -1) {
+          let pos = openingLineEnd + 1
+          while (pos < n) {
+            const lineEnd = text.indexOf('\n', pos)
+            const end = lineEnd === -1 ? n : lineEnd
+            const line = text.slice(pos, end)
+            if (line.trimStart().startsWith(fenceText)) {
+              closeEnd = lineEnd === -1 ? n : lineEnd + 1
+              break
+            }
+            pos = lineEnd === -1 ? n : lineEnd + 1
+          }
+        }
+        out += text.slice(fence.start, closeEnd)
+        i = closeEnd
+        continue
+      }
+    }
+    if (text[i] === '`') {
+      let run = 0
+      while (i + run < n && text[i + run] === '`') run += 1
+      const ticks = '`'.repeat(run)
+      const close = text.indexOf(ticks, i + run)
+      if (close !== -1) {
+        out += text.slice(i, close + run)
+        i = close + run
+        continue
+      }
+      out += text.slice(i, i + run)
+      i += run
+      continue
+    }
+    let j = i
+    while (j < n) {
+      if (text[j] === '`') break
+      if (j > 0 && text[j - 1] === '\n' && findFence(j) !== undefined) break
+      j += 1
+    }
+    if (j === i) {
+      out += text[i]
+      i += 1
+      continue
+    }
+    appendPlain(text.slice(i, j))
+    i = j
+  }
+  return { text: out, breaks }
 }
 
 /**
@@ -762,6 +863,10 @@ interface MarvisRequestDiagnostics {
   roleConversions: number
   filterBreaks: number
   qimeiLength: number
+  /** Total characters across system/developer messages before conversion to user. */
+  systemChars: number
+  /** Number of wire tool schemas sent with this request. */
+  toolsCount: number
 }
 
 /**
@@ -801,7 +906,10 @@ function marvisFailure(
       `腾讯 Marvis 拒绝了本次请求（HTTP ${String(status)}，业务码 4100406 非法请求，上游网关拒绝，非密钥/登录或额度问题）。`
         + `诊断：已做角色转换 system/developer→user ${String(diag.roleConversions)} 条；`
         + `${diag.filterBreaks > 0 ? `已命中 ply/lsf 打断（${String(diag.filterBreaks)} 处）` : '未命中 ply/lsf 打断'}；`
-        + `qimei36 状态：${diag.qimeiLength > 0 ? `已提供（长度 ${String(diag.qimeiLength)}）` : '缺失（长度 0）'}。`
+        + `qimei36 状态：${diag.qimeiLength > 0 ? `已提供（长度 ${String(diag.qimeiLength)}）` : '缺失（长度 0）'}；`
+        + `systemChars：${String(diag.systemChars)}；toolsCount：${String(diag.toolsCount)}`
+        + (diag.systemChars > 64_000 ? '（system 超过 64,000 字符，若持续 4100406 请优先排查超长系统提示/工具声明长度）' : '')
+        + '。'
         + '本次返回不可重试 400，未自动重发、未切换账号、未轮换 qimei36、未触发风控冷却。',
       400,
       '4100406',
@@ -955,13 +1063,29 @@ export async function marvisChat(input: {
   const converted = convertMarvisSystemMessagesToUser(forced)
   const sanitized = sanitizeMarvisUserFilter(converted.messages)
   const qimeiLength = marvisQimei36(account).length
+  const systemChars = forced.reduce((sum, message) => {
+    const role = message['role']
+    if (role !== 'system' && role !== 'developer') return sum
+    const content = message['content']
+    if (typeof content === 'string') return sum + content.length
+    if (Array.isArray(content)) {
+      return sum + content.reduce<number>((acc, block) => {
+        if (block === null || typeof block !== 'object') return acc
+        const text = (block as Record<string, unknown>)['text']
+        return typeof text === 'string' ? acc + text.length : acc
+      }, 0)
+    }
+    return sum
+  }, 0)
+  const wireTools = normalizeMarvisTools(input.tools)
   const diag: MarvisRequestDiagnostics = {
     roleConversions: converted.converted,
     filterBreaks: sanitized.breaks,
     qimeiLength,
+    systemChars,
+    toolsCount: wireTools === undefined ? 0 : wireTools.length,
   }
   const body: Record<string, unknown> = { model, stream: true }
-  const wireTools = normalizeMarvisTools(input.tools)
   if (wireTools !== undefined) body['tools'] = wireTools
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
     body['temperature'] = input.temperature

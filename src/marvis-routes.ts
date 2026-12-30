@@ -49,7 +49,7 @@ import {
   type MarvisFirstLineMode,
   type MarvisFirstLineOption,
 } from './marvis-upstream.ts'
-import { MARVIS_MODELS } from './marvis-models.ts'
+import { MARVIS_MODELS, canonicalMarvisModelId } from './marvis-models.ts'
 
 /** The routes' dependencies. */
 export interface MarvisRouteOptions {
@@ -107,10 +107,10 @@ function messageOf(error: unknown): string {
  * 归一化「被关掉的模型」列表。
  *
  * 三道约束都是为了让这份设置永远是一个可判定的集合，而不是一份会无限长大的废纸：
- *   - 只接受字符串，去空白、去重；
+ *   - 只接受字符串，去空白、去重（旧槽位 id 先归一到现役槽位，停用语义随改名延续）；
  *   - 只保留**当前编目**里存在的 id（`MARVIS_MODELS` 是编译期常量，模型槽位改名后
  *     旧 id 留着只会让「全开」越点越乱）；
- *   - 长度以编目大小为上限。
+ *   - 长度以编目大小上限。
  *
  * 空数组是合法的「全部都开」，与「没有配置过」在行为上等价 —— 选择器默认就展示全量。
  */
@@ -120,7 +120,7 @@ export function normalizeMarvisDisabledModels(raw: unknown): string[] {
   const out: string[] = []
   for (const value of source) {
     if (typeof value !== 'string') continue
-    const id = value.trim()
+    const id = canonicalMarvisModelId(value.trim())
     if (id === '' || out.includes(id) || !known.has(id)) continue
     out.push(id)
     if (out.length >= MARVIS_MODELS.length) break

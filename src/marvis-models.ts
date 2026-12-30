@@ -6,6 +6,11 @@
  * the real model, and the id is the slot. Showing the slot name would tell a reader nothing about
  * what actually answered.
  *
+ * Aligned with upstream `facron2004/magpie-marvis` `0.2.65` (`src/context.mjs`, TABLE +
+ * LEGACY_DISPLAY_ALIASES): seven live slots; the old 400-rejected `claude-*` / `gpt-5.4` rows are
+ * gone. Old slot ids still resolve through {@link MARVIS_LEGACY_MODEL_IDS} so persisted settings
+ * and old sessions keep their meaning (a disabled old id keeps disabling the slot that replaced it).
+ *
  * @module dsh-xdpool/marvis-models
  */
 
@@ -23,86 +28,99 @@ export interface MarvisModel {
 }
 
 /**
- * The eight models the account can use.
+ * The seven models the account can use (upstream `0.2.65` TABLE order).
  *
- * The `auto` family (`main-auto`, `file-auto`, `computer-auto`, `browser-auto`) all route to the
- * same model in measurement, so only `main-auto` is listed — four identically-named rows would
- * only make the picker noisy.
+ * The `auto` family (`main-auto`, `file-auto`, `computer-auto`, `browser-auto`) routes to the
+ * same slot behaviour, so only `main-auto` is listed. The display name `auto` matches upstream;
+ * it never claims a fixed model behind the routing slot.
  *
- * `deepseek-v4-pro-external` is kept because the auto family is re-routed PER ACCOUNT on the
- * server side, while that slot is a fixed mapping — it is the substitute when an account has been
- * moved. Its display name carries a pure-ASCII suffix: spaces and full-width brackets in a model
- * name have been observed to stall some clients during the reply phase.
+ * `HY-Vision-2.0-instruct` and `venus-vision-llm` publish a 32k window (no reasoning ladder);
+ * `venus-vision-llm` also declares tools, while `HY-Vision-2.0-instruct` does not.
  */
 export const MARVIS_MODELS: readonly MarvisModel[] = [
   {
     id: 'main-auto',
-    name: 'deepseek-v4-1-flash-261017',
+    name: 'auto',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,
     tools: true,
   },
   {
-    id: 'deepseek-v4-pro-external',
-    name: 'deepseek-v4-1-flash-261017-antidowngrade',
+    id: 'deepseek-v4.1-flash-external',
+    name: 'DeepSeek V4.1 Flash 1017',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,
     tools: true,
   },
   {
-    id: 'hy3-preview-agent',
-    name: 'deepseek-v4-flash-ga-260731',
-    contextWindow: 1_000_000,
-    efforts: ['low', 'high', 'max'],
-    tools: true,
-  },
-  {
-    id: 'hy3-preview-agent-real',
-    name: 'hy3',
-    contextWindow: 1_000_000,
-    efforts: ['low', 'high', 'max'],
-    tools: true,
-  },
-  {
-    id: 'claude-sonnet-4-6',
-    name: 'claude-sonnet-4-6',
+    id: 'deepseek-v4-flash-volcengine',
+    name: 'DeepSeek V4 Flash',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,
     tools: true,
   },
   {
-    id: 'claude-opus-4-6',
-    name: 'claude-opus-4-6',
+    id: 'hy4',
+    name: 'hy4',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,
     tools: true,
   },
   {
-    id: 'gpt-5.4',
-    name: 'gpt-5.4-2026-03-05',
+    id: 'hy4-flash',
+    name: 'hy4-flash',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,
     tools: true,
   },
   {
-    id: 'hunyuan-turbos-vision',
+    id: 'HY-Vision-2.0-instruct',
     name: 'HY-Vision-2.0-instruct',
-    // The vision model publishes a much smaller window than the text ones, and claiming a
-    // million here would let the host size a compaction against a limit nobody promised.
     contextWindow: 32_000,
     vision: true,
   },
+  {
+    id: 'venus-vision-llm',
+    name: 'qwen3-vision',
+    contextWindow: 32_000,
+    vision: true,
+    tools: true,
+  },
 ]
+
+/**
+ * Old slot / display ids from earlier catalogues → current live slot id.
+ *
+ * Kept deliberately smaller than old upstream's whole history: only the names that can still
+ * appear in stored `marvisDisabledModels`, old sessions, or upstream's `LEGACY_DISPLAY_ALIASES`.
+ * Removed 400 slots (`claude-sonnet-4-6`, `claude-opus-4-6`, `gpt-5.4`, …) are not mapped.
+ */
+export const MARVIS_LEGACY_MODEL_IDS: Readonly<Record<string, string>> = Object.freeze({
+  'deepseek-v4-pro-202606': 'deepseek-v4.1-flash-external',
+  'deepseek-v4-pro-external': 'deepseek-v4.1-flash-external',
+  'deepseek-v4.1-flash-official': 'deepseek-v4.1-flash-external',
+  'deepseek-v4-flash-ga-260731': 'deepseek-v4-flash-volcengine',
+  'hy3-preview-agent': 'deepseek-v4-flash-volcengine',
+  'hy3-preview-agent-real': 'hy4-flash',
+  hy3: 'hy4-flash',
+  'hunyuan-turbos-vision': 'HY-Vision-2.0-instruct',
+})
+
+/** Normalise a legacy slot / display id to its current live slot; unknown ids pass through. */
+export function canonicalMarvisModelId(id: string): string {
+  return MARVIS_LEGACY_MODEL_IDS[id] ?? id
+}
 
 /** The model a request falls back to. */
 export const MARVIS_DEFAULT_MODEL = 'main-auto'
 
-/** One entry by id, or undefined. */
+/** One entry by canonical or legacy id, or undefined. */
 export function findMarvisModel(id: string): MarvisModel | undefined {
-  return MARVIS_MODELS.find(model => model.id === id)
+  const canonical = canonicalMarvisModelId(id)
+  return MARVIS_MODELS.find(model => model.id === canonical)
 }

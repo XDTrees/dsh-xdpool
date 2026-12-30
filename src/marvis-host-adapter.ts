@@ -33,7 +33,7 @@ import {
   type MarvisAccount,
   type MarvisUskeyMode,
 } from './marvis-protocol.ts'
-import { MARVIS_MODELS, findMarvisModel } from './marvis-models.ts'
+import { MARVIS_MODELS, canonicalMarvisModelId, findMarvisModel } from './marvis-models.ts'
 import { resolveImageCapability, type ImageOverride } from './model-visibility.ts'
 import {
   MarvisError,
@@ -446,7 +446,12 @@ export class MarvisHostAdapter extends LlmAdapter {
   private disabledIds(): ReadonlySet<string> {
     if (this.options.disabled === undefined) return new Set<string>()
     try {
-      return new Set(this.options.disabled().filter(id => typeof id === 'string' && id !== ''))
+      const ids = new Set<string>()
+      for (const id of this.options.disabled()) {
+        if (typeof id !== 'string' || id === '') continue
+        ids.add(canonicalMarvisModelId(id))
+      }
+      return ids
     } catch {
       // 读设置抛错不该把整个选择器打空：当作「没有关任何模型」继续。
       return new Set<string>()
@@ -480,7 +485,7 @@ export class MarvisHostAdapter extends LlmAdapter {
     if (stored.length === 0) {
       throw new LlmError('还没有登录态。请在 Marvis 卡片里用 QQ 或微信登录一次。', 'auth')
     }
-    const modelId = typeof options['model'] === 'string' ? options['model'] : ''
+    const modelId = canonicalMarvisModelId(typeof options['model'] === 'string' ? options['model'] : '')
     if (modelId === '') throw new LlmError('这条请求没有指定模型', 'invalid')
     /**
      * 卡片上关掉的模型在这里也要拒。

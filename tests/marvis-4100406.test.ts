@@ -100,11 +100,35 @@ describe('system / developer → user conversion', () => {
 })
 
 describe('ply / lsf filter break', () => {
-  it('matches case-insensitively, across whitespace/zero-width and inside words, inserting U+2060 after first letter', () => {
+  it('matches case-insensitively, inside words and across zero-width, inserting U+2060 after first letter', () => {
     expect(breakMarvisFilterText('reply PLY Lsf').text).toBe('rep\u2060ly P\u2060LY L\u2060sf')
-    expect(breakMarvisFilterText('p l y and p\u200Bl\u200Dy').text).toBe('p\u2060 l y and p\u2060\u200Bl\u200Dy')
-    expect(breakMarvisFilterText('pixels from').text).toBe('pixel\u2060s from')
+    expect(breakMarvisFilterText('p\u200Bl\u200Dy').text).toBe('p\u2060\u200Bl\u200Dy')
+    expect(breakMarvisFilterText('pixels from').text).toBe('pixels from')
     expect(breakMarvisFilterText('hello world').text).toBe('hello world')
+  })
+
+  it('does not treat cross-word whitespace as ply/lsf (calls for / tools from / p l y)', () => {
+    for (const sample of ['edit calls for changes', 'tools from here', 'p l y', 'l s f']) {
+      const result = breakMarvisFilterText(sample)
+      expect(result.breaks).toBe(0)
+      expect(result.text).toBe(sample)
+    }
+  })
+
+  it('leaves fenced code blocks, inline code and SDK underscore identifiers untouched', () => {
+    const fenced = 'before reply\n```ts\nconst x = "reply lsf apply_patch"\n```\nafter reply'
+    const fencedOut = breakMarvisFilterText(fenced)
+    expect(fencedOut.breaks).toBe(2)
+    expect(fencedOut.text).toBe('before rep\u2060ly\n```ts\nconst x = "reply lsf apply_patch"\n```\nafter rep\u2060ly')
+
+    const inline = 'use `reply lsf apply_patch` then reply'
+    const inlineOut = breakMarvisFilterText(inline)
+    expect(inlineOut.breaks).toBe(1)
+    expect(inlineOut.text).toBe('use `reply lsf apply_patch` then rep\u2060ly')
+
+    const identifier = breakMarvisFilterText('apply_patch and apply_patch_x then reply')
+    expect(identifier.breaks).toBe(1)
+    expect(identifier.text).toBe('apply_patch and apply_patch_x then rep\u2060ly')
   })
 
   it('breakMarvisFilterText and sanitizeMarvisUserFilter are idempotent on repeated runs', () => {
@@ -130,7 +154,7 @@ describe('ply / lsf filter break', () => {
     ]).messages
     const once = sanitizeMarvisUserFilter(converted)
     const twice = sanitizeMarvisUserFilter(once.messages)
-    expect(once.breaks).toBe(4)
+    expect(once.breaks).toBe(3)
     expect(twice.messages).toEqual(once.messages)
     expect(twice.breaks).toBe(0)
   })
@@ -168,14 +192,14 @@ describe('ply / lsf filter break', () => {
     const body = f.bodies[0]!
     const sent = body['messages'] as Record<string, unknown>[]
     expect(sent.map((m) => m['role'])).toEqual(['user', 'user', 'assistant', 'user', 'tool', 'user', 'user'])
-    expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and app\u2060ly_patch' })
+    expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and apply_patch' })
     expect(sent[1]).toEqual({ role: 'user', content: 'please rep\u2060ly early' })
     expect(sent[2]?.['role']).toBe('assistant')
     expect(sent[2]?.['content']).toBe('reply from assistant with apply_patch and lsf')
     expect(JSON.stringify(sent[2]?.['tool_calls'])).not.toContain('\u2060')
-    expect(sent[3]).toEqual({ role: 'user', content: 'dev note app\u2060ly_patch' })
+    expect(sent[3]).toEqual({ role: 'user', content: 'dev note apply_patch' })
     expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with lsf and reply' })
-    expect(sent[5]).toEqual({ role: 'user', content: 'latest rep\u2060ly & pixel\u2060s from image' })
+    expect(sent[5]).toEqual({ role: 'user', content: 'latest rep\u2060ly & pixels from image' })
     expect(sent[6]).toEqual({ role: 'user', content: 'trailing system with rep\u2060ly' })
     // tools schema 完全不动：结构化结果与纯规范化一致且不含 U+2060
     expect(body['tools']).toEqual(normalizeMarvisTools([schema]))
@@ -201,16 +225,16 @@ describe('ply / lsf filter break', () => {
     expect(err.status).toBe(400)
     expect(err.code).toBe('4100406')
     expect(err.kind).toBe('invalid_request')
-    // diag.filterBreaks = 2（历史 user）+ 2（首条 system 转 user）+ 2（后续 user）+ 0（末尾 hi）= 6
+    // diag.filterBreaks = 2（历史 user）+ 1（首条 system 转 user，apply_patch 受保护）+ 1（后续 user，pixels from 不再跨词命中）+ 0（末尾 hi）= 4
     expect(err.message).toContain('角色转换 system/developer→user 1 条')
-    expect(err.message).toContain('已命中 ply/lsf 打断（6 处）')
+    expect(err.message).toContain('已命中 ply/lsf 打断（4 处）')
     expect(f.bodies).toHaveLength(1)
 
     const sent = f.bodies[0]?.['messages'] as Record<string, unknown>[]
     expect(sent.map((m) => m['role'])).toEqual(['user', 'user', 'user', 'assistant', 'user'])
     expect(sent[0]?.['content']).toBe('early rep\u2060ly and l\u2060sf here')
-    expect(sent[1]?.['content']).toBe('first sys rep\u2060ly and app\u2060ly_patch')
-    expect(sent[2]?.['content']).toBe('pixel\u2060s from there, l\u2060sf again')
+    expect(sent[1]?.['content']).toBe('first sys rep\u2060ly and apply_patch')
+    expect(sent[2]?.['content']).toBe('pixels from there, l\u2060sf again')
     expect(sent[3]).toEqual({ role: 'assistant', content: 'assistant reply with lsf' })
     expect(sent[4]).toEqual({ role: 'user', content: 'hi' })
   })
@@ -222,13 +246,13 @@ describe('ply / lsf filter break', () => {
       { role: 'assistant', content: 'assistant reply untouched' },
       { role: 'user', content: [{ type: 'text', text: 'pixels from' }, { type: 'text', text: 'lsf' }] },
     ])
-    expect(breaks).toBe(3)
+    expect(breaks).toBe(2)
     const firstBlocks = out[0]?.['content'] as Record<string, unknown>[]
     expect(firstBlocks[0]?.['text']).toBe('rep\u2060ly')
     expect(firstBlocks[1]).toBe(image)
     expect(out[1]?.['content']).toBe('assistant reply untouched')
     const lastBlocks = out[2]?.['content'] as Record<string, unknown>[]
-    expect(lastBlocks[0]?.['text']).toBe('pixel\u2060s from')
+    expect(lastBlocks[0]?.['text']).toBe('pixels from')
     expect(lastBlocks[1]?.['text']).toBe('l\u2060sf')
   })
 })
@@ -282,6 +306,7 @@ describe('4100406 non-retryable 400 mapping', () => {
       expect(llm.message).toContain('角色转换 system/developer→user 1 条')
       expect(llm.message).toContain('未命中 ply/lsf 打断')
       expect(llm.message).toMatch(/qimei36 状态：.*（长度 \d+）/)
+      expect(llm.message).toContain('systemChars：3；toolsCount：0')
       expect(llm.message).not.toContain('更普通的开场白')
       expect(llm.message).not.toMatch(/[0-9a-f]{36}/i) // 不泄露 qimei36 原值
 
@@ -310,5 +335,24 @@ describe('4100406 non-retryable 400 mapping', () => {
       signal: new AbortController().signal,
     }).catch((e: unknown) => e)
     expect((error as Error).message).toContain('已命中 ply/lsf 打断（1 处）')
+  })
+
+  it('reports systemChars/toolsCount and warns when system exceeds 64,000 chars without truncating', async () => {
+    const f = captureFetch([new Response(JSON.stringify({ code: 4100406, msg: '非法请求' }), { status: 403 })])
+    const bigSystem = 'x'.repeat(64_001)
+    const tool = { name: 'run_code', description: 'run code', parameters: { type: 'object', properties: {} } }
+    const error = await marvisChat({
+      account,
+      model: 'main-auto',
+      system: bigSystem,
+      tools: [tool],
+      messages: [{ role: 'user', content: 'hi' }],
+      signal: new AbortController().signal,
+    }).catch((e: unknown) => e)
+    const message = (error as Error).message
+    expect(message).toContain('systemChars：64001；toolsCount：1')
+    expect(message).toContain('system 超过 64,000 字符')
+    const sent = f.bodies[0]?.['messages'] as Record<string, unknown>[]
+    expect((sent[0]?.['content'] as string).length).toBe(64_001)
   })
 })
