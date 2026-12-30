@@ -125,6 +125,10 @@ import {
 import { probeModelConnectivity } from './model-probe.ts'
 import { applyMagpieMode } from './backend/magpie-mode.ts'
 import { createBridgeCoreController, registerBridgeCoreRoutes } from './backend/bridge-core-controller.ts'
+import {
+  createBridgeHandoffPort, createMigrationHandoff, createNodeHandoffFs,
+  createRegistryLocalStatePort, registerMigrationHandoffRoute,
+} from './backend/migration-handoff.ts'
 import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
 /**
  * One aggregate catalog row as the card renders it.
@@ -1101,6 +1105,20 @@ export function apply(ctx: Context, config: Config = {}): void {
   registerModeRoute(ctx, controller)
   // Bridge connection/pairing/read-only snapshot routes live on ROOT ctx, independent of model lanes.
   registerBridgeCoreRoutes(ctx, bridgeCore)
+  // P4 one-way `local -> Magpie` handoff: root-scoped thin route, only active while runMode === 'local'.
+  const handoffMachine = createMigrationHandoff({
+    dataDir: pluginDataDir(),
+    getRunMode: () => controller.status().mode,
+    getControlUrl: () => bridgeCore.controlUrl,
+    bridge: createBridgeHandoffPort({
+      openImportSession: () => bridgeCore.client().openImportSession(),
+      importAccounts: (importToken, accounts) => bridgeCore.client().importAccounts(importToken, accounts),
+      health: () => bridgeCore.client().health(),
+    }, () => bridgeCore.paired),
+    local: createRegistryLocalStatePort(),
+    fs: createNodeHandoffFs(),
+  })
+  registerMigrationHandoffRoute(ctx, { machine: handoffMachine, getRunMode: () => controller.status().mode })
 }
 
 function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
