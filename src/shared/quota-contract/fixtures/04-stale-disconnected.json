@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "bridgeVersion": "0.1.0-fixture",
+  "generatedAt": "2026-12-30T08:00:00.000Z",
+  "snapshotId": "e6aa0e69c9bde57a1a682aa4e4623c4a47f23ce59d326bd7453ea11c6387eaa7",
+  "source": {
+    "mode": "fixture",
+    "fetchedAt": "2026-12-30T07:55:00.000Z",
+    "lastGoodAt": "2026-12-30T08:00:00.000Z",
+    "stale": true,
+    "staleReason": "UNREACHABLE"
+  },
+  "capabilities": {
+    "supportsCheckin": false,
+    "supportsPerAccountCheckin": false,
+    "supportsRefresh": true
+  },
+  "groups": [
+    {
+      "id": "demo-offline",
+      "title": "示例离线保留渠道",
+      "providerId": "demo-offline",
+      "status": "ok",
+      "metrics": [
+        {
+          "id": "w-0-0-credits",
+          "label": "断线前剩余积分",
+          "value": 640,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 260,
+            "limit": 900,
+            "remaining": 640,
+            "percent": 71.11111111111111
+          },
+          "expiryKind": "unknown",
+          "expiresAt": null,
+          "badge": {
+            "label": "到期未知",
+            "tone": "default"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "refresh",
+          "label": "刷新额度",
+          "scope": "group"
+        }
+      ],
+      "accounts": [
+        {
+          "id": "demo-offline-0",
+          "label": "示例离线保留渠道",
+          "checkinState": "unknown"
+        }
+      ]
+    }
+  ]
+}
