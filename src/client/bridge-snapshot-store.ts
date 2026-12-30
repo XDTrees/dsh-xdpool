@@ -157,6 +157,27 @@ export type DiagnosticExportResult =
   | { ok: true; payload: Record<string, unknown>; filename: string }
   | { ok: false; code: string; message: string }
 
+/** Actions exposed to QuotaCenter (all delegate to the single BridgeSnapshotStore). */
+export interface BridgePanelActions {
+  refresh: (live?: boolean) => Promise<void>
+  checkin: () => Promise<unknown>
+  resetHandshake: () => Promise<void>
+  startPairing: (controlUrl?: string) => Promise<void>
+  pollPairing: (requestId?: string) => Promise<void>
+  loadGoldenFixture: (key: string) => boolean
+  loadFixtureText: (text: string, label?: string) => boolean
+  clearFixture: () => Promise<void>
+  exportDiagnostic: () => Promise<DiagnosticExportResult>
+}
+
+/** Bridge slice of QuotaCenterModel (consumed inside QuotaCenter.tsx's own layout). */
+export interface BridgePanelModel {
+  state: BridgeSnapshotStoreState
+  vm: QuotaCenterVM | null
+  dimmed: boolean
+  actions: BridgePanelActions
+}
+
 interface FetchJsonResult {
   ok: boolean
   status: number

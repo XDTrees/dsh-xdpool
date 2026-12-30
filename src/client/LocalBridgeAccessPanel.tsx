@@ -8,7 +8,7 @@
 
 import { useState, type ReactElement } from 'react'
 import { useQuotaCenter } from './useQuotaCenter.ts'
-import { BridgeQuotaPanel } from './BridgeQuotaPanel.tsx'
+import { QuotaCenter } from './QuotaCenter.tsx'
 
 function loopbackManageUrl(manageUrl?: string, controlUrl?: string): string | undefined {
   const raw = manageUrl ?? controlUrl
@@ -55,7 +55,15 @@ export function LocalBridgeAccessPanel(): ReactElement {
             {open ? '收起' : '展开 Bridge 额度'}
           </button>
         </div>
-        {open && <BridgeQuotaPanel bridge={center.bridge} bridgeUrl={bridgeUrl} />}
+        {open && (
+          <QuotaCenter
+            variant="fullscreen"
+            center={center}
+            privacyRevealed={false}
+            bridgeUrl={bridgeUrl}
+            section="quotas"
+          />
+        )}
       </div>
     </div>
   )

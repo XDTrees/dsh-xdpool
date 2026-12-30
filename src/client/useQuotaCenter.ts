@@ -27,11 +27,13 @@ import {
   selectDimmed,
   selectEffectiveSnapshot,
   useBridgeSnapshotStore,
+  type BridgePanelModel,
   type BridgeSnapshotStore,
   type BridgeSnapshotStoreState,
 } from './bridge-snapshot-store.ts'
 import { toQuotaCenterVM, type BridgeQuotaSnapshot, type QuotaCenterVM } from '../shared/quota-contract/index.ts'
-import type { BridgePanelModel } from './BridgeQuotaPanel.tsx'
+
+export type { BridgePanelActions, BridgePanelModel } from './bridge-snapshot-store.ts'
 
 export type QuotaUsagePeriod = 'today' | '7d' | '30d'
 
@@ -201,7 +203,9 @@ export function useQuotaCenter({
     fetchQuotasAndAccounts,
     fetchUsage,
     runCheckin,
-    /** P3 Bridge v1 panel model + shared store handle. */
+    /** Effective Bridge v1 snapshot (fixture override -> client-stale marked live snapshot). */
+    snapshot: effectiveSnapshot,
+    /** Bridge v1 model (state, vm, dimmed, actions) rendered inside QuotaCenter's own layout. */
     bridge,
     snapshotStore: targetStore,
   }
