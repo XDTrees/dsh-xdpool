@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MarvisError,
   breakMarvisFilterText,
+  convertMarvisSystemMessagesToUser,
   marvisChat,
-  sanitizeMarvisLastUserFilter,
+  normalizeMarvisTools,
+  sanitizeMarvisUserFilter,
 } from '../src/marvis-upstream.ts'
 import {
   marvisLlmFailure,
@@ -14,7 +16,7 @@ import { setMarvisBeaconLoaderForTesting, type MarvisAccount } from '../src/marv
 import { marvisDeviceCooldownRemaining, resetMarvisDeviceCooldownsForTest } from '../src/marvis-cooldown.ts'
 
 /**
- * 对齐 magpie-marvis `572ae59`：system/developer → user、最后一个 user 的 ply/lsf 打断、
+ * system/developer → user、转换后对所有 user 消息的幂等 ply/lsf 打断、
  * 以及 HTTP 403 与 SSE 内嵌 4100406 统一映射为不可重试 400（不重试 / 不切号 / 不熔断 / 不轮换 qimei36）。
  */
 
@@ -105,16 +107,59 @@ describe('ply / lsf filter break', () => {
     expect(breakMarvisFilterText('hello world').text).toBe('hello world')
   })
 
-  it('only alters the LAST user message (and only after user messages are counted before role conversion), leaving tools/assistant/schemas intact', async () => {
+  it('breakMarvisFilterText and sanitizeMarvisUserFilter are idempotent on repeated runs', () => {
+    const samples = [
+      'reply PLY Lsf',
+      'p l y and p\u200Bl\u200Dy',
+      'pixels from apply_patch',
+      'already broken rep\u2060ly and l\u2060sf',
+      'plain hello world',
+    ]
+    for (const sample of samples) {
+      const first = breakMarvisFilterText(sample)
+      const second = breakMarvisFilterText(first.text)
+      expect(second.text).toBe(first.text)
+      expect(second.breaks).toBe(0)
+      expect(breakMarvisFilterText(second.text).text).toBe(second.text)
+    }
+
+    const converted = convertMarvisSystemMessagesToUser([
+      { role: 'system', content: 'system reply and lsf' },
+      { role: 'user', content: [{ type: 'text', text: 'pixels from' }] },
+      { role: 'user', content: 'trailing reply' },
+    ]).messages
+    const once = sanitizeMarvisUserFilter(converted)
+    const twice = sanitizeMarvisUserFilter(once.messages)
+    expect(once.breaks).toBe(4)
+    expect(twice.messages).toEqual(once.messages)
+    expect(twice.breaks).toBe(0)
+  })
+
+  it('breaks ply/lsf in ALL user messages after system/developer -> user conversion, leaving assistant/tool and tools schema intact', async () => {
     const f = captureFetch([new Response(SSE_OK, { status: 200 })])
-    const schema = { name: 'apply_patch', description: 'reply helper', parameters: { type: 'object', properties: { reply: { type: 'string' } } } }
+    const schema = {
+      name: 'apply_patch',
+      description: 'reply helper lsf pixels',
+      parameters: {
+        type: 'object',
+        properties: { reply: { type: 'string' }, path: { type: 'string' } },
+        required: ['path'],
+      },
+    }
     await marvisChat({
       account,
       model: 'main-auto',
       tools: [schema],
       messages: [
+        { role: 'system', content: 'first sys reply and apply_patch' },
         { role: 'user', content: 'please reply early' },
-        { role: 'assistant', content: 'reply from assistant' },
+        {
+          role: 'assistant',
+          content: 'reply from assistant with apply_patch and lsf',
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search_reply', arguments: '{"q":"lsf"}' } }],
+        },
+        { role: 'developer', content: 'dev note apply_patch' },
+        { role: 'tool', tool_call_id: 'call_1', content: 'tool output with lsf and reply' },
         { role: 'user', content: 'latest reply & pixels from image' },
         { role: 'system', content: 'trailing system with reply' },
       ],
@@ -122,24 +167,69 @@ describe('ply / lsf filter break', () => {
     })
     const body = f.bodies[0]!
     const sent = body['messages'] as Record<string, unknown>[]
-    expect(sent[0]?.['content']).toBe('please reply early')
-    expect(sent[1]?.['content']).toBe('reply from assistant')
-    // 最后一个真正的 user 被打断；尾部 system 转成 user 后仍保留原样（对齐上游先打断再转角色）。
-    expect(sent[2]?.['content']).toBe('latest rep\u2060ly & pixel\u2060s from image')
-    expect(sent[3]).toEqual({ role: 'user', content: 'trailing system with reply' })
-    // tool schema 完全不动
-    expect(JSON.stringify(body['tools'])).toContain('"reply"')
+    expect(sent.map((m) => m['role'])).toEqual(['user', 'user', 'assistant', 'user', 'tool', 'user', 'user'])
+    expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and app\u2060ly_patch' })
+    expect(sent[1]).toEqual({ role: 'user', content: 'please rep\u2060ly early' })
+    expect(sent[2]?.['role']).toBe('assistant')
+    expect(sent[2]?.['content']).toBe('reply from assistant with apply_patch and lsf')
+    expect(JSON.stringify(sent[2]?.['tool_calls'])).not.toContain('\u2060')
+    expect(sent[3]).toEqual({ role: 'user', content: 'dev note app\u2060ly_patch' })
+    expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with lsf and reply' })
+    expect(sent[5]).toEqual({ role: 'user', content: 'latest rep\u2060ly & pixel\u2060s from image' })
+    expect(sent[6]).toEqual({ role: 'user', content: 'trailing system with rep\u2060ly' })
+    // tools schema 完全不动：结构化结果与纯规范化一致且不含 U+2060
+    expect(body['tools']).toEqual(normalizeMarvisTools([schema]))
+    expect(JSON.stringify(body['tools'])).not.toContain('\u2060')
   })
 
-  it('breaks text blocks in multimodal content and leaves non-text blocks alone', () => {
+  it('covers historical user + leading system converted to user + trailing "hi" and reports exact diag.filterBreaks on 4100406', async () => {
+    const f = captureFetch([new Response(JSON.stringify({ code: 4100406, msg: '非法请求' }), { status: 403 })])
+    const error = await marvisChat({
+      account,
+      model: 'main-auto',
+      messages: [
+        { role: 'user', content: 'early reply and lsf here' },
+        { role: 'system', content: 'first sys reply and apply_patch' },
+        { role: 'user', content: 'pixels from there, lsf again' },
+        { role: 'assistant', content: 'assistant reply with lsf' },
+        { role: 'user', content: 'hi' },
+      ],
+      signal: new AbortController().signal,
+    }).catch((e: unknown) => e as MarvisError)
+
+    const err = error as MarvisError
+    expect(err.status).toBe(400)
+    expect(err.code).toBe('4100406')
+    expect(err.kind).toBe('invalid_request')
+    // diag.filterBreaks = 2（历史 user）+ 2（首条 system 转 user）+ 2（后续 user）+ 0（末尾 hi）= 6
+    expect(err.message).toContain('角色转换 system/developer→user 1 条')
+    expect(err.message).toContain('已命中 ply/lsf 打断（6 处）')
+    expect(f.bodies).toHaveLength(1)
+
+    const sent = f.bodies[0]?.['messages'] as Record<string, unknown>[]
+    expect(sent.map((m) => m['role'])).toEqual(['user', 'user', 'user', 'assistant', 'user'])
+    expect(sent[0]?.['content']).toBe('early rep\u2060ly and l\u2060sf here')
+    expect(sent[1]?.['content']).toBe('first sys rep\u2060ly and app\u2060ly_patch')
+    expect(sent[2]?.['content']).toBe('pixel\u2060s from there, l\u2060sf again')
+    expect(sent[3]).toEqual({ role: 'assistant', content: 'assistant reply with lsf' })
+    expect(sent[4]).toEqual({ role: 'user', content: 'hi' })
+  })
+
+  it('breaks text blocks in multimodal content across ALL user messages and leaves non-text blocks alone', () => {
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
-    const { messages: out } = sanitizeMarvisLastUserFilter([{
-      role: 'user',
-      content: [{ type: 'text', text: 'reply' }, image],
-    }])
-    const blocks = out[0]?.['content'] as Record<string, unknown>[]
-    expect(blocks[0]?.['text']).toBe('rep\u2060ly')
-    expect(blocks[1]).toBe(image)
+    const { messages: out, breaks } = sanitizeMarvisUserFilter([
+      { role: 'user', content: [{ type: 'text', text: 'reply' }, image] },
+      { role: 'assistant', content: 'assistant reply untouched' },
+      { role: 'user', content: [{ type: 'text', text: 'pixels from' }, { type: 'text', text: 'lsf' }] },
+    ])
+    expect(breaks).toBe(3)
+    const firstBlocks = out[0]?.['content'] as Record<string, unknown>[]
+    expect(firstBlocks[0]?.['text']).toBe('rep\u2060ly')
+    expect(firstBlocks[1]).toBe(image)
+    expect(out[1]?.['content']).toBe('assistant reply untouched')
+    const lastBlocks = out[2]?.['content'] as Record<string, unknown>[]
+    expect(lastBlocks[0]?.['text']).toBe('pixel\u2060s from')
+    expect(lastBlocks[1]?.['text']).toBe('l\u2060sf')
   })
 })
 

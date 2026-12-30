@@ -659,11 +659,11 @@ export function convertMarvisSystemMessagesToUser(
 }
 
 /**
- * 上游内容过滤只查最后一个 user 消息（去空白/零宽后子串匹配 `ply` / `lsf`，不区分大小写、
+ * 上游内容过滤会对 user 文本做去空白/零宽后子串匹配 `ply` / `lsf`（不区分大小写、
  * 无词边界，`reply` / `pixels from` 也会命中）。在首字母后插 U+2060 打断即可放行。
- * 对齐 magpie-marvis `572ae59` 的 FILTER_PATTERN。
+ * 字符类刻意不含 U+2060（仅 `\s\u200B-\u200D`），保证已插入 U+2060 的文本再次执行时不会重复追加。
  */
-const MARVIS_FILTER_PATTERN = /p[\s\u200B-\u200D\u2060]*l[\s\u200B-\u200D\u2060]*y|l[\s\u200B-\u200D\u2060]*s[\s\u200B-\u200D\u2060]*f/giu
+const MARVIS_FILTER_PATTERN = /p[\s\u200B-\u200D]*l[\s\u200B-\u200D]*y|l[\s\u200B-\u200D]*s[\s\u200B-\u200D]*f/giu
 
 export function breakMarvisFilterText(text: string): { text: string; breaks: number } {
   let breaks = 0
@@ -674,20 +674,24 @@ export function breakMarvisFilterText(text: string): { text: string; breaks: num
   return { text: next, breaks }
 }
 
-/** 只处理最后一条 `role: 'user'` 消息（字符串正文或含 `text` 字段的内容块），其余消息不动。 */
-export function sanitizeMarvisLastUserFilter(
+/**
+ * 遍历所有 `role: 'user'` 消息（字符串正文与数组里的 `text` 文本块），累计所有 `ply` / `lsf` 命中次数。
+ * `assistant` / `tool` / `system` 等非 user 消息与非文本内容块原样不动；在 system/developer → user 之后调用。
+ */
+export function sanitizeMarvisUserFilter(
   messages: readonly Record<string, unknown>[],
 ): { messages: Record<string, unknown>[]; breaks: number } {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const message = messages[i]
-    if (message === undefined || message['role'] !== 'user') continue
+  let totalBreaks = 0
+  let changed = false
+  const out = messages.map((message) => {
+    if (message === undefined || message['role'] !== 'user') return message
     const content = message['content']
     if (typeof content === 'string') {
       const r = breakMarvisFilterText(content)
-      if (r.breaks === 0) return { messages: [...messages], breaks: 0 }
-      const out = [...messages]
-      out[i] = { ...message, content: r.text }
-      return { messages: out, breaks: r.breaks }
+      if (r.breaks === 0) return message
+      totalBreaks += r.breaks
+      changed = true
+      return { ...message, content: r.text }
     }
     if (Array.isArray(content)) {
       let blocksBreaks = 0
@@ -700,14 +704,14 @@ export function sanitizeMarvisLastUserFilter(
         blocksBreaks += r.breaks
         return { ...b, text: r.text }
       })
-      if (blocksBreaks === 0) return { messages: [...messages], breaks: 0 }
-      const out = [...messages]
-      out[i] = { ...message, content: blocks }
-      return { messages: out, breaks: blocksBreaks }
+      if (blocksBreaks === 0) return message
+      totalBreaks += blocksBreaks
+      changed = true
+      return { ...message, content: blocks }
     }
-    return { messages: [...messages], breaks: 0 }
-  }
-  return { messages: [...messages], breaks: 0 }
+    return message
+  })
+  return { messages: changed ? out : [...messages], breaks: totalBreaks }
 }
 
 /** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
@@ -946,10 +950,10 @@ export async function marvisChat(input: {
   const forced = firstLine.mode === 'always'
     ? rewriteFirstLineInMessages(baseMessages, firstLine.text).messages
     : baseMessages
-  // 顺序对齐上游 572ae59：先打断最后一个 user 的 ply/lsf，再把 system/developer 转成 user，
-  // 避免刚转出来的尾部 user 消息抢走「最后一个 user」的打断范围。
-  const sanitized = sanitizeMarvisLastUserFilter(forced)
-  const converted = convertMarvisSystemMessagesToUser(sanitized.messages)
+  // 可选首行改写（forced）保持在最前且语义不变；先把所有 system/developer 转成 user，
+  // 再对所有 user 消息做幂等 ply/lsf 打断，保证刚转出的 system/developer 与历史 user 都被覆盖。
+  const converted = convertMarvisSystemMessagesToUser(forced)
+  const sanitized = sanitizeMarvisUserFilter(converted.messages)
   const qimeiLength = marvisQimei36(account).length
   const diag: MarvisRequestDiagnostics = {
     roleConversions: converted.converted,
@@ -996,7 +1000,7 @@ export async function marvisChat(input: {
     })
   }
 
-  const response = await send(converted.messages)
+  const response = await send(sanitized.messages)
 
   /**
    * 读完一次响应。
