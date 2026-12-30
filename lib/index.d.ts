@@ -2515,6 +2515,9 @@ interface PoolWebChannelsStatus {
   state: 'pending' | 'ready' | 'unavailable';
   /** Human text for a non-ready state; absent when ready. */
   reason?: string;
+  /** Machine-readable status code (e.g. `CHANNEL_PACK_OWNED_ELSEWHERE`). */
+  code?: string;
+  ownedBySibling?: boolean;
   channels: readonly PoolWebChannel[];
 }
 /** One model a chain member may name, from either lane. */
