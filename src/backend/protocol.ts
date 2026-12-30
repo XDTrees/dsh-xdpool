@@ -146,14 +146,17 @@ export interface PairChallenge {
   requestId: string
   code: string
   expiresAt: string
+  /** High-entropy requester secret (Bridge v0.3+); held on DSH host only, never sent to browser. */
+  pollSecret?: string
   service: { name: string; version: string; protocol: string }
   gateway: { baseUrl: string }
 }
 
 export interface PairStatus {
-  status: 'pending' | 'approved' | 'denied' | 'expired'
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'acked'
   clientId?: string
   token?: string
+  acked?: boolean
 }
 
 export class ProtocolError extends Error {
@@ -197,12 +200,18 @@ export function isLoopbackUrl(raw: string): boolean {
 
 export function normalizeControlBase(raw: string): string {
   const trimmed = raw.trim()
+  if (trimmed === '' || /@/u.test(trimmed)) {
+    throw new ProtocolError('bad_request', '控制面地址不合法或含用户信息：仅允许本机回环地址')
+  }
   const withScheme = /^[a-z]+:\/\//iu.test(trimmed) ? trimmed : `http://${trimmed}`
   let url: URL
   try {
     url = new URL(withScheme)
   } catch {
     throw new ProtocolError('bad_request', `控制面地址不合法：${raw}`)
+  }
+  if (url.protocol !== 'http:' || url.username !== '' || url.password !== '' || !isLoopbackUrl(url.toString())) {
+    throw new ProtocolError('protocol_mismatch', 'XDPool Bridge 控制面强制仅允许本机回环地址（127.0.0.1 / localhost / ::1）')
   }
   url.pathname = ''
   url.search = ''
@@ -211,11 +220,7 @@ export function normalizeControlBase(raw: string): string {
 }
 
 export function assertControlBase(raw: string): string {
-  const base = normalizeControlBase(raw)
-  if (!isLoopbackUrl(base)) {
-    throw new ProtocolError('protocol_mismatch', 'XDPool Bridge 只允许本机回环地址')
-  }
-  return base
+  return normalizeControlBase(raw)
 }
 
 export function parseHealth(value: unknown): MagpieHealth {
@@ -397,13 +402,20 @@ export function parseUsage(value: unknown, period = '30d'): MagpieUsage {
 
 export function parsePairChallenge(value: unknown): PairChallenge {
   const root = requireRecord(value, 'pair challenge')
-  const service = requireRecord(root.service, 'pair challenge.service')
-  const gateway = requireRecord(root.gateway, 'pair challenge.gateway')
+  const requestId = str(root.requestId).trim()
+  if (requestId === '') throw new ProtocolError('protocol_mismatch', 'pair challenge 缺少 requestId')
+  const service = isRecord(root.service) ? root.service : {}
+  const gateway = isRecord(root.gateway) ? root.gateway : {}
   return {
-    requestId: str(root.requestId),
+    requestId,
     code: str(root.code),
     expiresAt: str(root.expiresAt),
-    service: { name: str(service.name, 'magpie-xdpool'), version: str(service.version, '0.1.0'), protocol: str(service.protocol, '1.0') },
+    ...(str(root.pollSecret).trim() !== '' ? { pollSecret: str(root.pollSecret).trim() } : {}),
+    service: {
+      name: str(service.name, 'magpie-xdpool'),
+      version: str(service.version, str(root.bridgeVersion, '0.3.0')),
+      protocol: str(service.protocol, '1.0'),
+    },
     gateway: { baseUrl: str(gateway.baseUrl) },
   }
 }
@@ -411,12 +423,13 @@ export function parsePairChallenge(value: unknown): PairChallenge {
 export function parsePairStatus(value: unknown): PairStatus {
   const root = requireRecord(value, 'pair status')
   const status = str(root.status)
-  if (status !== 'pending' && status !== 'approved' && status !== 'denied' && status !== 'expired') {
+  if (status !== 'pending' && status !== 'approved' && status !== 'denied' && status !== 'expired' && status !== 'acked') {
     throw new ProtocolError('protocol_mismatch', `未知配对状态：${status}`)
   }
   return {
     status,
     ...(str(root.clientId) ? { clientId: str(root.clientId) } : {}),
     ...(str(root.token) ? { token: str(root.token) } : {}),
+    ...(root.acked === true || status === 'acked' ? { acked: true } : {}),
   }
 }

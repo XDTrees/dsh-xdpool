@@ -13,9 +13,9 @@
  *   re-mounts the previous lane so UI and request routing never diverge.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { MagpieControlClient } from './magpie-client.ts'
+import { MagpieControlClient, MagpieControlError } from './magpie-client.ts'
 import { readPairing } from './pairing-store.ts'
-import { isLoopbackUrl, MAGPIE_CONTROL_DEFAULT, normalizeControlBase } from './protocol.ts'
+import { isLoopbackUrl, MAGPIE_CONTROL_DEFAULT, assertControlBase } from './protocol.ts'
 import { POOL_MODE_PATH } from '../status-paths.ts'
 
 export type RunMode = 'magpie' | 'local'
@@ -23,12 +23,15 @@ export type RunMode = 'magpie' | 'local'
 /** 就绪回执的最长等待；Magpie 控制面每个请求自带超时，这里只是兜底。 */
 export const READY_TIMEOUT_MS = 30_000
 
+export type ModeLifecycleState = 'ready' | 'starting' | 'degraded-local' | 'failed'
+
 export interface ModeSwitchResult {
   ok: boolean
   mode: RunMode
   prevMode?: RunMode
   unchanged?: boolean
-  error?: { code: string; message: string }
+  lifecycleState?: ModeLifecycleState
+  error?: { code: string; message: string; status?: number }
 }
 
 export interface LaneHandle {
@@ -49,13 +52,15 @@ export interface ModeControllerOptions {
     online: boolean
     paired: boolean
     reason?: string
+    code?: string
+    status?: number
   }>
 }
 
 async function defaultProbeMagpie(
   controlUrl: string,
   token: string | undefined,
-): Promise<{ online: boolean; paired: boolean; reason?: string }> {
+): Promise<{ online: boolean; paired: boolean; reason?: string; code?: string; status?: number }> {
   try {
     const client = new MagpieControlClient({
       baseUrl: controlUrl,
@@ -79,9 +84,19 @@ async function defaultProbeMagpie(
     return { online: true, paired: true }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
+    if (error instanceof MagpieControlError) {
+      return {
+        online: false,
+        paired: false,
+        code: error.code,
+        ...(error.status !== undefined ? { status: error.status } : {}),
+        reason: `XDPool Bridge 返回 ${error.code}${error.status !== undefined ? ` (HTTP ${error.status})` : ''}：${error.message}`,
+      }
+    }
     return {
       online: false,
       paired: false,
+      code: 'magpie_offline',
       reason: `无法连接到 XDPool Bridge（${controlUrl}）：${detail}`,
     }
   }
@@ -89,14 +104,20 @@ async function defaultProbeMagpie(
 
 export function createModeController(options: ModeControllerOptions) {
   let activeMode: RunMode = options.initialMode
+  let desiredMode: RunMode = options.initialMode
   let activeLane: LaneHandle | undefined
   let switching = false
+  let disposed = false
+  let lifecycleState: ModeLifecycleState = 'ready'
+  let lastLifecycleError: { code: string; message: string } | undefined
+  let bootEpoch = 0
+  let bootSettled: Promise<void> = Promise.resolve()
 
   function resolveControlUrl(): { controlUrl: string; token: string | undefined } {
     const stored = readPairing()
     let controlUrl = options.getControlUrl() ?? stored?.controlUrl ?? MAGPIE_CONTROL_DEFAULT
     try {
-      controlUrl = normalizeControlBase(controlUrl)
+      controlUrl = assertControlBase(controlUrl)
     } catch {
       controlUrl = MAGPIE_CONTROL_DEFAULT
     }
@@ -104,11 +125,62 @@ export function createModeController(options: ModeControllerOptions) {
     return { controlUrl, token }
   }
 
+  async function fallBackLocalFromBoot(epoch: number, code: string, reason: string): Promise<void> {
+    if (disposed || epoch !== bootEpoch || activeMode !== 'magpie') return
+    const failedLane = activeLane
+    activeLane = undefined
+    try { failedLane?.dispose() } catch {}
+    activeMode = 'local'
+    lifecycleState = 'degraded-local'
+    lastLifecycleError = {
+      code: 'magpie_degraded',
+      message: `Magpie 冷启动未就绪（${code}：${reason}），已自动回退挂载 Local 模型路由（拆死结保底）。连接/配对/只读额度仍可用，可随时重试切回 Magpie。`,
+    }
+    try {
+      const localLane = options.mountLane('local')
+      activeLane = localLane
+      if (!await laneReady(localLane)) {
+        try { localLane.dispose() } catch {}
+        if (activeLane === localLane) activeLane = undefined
+        lifecycleState = 'failed'
+        lastLifecycleError = { code: 'recover_failed', message: `${lastLifecycleError.message} 且 Local 回退模型也未就绪。` }
+        return
+      }
+      // Note: intentional runtime-only fallback; do NOT overwrite persisted user preference
+      // (`onModeChanged` writes config), so `desiredMode` stays 'magpie' and retry is possible.
+    } catch (error) {
+      if (disposed || epoch !== bootEpoch) return
+      activeLane = undefined
+      lifecycleState = 'failed'
+      lastLifecycleError = { code: 'recover_failed', message: `${lastLifecycleError.message} Local 回退挂载异常：${describe(error)}` }
+    }
+  }
+
   function start(): void {
+    if (disposed || activeLane !== undefined) return
     activeLane = options.mountLane(activeMode)
+    // Existing synchronous mount behaviour is unchanged for lanes without a `ready` promise.
+    if (activeMode === 'magpie' && activeLane.ready !== undefined) {
+      lifecycleState = 'starting'
+      const epoch = ++bootEpoch
+      const initialLane = activeLane
+      bootSettled = laneReady(initialLane).then(async (ready) => {
+        if (disposed || epoch !== bootEpoch) return
+        if (ready) {
+          if (activeLane === initialLane) lifecycleState = 'ready'
+          return
+        }
+        await fallBackLocalFromBoot(epoch, 'MAGPIE_NOT_READY', 'Magpie 目录/Bridge 未就绪（离线、未配对或 410/403/429）')
+      }).catch(async (error: unknown) => {
+        if (disposed || epoch !== bootEpoch) return
+        await fallBackLocalFromBoot(epoch, 'MAGPIE_NOT_READY', describe(error))
+      })
+    }
   }
 
   function dispose(): void {
+    disposed = true
+    bootEpoch += 1
     try { activeLane?.dispose() } catch {}
     activeLane = undefined
   }
@@ -116,10 +188,17 @@ export function createModeController(options: ModeControllerOptions) {
   function status() {
     const { controlUrl, token } = resolveControlUrl()
     return {
-      ok: true,
+      ok: lifecycleState !== 'failed',
       mode: activeMode,
+      desiredMode,
+      lifecycleState,
+      degraded: lifecycleState === 'degraded-local',
+      canRetry: true,
+      retryAction: { method: 'POST', path: POOL_MODE_PATH, body: { action: 'retry' } },
+      fallbackAction: { method: 'POST', path: POOL_MODE_PATH, body: { mode: 'local' } },
       controlUrl,
       paired: token !== undefined,
+      ...(lastLifecycleError !== undefined ? { error: lastLifecycleError } : {}),
     }
   }
 
@@ -137,7 +216,7 @@ export function createModeController(options: ModeControllerOptions) {
     ])
   }
 
-  async function switchTo(target: RunMode): Promise<ModeSwitchResult> {
+  async function switchTo(target: RunMode, opts?: { force?: boolean }): Promise<ModeSwitchResult> {
     /**
      * 并发准入必须在任何挂载动作之前。同模式恢复也会挂载通道，若它在另一轮
      * 切换进行中执行，就会与对方的「拆卸旧通道 → 挂载新通道」交错，出现
@@ -151,27 +230,33 @@ export function createModeController(options: ModeControllerOptions) {
       }
     }
     // 同模式且实例还在：没有要做的事，直接回答未变化（不占用切换锁）。
-    if (target === activeMode && activeLane !== undefined) {
+    if (target === activeMode && activeLane !== undefined && !opts?.force) {
       return { ok: true, mode: activeMode, unchanged: true }
     }
     switching = true
+    bootEpoch += 1 // Cancels any pending cold-start fallback watch.
     const prevMode = activeMode
     try {
       if (target === activeMode) {
-        // R3d（F06）：只有实存实例才算 unchanged。上一次切换若连原模式都没能
-        // 恢复，实例已经不在了，再选同一模式必须尝试重挂，而不是回答“没变化”。
-        // 该恢复在切换锁内执行，因此不会与另一轮切换交错。
+        const samePrevLane = activeLane
+        activeLane = undefined
+        try { samePrevLane?.dispose() } catch {}
         try {
           activeLane = options.mountLane(target)
           if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
-          return { ok: true, mode: activeMode }
+          lifecycleState = 'ready'
+          lastLifecycleError = undefined
+          if (desiredMode !== target) desiredMode = target
+          return { ok: true, mode: activeMode, lifecycleState }
         } catch (mountError) {
-          // 未就绪的实例必须释放，否则它会一直占着路由，且下一次同模式请求被短路成假成功。
           try { activeLane?.dispose() } catch {}
           activeLane = undefined
+          lifecycleState = 'failed'
+          lastLifecycleError = { code: 'recover_failed', message: `恢复 ${label(activeMode)} 模式失败：${describe(mountError)}` }
           return {
             ok: false,
             mode: activeMode,
+            lifecycleState,
             error: {
               code: 'recover_failed',
               message: `恢复 ${label(activeMode)} 模式失败，当前没有运行中的模式实例：${describe(mountError)}`,
@@ -183,11 +268,14 @@ export function createModeController(options: ModeControllerOptions) {
         const { controlUrl, token } = resolveControlUrl()
         const probe = await (options.probeMagpie ?? defaultProbeMagpie)(controlUrl, token)
         if (!probe.online) {
+          const exactCode = probe.code !== undefined && probe.code !== '' ? probe.code : 'magpie_offline'
           return {
             ok: false,
             mode: activeMode,
+            lifecycleState,
             error: {
-              code: 'magpie_offline',
+              code: exactCode,
+              ...(probe.status !== undefined ? { status: probe.status } : {}),
               message: probe.reason ?? 'Magpie Gateway 或 XDPool Bridge 当前离线，已保留 Local 模式。',
             },
           }
@@ -196,6 +284,7 @@ export function createModeController(options: ModeControllerOptions) {
           return {
             ok: false,
             mode: activeMode,
+            lifecycleState,
             error: {
               code: 'not_paired',
               message: probe.reason ?? '尚未完成配对，已保留 Local 模式。',
@@ -214,8 +303,11 @@ export function createModeController(options: ModeControllerOptions) {
         // R3e（裁决）：目录就绪之前不报告成功；未就绪按挂载失败处理并回滚。
         if (!await laneReady(activeLane)) throw new Error(`${label(target)} 目录未就绪`)
         activeMode = target
+        desiredMode = target
+        lifecycleState = 'ready'
+        lastLifecycleError = undefined
         options.onModeChanged?.(target)
-        return { ok: true, mode: activeMode, prevMode }
+        return { ok: true, mode: activeMode, prevMode, lifecycleState }
       } catch (mountError) {
         const message = describe(mountError)
         try { activeLane?.dispose() } catch {}
@@ -230,9 +322,13 @@ export function createModeController(options: ModeControllerOptions) {
           activeLane = undefined
         }
         if (!restored) activeLane = undefined
+        activeMode = prevMode
+        lifecycleState = restored ? 'ready' : 'failed'
+        if (!restored) lastLifecycleError = { code: 'recover_failed', message: `切换到 ${label(target)} 失败且 Local 回退也未就绪：${message}` }
         return {
           ok: false,
           mode: activeMode,
+          lifecycleState,
           error: {
             code: 'switch_failed',
             // 回执必须与实例一致：恢复成功才说“已回滚”，否则说明当前没有实例。
@@ -249,10 +345,17 @@ export function createModeController(options: ModeControllerOptions) {
 
   return {
     get mode(): RunMode { return activeMode },
+    get desiredMode(): RunMode { return desiredMode },
+    get lifecycleState(): ModeLifecycleState { return lifecycleState },
+    get controlUrl(): string | undefined { return resolveControlUrl().controlUrl },
     start,
     dispose,
     status,
     switchTo,
+    async retry(target?: RunMode): Promise<ModeSwitchResult> {
+      return await switchTo(target ?? desiredMode, { force: true })
+    },
+    async whenReady(): Promise<void> { await bootSettled },
   }
 }
 
@@ -301,6 +404,12 @@ export function createModeRouteHandler(
       return
     }
     const body = await readJsonBody(req)
+    if (body.action === 'retry' || body.retry === true) {
+      const preferred = body.mode === 'local' || body.mode === 'magpie' ? body.mode : undefined
+      const result = await controller.retry(preferred)
+      sendJson(res, result.ok ? 200 : 400, result)
+      return
+    }
     const target = body.mode
     if (target !== 'magpie' && target !== 'local') {
       sendJson(res, 400, {

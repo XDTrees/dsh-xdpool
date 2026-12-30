@@ -44,6 +44,19 @@ export const POOL_MAGPIE_PLUGINS_PATH = '/dsh-xdpool/magpie/plugins'
 export const POOL_MAGPIE_GATEWAY_KEYS_PATH = '/dsh-xdpool/magpie/gateway-keys'
 export const POOL_MAGPIE_ACTION_PATH = '/dsh-xdpool/magpie/action'
 export const POOL_MAGPIE_MIGRATION_PLAN_PATH = '/dsh-xdpool/magpie/migration/plan'
+/**
+ * Bridge v0.3 snapshot/quota thin routes — ALWAYS mounted (both Local and Magpie model lanes).
+ * Connection/pairing/read-only quota viewing is decoupled from switching model lanes.
+ */
+export const POOL_MAGPIE_SNAPSHOT_PATH = '/dsh-xdpool/magpie/snapshot'
+export const POOL_MAGPIE_SNAPSHOT_REFRESH_PATH = '/dsh-xdpool/magpie/snapshot/refresh'
+export const POOL_MAGPIE_CHECKIN_PATH = '/dsh-xdpool/magpie/checkin'
+export const POOL_MAGPIE_DIAGNOSTIC_PATH = '/dsh-xdpool/magpie/diagnostic'
+export const POOL_MAGPIE_HANDSHAKE_RESET_PATH = '/dsh-xdpool/magpie/pair/reset'
+/** One-way local → Magpie migration handoff state machine (P4). */
+export const POOL_MAGPIE_MIGRATION_HANDOFF_PATH = '/dsh-xdpool/magpie/migration/handoff'
+/** Explicit status code when a sibling plugin already owns `/api/channel-pack`. */
+export const CHANNEL_PACK_OWNED_ELSEWHERE_CODE = 'CHANNEL_PACK_OWNED_ELSEWHERE'
 /** Local Magpie Fusion bridge routes (coexists with magpieMode under a separate prefix). */
 export const POOL_MAGPIE_FUSION_STATUS_PATH = '/dsh-xdpool/magpie-fusion/status'
 export const POOL_MAGPIE_FUSION_ACTION_PATH = '/dsh-xdpool/magpie-fusion/action'
@@ -811,6 +824,9 @@ export interface PoolWebChannelsStatus {
   state: 'pending' | 'ready' | 'unavailable'
   /** Human text for a non-ready state; absent when ready. */
   reason?: string
+  /** Machine-readable status code (e.g. `CHANNEL_PACK_OWNED_ELSEWHERE`). */
+  code?: string
+  ownedBySibling?: boolean
   channels: readonly PoolWebChannel[]
 }
 /** One model a chain member may name, from either lane. */

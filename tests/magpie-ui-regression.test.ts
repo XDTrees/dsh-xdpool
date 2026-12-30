@@ -7,6 +7,7 @@ const qcSrc = readFileSync(new URL('../src/client/QuotaCenter.tsx', import.meta.
 const hookSrc = readFileSync(new URL('../src/client/useQuotaCenter.ts', import.meta.url), 'utf8')
 const pageSrc = readFileSync(new URL('../src/client/page.tsx', import.meta.url), 'utf8')
 const modeSrc = readFileSync(new URL('../src/backend/magpie-mode.ts', import.meta.url), 'utf8')
+const coreSrc = readFileSync(new URL('../src/backend/bridge-core-controller.ts', import.meta.url), 'utf8')
 const settingsSrc = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
 const shellSrc = readFileSync(new URL('../src/client/shell.tsx', import.meta.url), 'utf8')
 const poolCardSrc = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
@@ -28,7 +29,7 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(dotSrc).not.toContain('3455')
     expect(cardSrc).toContain('resolveMagpieManageUrl')
     expect(dotSrc).toContain('resolveMagpieManageUrl')
-    expect(modeSrc).toContain('manageUrl: controlUrl')
+    expect(coreSrc).toContain('manageUrl: controlUrl')
   })
 
   it('keeps MagpieModePanel loading/offline intact and moves entry switches to Settings', () => {
@@ -39,7 +40,7 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(cardSrc).not.toContain('SIDEBAR_ROW_FIELD')
     expect(settingsSrc).toContain('sidebarRowTitle')
     expect(settingsSrc).toContain('xdpool-quota-indicator-toggle')
-    expect(modeSrc).toContain("searchParams.get('refresh') === '1'")
+    expect(coreSrc).toContain("searchParams.get('refresh') === '1'")
   })
 
   it('opens MagpieAwareCreditDot popover upward from the bottom composer dock', () => {
@@ -55,10 +56,13 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(cardSrc).toContain("id: 'provider.toggle'")
     expect(cardSrc).toContain("id: 'group.routing'")
     expect(cardSrc).toContain("id: 'accounts.checkin'")
-    expect(modeSrc).toContain('POOL_MAGPIE_PROVIDERS_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_GROUPS_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_ACTION_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_MIGRATION_PLAN_PATH')
+    // P2: dangerous admin/proxy routes are NEVER registered by the model lane or root bridge core.
+    expect(modeSrc).not.toContain('POOL_MAGPIE_PROVIDERS_PATH')
+    expect(modeSrc).not.toContain('POOL_MAGPIE_GROUPS_PATH')
+    expect(modeSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(coreSrc).not.toContain('POOL_MAGPIE_GATEWAY_KEYS_PATH')
+    expect(coreSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(coreSrc).toContain('POOL_MAGPIE_SNAPSHOT_PATH')
   })
 
   it('distinguishes XDPool Bridge from Magpie native app and includes 3-level hierarchy, privacy toggle, model test, and visual routing', () => {
