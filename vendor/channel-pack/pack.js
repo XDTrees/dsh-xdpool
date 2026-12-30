@@ -41820,6 +41820,7 @@ async function* traeAgentV3EventsFor(_ctx, response, options, stickyKey) {
   const blocks = [];
   const calls = /* @__PURE__ */ new Map();
   const toolOrder = [];
+  const blockedNativeSubagentCalls = /* @__PURE__ */ new Set();
   const declared = new Set(
     (Array.isArray(options.tools) ? options.tools : []).map((tool) => String(tool?.name ?? "").trim()).filter((name2) => name2.length > 0)
   );
@@ -41896,7 +41897,10 @@ async function* traeAgentV3EventsFor(_ctx, response, options, stickyKey) {
       const key = id.length > 0 ? id : `name:${name2}`;
       let call = calls.get(key);
       if (call === void 0) {
-        if (name2.length > 0 && traeAgentV3CallBlocked(name2, declared)) return out;
+        if (name2.length > 0 && traeAgentV3CallBlocked(name2, declared)) {
+          if (TRAE_AGENT_V3_TASK_ALIASES.includes(name2)) blockedNativeSubagentCalls.add(name2);
+          return out;
+        }
         call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: "", pieces: [], announced: false, blocked: false };
         calls.set(key, call);
       }
@@ -41904,7 +41908,11 @@ async function* traeAgentV3EventsFor(_ctx, response, options, stickyKey) {
       if (!call.announced && call.name.length > 0) {
         call.announced = true;
         call.blocked = traeAgentV3CallBlocked(call.name, declared);
-        if (!call.blocked) toolOrder.push(call.index);
+        if (call.blocked) {
+          if (TRAE_AGENT_V3_TASK_ALIASES.includes(call.name)) blockedNativeSubagentCalls.add(call.name);
+        } else {
+          toolOrder.push(call.index);
+        }
       }
       if (call.blocked) return out;
       const args = d.arguments ?? d.args;
@@ -41965,6 +41973,14 @@ async function* traeAgentV3EventsFor(_ctx, response, options, stickyKey) {
   }
   if (!sawEvent) throw new LlmError9("trae: agent task returned no events", "TRANSPORT");
   if (!done) throw new LlmError9("trae: agent task ended before its turn did", "SERVER");
+  if (blockedNativeSubagentCalls.size > 0 && traeAgentV3SubagentName(declared).length === 0) {
+    const aliases = [...blockedNativeSubagentCalls].join(" / ");
+    const declaredSummary = [...declared].slice(0, 8).join(", ") || "\uFF08\u65E0\uFF09";
+    throw new LlmError9(
+      `trae: \u672C\u8F6E\u6A21\u578B\u8C03\u7528\u4E86\u539F\u751F ${aliases} \u5DE5\u5177\uFF0C\u4F46\u5F53\u524D\u5DE5\u5177\u96C6\u6CA1\u6709\u9876\u5C42 subagent\uFF08\u9876\u5C42\u5DE5\u5177\uFF1A${declaredSummary}\uFF09\uFF0C\u8BE5\u8C03\u7528\u5DF2\u88AB\u62E6\u622A\u3001\u672A\u6267\u884C\uFF1B\u672C\u8F6E\u4E0D\u4F1A\u9759\u9ED8\u6309\u5B8C\u6210\u8FD4\u56DE\u3002ptc \u7B49\u4EC5\u66B4\u9732 run_code \u7684\u9884\u8BBE\u9700\u5728 run_code \u5185\u8C03\u7528 tools.subagent\uFF0C\u8BF7\u91CD\u8BD5\u6216\u5207\u6362\u9884\u8BBE\u3002`,
+      "INVALID_REQUEST"
+    );
+  }
   let blockCount = 0;
   let emittedCalls = 0;
   for (const index of toolOrder) {

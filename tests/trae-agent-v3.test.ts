@@ -987,7 +987,6 @@ describe('回包侧工具白名单', () => {
       '__trae_client_tool_slot_3',
       'ToolSearch',
       'DeferExecuteTool',
-      'Agent',
       'SendMessage',
       'new_context',
     ]) {
@@ -1035,6 +1034,29 @@ describe('回包侧工具白名单', () => {
         ['tool_call', { toolcall_id: 'c1', tool_name: 'run_mcp', arguments: args }],
       ]), tools))
       expect(toolBlocks(chunks), args).toHaveLength(0)
+    }
+  })
+
+  it('ptc 只有 run_code 却误调原生 Agent/Task 时不再静默空完成，返回清晰可见的 INVALID_REQUEST 诊断', async () => {
+    const ptcTools = [{
+      name: 'run_code',
+      parameters: {
+        type: 'object',
+        required: ['code', 'description'],
+        properties: { code: { type: 'string' }, description: { type: 'string' } },
+      },
+    }]
+    for (const alias of ['Agent', 'agent', 'Task', 'task']) {
+      const { chunks, error } = await drain(agentEvents(toolTurn([
+        ['tool_call', { toolcall_id: 'c1', tool_name: alias, arguments: '{"prompt":"x"}' }],
+      ]), ptcTools))
+      expect(toolBlocks(chunks), alias).toHaveLength(0)
+      expect(JSON.stringify(chunks), alias).not.toContain(alias)
+      expect(error?.code, alias).toBe('INVALID_REQUEST')
+      expect(error?.message, alias).toContain('没有顶层 subagent')
+      expect(error?.message, alias).toContain(alias)
+      expect(error?.message, alias).toContain('run_code')
+      expect(error?.message, alias).toContain('tools.subagent')
     }
   })
 
@@ -1349,13 +1371,16 @@ describe('Task → subagent 受控映射', () => {
     expect(toolBlocks(allowed.chunks).map(block => block.name)).toEqual(['subagent'])
   })
 
-  it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
+  it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名，并返回可见诊断', async () => {
     for (const name of ['Task', 'task']) {
-      const { chunks } = await drain(agentEvents(toolTurn([
+      const { chunks, error } = await drain(agentEvents(toolTurn([
         ['tool_call', { toolcall_id: 't1', tool_name: name, arguments: '{"prompt":"x"}' }],
       ]), [{ name: 'get_time' }]))
       expect(toolBlocks(chunks), name).toHaveLength(0)
       expect(JSON.stringify(chunks), name).not.toContain(name)
+      expect(error?.code, name).toBe('INVALID_REQUEST')
+      expect(error?.message, name).toContain('没有顶层 subagent')
+      expect(error?.message, name).toContain(name)
     }
   })
 
@@ -1366,8 +1391,14 @@ describe('Task → subagent 受控映射', () => {
       { label: '参数不是对象', tools: [subagent], args: '"just a string"' },
     ]
     for (const entry of cases) {
-      const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
+      const { chunks, error } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
       expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+      if (entry.label === '两个 subagent') {
+        expect(error?.code).toBe('INVALID_REQUEST')
+        expect(error?.message).toContain('没有顶层 subagent')
+      } else {
+        expect(error, entry.label).toBeUndefined()
+      }
     }
   })
 
@@ -1455,9 +1486,11 @@ describe('Agent / agent → subagent 条件映射与 0.2.89 参数宽容裁剪',
         expect(traeAgentV3CallBlocked(alias, names), JSON.stringify(names)).toBe(true)
         expect(traeAgentV3UnwrapCall(alias, { prompt: 'x' }, names, toolSchemas)).toEqual({ name: '', args: {} })
 
-        const { chunks } = await drain(agentEvents(namedTurn(alias, '{"prompt":"x"}'), tools))
+        const { chunks, error } = await drain(agentEvents(namedTurn(alias, '{"prompt":"x"}'), tools))
         expect(toolBlocks(chunks)).toHaveLength(0)
-        expect(finishReason(chunks)).toEqual({ kind: 'stop' })
+        expect(error?.code).toBe('INVALID_REQUEST')
+        expect(error?.message).toContain('没有顶层 subagent')
+        expect(error?.message).toContain(alias)
       }
     }
   })

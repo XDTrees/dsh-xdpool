@@ -1021,6 +1021,7 @@ export async function* traeAgentV3EventsFor(
   const blocks: Array<{ index: number; kind: string; text: string }> = []
   const calls = new Map<string, { index: number; id: string; name: string; pieces: unknown[]; announced: boolean; blocked: boolean }>()
   const toolOrder: number[] = []
+  const blockedNativeSubagentCalls = new Set<string>()
   const declared = new Set(
     (Array.isArray(options.tools) ? options.tools : [])
       .map(tool => String(tool?.name ?? '').trim())
@@ -1102,7 +1103,10 @@ export async function* traeAgentV3EventsFor(
       const key = id.length > 0 ? id : `name:${name}`
       let call = calls.get(key)
       if (call === undefined) {
-        if (name.length > 0 && traeAgentV3CallBlocked(name, declared)) return out
+        if (name.length > 0 && traeAgentV3CallBlocked(name, declared)) {
+          if (TRAE_AGENT_V3_TASK_ALIASES.includes(name)) blockedNativeSubagentCalls.add(name)
+          return out
+        }
         call = { index: nextIndex++, id: id.length > 0 ? id : traeAgentV3Uuid(), name: '', pieces: [], announced: false, blocked: false }
         calls.set(key, call)
       }
@@ -1110,7 +1114,11 @@ export async function* traeAgentV3EventsFor(
       if (!call.announced && call.name.length > 0) {
         call.announced = true
         call.blocked = traeAgentV3CallBlocked(call.name, declared)
-        if (!call.blocked) toolOrder.push(call.index)
+        if (call.blocked) {
+          if (TRAE_AGENT_V3_TASK_ALIASES.includes(call.name)) blockedNativeSubagentCalls.add(call.name)
+        } else {
+          toolOrder.push(call.index)
+        }
       }
       if (call.blocked) return out
       const args = d.arguments ?? d.args
@@ -1172,6 +1180,17 @@ export async function* traeAgentV3EventsFor(
 
   if (!sawEvent) throw new LlmError('trae: agent task returned no events', 'TRANSPORT')
   if (!done) throw new LlmError('trae: agent task ended before its turn did', 'SERVER')
+  // 当前工具集没有顶层 `subagent`（典型：ptc 只暴露 `run_code`）时，模型误调原生 Agent/Task
+  // 会被上面的白名单静默丢弃，若没有文本块就变成约 2.6 秒的无害空完成让用户摸不着头脑。
+  // 这里改为抛出可读错误，明确告诉用户为什么没有执行以及正确入口是 run_code 内的 tools.subagent。
+  if (blockedNativeSubagentCalls.size > 0 && traeAgentV3SubagentName(declared).length === 0) {
+    const aliases = [...blockedNativeSubagentCalls].join(' / ')
+    const declaredSummary = [...declared].slice(0, 8).join(', ') || '（无）'
+    throw new LlmError(
+      `trae: 本轮模型调用了原生 ${aliases} 工具，但当前工具集没有顶层 subagent（顶层工具：${declaredSummary}），该调用已被拦截、未执行；本轮不会静默按完成返回。ptc 等仅暴露 run_code 的预设需在 run_code 内调用 tools.subagent，请重试或切换预设。`,
+      'INVALID_REQUEST',
+    )
+  }
   let blockCount = 0
   let emittedCalls = 0
   for (const index of toolOrder) {
