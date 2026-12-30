@@ -20,7 +20,7 @@ import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
 import { compactWithSummary, estimateMessagesTokens, hardTruncate, type ChatMessage } from './context-budget.ts'
-import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog } from './aggregate.ts'
+import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog, type SseEvent } from './aggregate.ts'
 import { parseProviderModelId } from './providers.ts'
 import {
   COMBO_CHANNEL,
@@ -41,6 +41,7 @@ import {
   createTurnAccumulator,
   drainSsePayloads,
   foldPayload,
+  sseFrameSpan,
   turnToCompletion,
   wantsNonStreaming,
 } from './non-streaming.ts'
@@ -791,7 +792,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // Always one terminating frame, even when the upstream sent nothing: a
     // decoder that sees no `[DONE]` reads a finished turn as a stream the
     // gateway cut, which the host answers with a retry.
-    for (const payload of frames) res.write(`data: ${payload}\n\n`)
+    for (const payload of frames) res.write(ssePayloadBlock(payload))
     res.write('data: [DONE]\n\n')
     res.end()
   }
@@ -1039,7 +1040,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // The bare model id travels to the provider, never the composite one: no
     // registry publishes a model called `openai/gpt-4.1`.
     const body = withBareModelId(raw, parsed.modelId)
-    const frames: string[] = []
+    const frames: SseEvent[] = []
     /**
      * One id per user request, so a retry across keys counts as ONE turn.
      *
@@ -1051,7 +1052,7 @@ function withBareModelId(raw: string, modelId: string): string {
     try {
       await forwardAggregateStreamed(resolved, parsed.modelId, body, {
         signal,
-        onData: payload => frames.push(payload),
+        onData: (payload, eventName) => frames.push({ data: payload, event: eventName ?? 'message' }),
         // Filed by the forwarder, which is the only place that knows how each
         // physical attempt ended.
         ...usageRecorder === undefined
@@ -1076,7 +1077,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // the account slot would print the same string twice on the chip.
     noteSessionRoute(sessionId, { channel: parsed.providerId, model: parsed.modelId })
     if (wantsNonStreaming(raw)) {
-      writeJson(res, 200, bufferedFramesToCompletion(frames, modelId))
+      writeJson(res, 200, bufferedFramesToCompletion(frames.map(frame => frame.data), modelId))
       return
     }
     res.writeHead(200, {
@@ -1085,7 +1086,7 @@ function withBareModelId(raw: string, modelId: string): string {
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    for (const payload of frames) res.write(`data: ${payload}\n\n`)
+    for (const frame of frames) res.write(ssePayloadBlock(frame.data, frame.event))
     res.write('data: [DONE]\n\n')
     res.end()
   }
@@ -1504,7 +1505,7 @@ function withBareModelId(raw: string, modelId: string): string {
           'Connection': 'keep-alive',
           'X-Accel-Buffering': 'no',
         })
-        for (const payload of hostFrames) res.write(`data: ${payload}\n\n`)
+        for (const payload of hostFrames) res.write(ssePayloadBlock(payload))
         res.write('data: [DONE]\n\n')
         res.end()
         return
@@ -1605,11 +1606,11 @@ function withBareModelId(raw: string, modelId: string): string {
         noteSwitch(member.modelId, 'combo_config', 400)
         continue
       }
-      const frames: string[] = []
+      const frames: SseEvent[] = []
       try {
         await forwardAggregateStreamed(resolved, parsed.modelId, withBareModelId(raw, parsed.modelId), {
           signal: memberSignal,
-          onData: payload => frames.push(payload),
+          onData: (payload, eventName) => frames.push({ data: payload, event: eventName ?? 'message' }),
           // A chain member on the aggregate side is still a physical call to a
           // third-party vendor, so it belongs in the ledger under that vendor's
           // name. Without this, a chain that answered through OpenCode would leave
@@ -1661,7 +1662,7 @@ function withBareModelId(raw: string, modelId: string): string {
         steps: [...traceSteps, { member: member.modelId, outcome: 'served' }],
       })
       if (wantsNonStreaming(raw)) {
-        writeJson(res, 200, bufferedFramesToCompletion(frames, member.modelId))
+        writeJson(res, 200, bufferedFramesToCompletion(frames.map(frame => frame.data), member.modelId))
         return
       }
       res.writeHead(200, {
@@ -1670,7 +1671,7 @@ function withBareModelId(raw: string, modelId: string): string {
         'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no',
       })
-      for (const payload of frames) res.write(`data: ${payload}\n\n`)
+      for (const frame of frames) res.write(ssePayloadBlock(frame.data, frame.event))
       res.write('data: [DONE]\n\n')
       res.end()
       return
@@ -2231,11 +2232,30 @@ export function contextOverflowMessage(modelId: string | undefined, detail = '')
  * the stream well-formed.
  */
 function frameSpan(buf: Buffer): { contentEnd: number; frameEnd: number } | undefined {
-  const bare = buf.indexOf('\n\n')
-  const crlf = buf.indexOf('\r\n\r\n')
-  if (bare === -1 && crlf === -1) return undefined
-  if (crlf !== -1 && (bare === -1 || crlf < bare)) return { contentEnd: crlf, frameEnd: crlf + 4 }
-  return { contentEnd: bare, frameEnd: bare + 2 }
+  return sseFrameSpan(buf)
+}
+/**
+ * Serialize one complete SSE event from an already-joined `data:` payload.
+ *
+ * Multi-line payloads are written back out as multiple `data:` lines so a line
+ * of data never goes onto the wire without its `data:` field name, and an
+ * upstream `event: error` keeps its event name instead of being flattened into
+ * an ordinary `message` chunk the host cannot tell apart from content.
+ */
+function ssePayloadBlock(data: string, eventName?: string): string {
+  const head = eventName !== undefined && eventName !== '' && eventName !== 'message'
+    ? `event: ${eventName}\n`
+    : ''
+  const body = data.split('\n').map(line => `data: ${line}`).join('\n')
+  return `${head}${body}\n\n`
+}
+
+/** True only when a complete SSE frame's `data:` field carries `[DONE]`. */
+function frameHasDone(frame: string): boolean {
+  for (const line of frame.split(/\r\n|\r|\n/u)) {
+    if (line.startsWith('data:') && line.slice(5).trim() === '[DONE]') return true
+  }
+  return false
 }
 /**
  * The identity one logical turn is filed under, plus where its calls land.
@@ -2323,11 +2343,11 @@ async function serveSuccessfulStream(
     })
   }
   let sawDone = false
-  // Forwarded BYTE FOR BYTE: a frame is sliced by offset and the original buffer
-  // is pushed, never decoded and re-encoded. Decoding here would risk a U+FFFD at
-  // a split boundary, and one replacement character in the middle of an answer is
-  // a bug the user reads but the logs cannot explain.
-  let pending = Buffer.alloc(0)
+  // Forwarded complete SSE frames only: a frame is sliced by event boundary and
+  // the original buffer slice is pushed, never decoded and re-encoded, so a
+  // split UTF-8 codepoint never turns into U+FFFD. Bytes after the last complete
+  // event boundary stay in `pending` and are NEVER flushed raw onto the wire.
+  let pending: Buffer = Buffer.alloc(0)
   const strip = new Transform({
     transform(this: Transform, chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
       // Idempotent: the tracker keeps the earliest byte, so calling it per chunk
@@ -2338,10 +2358,12 @@ async function serveSuccessfulStream(
       for (;;) {
         const span = frameSpan(pending)
         if (span === undefined) break
+        const rawFrame = pending.subarray(0, span.frameEnd)
         const frame = pending.subarray(0, span.contentEnd).toString('utf8')
+        if (frameHasDone(frame)) sawDone = true
         const seen = inspectSseFrame(frame)
         if (seen === undefined) {
-          keep.push(pending.subarray(0, span.frameEnd))
+          keep.push(rawFrame)
         } else {
           // Feed usage from EVERY frame that carries it, not only from the
           // trailer: a gateway that reports usage on its last content chunk
@@ -2349,7 +2371,7 @@ async function serveSuccessfulStream(
           // reported nothing at all. Observing never decides deletion - only
           // `usageOnly` does, and a content frame is never dropped.
           tracker.observe(seen.parsed)
-          if (!seen.usageOnly) keep.push(pending.subarray(0, span.frameEnd))
+          if (!seen.usageOnly) keep.push(rawFrame)
         }
         pending = pending.subarray(span.frameEnd)
       }
@@ -2358,23 +2380,37 @@ async function serveSuccessfulStream(
       done()
     },
     flush(done: (error?: Error | null) => void): void {
-      // A trailing fragment with no blank line is still the user's text, and the
-      // host reads end-of-stream as the end of the answer. Dropping it would
-      // silently truncate the last words of every reply.
-      if (pending.length > 0) this.push(pending)
+      // Only complete frames belong on the wire. Anything still in `pending`
+      // never reached a blank-line event boundary (an unfinished `data:` line or
+      // half JSON); dropping it keeps the last frame intact, and — since
+      // upstream did NOT close cleanly with `[DONE]` — we do NOT synthesize a
+      // `[DONE]` sentinel that would tell the host a truncated answer finished.
+      const incompleteTail = pending.toString('utf8').trim() !== ''
       tracker.finish(Date.now())
-      finish(sawDone)
+      finish(!incompleteTail && sawDone)
       done()
     },
   })
   const body = Readable.fromWeb(result.response.body as Parameters<typeof Readable.fromWeb>[0])
-  body.on('data', (chunk: Buffer) => {
-    if (chunk.includes('[DONE]')) sawDone = true
-  })
-  body.on('error', (error: unknown) => {
+  let closed = false
+  const abortStream = (error: unknown): void => {
+    if (closed) return
+    closed = true
     logger?.warn('dsh-xdpool: upstream stream failed mid-flight', error)
     finish(false)
-    if (!sawDone && res.writable) res.end('data: [DONE]\n\n')
+    // Detach and destroy `strip` WITHOUT calling its flush (`destroy()` skips
+    // `_flush`), so any half line still in `pending` can never be pushed after
+    // complete frames. Close the HTTP body cleanly at the last complete frame
+    // boundary WITHOUT appending `data: [DONE]`.
+    body.unpipe(strip)
+    strip.unpipe(res)
+    strip.destroy()
+    if (res.writable && !res.writableEnded) res.end()
+  }
+  body.on('error', abortStream)
+  strip.on('error', abortStream)
+  res.on('close', () => {
+    if (!res.writableEnded) body.destroy()
   })
   body.pipe(strip).pipe(res)
 }

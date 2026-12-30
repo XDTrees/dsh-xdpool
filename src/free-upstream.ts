@@ -900,11 +900,11 @@ export async function postFreeStreamed(
   }
   if (response.body === null) throw new AggregateError('server', 'the free lane returned no body', response.status)
 
-  let events: string[]
+  let events: { event: string; data: string }[]
   let raw = ''
   const head = await readSseHead(response.body, signal ?? new AbortController().signal, timeoutMs)
   if (head.shape === 'sse') {
-    events = head.payloads
+    events = head.events
   } else {
     if (head.shape === 'empty') throw new AggregateError('server', 'the free lane returned no body', response.status)
     raw = head.text
@@ -921,13 +921,19 @@ export async function postFreeStreamed(
       }
     }
     raw += head.decoder.decode()
-    events = jsonAnswerEvents(raw)
+    events = jsonAnswerEvents(raw).map(data => ({ event: 'message', data }))
   }
 
   const result: FreeTurnResult = { status: response.status }
   let finish: string | undefined
   let usage: Record<string, unknown> | undefined
-  for (const event of events) {
+  for (const item of events) {
+    const event = item.data
+    if (item.event === 'error') {
+      // An explicit SSE `event: error` frame is a refusal even if its payload
+      // shape is unfamiliar: never fold it into the turn as an ordinary delta.
+      throw withSessionQuotaHint(withFreeTierHint(response.status, event, retryAfter), retryAfter)
+    }
     let decoded: unknown
     try {
       decoded = JSON.parse(event) as unknown

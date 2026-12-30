@@ -591,7 +591,7 @@ describe('the SSE head is read once, not twice', () => {
     // answer arrived with its opening token doubled.
     const head = await readSseHead(
       streamOf(
-        'data: {"choices":[{"delta":{"content":"hi"}}]}\ndata: {"choices":[{"delta":{"content":" there"}}]}\ndata: [DONE]\n',
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: {"choices":[{"delta":{"content":" there"}}]}\n\ndata: [DONE]\n\n',
       ),
       new AbortController().signal,
       5_000,
@@ -607,9 +607,9 @@ describe('the SSE head is read once, not twice', () => {
   it('joins a frame split across the chunk boundary without losing or doubling it', async () => {
     const head = await readSseHead(
       streamOf(
-        'data: {"choices":[{"delta":{"content":"hi"}}]}\n',
-        'data: {"choices":[{"delta":{"content":" there"}}]}\n',
-        'data: [DONE]\n',
+        'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":" there"}}]}\n\n',
+        'data: [DONE]\n\n',
       ),
       new AbortController().signal,
       5_000,
