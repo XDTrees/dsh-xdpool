@@ -21,6 +21,7 @@ import { describe, expect, it } from 'vitest'
 
 const section = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
 const locales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
+const responsiveCss = readFileSync(new URL('../src/client/responsive-css.ts', import.meta.url), 'utf8')
 
 /** The `load` function body, bounded by the retry helper that follows it. */
 const loadBody = section.slice(section.indexOf('const load = async ()'), section.indexOf('const loadWithRetry ='))
@@ -101,6 +102,15 @@ describe('loading and failing are stated, not rendered as air', () => {
     expect(locales).toContain("'channelpool.loading'")
     // 措辞不钉死：只要两边都注册了这个键，中文写什么都可以
     expect(locales).toMatch(/'channelpool\.loading': '[^']*'/u)
+  })
+
+  it('renders the loading state as the detail main in column 3, not a 264px middle-column box', () => {
+    expect(section).toContain('<main className="main dsm-xdpool-cpool" aria-label={t?.(\'channelpool.title\') ?? \'Channels\'}>')
+    expect(section).toMatch(/<main className="main dsm-xdpool-cpool"[\s\S]*?<p className="note" role="status">/u)
+    expect(responsiveCss).toContain('.app[data-w="wide"] > .dsm-xdpool-body > .main:only-child{grid-column:3}')
+    // mid / narrow / phone 下 .app 是纵向 flex，唯一的 .main 由既有规则拿回整宽
+    expect(responsiveCss).toContain('.app[data-w="mid"] .main,.app[data-w="narrow"] .main{')
+    expect(responsiveCss).toContain('.app[data-w="phone"] .main{')
   })
 
   it('reports a refused provider.status instead of an empty page', () => {

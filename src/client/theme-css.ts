@@ -71,7 +71,9 @@ export const LIGHT_THEME_CSS = `
   /* ---- 状态色：暗色那套是给深底提亮的，白底上要压暗才读得清 ---- */
   --ok: #2E7D46;       /* 5.1:1 */
   --warn: #755309;     /* 压暗到 #ECEADC 底上 ≥4.5:1（pill[data-tone=warn] 混色后） */
-  --danger: #B23A26;   /* 6.0:1 */
+  --danger: #B23A26;   /* 白底 5.96:1；--danger-fill 沿用同值，上膛按钮配白字 */
+  --danger-fill: var(--danger);
+  --danger-ink: #FFFFFF;
   --info: #2F6A9E;     /* 5.7:1 */
 
   /* ---- 阴影：绿调中性灰，不用纯黑（纯黑阴影在白底上是脏的） ---- */
@@ -197,7 +199,12 @@ export const LIGHT_THEME_CSS = `
  */
 export const HOST_THEME_CSS = `
 /* 主色块上的字：默认沿用设计稿的 --accent-ink（暗色主题里是深墨）。 */
-.app{ --accent-fg: var(--accent-ink); }
+.app{
+  --accent-fg: var(--accent-ink);
+  /* 上膛按钮专用填充：暗色 --danger oklch(64% ...) 对白色只有约 3.5:1，压到 L=56% 后约 4.91:1 */
+  --danger-fill: oklch(56% 0.110 25);
+  --danger-ink: #ffffff;
+}
 
 .app[data-theme="host"]{
   --bg: var(--dsw-alias-bg-base, #101216);
@@ -238,6 +245,9 @@ export const HOST_THEME_CSS = `
   --ok: var(--dsw-alias-state-success-primary, #2ea86b);
   --warn: var(--dsw-alias-state-warn-primary, #d9a11a);
   --danger: var(--dsw-alias-state-error-primary, #e5484d);
+  /* 保留 --danger 供暗底错误文字使用；上膛实底单独走 --danger-fill，字色由 useAccentInk 兜底 */
+  --danger-fill: var(--danger);
+  --danger-ink: var(--dsw-alias-state-error-primary-foreground, #ffffff);
   --err: var(--danger);
   --info: var(--dsw-alias-brand-primary, #4d6bfe);
 

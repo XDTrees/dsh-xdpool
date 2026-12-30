@@ -4321,11 +4321,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     if (!keepForRegionCards) {
       if (!loading) return <></>
       return (
-        <section className="dsm-xdpool-cpool" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+        <main className="main dsm-xdpool-cpool" aria-label={t?.('channelpool.title') ?? 'Channels'}>
           <p className="note" role="status">
             {t?.('channelpool.loading') ?? 'Reading scan channels…'}
           </p>
-        </section>
+        </main>
       )
     }
   }

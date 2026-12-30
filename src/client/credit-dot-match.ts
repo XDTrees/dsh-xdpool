@@ -3,6 +3,8 @@
  * 独立成不依赖 React 的模块，便于直接用 Node 单测匹配规则。
  */
 import { baseName } from './model-facts.ts'
+import { findMarvisModel } from '../marvis-models.ts'
+import { normalizeProviderId } from './quota-indicator.ts'
 
 const SEAT_SELECTOR = '[data-composer-seat]'
 const DOCK_SELECTOR = '[data-composer-dock]'
@@ -18,6 +20,13 @@ export function modelKey(text: string): string {
   const bare = baseName(text).toLowerCase()
   const last = bare.split('/').pop() ?? bare
   return last.replace(/^[a-z0-9-]+:(?=.)/u, '').replace(/[^a-z0-9]/gu, '')
+}
+
+/** Marvis 的弹窗模型行把槽位 id 换成真实模型名；其他渠道同名 id 不动。 */
+export function creditModelLabel(model: string, channelId: string | undefined): string {
+  if (model === '' || normalizeProviderId(channelId ?? '') !== 'marvis') return model
+  const slot = model.replace(/^marvis[/:]/iu, '')
+  return findMarvisModel(slot)?.name ?? model
 }
 
 /** 两个模型是不是同一个：完全相同，或只差一个日期 / 版本号尾巴（`…flash` 和 `…flash1017`）。 */

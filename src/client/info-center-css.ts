@@ -592,14 +592,14 @@ export const INFO_CENTER_CSS = `
   border-color:color-mix(in oklab, var(--danger) 32%, transparent);
 }
 .app .ic-delete-btn[data-armed="true"]{
-  background:var(--danger);
-  color:#ffffff;
-  border-color:var(--danger);
+  background:var(--danger-fill);
+  color:var(--danger-ink);
+  border-color:var(--danger-fill);
   font-weight:600;
 }
 .app .ic-delete-btn[data-armed="true"]:hover{
-  background:color-mix(in oklab, var(--danger) 86%, #000);
-  border-color:color-mix(in oklab, var(--danger) 86%, #000);
+  background:var(--danger-fill);
+  border-color:var(--danger);
 }
 .app .ic-delete-btn:disabled{opacity:.5}
 
@@ -949,10 +949,10 @@ export const INFO_CENTER_CSS = `
 .app .ic-acct-menu-item:disabled{opacity:.45;cursor:not-allowed}
 .app .ic-acct-menu-danger{color:var(--danger)}
 .app .ic-acct-menu-danger[data-armed="true"]{
-  background:var(--danger);color:#ffffff;border-radius:6px;font-weight:600;
+  background:var(--danger-fill);color:var(--danger-ink);border-radius:6px;font-weight:600;
 }
 .app .ic-acct-menu-danger[data-armed="true"]:hover{
-  background:color-mix(in srgb, var(--danger) 86%, #000);
+  background:var(--danger-fill);
 }
 
 /* ============================================================

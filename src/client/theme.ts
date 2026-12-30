@@ -148,14 +148,14 @@ function colorChannels(color: string): readonly [number, number, number] | undef
  * 一串 var()，只有浏览器知道最终颜色。探针挂在 `root`（也就是 `.app`）里，
  * 才能继承到那一档主题的变量。
  */
-export function accentLuminance(root?: Element | null): number | undefined {
+function paintedLuminance(root: Element | undefined | null, cssColor: string): number | undefined {
   try {
     if (typeof document === 'undefined') return undefined
     const host = root ?? document.body
     if (host === null) return undefined
     const probe = document.createElement('div')
     probe.style.cssText = 'position:absolute;left:-9999px;top:0;width:0;height:0;'
-      + 'pointer-events:none;background-color:var(--accent)'
+      + `pointer-events:none;background-color:${cssColor}`
     host.appendChild(probe)
     const painted = window.getComputedStyle(probe).backgroundColor
     probe.remove()
@@ -183,15 +183,28 @@ export function accentLuminance(root?: Element | null): number | undefined {
   }
 }
 
+export function accentLuminance(root?: Element | null): number | undefined {
+  return paintedLuminance(root, 'var(--accent)')
+}
+
+/** 纯黑 / 白字取对比度较高者：任意实底色上至少约 4.58:1。 */
+export function dangerInkForLuminance(luminance: number): '#ffffff' | '#000000' {
+  const value = Math.min(1, Math.max(0, luminance))
+  const whiteRatio = 1.05 / (value + 0.05)
+  const blackRatio = (value + 0.05) / 0.05
+  return whiteRatio >= blackRatio ? '#ffffff' : '#000000'
+}
+
+/** 宿主背景相对亮度对应的明暗标记（0.35 远离深色层与浅色层的典型亮度）。 */
+export function hostSchemeForLuminance(luminance: number): 'light' | 'dark' {
+  return luminance > 0.35 ? 'light' : 'dark'
+}
+
 /**
- * 宿主把强调色设成白色/高亮浅色时，给 `.app` 打 `data-accent-bright`。
- *
- * 只量宿主档：护眼绿与暗色两套的主色和字都是自己定的（深绿配白、浅绿配
- * 深墨），不需要也不该被亮度规则改写；宿主档的 `--accent` 来自宿主的
- * `--dsw-alias-brand-primary`，换肤后是什么颜色插件事先不知道。
- *
- * 宿主换肤可能只改 html/body 上的属性或变量，不会重挂插件，所以除了主题
- * 变化，还监听这几个标记、系统配色和窗口重新聚焦，重新量一次。
+ * 宿主档的三项运行时测量：强调色字色、宿主明暗标记（给 UI_POLISH 亮色微调）、
+ * 以及删除上膛态的前景字色（宿主 error 前景 token 缺失时按实绘 `--danger-fill` 选黑白）。
+ * 只量宿主档：护眼绿与暗色两套自己定配色；非 host 档清理运行时标记。
+ * 宿主换肤可能只改 html/body 上的属性或变量，不会重挂插件，所以除主题变化外还监听这些标记。
  */
 export function useAccentInk(
   root: { readonly current: HTMLElement | null },
@@ -203,6 +216,8 @@ export function useAccentInk(
     const measure = (): void => {
       if (theme !== 'host') {
         element.removeAttribute('data-accent-bright')
+        element.removeAttribute('data-host-scheme')
+        element.style.removeProperty('--danger-ink')
         return
       }
       const luminance = accentLuminance(element)
@@ -213,6 +228,22 @@ export function useAccentInk(
       */
       if (bright) element.setAttribute('data-accent-bright', 'true')
       else element.removeAttribute('data-accent-bright')
+
+      const bgLuminance = paintedLuminance(element, 'var(--bg)')
+      const scheme = bgLuminance === undefined ? hostTheme() : hostSchemeForLuminance(bgLuminance)
+      if (scheme === undefined) element.removeAttribute('data-host-scheme')
+      else element.setAttribute('data-host-scheme', scheme)
+
+      const hostDangerInk = window.getComputedStyle(element)
+        .getPropertyValue('--dsw-alias-state-error-primary-foreground').trim()
+      if (hostDangerInk !== '') {
+        // 交还给 CSS 的 var(--dsw-alias-state-error-primary-foreground, #ffffff)
+        element.style.removeProperty('--danger-ink')
+      } else {
+        const fillLuminance = paintedLuminance(element, 'var(--danger-fill)')
+        if (fillLuminance === undefined) element.style.removeProperty('--danger-ink')
+        else element.style.setProperty('--danger-ink', dangerInkForLuminance(fillLuminance))
+      }
     }
     measure()
     const attributes = ['class', 'data-theme', 'data-ds-theme', 'style']
@@ -233,6 +264,8 @@ export function useAccentInk(
       observer?.disconnect()
       media?.removeEventListener?.('change', measure)
       window.removeEventListener('focus', onFocus)
+      element.removeAttribute('data-host-scheme')
+      element.style.removeProperty('--danger-ink')
     }
   }, [root, theme])
 }

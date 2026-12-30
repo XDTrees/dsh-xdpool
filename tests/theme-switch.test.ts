@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { hostTheme, initialTheme, otherTheme, storedTheme } from '../src/client/theme.ts'
+import { hostSchemeForLuminance, hostTheme, initialTheme, otherTheme, storedTheme } from '../src/client/theme.ts'
 
 const themeModule = readFileSync(new URL('../src/client/theme-css.ts', import.meta.url), 'utf8')
 /**
@@ -210,6 +210,16 @@ describe('跟随宿主（host）', () => {
     expect(valueOf(body, '--ok')).toContain('--dsw-alias-state-success-primary')
     expect(valueOf(body, '--warn')).toContain('--dsw-alias-state-warn-primary')
     expect(valueOf(body, '--danger')).toContain('--dsw-alias-state-error-primary')
+  })
+
+  it('host 亮色微调按实测背景亮度写入 data-host-scheme，非 host 清理', () => {
+    expect(themeModule).toContain('.app[data-theme="host"][data-host-scheme="light"] .mhead')
+    expect(themeModule).toContain('.app[data-theme="host"][data-host-scheme="light"] .acct')
+    const themeTs = readFileSync(new URL('../src/client/theme.ts', import.meta.url), 'utf8')
+    expect(themeTs).toContain("element.setAttribute('data-host-scheme', scheme)")
+    expect(themeTs).toContain("element.removeAttribute('data-host-scheme')")
+    expect(hostSchemeForLuminance(0.02)).toBe('dark')
+    expect(hostSchemeForLuminance(0.85)).toBe('light')
   })
 })
 

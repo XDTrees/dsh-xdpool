@@ -40,6 +40,7 @@ import { balanceAmount, balancePackages, balancesFrom, balancesTotal, callPack, 
 import { baseName, multiplierOf } from './model-facts.ts'
 import {
   composerScopeOf,
+  creditModelLabel,
   modelKey,
   observeSelectedModel,
   publishesExact as modelsPublishExact,
@@ -1533,6 +1534,7 @@ export function CreditDot(input: {
   const unmetered = ready && snapshot.channel !== undefined && !snapshot.channel.metered
   const state = alive ? 'alive' : unmetered ? 'none' : 'empty'
   const lane = ready ? snapshot.channel : undefined
+  const modelLabel = snapshot === undefined ? '' : creditModelLabel(snapshot.model, snapshot.channel?.id)
   const tone = resolveQuotaTone({
     failed,
     hasSnapshot: snapshot !== undefined,
@@ -2019,9 +2021,9 @@ export function CreditDot(input: {
                   <span className="dsm-xdpool-dotpanel-k">{t?.('dot.model') ?? '模型'}</span>
                   <span
                     className="dsm-xdpool-dotpanel-v"
-                    title={snapshot.model === '' ? undefined : `${snapshot.model}${snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}`}
+                    title={modelLabel === '' ? undefined : `${modelLabel}${snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}`}
                   >
-                    {snapshot.model === '' ? '—' : snapshot.model}
+                    {modelLabel === '' ? '—' : modelLabel}
                     {snapshot.multiplier === undefined ? '' : ` · x${rate(snapshot.multiplier)}`}
                   </span>
                 </div>

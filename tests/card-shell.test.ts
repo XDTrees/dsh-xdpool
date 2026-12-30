@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { POOL_VERSION } from '../src/version.ts'
 import { initialShellTab } from '../src/client/shell.tsx'
+import { RAIL_ICONS } from '../src/client/rail-icons.ts'
 /** The tab list the card actually renders, as ids. */
 const TABS = [
   { id: 'pool', label: 'Account pool' },
@@ -72,6 +73,17 @@ describe('remembered page', () => {
     expect(shell).toMatch(/catch\s*\{\s*\/\/ A failed write/)
   })
 })
+describe('rail icon registry', () => {
+  it('registers the apixd tab icon on the shared 24px / 1.8 stroke rail SVG', () => {
+    expect(RAIL_ICONS.apixd).toContain('<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>')
+    expect(card).toContain("{ id: 'apixd', label: 'XD apixd' }")
+    expect(shell).toContain('<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"')
+    expect(shell).toContain('strokeWidth="1.8"')
+    // wide rail 与 phone drawer 两处都按 tab.id 查表渲染
+    expect(shell.match(/RAIL_ICONS\[tab\.id as RailIconName\]/gu)?.length).toBe(2)
+  })
+})
+
 describe('shell class names', () => {
   it('every class the shell renders is defined in SHELL_CSS', () => {
     const used = new Set([...shell.matchAll(/dsm-xdpool-[a-z0-9-]+/g)].map(m => m[0]))
