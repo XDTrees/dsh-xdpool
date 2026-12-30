@@ -14,7 +14,7 @@
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": []
   },
   "include": ["src/client"]
 }

@@ -127,7 +127,8 @@ import { applyMagpieMode } from './backend/magpie-mode.ts'
 import { createBridgeCoreController, registerBridgeCoreRoutes } from './backend/bridge-core-controller.ts'
 import {
   createBridgeHandoffPort, createMigrationHandoff, createNodeHandoffFs,
-  createRegistryLocalStatePort, registerMigrationHandoffRoute,
+  createRegistryLocalStatePort, isHandoffFrozenAccount,
+  registerMigrationHandoffRoute, restoreHandoffFrozenRegistrySync,
 } from './backend/migration-handoff.ts'
 import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
 /**
@@ -437,6 +438,8 @@ export const XDPOOL_SETTINGS_NS = 'xdpool' as SettingsNamespace
  * call a disposed handle.
  */
 const ownAdapterRefresherSlot: { current: (() => void) | undefined } = { current: undefined }
+/** Late-bound local-pool removal for post-grace handoff sweep (Local lane owns core.pool). */
+const handoffLocalRemovalSlot: { current: ((sourceAccountId: string) => Promise<void>) | undefined } = { current: undefined }
 /** Plugin configuration. */
 export interface Config {
   /** Explicit WorkBuddy desktop auth-file path override. */
@@ -1106,6 +1109,9 @@ export function apply(ctx: Context, config: Config = {}): void {
   // Bridge connection/pairing/read-only snapshot routes live on ROOT ctx, independent of model lanes.
   registerBridgeCoreRoutes(ctx, bridgeCore)
   // P4 one-way `local -> Magpie` handoff: root-scoped thin route, only active while runMode === 'local'.
+  // Restore persisted freeze table synchronously at boot so routing/refresh skip frozen accounts
+  // immediately even before the async machine loadStatus() journal cache settles.
+  restoreHandoffFrozenRegistrySync(pluginDataDir())
   const handoffMachine = createMigrationHandoff({
     dataDir: pluginDataDir(),
     getRunMode: () => controller.status().mode,
@@ -1114,16 +1120,26 @@ export function apply(ctx: Context, config: Config = {}): void {
       openImportSession: () => bridgeCore.client().openImportSession(),
       importAccounts: (importToken, accounts) => bridgeCore.client().importAccounts(importToken, accounts),
       health: () => bridgeCore.client().health(),
+      snapshot: () => bridgeCore.client().snapshot(),
     }, () => bridgeCore.paired),
-    local: createRegistryLocalStatePort(),
+    local: createRegistryLocalStatePort({
+      onRemoveFromPool: async (sourceAccountId) => {
+        if (!isHandoffFrozenAccount(sourceAccountId)) return
+        await handoffLocalRemovalSlot.current?.(sourceAccountId)
+      },
+    }),
     fs: createNodeHandoffFs(),
   })
   registerMigrationHandoffRoute(ctx, { machine: handoffMachine, getRunMode: () => controller.status().mode })
+  void handoffMachine.loadStatus().catch((error: unknown) => {
+    ctx.logger.warn(`dsh-xdpool: 恢复迁出冻结 journal 失败：${error instanceof Error ? error.message : String(error)}`)
+  })
 }
 
 function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
   // A fresh mount must not call the previous mount's disposed handles.
   ownAdapterRefresherSlot.current = undefined
+  handoffLocalRemovalSlot.current = undefined
   const core = createCore(ctx.logger)
   // Cross-generation guard, checked ONCE at load.
   //
@@ -1181,6 +1197,21 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
     core.pool.applyIgnored(ignoredAccounts)
   }
+  // Post-grace handoff sweep removes ONLY frozen handed-off accounts from the local pool
+  // (never a non-frozen id); writes purged tombstone + refreshes pool ignore view.
+  const handoffRemoveLocal = async (sourceAccountId: string): Promise<void> => {
+    if (!isHandoffFrozenAccount(sourceAccountId)) return
+    const known = core.pool.list().find(account => account.id === sourceAccountId)
+    await purgeAccountLocally(core.pool, sourceAccountId, {
+      ignoredPath,
+      ...(known === undefined ? {} : { label: known.label, region: regionOf(known.credential.domain) }),
+    })
+    refreshIgnored()
+  }
+  handoffLocalRemovalSlot.current = handoffRemoveLocal
+  ctx.effect(() => () => {
+    if (handoffLocalRemovalSlot.current === handoffRemoveLocal) handoffLocalRemovalSlot.current = undefined
+  })
   // The pinned account, read the same way and for the same reason.
   //
   // A stale pin is harmless by construction — `acquire()` falls back to the

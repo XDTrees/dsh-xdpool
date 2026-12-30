@@ -2257,6 +2257,38 @@ function frameHasDone(frame: string): boolean {
   }
   return false
 }
+
+/**
+ * True when a complete SSE frame is a protocol terminal frame even without `[DONE]`:
+ * OpenAI `finish_reason` (non-null, non-empty), Anthropic `message_stop`, or
+ * Responses `response.completed` (matched by payload `type` or `event:` field).
+ */
+function frameHasTerminalFrame(frame: string): boolean {
+  const dataLines: string[] = []
+  let eventName = ''
+  for (const line of frame.split(/\r\n|\r|\n/u)) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim()
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /u, ''))
+  }
+  if (eventName === 'message_stop' || eventName === 'response.completed') return true
+  if (dataLines.length === 0) return false
+  try {
+    const parsed: unknown = JSON.parse(dataLines.join('\n'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    const rec = parsed as Record<string, unknown>
+    if (rec.type === 'message_stop' || rec.type === 'response.completed') return true
+    if (Array.isArray(rec.choices)) {
+      for (const choice of rec.choices) {
+        if (choice === null || typeof choice !== 'object') continue
+        const fr = (choice as { finish_reason?: unknown }).finish_reason
+        if (typeof fr === 'string' && fr !== '') return true
+      }
+    }
+  } catch {
+    return false
+  }
+  return false
+}
 /**
  * The identity one logical turn is filed under, plus where its calls land.
  *
@@ -2343,6 +2375,7 @@ async function serveSuccessfulStream(
     })
   }
   let sawDone = false
+  let sawTerminalFrame = false
   // Forwarded complete SSE frames only: a frame is sliced by event boundary and
   // the original buffer slice is pushed, never decoded and re-encoded, so a
   // split UTF-8 codepoint never turns into U+FFFD. Bytes after the last complete
@@ -2361,6 +2394,7 @@ async function serveSuccessfulStream(
         const rawFrame = pending.subarray(0, span.frameEnd)
         const frame = pending.subarray(0, span.contentEnd).toString('utf8')
         if (frameHasDone(frame)) sawDone = true
+        if (frameHasTerminalFrame(frame)) sawTerminalFrame = true
         const seen = inspectSseFrame(frame)
         if (seen === undefined) {
           keep.push(rawFrame)
@@ -2382,12 +2416,14 @@ async function serveSuccessfulStream(
     flush(done: (error?: Error | null) => void): void {
       // Only complete frames belong on the wire. Anything still in `pending`
       // never reached a blank-line event boundary (an unfinished `data:` line or
-      // half JSON); dropping it keeps the last frame intact, and — since
-      // upstream did NOT close cleanly with `[DONE]` — we do NOT synthesize a
-      // `[DONE]` sentinel that would tell the host a truncated answer finished.
+      // half JSON); dropping it keeps the last frame intact. A clean EOF with
+      // `[DONE]` OR a protocol terminal frame (finish_reason / message_stop /
+      // response.completed) is a successful turn; otherwise file it as failed.
+      // We NEVER synthesize `data: [DONE]` here — in particular Anthropic
+      // `message_stop` must never be followed by an OpenAI `[DONE]` sentinel.
       const incompleteTail = pending.toString('utf8').trim() !== ''
       tracker.finish(Date.now())
-      finish(!incompleteTail && sawDone)
+      finish(!incompleteTail && (sawDone || sawTerminalFrame))
       done()
     },
   })

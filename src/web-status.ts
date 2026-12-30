@@ -38,6 +38,7 @@ import { PROVIDER_NOTES_ZH } from './provider-notes-zh.ts'
 import { listProviderStates, providerApiKeys, providerEnabled, type AggregateStore } from './store.ts'
 import { modelChoicesFor } from './aggregate.ts'
 import { isFreeLane } from './free-catalog.ts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import {
   isDistributionStrategy,
   POOL_ACCOUNT_ADOPT_PATH,
@@ -1952,6 +1953,9 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const matches = candidates.filter(item => item.id === accountId)
           if (matches.length === 0) return json(res, 404, { error: 'unknown account' })
           if (matches.length > 1) return json(res, 409, { error: 'ambiguous account: more than one lane account matches this id' })
+          if (isHandoffFrozenAccount(accountId)) {
+            return json(res, 409, { code: 'handoff-frozen', error: '该账号已迁往 Magpie 托管并冻结，本地签到已停用（未登出上游会话）' })
+          }
           const account = matches[0]!
           /**
            * A benched sign-in must not be probed again by a button press.
@@ -2269,6 +2273,9 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (accountId === '') return json(res, 400, { error: 'accountId is required' })
           if (!deps.pool.list().some(account => account.id === accountId)) {
             return json(res, 404, { error: 'unknown account' })
+          }
+          if (isHandoffFrozenAccount(accountId)) {
+            return json(res, 409, { code: 'handoff-frozen', error: '该账号已迁往 Magpie 托管并冻结，本地刷新已停用' })
           }
           const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
           // `undefined` is "another process is renewing it right now" — neither a

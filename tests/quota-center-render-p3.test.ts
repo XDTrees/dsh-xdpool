@@ -25,8 +25,21 @@ import {
 import {
   BridgeSnapshotStore,
   GOLDEN_FIXTURE_OPTIONS,
+  resetSharedBridgeSnapshotStoreForTests,
 } from '../src/client/bridge-snapshot-store.ts'
-import { useQuotaCenter } from '../src/client/useQuotaCenter.ts'
+import { useQuotaCenter, projectSnapshotToLegacyQuotas } from '../src/client/useQuotaCenter.ts'
+import { MagpieAwareCreditDot } from '../src/client/MagpieAwareCreditDot.tsx'
+import { buildChannelHierarchy } from '../src/client/quota-aggregate.ts'
+import { switchRunMode } from '../src/client/mode-switch.ts'
+import {
+  POOL_MODE_PATH,
+  POOL_MAGPIE_PROVIDERS_PATH,
+  POOL_MAGPIE_GROUPS_PATH,
+  POOL_MAGPIE_CATALOG_PATH,
+  POOL_MAGPIE_PROVIDER_MODELS_PATH,
+  POOL_MAGPIE_ACTION_PATH,
+  POOL_MAGPIE_MIGRATION_PLAN_PATH,
+} from '../src/status-paths.ts'
 import type { BridgeQuotaSnapshot, MetricVM } from '../src/shared/quota-contract/index.ts'
 
 type AnyRecord = Record<string, any>
@@ -250,14 +263,25 @@ function createMountedRenderer() {
     },
     /** Mount with effects (subscriptions) and settle store-driven updates until stable. */
     async mount(element: ReactElement, settleMs = 30): Promise<RenderPassResult> {
+      const MAX_DIRTY_ROUNDS = 10
       let result = this.renderStatic(element)
       runPendingEffects()
       const deadline = Date.now() + 1500
+      let dirtyRounds = 0
       for (;;) {
         dirty = false
         result = this.renderStatic(element)
         runPendingEffects()
-        if (dirty) continue
+        if (dirty) {
+          dirtyRounds += 1
+          expect(
+            dirtyRounds,
+            `dirty re-render exceeded ${MAX_DIRTY_ROUNDS} consecutive rounds in mount() (suspected infinite re-render loop)`,
+          ).toBeLessThanOrEqual(MAX_DIRTY_ROUNDS)
+          await Promise.resolve()
+          continue
+        }
+        dirtyRounds = 0
         if (Date.now() >= deadline) break
         await new Promise((resolve) => setTimeout(resolve, 15))
         if (!dirty) break
@@ -266,10 +290,17 @@ function createMountedRenderer() {
       return result
     },
     async update(element: ReactElement): Promise<RenderPassResult> {
+      const MAX_DIRTY_ROUNDS = 10
       dirty = false
       let result = this.renderStatic(element)
       runPendingEffects()
-      for (let i = 0; i < 20 && dirty; i++) {
+      let dirtyRounds = 0
+      while (dirty) {
+        dirtyRounds += 1
+        expect(
+          dirtyRounds,
+          `dirty re-render exceeded ${MAX_DIRTY_ROUNDS} consecutive rounds in update() (suspected infinite re-render loop)`,
+        ).toBeLessThanOrEqual(MAX_DIRTY_ROUNDS)
         dirty = false
         await Promise.resolve()
         result = this.renderStatic(element)
@@ -781,6 +812,377 @@ describe('QuotaCenter 合并版真实组件挂载与 HTML 渲染（保留原布�
     expect(findHost(result, 'qc-metric-row')).toHaveLength(0)
     expect(findHost(result, 'qc-expiry-list')).toHaveLength(0)
     expect(findHost(result, 'qc-quota-area')).toHaveLength(0)
+  })
+})
+
+describe('GPT review client regressions (P0 #1, P1 #7, P1 #8, P2 #11, P2 #12)', () => {
+  const RETIRED_MAGPIE_URLS = [
+    POOL_MAGPIE_PROVIDERS_PATH,
+    POOL_MAGPIE_GROUPS_PATH,
+    POOL_MAGPIE_CATALOG_PATH,
+    POOL_MAGPIE_PROVIDER_MODELS_PATH,
+    POOL_MAGPIE_ACTION_PATH,
+    POOL_MAGPIE_MIGRATION_PLAN_PATH,
+  ]
+
+  function stubBrowserEventTargets() {
+    const win = new EventTarget() as EventTarget & Record<string, unknown>
+    Object.assign(win, {
+      innerWidth: 1280,
+      innerHeight: 800,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    })
+    const doc = new EventTarget() as EventTarget & Record<string, unknown>
+    Object.assign(doc, { body: {}, visibilityState: 'visible', hidden: false })
+    vi.stubGlobal('window', win)
+    vi.stubGlobal('document', doc)
+    return { win, doc }
+  }
+
+  it('P2 #12 harness rejects runaway passive-effect dirty loops (>10 rounds) in both mount() and update()', async () => {
+    function RunawayOnMount() {
+      const [n, setN] = React.useState(0)
+      React.useEffect(() => {
+        setN((v: number) => v + 1)
+      })
+      return createElement('span', { 'data-count': n }, String(n))
+    }
+    function LoopAfterFlag(props: { loop: boolean }) {
+      const [n, setN] = React.useState(0)
+      React.useEffect(() => {
+        if (props.loop) setN((v: number) => v + 1)
+      }, [props.loop, n])
+      return createElement('span', { 'data-count': n }, String(n))
+    }
+
+    const r1 = createMountedRenderer()
+    try {
+      await expect(r1.mount(createElement(RunawayOnMount))).rejects.toThrow(/dirty re-render exceeded 10/)
+    } finally {
+      r1.unmount()
+    }
+
+    const r2 = createMountedRenderer()
+    try {
+      await r2.mount(createElement(LoopAfterFlag, { loop: false }))
+      await expect(r2.update(createElement(LoopAfterFlag, { loop: true }))).rejects.toThrow(/dirty re-render exceeded 10/)
+    } finally {
+      r2.unmount()
+    }
+
+    // Sanity: well-behaved store-driven component converges comfortably under the cap.
+    const { store } = makeStoreWithFetch(() => ({ status: 200, body: { ok: true, snapshot: healthySnapshot } }))
+    store.loadGoldenFixture('01')
+    const okRenderer = createMountedRenderer()
+    const app = makeCenterApp(store, 'fullscreen')
+    try {
+      const ok = await okRenderer.mount(app)
+      expect(findOneHost(ok, 'qc-hero-channel')).toBeTruthy()
+      await okRenderer.update(app)
+    } finally {
+      okRenderer.unmount()
+    }
+  })
+
+  it('P0 #1 Popover 打开后 MagpieAwareCreditDot 收敛不无限重渲染且请求不风暴', async () => {
+    stubBrowserEventTargets()
+    const { store, calls } = makeStoreWithFetch((url) => {
+      if (url.startsWith('/dsh-xdpool/magpie/status')) return { status: 200, body: bridgeStatusBody(true) }
+      return { status: 200, body: { ok: true, snapshot: healthySnapshot } }
+    })
+    resetSharedBridgeSnapshotStoreForTests(store)
+    await store.refresh({ origin: 'user' })
+    const beforePopoverStatusCount = calls.filter((c) => c.url.startsWith('/dsh-xdpool/magpie/status')).length
+
+    const app = createElement(MagpieAwareCreditDot, {})
+    const renderer = createMountedRenderer()
+    try {
+      let result = await renderer.mount(app)
+      expect(findOneHost(result, 'xdpool-dock-bar').props['aria-expanded']).toBe(false)
+
+      await clickTestId(result, 'xdpool-dock-bar')
+      result = await renderer.update(app)
+      expect(findOneHost(result, 'xdpool-dock-bar').props['aria-expanded']).toBe(true)
+      expect(result.html).toContain('data-testid="qc-popover"')
+
+      // Let the single popover-open refresh settle.
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 5))
+        result = await renderer.update(app)
+        if (!store.getState().refreshing && !store.getState().loading) break
+      }
+      const settledStatusCount = calls.filter((c) => c.url.startsWith('/dsh-xdpool/magpie/status')).length
+      const settledTotalCalls = calls.length
+
+      // Repeated re-renders while open must not re-fire the [open, center.refreshAll] effect.
+      for (let i = 0; i < 8; i++) {
+        result = await renderer.update(app)
+        await new Promise((r) => setTimeout(r, 5))
+        result = await renderer.update(app)
+      }
+      expect(findOneHost(result, 'xdpool-dock-bar').props['aria-expanded']).toBe(true)
+      expect(calls.filter((c) => c.url.startsWith('/dsh-xdpool/magpie/status')).length).toBe(settledStatusCount)
+      expect(calls.length).toBe(settledTotalCalls)
+      expect(settledStatusCount - beforePopoverStatusCount).toBeLessThanOrEqual(1)
+      for (const retired of RETIRED_MAGPIE_URLS) {
+        expect(calls.some((c) => c.url.startsWith(retired))).toBe(false)
+      }
+    } finally {
+      renderer.unmount()
+      resetSharedBridgeSnapshotStoreForTests(null)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('P1 #7 单次切模式只触发 1 次 /status（两次切换恰好 2 次），全程零废弃路由 404', async () => {
+    stubBrowserEventTargets()
+    const statusUrls: string[] = []
+    const allStoreUrls: string[] = []
+    let currentMode: 'magpie' | 'local' = 'magpie'
+    const store = new BridgeSnapshotStore({
+      fetchImpl: (async (input: unknown) => {
+        const url = String(input)
+        allStoreUrls.push(url)
+        if (url.startsWith('/dsh-xdpool/magpie/status')) {
+          statusUrls.push(url)
+          return new Response(JSON.stringify({ ...bridgeStatusBody(true), mode: currentMode }), {
+            status: 200, headers: { 'content-type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true, snapshot: healthySnapshot }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        })
+      }) as typeof fetch,
+      autoLoadOnFirstSubscriber: false,
+    })
+    disposers.push(() => store.dispose())
+
+    const modePosts: string[] = []
+    vi.stubGlobal('fetch', (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      if (url === POOL_MODE_PATH) {
+        modePosts.push(url)
+        const body = JSON.parse(String(init?.body ?? '{}')) as { mode: 'magpie' | 'local' }
+        currentMode = body.mode
+        return new Response(JSON.stringify({ ok: true, mode: currentMode }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: false, code: 'UNEXPECTED_URL' }), { status: 404 })
+    }) as typeof fetch)
+
+    const unsub = store.subscribe(() => {})
+    try {
+      const r1 = await switchRunMode('local')
+      expect(r1.ok).toBe(true)
+      for (let i = 0; i < 60 && (statusUrls.length < 1 || store.getState().refreshing); i++) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      await new Promise((r) => setTimeout(r, 15))
+      expect(store.getState().status?.mode).toBe('local')
+      expect(statusUrls).toHaveLength(1)
+
+      const r2 = await switchRunMode('magpie')
+      expect(r2.ok).toBe(true)
+      for (let i = 0; i < 60 && (statusUrls.length < 2 || store.getState().refreshing); i++) {
+        await new Promise((r) => setTimeout(r, 5))
+      }
+      await new Promise((r) => setTimeout(r, 25))
+      expect(statusUrls).toHaveLength(2)
+      expect(modePosts).toHaveLength(2)
+
+      for (const retired of RETIRED_MAGPIE_URLS) {
+        expect(allStoreUrls.some((u) => u.startsWith(retired))).toBe(false)
+      }
+
+      const cardSrc = readFileSync(new URL('../src/client/MagpieAwareCard.tsx', import.meta.url), 'utf8')
+      const dotSrc = readFileSync(new URL('../src/client/MagpieAwareCreditDot.tsx', import.meta.url), 'utf8')
+      expect(cardSrc).toContain('useBridgeSnapshotStore')
+      expect(dotSrc).toContain('useBridgeSnapshotStore')
+      for (const name of [
+        'POOL_MAGPIE_PROVIDERS_PATH', 'POOL_MAGPIE_GROUPS_PATH', 'POOL_MAGPIE_CATALOG_PATH',
+        'POOL_MAGPIE_PROVIDER_MODELS_PATH', 'POOL_MAGPIE_ACTION_PATH', 'POOL_MAGPIE_MIGRATION_PLAN_PATH',
+        'probeMagpieStatus',
+      ]) {
+        expect(cardSrc).not.toContain(name)
+      }
+      expect(dotSrc).not.toContain('probeMagpieStatus')
+    } finally {
+      unsub()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('P1 #8 冷启动异步状态到达时同步 settingsOpen/controlUrlInput，且绝不覆写用户已改输入', async () => {
+    const { store } = makeStoreWithFetch((url) => {
+      if (url.startsWith('/dsh-xdpool/magpie/status')) {
+        return {
+          status: 200,
+          body: {
+            ...bridgeStatusBody(false),
+            controlUrl: 'http://127.0.0.1:3499',
+            magpieMode: { mode: 'magpie', paired: false, handshakeState: 'unpaired' },
+          },
+        }
+      }
+      return { status: 200, body: { ok: true, snapshot: null } }
+    })
+    const app = makeCenterApp(store, 'popover')
+    const renderer = createMountedRenderer()
+    try {
+      let result = await renderer.mount(app)
+      expect(store.getState().status).toBeNull()
+      expect(findOneHost(result, 'qc-bridge-settings-toggle').props['aria-expanded']).toBe(false)
+
+      // First async status arrives after mount.
+      await store.refresh({ origin: 'user' })
+      result = await renderer.update(app)
+      expect(store.getState().status?.controlUrl).toBe('http://127.0.0.1:3499')
+      expect(findOneHost(result, 'qc-bridge-settings-toggle').props['aria-expanded']).toBe(true)
+      expect(findOneHost(result, 'bridge-control-url-input').props.value).toBe('http://127.0.0.1:3499')
+
+      // User edits URL manually -> subsequent store refreshes must NOT overwrite it.
+      const input = findOneHost(result, 'bridge-control-url-input')
+      input.props.onChange({ target: { value: 'http://127.0.0.1:3501' } })
+      result = await renderer.update(app)
+      expect(findOneHost(result, 'bridge-control-url-input').props.value).toBe('http://127.0.0.1:3501')
+
+      await store.refresh({ origin: 'user' })
+      result = await renderer.update(app)
+      expect(findOneHost(result, 'bridge-control-url-input').props.value).toBe('http://127.0.0.1:3501')
+    } finally {
+      renderer.unmount()
+    }
+  })
+
+  it('P1 #8 纯 requests 与纯 other 单位 Hero 渲染对应数值，不落入 qc-hero-unknown', () => {
+    // Requests-only snapshot derived from golden fixture 01.
+    const base = JSON.parse(JSON.stringify(allFixtures['01'])) as BridgeQuotaSnapshot
+    const reqMetric = base.groups[0]!.metrics.find((m) => m.unit === 'requests')!
+    const reqSnapshot: BridgeQuotaSnapshot = {
+      ...base,
+      groups: [{ ...base.groups[0]!, metrics: [reqMetric] }],
+    }
+    const reqStoreHolder = makeStoreWithFetch(() => ({ status: 500, body: {} }))
+    expect(reqStoreHolder.store.loadFixture(JSON.stringify(reqSnapshot), 'requests-only')).toBe(true)
+    const reqResult = createMountedRenderer().renderStatic(makeCenterApp(reqStoreHolder.store, 'fullscreen'))
+    const reqHero = findOneHost(reqResult, 'qc-hero-requests')
+    expect(findHost(reqResult, 'qc-hero-unknown')).toHaveLength(0)
+    expect(reqHero.html).toContain(formatMetricAmount(reqMetric.value, 'requests'))
+
+    // Other-unit-only snapshot (unit not credits/tokens/requests; omit optional bar/badge rather than null).
+    const { bar: _omitBar, badge: _omitBadge, ...baseWithoutBar } = base.groups[0]!.metrics[0]!
+    const otherMetric = {
+      ...baseWithoutBar,
+      id: 'w-other-1',
+      label: '剩余次数包',
+      unit: 'other' as const,
+      unitLabel: '次',
+      value: 24,
+    }
+    const otherSnapshot: BridgeQuotaSnapshot = {
+      ...base,
+      groups: [{ ...base.groups[0]!, metrics: [otherMetric] }],
+    }
+    const otherStoreHolder = makeStoreWithFetch(() => ({ status: 500, body: {} }))
+    expect(otherStoreHolder.store.loadFixture(JSON.stringify(otherSnapshot), 'other-only')).toBe(true)
+    const otherResult = createMountedRenderer().renderStatic(makeCenterApp(otherStoreHolder.store, 'fullscreen'))
+    expect(findHost(otherResult, 'qc-hero-other').length).toBeGreaterThan(0)
+    expect(findHost(otherResult, 'qc-hero-unknown')).toHaveLength(0)
+  })
+
+  it('P1 #8 bridge-checkin-footer 在 qc-quota-area 外（含断线 stale 灰化场景也不随额度区置灰）', async () => {
+    const { store } = makeStoreWithFetch((url) => {
+      if (url.includes('checkin')) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            cooledDown: true,
+            cooldownUntil: new Date(Date.now() + 120_000).toISOString(),
+            reason: '签到冷却中，本次未重复执行',
+          },
+        }
+      }
+      return { status: 500, body: {} }
+    })
+    store.loadGoldenFixture('04')
+    await store.checkin()
+    expect(store.getState().checkinCooldownUntil).not.toBeNull()
+    expect(store.getState().checkinNotice).not.toBeNull()
+
+    const result = createMountedRenderer().renderStatic(makeCenterApp(store, 'fullscreen'))
+    const area = findOneHost(result, 'qc-quota-area')
+    expect(area.props['data-dimmed']).toBe('true')
+    expect(result.html).toContain('data-testid="bridge-checkin-footer"')
+    expect(area.html).not.toContain('data-testid="bridge-checkin-footer"')
+  })
+
+  it('P1 #8 无 limit 但有绝对 remaining 的读数在投影与渠道汇总中保留，不被丢成 null/0', () => {
+    const base = JSON.parse(JSON.stringify(allFixtures['01'])) as BridgeQuotaSnapshot
+    const creditsMetric = base.groups[0]!.metrics.find((m) => m.unit === 'credits')!
+    const snap: BridgeQuotaSnapshot = {
+      ...base,
+      groups: [{
+        ...base.groups[0]!,
+        metrics: [{ ...creditsMetric, value: 320, bar: null }],
+      }],
+    }
+    const legacy = projectSnapshotToLegacyQuotas(snap)
+    expect(legacy).toHaveLength(1)
+    const w = legacy[0]!.windows[0]!
+    expect(w.limit).toBeNull()
+    expect(w.remaining).toBe(320)
+    expect('amount' in w).toBe(false)
+
+    const hierarchy = buildChannelHierarchy({ quotas: legacy })
+    expect(hierarchy.length).toBeGreaterThan(0)
+    const credits = hierarchy[0]!.credits
+    expect(credits).not.toBeNull()
+    expect(credits!.remaining).toBe(320)
+    expect(credits!.remainingPercent).toBeNull()
+  })
+
+  it('P2 #11 存在未来 cooldownUntil 时挂单次 setTimeout 到期刷新，卸载 cleanup 调 clearTimeout', async () => {
+    const cooldownIso = new Date(Date.now() + 400).toISOString()
+    const { store } = makeStoreWithFetch((url) => {
+      if (url.includes('checkin')) {
+        return {
+          status: 200,
+          body: { ok: true, cooledDown: true, cooldownUntil: cooldownIso, reason: '冷却中' },
+        }
+      }
+      return { status: 200, body: { ok: true, snapshot: healthySnapshot } }
+    })
+    store.loadGoldenFixture('01')
+    await store.checkin()
+    expect(store.getState().checkinCooldownUntil).toBe(cooldownIso)
+
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout')
+    const app = makeCenterApp(store, 'fullscreen')
+    const renderer = createMountedRenderer()
+    try {
+      await renderer.mount(app)
+      // Harness's own settle loop only uses 15ms timers; the component cooldown timer is ~425ms.
+      const idx = setTimeoutSpy.mock.calls.findIndex((args) => {
+        const ms = Number(args[1])
+        return Number.isFinite(ms) && ms > 100 && ms < 2000
+      })
+      expect(idx).toBeGreaterThanOrEqual(0)
+      const handle = setTimeoutSpy.mock.results[idx]!.value
+      renderer.unmount()
+      expect(clearTimeoutSpy.mock.calls.some((args) => args[0] === handle)).toBe(true)
+
+      const qcSrc = readFileSync(new URL('../src/client/QuotaCenter.tsx', import.meta.url), 'utf8')
+      expect(qcSrc).toContain('setTimeout(')
+      expect(qcSrc).toContain('clearTimeout(')
+      expect(qcSrc).not.toContain('setInterval(')
+    } finally {
+      setTimeoutSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
   })
 })
 

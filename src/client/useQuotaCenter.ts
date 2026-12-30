@@ -76,12 +76,15 @@ export function projectSnapshotToLegacyQuotas(snapshot: BridgeQuotaSnapshot | nu
     windows: group.metrics.map((m) => {
       const limit = m.bar?.limit ?? null
       const remaining = m.value
+      const hasLimit = limit !== null && Number.isFinite(limit) && limit > 0
+      const absoluteRemainingOnly = !hasLimit && typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
       return {
         name: m.label,
         used: null,
-        // `resolveAmounts` interprets `amount` as absolute used within `limit`; leave percent fields untouched.
-        ...(limit !== null && remaining !== null ? { amount: Math.max(0, limit - remaining) } : {}),
-        remaining: null,
+        // `resolveAmounts` interprets `amount` as absolute used within `limit`;
+        // without a limit, `remaining` carries the absolute remaining amount directly.
+        ...(hasLimit && remaining !== null ? { amount: Math.max(0, limit - remaining) } : {}),
+        remaining: absoluteRemainingOnly ? remaining : null,
         limit,
         unit: m.unit,
         resetsAt: m.expiresAt ?? null,
@@ -179,25 +182,35 @@ export function useQuotaCenter({
     await bridgeActions.checkin()
   }, [bridgeActions])
 
-  return {
+  const loadingQuotas = state.loading || state.refreshing
+  const error = state.errorMessage ?? undefined
+  const lastUpdatedAt = state.lastAttemptAt !== null ? Date.parse(state.lastAttemptAt) : undefined
+  const activeUsage = usageMap[usagePeriod]
+  const todayUsage = usageMap.today
+  const weekUsage = usageMap['7d']
+  const expiringQueue = expiringQueues.credits
+
+  // P0 #1: stable object identity across unrelated re-renders so consumers' effects
+  // depending on `center` (or `center.refreshAll`) never self-trigger a request storm.
+  return useMemo(() => ({
     quotas,
     accounts,
     channels,
     expiringQueues,
-    expiringQueue: expiringQueues.credits,
+    expiringQueue,
     dockChannel: dockSelection.channel,
     dockBasis: dockSelection.basis,
     groups: undefined as QuotaGroupSummary[] | undefined,
     usagePeriod,
     setUsagePeriod,
     usageMap,
-    activeUsage: usageMap[usagePeriod],
-    todayUsage: usageMap.today,
-    weekUsage: usageMap['7d'],
-    loadingQuotas: state.loading || state.refreshing,
+    activeUsage,
+    todayUsage,
+    weekUsage,
+    loadingQuotas,
     loadingUsage: false,
-    error: state.errorMessage ?? undefined,
-    lastUpdatedAt: state.lastAttemptAt !== null ? Date.parse(state.lastAttemptAt) : undefined,
+    error,
+    lastUpdatedAt,
     checkinByProvider,
     refreshAll,
     fetchQuotasAndAccounts,
@@ -208,5 +221,12 @@ export function useQuotaCenter({
     /** Bridge v1 model (state, vm, dimmed, actions) rendered inside QuotaCenter's own layout. */
     bridge,
     snapshotStore: targetStore,
-  }
+  }), [
+    quotas, accounts, channels, expiringQueues, expiringQueue,
+    dockSelection.channel, dockSelection.basis,
+    usagePeriod, setUsagePeriod, usageMap, activeUsage, todayUsage, weekUsage,
+    loadingQuotas, error, lastUpdatedAt, checkinByProvider,
+    refreshAll, fetchQuotasAndAccounts, fetchUsage, runCheckin,
+    effectiveSnapshot, bridge, targetStore,
+  ])
 }

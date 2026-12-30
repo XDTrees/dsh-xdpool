@@ -23,7 +23,7 @@ import type {
   ChannelAccountCreated,
   ChannelLoginPoll,
   ChannelRpcEnvelope,
-} from '../channels.ts'
+} from '../shared/channel-rpc-types.ts'
 
 /**
  * The client ctx's connection RPC bridge, installed once at plugin startup.

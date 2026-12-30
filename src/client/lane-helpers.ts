@@ -22,7 +22,7 @@ import { ignoredRowsForRegion } from './ignored-accounts.tsx'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import { localDateKey } from './pool-health.ts'
 import { freeBadgeKind } from '../badges.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 
 /** Which settings region a pool-owned lane belongs to, or undefined when not a lane. */
 export function laneRegionOf(provider: string): 'cn' | 'global' | undefined {

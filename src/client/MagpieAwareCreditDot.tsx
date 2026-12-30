@@ -5,11 +5,10 @@
  * - Mouse Hover: lightweight preview card above the dock bar (never closes while pointer is inside, 180ms leave delay)
  * - Click: opens the unified `QuotaCenter` (`variant="popover"`) sharing 100% of data & actions with the main panel
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { CreditDot } from './CreditDot.tsx'
 import { resolveMagpieManageUrl } from './MagpieAwareCard.tsx'
-import { XDPOOL_MODE_CHANGED_EVENT } from './mode-switch.ts'
 import {
   channelGlyph,
   earliestChannelExpiry,
@@ -18,7 +17,7 @@ import {
 } from './quota-aggregate.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
-import { probeMagpieStatus } from './magpie-status-probe.ts'
+import { useBridgeSnapshotStore, type BridgeSnapshotStoreState } from './bridge-snapshot-store.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -48,47 +47,35 @@ function fmtShortTokens(n: number): string {
 
 export { pickDockChannel }
 
+export function magpieModeFromBridgeStatus(
+  state: Pick<BridgeSnapshotStoreState, 'status' | 'statusLoaded'>,
+): MagpieStatus | null | undefined {
+  const raw = state.status
+  if (raw === null) return state.statusLoaded ? null : undefined
+  if (raw.mode === 'local') return null
+  const mm = raw.magpieMode
+  if (raw.ok !== false && mm !== undefined && mm !== null && typeof mm === 'object') {
+    return mm as unknown as MagpieStatus
+  }
+  return null
+}
+
 export function MagpieAwareCreditDot(input: {
   readonly t?: Translate | undefined
   readonly sessionId?: string | undefined
 }): ReactElement | null {
-  const [status, setStatus] = useState<MagpieStatus | null | undefined>(undefined)
-
-  const probe = useCallback(async () => {
-    try {
-      const body = await probeMagpieStatus()
-      // Keep local account-pool CreditDot in Local model lane; MagpieCreditDot serves Magpie lane (shared store inside).
-      if (body?.mode === 'local') setStatus(null)
-      else setStatus(body?.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieStatus : null)
-    } catch {
-      setStatus(null)
-    }
-  }, [])
-
-  useEffect(() => {
-    void probe()
-    const onModeChanged = () => { void probe() }
-    if (typeof window !== 'undefined') {
-      window.addEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.removeEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-      }
-    }
-  }, [probe])
+  const { state } = useBridgeSnapshotStore()
+  const status = useMemo(() => magpieModeFromBridgeStatus(state), [state.status, state.statusLoaded])
 
   if (status === undefined) return null
   if (status === null) return <CreditDot t={input.t} sessionId={input.sessionId} />
-  return <MagpieCreditDot initial={status} onModeReprobe={probe} />
+  return <MagpieCreditDot initial={status} />
 }
 
 function MagpieCreditDot({
   initial,
-  onModeReprobe,
 }: {
   initial: MagpieStatus
-  onModeReprobe: () => Promise<void>
 }): ReactElement {
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
@@ -179,7 +166,7 @@ function MagpieCreditDot({
       document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open, center])
+  }, [open, center.refreshAll])
 
   // Format dock bar text strictly per Section 3:
   // `[Channel Icon] WorkBuddy  剩余 92%  剩余 16,280 积分`
@@ -371,8 +358,9 @@ function MagpieCreditDot({
             onTogglePrivacy={() => { setPrivacyRevealed((v) => !v) }}
             bridgeUrl={bridgeUrl}
             onModeSwitched={() => {
+              // `switchRunMode` dispatches `XDPOOL_MODE_CHANGED_EVENT`; the shared
+              // `BridgeSnapshotStore` already listens once and performs the single refresh.
               setOpen(false)
-              void onModeReprobe()
             }}
             onClose={() => { setOpen(false) }}
           />

@@ -69,7 +69,7 @@ import {
   type ChannelModel,
   type ChannelProviderStatus,
 } from './channel-rpc.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
 import {
   accountCreditGauge,

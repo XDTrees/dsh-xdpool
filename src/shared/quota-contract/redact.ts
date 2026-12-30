@@ -81,15 +81,13 @@ function scrubText(value: string): string {
 function redactValue(value: unknown, keyContext: string, seen: WeakSet<object>): unknown {
   if (typeof value === 'string') {
     const scrubbed = scrubText(value)
-    if (scrubbed === REDACTED || scrubbed !== value) {
-      // If an identity string had a short raw name replaced inside surrounding text, mask remainder safely below.
-      return scrubbed
-    }
+    if (scrubbed === REDACTED) return REDACTED
     const normalizedKey = normalizeKey(keyContext)
     const identityField = IDENTITY_KEYS.has(normalizedKey) || normalizedKey === 'accountid'
     if (identityField) return maskIdentifierValue(scrubbed)
-    // Short opaque/non-email account ids under generic `id` are masked too; long readable ids stay correlatable.
-    if (normalizedKey === 'id' && scrubbed.trim().length <= 6) return maskIdentifierValue(scrubbed)
+    // Mask generic `id` fields at ANY length (not just <=6); never leak 7–15 char account IDs.
+    if (normalizedKey === 'id') return maskIdentifierValue(scrubbed)
+    return scrubbed
     return scrubbed
   }
   if (value === null || typeof value !== 'object') {

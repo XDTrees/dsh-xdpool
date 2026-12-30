@@ -330,13 +330,35 @@ export function createBridgeCoreController(options: BridgeCoreOptions = {}) {
             ...(result.clientId !== undefined ? { clientId: result.clientId } : {}),
             savedAt: new Date(now()).toISOString(),
           })
-          try { await pairClient.ackPairing(p.requestId, p.pollSecret) } catch { /* token already persisted locally */ }
+          // Bounded ACK retry: Bridge only drops pending state after ACK. Never log raw error
+          // messages or pollSecret; token is already persisted locally so pairing still works.
+          let acked = false
+          let lastAckError: unknown
+          for (let attempt = 1; attempt <= 3; attempt += 1) {
+            try {
+              await pairClient.ackPairing(p.requestId, p.pollSecret)
+              acked = true
+              break
+            } catch (error) {
+              lastAckError = error
+              if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 50 * attempt))
+            }
+          }
+          if (!acked) {
+            const code = lastAckError instanceof MagpieControlError
+              ? lastAckError.code.replace(/[^A-Za-z0-9_]/g, '').slice(0, 40) || 'UNKNOWN_ERROR'
+              : 'TRANSPORT_ERROR'
+            const status = lastAckError instanceof MagpieControlError && lastAckError.status !== undefined
+              ? ` (http=${lastAckError.status})`
+              : ''
+            options.logger?.warn?.(`dsh-xdpool: Bridge 配对 ACK 在 3 次尝试后仍未确认（code=${code}${status}）；token 已本地保存，后续状态轮询仍可完成握手`)
+          }
           token = result.token
           activeControlUrl = p.controlUrl
           healthCache = undefined
           clearPendingState()
           options.onPairingChanged?.()
-          return { status: 200, body: { ok: true, status: 'approved', paired: true, acked: true } }
+          return { status: 200, body: { ok: true, status: 'approved', paired: true, acked } }
         }
         if (result.status === 'pending') {
           return { status: 200, body: { ok: true, status: 'pending', paired: token !== undefined, expiresAt: p.expiresAt } }

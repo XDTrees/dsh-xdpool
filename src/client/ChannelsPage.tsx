@@ -60,7 +60,7 @@ import {
   type PoolWebChannel,
   type PoolWebChannelsStatus,
 } from '../status-paths.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 import { accountsFrom, callPack, createdFrom, fetchChannels, pollFrom, providerStatusesFrom } from './channel-rpc.ts'
 import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberChannelAddedAt } from './channel-order.ts'
 import { laneRegionOf } from './lane-helpers.ts'

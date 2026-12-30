@@ -233,7 +233,7 @@ export class MagpieControlClient {
   async importAccounts(importToken: string, accounts: readonly Record<string, unknown>[]): Promise<ImportReceipt[]> {
     const body = await this.request('/xdpool/v1/import/accounts', {
       method: 'POST',
-      auth: false, // The one-shot importToken itself authorizes the batch.
+      // Hardened Bridge requires BOTH the paired Bearer token and the one-shot importToken.
       body: { importToken, accounts },
       timeoutMs: 150_000,
     })

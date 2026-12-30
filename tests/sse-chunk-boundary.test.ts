@@ -261,7 +261,7 @@ describe('Bug 3: serveSuccessfulStream never flushes a half line + data: [DONE] 
   const FIRST_FRAME =
     'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"hy3","choices":[{"index":0,"delta":{"content":"first"},"finish_reason":null}]}\n\n'
 
-  async function poolShimWithStream(bodyStream: ReadableStream<Uint8Array>): Promise<{ baseUrl(): string; token(): string }> {
+  async function poolShimWithStream(bodyStream: ReadableStream<Uint8Array>): Promise<{ baseUrl(): string; token(): string; usageRecorder: UsageRecorder }> {
     const dir = await mkdtemp(join(tmpdir(), 'wbsse-'))
     const auth = join(dir, 'auth')
     await mkdir(auth, { recursive: true })
@@ -281,16 +281,17 @@ describe('Bug 3: serveSuccessfulStream never flushes a half line + data: [DONE] 
       status: 200,
       headers: { 'Content-Type': 'text/event-stream' },
     })
+    const usageRecorder = new UsageRecorder()
     const shim = createWorkBuddyShim({
       pool,
       client: new WorkBuddyUpstreamClient({ fetchImpl: fetchImpl as never }),
       catalog: new WorkBuddyCatalog(),
       region: 'cn',
-      usageRecorder: new UsageRecorder(),
+      usageRecorder,
     })
     closers.push(shim)
     await shim.ready
-    return shim
+    return Object.assign(shim, { usageRecorder })
   }
 
   async function readPoolStream(shim: { baseUrl(): string; token(): string }): Promise<string> {
@@ -335,5 +336,51 @@ describe('Bug 3: serveSuccessfulStream never flushes a half line + data: [DONE] 
     const shim = await poolShimWithStream(streamOf(FIRST_FRAME, 'data: [DONE]\n\n'))
     const text = await readPoolStream(shim)
     expect(text).toBe(`${FIRST_FRAME}data: [DONE]\n\n`)
+  })
+
+  it('P0 #3 records ok:true on clean EOF without [DONE] when a non-null finish_reason terminal frame arrived', async () => {
+    const terminal =
+      'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"hy3","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+    const shim = await poolShimWithStream(streamOf(FIRST_FRAME, terminal))
+    const text = await readPoolStream(shim)
+    expect(text).toBe(`${FIRST_FRAME}${terminal}`)
+    expect(text).not.toContain('[DONE]')
+    const entries = shim.usageRecorder.summary().entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.ok).toBe(true)
+  })
+
+  it('P0 #3 records ok:true on clean EOF with message_stop and NEVER appends OpenAI [DONE]', async () => {
+    const content = 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n'
+    const messageStop = 'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    const shim = await poolShimWithStream(streamOf(content, messageStop))
+    const text = await readPoolStream(shim)
+    expect(text).toBe(`${content}${messageStop}`)
+    expect(text).not.toContain('[DONE]')
+    const entries = shim.usageRecorder.summary().entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.ok).toBe(true)
+  })
+
+  it('P0 #3 records ok:false on unterminated half-line EOF without appending data: or [DONE]', async () => {
+    const half = 'data: {"id":"c1","choices":[{"delta":{"content":"CUT_MID_JSON'
+    const shim = await poolShimWithStream(streamOf(FIRST_FRAME, half))
+    const text = await readPoolStream(shim)
+    expect(text).toBe(FIRST_FRAME)
+    expect(text).not.toContain('CUT_MID_JSON')
+    expect(text).not.toContain('[DONE]')
+    const entries = shim.usageRecorder.summary().entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.ok).toBe(false)
+  })
+
+  it('P0 #3 records ok:false on clean EOF when neither [DONE] nor any terminal frame arrived', async () => {
+    const shim = await poolShimWithStream(streamOf(FIRST_FRAME))
+    const text = await readPoolStream(shim)
+    expect(text).toBe(FIRST_FRAME)
+    expect(text).not.toContain('[DONE]')
+    const entries = shim.usageRecorder.summary().entries
+    expect(entries).toHaveLength(1)
+    expect(entries[0]!.ok).toBe(false)
   })
 })

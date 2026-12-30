@@ -58,12 +58,13 @@ describe('P2 #295 常驻桥状态路由探测', () => {
   })
 })
 
-describe('P2 状态探测入口不裸 fetch 旧状态 URL', () => {
+describe('P1 #7 状态入口统一订阅 BridgeSnapshotStore（不各自重复探测）', () => {
   const root = new URL('../src/client/', import.meta.url)
   for (const file of ['MagpieAwareCreditDot.tsx', 'MagpieAwareCard.tsx']) {
-    it(`${file} 通过受控入口探测状态`, () => {
+    it(`${file} 订阅共享 BridgeSnapshotStore，不再自行 probeMagpieStatus 或裸 fetch 状态 URL`, () => {
       const source = readFileSync(new URL(file, root), 'utf8')
-      expect(source).toContain('probeMagpieStatus(')
+      expect(source).toContain('useBridgeSnapshotStore(')
+      expect(source).not.toContain('probeMagpieStatus(')
       expect(source).not.toContain('fetch(POOL_MAGPIE_STATUS_PATH')
       expect(source).not.toContain('POOL_MAGPIE_STATUS_PATH,')
     })

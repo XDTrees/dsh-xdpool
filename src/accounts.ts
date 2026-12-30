@@ -16,6 +16,7 @@ import { readFile, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import {
   accountStorePath,
   isStateFile,
@@ -2243,6 +2244,8 @@ export class WorkBuddyAccountPool {
       // Switched off on the card: never serves a request, but still listed so
       // the card can switch it back on.
       if (this.disabledIds.has(account.id)) return false
+      // Handed off to Magpie hosting: frozen locally for refresh/check-in/routing.
+      if (isHandoffFrozenAccount(account.id)) return false
       // Reserved credits: stop picking an account once its last known balance
       // reached the floor the user set for it. An account with no reading stays
       // in play (see creditBalances), so an unprobed pool is not stranded.
@@ -2364,6 +2367,7 @@ export class WorkBuddyAccountPool {
       // balance reached the floor the user reserved. Those must not be spent, so
       // they are absent from every band.
       if (this.disabledIds.has(account.id)) continue
+      if (isHandoffFrozenAccount(account.id)) continue
       const reserve = this.creditReserves.get(account.id)
       if (!reserveExempt?.has(account.id) && reserve !== undefined && reserve > 0) {
         const balance = this.creditBalances.get(account.id)
@@ -3294,6 +3298,9 @@ export class WorkBuddyAccountPool {
   }
 
   private async refreshOutcome(account: WorkBuddyAccount, force = false): Promise<RefreshOutcome> {
+    // Handed-off accounts are frozen locally: skip credential refresh (treated as deferred,
+    // never as credential death and never revoked upstream).
+    if (isHandoffFrozenAccount(account.id)) return 'deferred'
     /**
      * A rotation that never reached the store owns the next attempt.
      *

@@ -6,7 +6,7 @@
  * and Magpie Usage Statistics Center, while consuming Bridge v1 directly from
  * `center.bridge` (single `BridgeSnapshotStore` source, zero component-level polling).
  */
-import { useMemo, useState, type CSSProperties, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import {
   channelGlyph,
   computeUsageMetrics,
@@ -330,8 +330,36 @@ export function QuotaCenter({
   const paired = bState.status?.paired === true || bState.status?.magpieMode?.paired === true
   const [settingsOpen, setSettingsOpen] = useState(() => bState.status !== null && !paired)
   const [controlUrlInput, setControlUrlInput] = useState<string>(
-    bState.status?.controlUrl ?? 'http://127.0.0.1:3477',
+    bState.status?.controlUrl ?? bState.status?.magpieMode?.controlUrl ?? 'http://127.0.0.1:3477',
   )
+  const settingsInitializedRef = useRef(false)
+  useEffect(() => {
+    if (settingsInitializedRef.current) return
+    const status = bState.status
+    if (status === null) return
+    settingsInitializedRef.current = true
+    const statusPaired = status.paired === true || status.magpieMode?.paired === true
+    setSettingsOpen(!statusPaired)
+    const nextUrl = status.controlUrl ?? status.magpieMode?.controlUrl
+    if (typeof nextUrl === 'string' && nextUrl.trim() !== '') setControlUrlInput(nextUrl)
+  }, [bState.status])
+
+  // P2 #11: 存在未来 cooldownUntil 时挂单次 setTimeout 到期触发一次重渲染，并在 cleanup 中 clearTimeout。
+  const nowForCooldown = Date.now()
+  const nextCooldownMs = [bState.checkinCooldownUntil, bState.cooldownUntil].reduce<number | null>((min, iso) => {
+    if (iso === null) return min
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms) || ms <= nowForCooldown) return min
+    return min === null ? ms : Math.min(min, ms)
+  }, null)
+  const [, setCooldownTick] = useState(0)
+  useEffect(() => {
+    if (nextCooldownMs === null) return undefined
+    const delay = Math.max(0, nextCooldownMs - Date.now()) + 25
+    const timer = setTimeout(() => { setCooldownTick((tick) => tick + 1) }, delay)
+    return () => { clearTimeout(timer) }
+  }, [nextCooldownMs])
+
   const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null)
 
   const allGroups: GroupVM[] = vm?.groups ?? []
@@ -778,7 +806,7 @@ export function QuotaCenter({
             className="qc-btn"
             data-testid="qc-bridge-settings-toggle"
             aria-expanded={settingsOpen}
-            onClick={() => { setSettingsOpen((v) => !v) }}
+            onClick={() => { settingsInitializedRef.current = true; setSettingsOpen((v) => !v) }}
           >
             {settingsOpen ? '▾' : '▸'} 连接与设置（回环安全 · 配对 · 脱敏导出 / 本地回放）
           </button>
@@ -898,7 +926,7 @@ export function QuotaCenter({
                     data-testid="bridge-control-url-input"
                     value={controlUrlInput}
                     placeholder="http://127.0.0.1:3477"
-                    onChange={(event) => { setControlUrlInput(event.target.value) }}
+                    onChange={(event) => { settingsInitializedRef.current = true; setControlUrlInput(event.target.value) }}
                     style={{ width: '100%', justifyContent: 'flex-start', background: 'var(--qc-s3)' }}
                   />
                 </label>
@@ -1049,6 +1077,46 @@ export function QuotaCenter({
                 </div>
                 <div className="qc-hero-meta">
                   {heroTokens.includesEstimate && <span>含估算 Token 资源，独立计量</span>}
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+              </>
+            ) : heroRequests.knownCount > 0 ? (
+              <>
+                <div className="qc-hero-figure" data-testid="qc-hero-requests">
+                  <span className="qc-hero-rem">{formatMetricAmount(heroRequests.remaining, 'requests')}</span>
+                  <span className="qc-hero-tot">{heroRequests.percent !== null ? ' 次' : ' 次（已知剩余合计）'}</span>
+                  {heroRequests.percent !== null && (
+                    <span className="qc-hero-pct" data-tone={pctTone(heroRequests.percent)}>
+                      剩余 {Math.round(heroRequests.percent)}%
+                    </span>
+                  )}
+                </div>
+                <div className="qc-hero-meta">
+                  <span>请求次数独立计量，不参与积分汇总</span>
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+              </>
+            ) : heroOtherGroups.some(([, list]) => summarizeUnitMetrics(list, 'other').knownCount > 0) ? (
+              <>
+                {heroOtherGroups.map(([label, list]) => {
+                  const s = summarizeUnitMetrics(list, 'other')
+                  if (s.knownCount <= 0) return null
+                  return (
+                    <div key={label}>
+                      <div className="qc-hero-figure" data-testid="qc-hero-other">
+                        <span className="qc-hero-rem">{formatMetricAmount(s.remaining, 'other')}</span>
+                        <span className="qc-hero-tot"> {label}{s.percent !== null ? '' : '（已知剩余合计）'}</span>
+                        {s.percent !== null && (
+                          <span className="qc-hero-pct" data-tone={pctTone(s.percent)}>
+                            剩余 {Math.round(s.percent)}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+                <div className="qc-hero-meta">
+                  <span>其他单位独立计量，不参与积分汇总</span>
                   <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
                 </div>
               </>
@@ -1474,30 +1542,31 @@ export function QuotaCenter({
               </div>
             )}
 
-            {/* Global check-in cooldown / result line (single, outside dimmed area so never hidden) */}
-            {(bState.checkinCooldownUntil !== null || bState.checkinNotice !== null || bState.lastCheckinResult !== null) && (
-              <div style={{ fontSize: 11, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 2 }} data-testid="bridge-checkin-footer">
-                {bState.checkinCooldownUntil !== null && (
-                  <div style={{ color: 'var(--qc-warn)' }} data-testid="bridge-checkin-cooldown">
-                    下次可签到时间（cooldownUntil）：{bState.checkinCooldownUntil}
-                  </div>
-                )}
-                {bState.checkinNotice !== null && <div>{bState.checkinNotice}</div>}
-                {bState.lastCheckinResult !== null && (
-                  <div
-                    data-testid="bridge-checkin-result"
-                    data-ok={String(bState.lastCheckinResult.ok)}
-                    style={{ color: bState.lastCheckinResult.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }}
-                  >
-                    {bState.lastCheckinResult.text}
-                  </div>
-                )}
+            </div>
+          )}
+        </div>
+        )}
+
+        {/* Global check-in cooldown / result line (outside dimmed `qc-quota-area`, never greyed out on stale/offline) */}
+        {(bState.checkinCooldownUntil !== null || bState.checkinNotice !== null || bState.lastCheckinResult !== null) && (
+          <div style={{ fontSize: 11, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 2 }} data-testid="bridge-checkin-footer">
+            {bState.checkinCooldownUntil !== null && (
+              <div style={{ color: 'var(--qc-warn)' }} data-testid="bridge-checkin-cooldown">
+                下次可签到时间（cooldownUntil）：{bState.checkinCooldownUntil}
+              </div>
+            )}
+            {bState.checkinNotice !== null && <div>{bState.checkinNotice}</div>}
+            {bState.lastCheckinResult !== null && (
+              <div
+                data-testid="bridge-checkin-result"
+                data-ok={String(bState.lastCheckinResult.ok)}
+                style={{ color: bState.lastCheckinResult.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }}
+              >
+                {bState.lastCheckinResult.text}
               </div>
             )}
           </div>
         )}
-      </div>
-      )}
 
       {/* 3. Unified Magpie Usage Statistics Center (original block kept verbatim) */}
       {showUsage && (

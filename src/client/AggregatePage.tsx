@@ -48,7 +48,7 @@ import { channelIcon, channelInitials } from './channel-icons.ts'
 import { providerIcon } from './provider-icons.ts'
 import { ModelFactsRow } from './model-facts-row.tsx'
 import { modelFactsFor, type ModelFacts, type ModelProbeReading } from './model-facts.ts'
-import { knownCapabilities, isFreeLane } from '../free-catalog.ts'
+import { knownCapabilities, isFreeLane } from '../shared/free-capabilities.ts'
 import { recommendUse } from './recommend-use.ts'
 import { withRouteNotMountedHint } from './http-hint.ts'
 /** The translator the settings section injects. */

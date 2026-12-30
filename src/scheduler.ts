@@ -24,6 +24,7 @@
 
 import type { CredentialDeadReason, WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
 import { credentialDeadReasonOf } from './accounts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import { randomUUID } from 'node:crypto'
 import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
@@ -1555,6 +1556,7 @@ export class WorkBuddyScheduler {
     const now = Date.now()
     return this.pool.list().filter(account => {
       if (this.pool.isDisabled(account.id)) return false
+      if (isHandoffFrozenAccount(account.id)) return false
       return eligible(account, now, job)
     })
   }

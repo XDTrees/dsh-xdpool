@@ -26,11 +26,18 @@
  *
  * Does NOT modify legacy `src/backend/migration.ts` and never calls `client.auth.set`.
  */
+import { readFileSync } from 'node:fs'
 import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { POOL_MAGPIE_MIGRATION_HANDOFF_PATH } from '../status-paths.ts'
 import { ProtocolError, assertControlBase, isLoopbackUrl } from './protocol.ts'
 import { MagpieControlError, type ImportReceipt, type MagpieControlClient } from './magpie-client.ts'
+import { freezeHandoffAccountId, isHandoffFrozenAccount } from './handoff-freeze.ts'
+export {
+  handoffFrozenAccountSnapshot,
+  isHandoffFrozenAccount,
+  resetHandoffFrozenRegistryForTests,
+} from './handoff-freeze.ts'
 
 export const HANDOFF_GRACE_PERIOD_MS = 72 * 60 * 60 * 1000 // 72 hours
 export const HANDOFF_BACKUP_DIR_NAME = 'handoff-backup'
@@ -266,6 +273,7 @@ export function createMigrationHandoff(options: MigrationHandoffOptions) {
       }
     }
     journalCache = { version: 1, entries }
+    for (const entry of entries) freezeHandoffAccountId(entry.sourceAccountId)
     return journalCache
   }
 
@@ -573,19 +581,29 @@ export type MigrationHandoffMachine = ReturnType<typeof createMigrationHandoff>
 // Module-level freeze registry (queried by Local lane refresh/checkin/routing)
 // ---------------------------------------------------------------------------
 
-const handoffFrozenAccountIds = new Set<string>()
-
-/** Local lane schedulers / check-in runners consult this to skip handed-off accounts. */
-export function isHandoffFrozenAccount(sourceAccountId: string): boolean {
-  return handoffFrozenAccountIds.has(sourceAccountId)
-}
-
-export function handoffFrozenAccountSnapshot(): string[] {
-  return [...handoffFrozenAccountIds].sort()
-}
-
-export function resetHandoffFrozenRegistryForTests(): void {
-  handoffFrozenAccountIds.clear()
+/**
+ * Synchronously restore the module-level freeze registry from the persisted handoff journal.
+ * Used at DSH startup before async loadStatus() settles; read-only and never throws.
+ */
+export function restoreHandoffFrozenRegistrySync(dataDir: string): number {
+  try {
+    const dir = trimTrailingSlashes(normalizeSlashes(dataDir))
+    const journalPath = safeChild(safeChild(dir, HANDOFF_BACKUP_DIR_NAME), HANDOFF_JOURNAL_FILE_NAME)
+    const parsed = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries?: unknown }
+    if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) return 0
+    let restored = 0
+    for (const row of parsed.entries) {
+      if (row === null || typeof row !== 'object') continue
+      const r = row as { sourceAccountId?: unknown; state?: unknown }
+      if (typeof r.sourceAccountId !== 'string' || r.sourceAccountId === '') continue
+      if (r.state !== 'frozen' && r.state !== 'purged') continue
+      freezeHandoffAccountId(r.sourceAccountId)
+      restored += 1
+    }
+    return restored
+  } catch {
+    return 0
+  }
 }
 
 /** Default local-state port: disables local refresh/checkin/routing via the shared freeze registry. */
@@ -595,13 +613,13 @@ export function createRegistryLocalStatePort(hooks?: {
 }): HandoffLocalStatePort {
   return {
     async freeze(sourceAccountId) {
-      handoffFrozenAccountIds.add(sourceAccountId)
+      freezeHandoffAccountId(sourceAccountId)
       await hooks?.onFreeze?.(sourceAccountId)
     },
-    isFrozen: (sourceAccountId) => handoffFrozenAccountIds.has(sourceAccountId),
+    isFrozen: isHandoffFrozenAccount,
     async removeFromPool(sourceAccountId) {
       // Purged accounts remain frozen permanently (never unfrozen back into rotation).
-      handoffFrozenAccountIds.add(sourceAccountId)
+      freezeHandoffAccountId(sourceAccountId)
       await hooks?.onRemoveFromPool?.(sourceAccountId)
     },
   }
@@ -613,17 +631,38 @@ export function createRegistryLocalStatePort(hooks?: {
 
 /** Adapt P2 `MagpieControlClient` (plus handshake token presence) to `HandoffBridgePort`. */
 export function createBridgeHandoffPort(
-  client: Pick<MagpieControlClient, 'openImportSession' | 'importAccounts' | 'health'>,
+  client: Pick<MagpieControlClient, 'openImportSession' | 'importAccounts' | 'health'> & Partial<Pick<MagpieControlClient, 'snapshot'>>,
   isHandshakePaired: () => boolean,
 ): HandoffBridgePort {
   return {
     openImportSession: () => client.openImportSession(),
     importAccounts: (token, accounts) => client.importAccounts(token, accounts),
-    async confirmManagedHealthy(_entry) {
+    async confirmManagedHealthy(entry: FrozenHandoffRecord) {
       if (!isHandshakePaired()) return false
+      // Fail closed: without a snapshot port or fresh verified snapshot we never confirm
+      // hosting (callers must NEVER delete a local account on a guess).
+      if (typeof client.snapshot !== 'function') return false
       try {
         const health = await client.health()
-        return health.ok === true && health.paired === true
+        if (!(health.ok === true && health.paired === true)) return false
+        const fetched = await client.snapshot()
+        if (fetched.notModified || !fetched.snapshot || fetched.stale === true) return false
+        const snapshot = fetched.snapshot
+        if (snapshot.source.stale === true || !Array.isArray(snapshot.groups)) return false
+        const magpieId = typeof entry.magpieAccountId === 'string' ? entry.magpieAccountId.trim() : ''
+        const provider = typeof entry.provider === 'string' ? entry.provider.trim() : ''
+        const label = typeof entry.label === 'string' ? entry.label.trim() : ''
+        const matchingGroups = snapshot.groups.filter((group) => {
+          const accounts = Array.isArray(group.accounts) ? group.accounts : []
+          if (magpieId !== '') return accounts.some((a) => a.id === magpieId)
+          if (provider !== '' && label !== '') {
+            const sameProvider = group.providerId === provider || group.id === provider
+            return sameProvider && accounts.some((a) => a.label === label)
+          }
+          return false
+        })
+        if (matchingGroups.length === 0) return false
+        return matchingGroups.every((group) => group.status === 'ok' && !group.errorCode)
       } catch {
         return false
       }
