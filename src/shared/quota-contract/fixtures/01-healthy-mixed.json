@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "bridgeVersion": "0.1.0-fixture",
+  "generatedAt": "2026-12-30T08:00:00.000Z",
+  "snapshotId": "6c138018e134f164b8efb7f227675c6c2fafb603880bc131cea6d6ad7f5aaa29",
+  "source": {
+    "mode": "fixture",
+    "fetchedAt": "2026-12-30T08:00:00.000Z",
+    "lastGoodAt": "2026-12-30T08:00:00.000Z",
+    "stale": false
+  },
+  "capabilities": {
+    "supportsCheckin": false,
+    "supportsPerAccountCheckin": false,
+    "supportsRefresh": true
+  },
+  "groups": [
+    {
+      "id": "demo-cloud",
+      "title": "示例云渠道",
+      "providerId": "demo-cloud",
+      "status": "ok",
+      "metrics": [
+        {
+          "id": "w-0-1-credits",
+          "label": "月度积分池 B",
+          "value": 120,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 380,
+            "limit": 500,
+            "remaining": 120,
+            "percent": 24
+          },
+          "expiryKind": "expiring",
+          "expiresAt": "2027-01-12T00:00:00.000Z",
+          "badge": {
+            "label": "临期",
+            "tone": "warn"
+          }
+        },
+        {
+          "id": "w-0-0-credits",
+          "label": "月度积分池 A",
+          "value": 800,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 200,
+            "limit": 1000,
+            "remaining": 800,
+            "percent": 80
+          },
+          "expiryKind": "expiring",
+          "expiresAt": "2027-01-28T00:00:00.000Z",
+          "badge": {
+            "label": "临期",
+            "tone": "warn"
+          }
+        },
+        {
+          "id": "w-0-2-tokens",
+          "label": "deepseek-v4.1-flash tokens (est.)",
+          "value": 650000,
+          "unit": "tokens",
+          "unitLabel": "Token",
+          "bar": {
+            "used": 350000,
+            "limit": 1000000,
+            "remaining": 650000,
+            "percent": 65
+          },
+          "badge": {
+            "label": "估算",
+            "tone": "warn"
+          },
+          "estimated": true
+        },
+        {
+          "id": "w-0-3-requests",
+          "label": "API 请求次数",
+          "value": 4200,
+          "unit": "requests",
+          "unitLabel": "次",
+          "bar": {
+            "used": 800,
+            "limit": 5000,
+            "remaining": 4200,
+            "percent": 84
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "refresh",
+          "label": "刷新额度",
+          "scope": "group"
+        }
+      ],
+      "accounts": [
+        {
+          "id": "demo-cloud-0",
+          "label": "demo***er@example.invalid",
+          "checkinState": "unknown"
+        }
+      ]
+    }
+  ]
+}

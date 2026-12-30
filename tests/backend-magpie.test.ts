@@ -10,6 +10,15 @@ import { BackendRegistry, LocalBackend, MagpieBackend } from '../src/backend/bac
 import { applyMagpieMode, findExistingMagpieProvider } from '../src/backend/magpie-mode.ts'
 import { createModeController } from '../src/backend/mode-controller.ts'
 import { readPairing, writePairing } from '../src/backend/pairing-store.ts'
+import { fromLegacyBridge } from '../src/shared/quota-contract/index.ts'
+
+const sampleSnapshot = () => fromLegacyBridge({
+  quotas: [{
+    provider: 'workbuddy', name: 'WorkBuddy', kind: 'subscription',
+    windows: [{ name: 'Total', used: 1, limit: 10, unit: 'credits', display: '1 / 10' }],
+  } as never],
+  accounts: [{ provider: 'workbuddy', id: 'a1', label: '个人', user: '个人' } as never],
+})
 
 function listen(handler: (req: http.IncomingMessage, res: http.ServerResponse) => void): Promise<{ server: http.Server; port: number }> {
   return new Promise((resolve) => {
@@ -45,81 +54,77 @@ async function fakeMagpie(version = '0.1.5685') {
  */
 async function fakeControl(gatewayBase: string) {
   const token = 'pairing-token-0123456789'
+  const pollSecret = 'poll-secret-0123456789abcdef'
   const requestId = 'req-1'
   const code = 'ABC234'
   let approved = false
+  let acked = false
+  const snapshot = sampleSnapshot()
   return await listen((req, res) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-    const authed = req.headers.authorization === `Bearer ${token}`
-    if (url.pathname === '/xdpool/health') {
-      return json(res, 200, {
-        ok: true,
-        service: { name: 'magpie-xdpool', version: 'test', protocol: '1.0' },
-        gateway: { baseUrl: gatewayBase, version: '0.1.5685', online: true, latencyMs: 1 },
-        paired: authed,
-      })
-    }
-    if (url.pathname === '/xdpool/pair/request') {
-      return json(res, 200, {
-        requestId,
-        code,
-        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-        service: { name: 'magpie-xdpool', version: 'test', protocol: '1.0' },
-        gateway: { baseUrl: gatewayBase },
-      })
-    }
-    if (url.pathname === '/xdpool/pair/approve') {
-      approved = true
-      return json(res, 200, { ok: true })
-    }
-    if (url.pathname === '/xdpool/pair/status') {
-      return json(res, 200, approved ? { status: 'approved', token } : { status: 'pending' })
-    }
-    if (!authed) {
-      return json(res, 401, { ok: false, error: { code: 'pairing_required', message: 'pair first' } })
-    }
-    if (url.pathname === '/xdpool/catalog') {
-      return json(res, 200, {
-        data: {
-          revision: '0123456789abcdef',
-          fetchedAt: new Date().toISOString(),
-          models: [{
-            id: 'group/smart-split',
-            displayName: 'Smart Split',
-            provider: 'workbuddy',
-            kind: 'chat',
-            contextWindow: 1_000_000,
-            maxOutputTokens: 128_000,
-            inputModalities: ['text', 'image'],
-            outputModalities: ['text'],
-            reasoning: true,
-            reasoningLevels: ['low', 'high'],
-          }],
-        },
-      })
-    }
-    if (url.pathname === '/xdpool/accounts') {
-      return json(res, 200, { data: [{ provider: 'workbuddy', id: 'a1', label: '个人', kind: 'account', enabled: true }] })
-    }
-    if (url.pathname === '/xdpool/quotas') {
-      return json(res, 200, {
-        data: [{
-          provider: 'workbuddy',
-          name: 'WorkBuddy',
-          kind: 'subscription',
-          windows: [{ name: 'Total', used: 1, limit: 10, unit: 'credits', display: '1 / 10' }],
-        }],
-      })
-    }
-    if (url.pathname === '/xdpool/usage') {
-      return json(res, 200, {
-        data: { period: url.searchParams.get('period') ?? '30d', calls: 2, errors: 0, input: 10, output: 4, cacheRead: 0, cacheWrite: 0, cost: 0, currency: 'USD' },
-      })
-    }
-    if (['/xdpool/providers', '/xdpool/groups', '/xdpool/plugins', '/xdpool/gateway-keys'].includes(url.pathname)) {
-      return json(res, 200, { data: [] })
-    }
-    return json(res, 404, { ok: false, error: { code: 'not_found', message: 'not found' } })
+    void (async () => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const authed = req.headers.authorization === `Bearer ${token}`
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> : {}
+      if (url.pathname === '/xdpool/v1/health') {
+        return json(res, 200, {
+          ok: true,
+          bridgeVersion: '0.3.0',
+          service: { name: 'magpie-xdpool', version: '0.3.0', protocol: '1.0' },
+          mode: 'loopback',
+          paired: authed,
+        })
+      }
+      if (url.pathname === '/xdpool/v1/pair/request') {
+        return json(res, 200, {
+          ok: true,
+          requestId,
+          pollSecret,
+          code,
+          expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        })
+      }
+      if (url.pathname === '/xdpool/v1/pair/approve') {
+        approved = true
+        return json(res, 200, { ok: true, status: 'approved' })
+      }
+      if (url.pathname === '/xdpool/v1/pair/status') {
+        if (body.pollSecret !== pollSecret) return json(res, 403, { ok: false, code: 'AUTH_INVALID', error: { code: 'AUTH_INVALID' } })
+        return json(res, 200, approved ? (acked ? { ok: true, status: 'approved', clientId: 'c1', acked: true } : { ok: true, status: 'approved', token, clientId: 'c1' }) : { ok: true, status: 'pending' })
+      }
+      if (url.pathname === '/xdpool/v1/pair/ack') {
+        acked = true
+        return json(res, 200, { ok: true, status: 'acked' })
+      }
+      if (!authed) {
+        return json(res, 401, { ok: false, code: 'AUTH_INVALID', error: { code: 'AUTH_INVALID', message: 'pair first' } })
+      }
+      if (url.pathname === '/xdpool/v1/snapshot' || url.pathname === '/xdpool/v1/snapshot/refresh') {
+        return json(res, 200, { ...snapshot, ok: true, stale: false })
+      }
+      if (url.pathname === '/xdpool/catalog') {
+        return json(res, 200, {
+          data: {
+            revision: '0123456789abcdef',
+            fetchedAt: new Date().toISOString(),
+            models: [{
+              id: 'group/smart-split',
+              displayName: 'Smart Split',
+              provider: 'workbuddy',
+              kind: 'chat',
+              contextWindow: 1_000_000,
+              maxOutputTokens: 128_000,
+              inputModalities: ['text', 'image'],
+              outputModalities: ['text'],
+              reasoning: true,
+              reasoningLevels: ['low', 'high'],
+            }],
+          },
+        })
+      }
+      return json(res, 404, { ok: false, code: 'NOT_FOUND', error: { code: 'NOT_FOUND', message: 'not found' } })
+    })().catch((error) => json(res, 500, { error: String(error) }))
   })
 }
 
@@ -148,13 +153,14 @@ describe('Magpie control client + bridge', () => {
 
       const challenge = await client.startPairing('DSH XDPool', 'test')
       expect(challenge.code).toMatch(/^[A-Z2-9]{6}$/)
-      const pending = await client.pairStatus(challenge.requestId)
+      expect(challenge.pollSecret).toBeTruthy()
+      const pending = await client.pairStatus(challenge.requestId, challenge.pollSecret)
       expect(pending.status).toBe('pending')
 
-      const approved = await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.requestId, code: challenge.code } })
+      const approved = await request(base, '/xdpool/v1/pair/approve', { method: 'POST', body: { requestId: challenge.requestId, code: challenge.code } })
       expect(approved.status).toBe(200)
 
-      const status = await client.pairStatus(challenge.requestId)
+      const status = await client.pairStatus(challenge.requestId, challenge.pollSecret)
       expect(status.status).toBe('approved')
       expect(status.token).toBeTruthy()
       const authed = new MagpieControlClient({ baseUrl: base, token: status.token })
@@ -164,12 +170,13 @@ describe('Magpie control client + bridge', () => {
       expect(catalog.models).toHaveLength(1)
       expect(catalog.models[0]?.id).toBe('group/smart-split')
       expect(catalog.revision).toHaveLength(16)
+      const snapshot = await authed.snapshot()
+      expect(snapshot.snapshot?.schemaVersion).toBe(1)
       const accounts = await authed.accounts()
-      expect(accounts[0]?.label).toBe('个人')
-      const quotas = await authed.quotas()
-      expect(quotas[0]?.windows[0]?.used).toBe(1)
-      const usage = await authed.usage('30d')
-      expect(usage.calls).toBe(2)
+      expect(accounts.some(a => a.id === 'a1')).toBe(true)
+      const quotas = await authed.quotas(false)
+      expect(quotas.length).toBeGreaterThan(0)
+      expect(quotas[0]?.windows.length).toBeGreaterThan(0)
     } finally {
       control.server.close()
       magpie.server.close()
@@ -269,9 +276,9 @@ describe('DSH Magpie mode', () => {
     const control = await fakeControl(`http://127.0.0.1:${magpie.port}`)
     const dataDir = mkdtempSync(join(tmpdir(), 'xdpool-magpie-mode-'))
     const base = `http://127.0.0.1:${control.port}`
-    const challenge = await request(base, '/xdpool/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
-    await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
-    const status = await request(base, `/xdpool/pair/status?requestId=${challenge.body.requestId}`)
+    const challenge = await request(base, '/xdpool/v1/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
+    await request(base, '/xdpool/v1/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
+    const status = await request(base, '/xdpool/v1/pair/status', { method: 'POST', body: { requestId: challenge.body.requestId, pollSecret: challenge.body.pollSecret } })
 
     const oldHome = process.env.DSH_HOME
     process.env.DSH_HOME = dataDir
@@ -329,9 +336,9 @@ describe('DSH Magpie mode', () => {
       void gate.then(forward)
     })
     const base = `http://127.0.0.1:${proxy.port}`
-    const challenge = await request(base, '/xdpool/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
-    await request(base, '/xdpool/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
-    const status = await request(base, `/xdpool/pair/status?requestId=${challenge.body.requestId}`)
+    const challenge = await request(base, '/xdpool/v1/pair/request', { method: 'POST', body: { clientName: 'DSH', protocol: '1.0' } })
+    await request(base, '/xdpool/v1/pair/approve', { method: 'POST', body: { requestId: challenge.body.requestId, code: challenge.body.code } })
+    const status = await request(base, '/xdpool/v1/pair/status', { method: 'POST', body: { requestId: challenge.body.requestId, pollSecret: challenge.body.pollSecret } })
 
     const oldHome = process.env.DSH_HOME
     process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'xdpool-magpie-late-'))

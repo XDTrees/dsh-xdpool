@@ -124,6 +124,11 @@ import {
 } from './model-visibility.ts'
 import { probeModelConnectivity } from './model-probe.ts'
 import { applyMagpieMode } from './backend/magpie-mode.ts'
+import { createBridgeCoreController, registerBridgeCoreRoutes } from './backend/bridge-core-controller.ts'
+import {
+  createBridgeHandoffPort, createMigrationHandoff, createNodeHandoffFs,
+  createRegistryLocalStatePort, registerMigrationHandoffRoute,
+} from './backend/migration-handoff.ts'
 import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
 /**
  * One aggregate catalog row as the card renders it.
@@ -1058,6 +1063,11 @@ export function apply(ctx: Context, config: Config = {}): void {
    */
   const earlyConfig = unwrapVolatileDeep(config)
   const rootFiber = ctx.fiber
+  // Root-level bridge core: survives Local↔Magpie lane switches and is mounted in BOTH lanes.
+  const bridgeCore = createBridgeCoreController({
+    getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
+    logger: ctx.logger,
+  })
   const controller = createModeController({
     initialMode: earlyConfig.magpieMode === true ? 'magpie' : 'local',
     getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
@@ -1067,7 +1077,11 @@ export function apply(ctx: Context, config: Config = {}): void {
         let resolveReady: (ready: boolean) => void = () => {}
         const ready = new Promise<boolean>(resolve => { resolveReady = resolve })
         const handle = ctx.plugin((childCtx) => {
-          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).then(
+          void applyMagpieMode(childCtx, {
+            ...unwrapVolatileDeep(config),
+            magpieMode: true,
+            onModelLaneState: (info) => bridgeCore.setModelLaneState(info),
+          }).then(
             resolveReady,
             (error: unknown) => {
               childCtx.logger.warn(`dsh-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
@@ -1089,6 +1103,22 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => () => { controller.dispose() })
   // R7a：模式路由的注册与释放由 mode-controller 模块自己负责，这里只接线。
   registerModeRoute(ctx, controller)
+  // Bridge connection/pairing/read-only snapshot routes live on ROOT ctx, independent of model lanes.
+  registerBridgeCoreRoutes(ctx, bridgeCore)
+  // P4 one-way `local -> Magpie` handoff: root-scoped thin route, only active while runMode === 'local'.
+  const handoffMachine = createMigrationHandoff({
+    dataDir: pluginDataDir(),
+    getRunMode: () => controller.status().mode,
+    getControlUrl: () => bridgeCore.controlUrl,
+    bridge: createBridgeHandoffPort({
+      openImportSession: () => bridgeCore.client().openImportSession(),
+      importAccounts: (importToken, accounts) => bridgeCore.client().importAccounts(importToken, accounts),
+      health: () => bridgeCore.client().health(),
+    }, () => bridgeCore.paired),
+    local: createRegistryLocalStatePort(),
+    fs: createNodeHandoffFs(),
+  })
+  registerMigrationHandoffRoute(ctx, { machine: handoffMachine, getRunMode: () => controller.status().mode })
 }
 
 function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
@@ -2082,9 +2112,11 @@ function canonicalJson(value: unknown): string {
   }, 10_000)
   selectionWatch.unref?.()
 
+  let channelsPackHandle: MountedChannelPack = { state: () => ({ state: 'pending' }) }
   ctx.effect(() => () => {
     clearInterval(selectionWatch)
     stopped = true
+    try { channelsPackHandle.dispose?.() } catch {}
     // Before the shim it points at: a relay must not outlive the listener it
     // forwards to, or it keeps accepting requests it can only answer with 502.
     void relay.close()
@@ -3083,6 +3115,8 @@ function canonicalJson(value: unknown): string {
         // `reason` is omitted rather than set for a pending mount: "not ready yet"
         // is not a failure and must not be rendered as one.
         ...state.state === 'unavailable' ? { reason: state.reason } : {},
+        ...state.state === 'unavailable' && state.code !== undefined ? { code: state.code } : {},
+        ...state.state === 'unavailable' && state.ownedBySibling !== undefined ? { ownedBySibling: state.ownedBySibling } : {},
         channels: REGISTERED_CHANNELS.map((channel) => ({
           id: channel.id,
           name: channel.name,
@@ -3257,6 +3291,7 @@ function canonicalJson(value: unknown): string {
   // installs its own effects on the scoped fiber, so mounting one after this
   // plugin has been torn down would leave it running with nothing to unhook it.
   let channels: MountedChannelPack = { state: () => ({ state: 'pending' }) }
+  channelsPackHandle = channels
   ctx.inject(['credentials', 'commands'], (scoped) => {
     // The `llm` gate is the plugin's own, already resolved before `apply` was
     // called — so only the two the pack adds are requested here. A composition
@@ -3272,9 +3307,14 @@ function canonicalJson(value: unknown): string {
         scoped,
         ctx.logger,
         () => current().distribution ?? 'priority',
+        { isDisposed: () => stopped },
       )
-      if (stopped) return
+      if (stopped) {
+        mounted.dispose?.()
+        return
+      }
       channels = mounted
+      channelsPackHandle = mounted
     }
     void mount()
       .catch((error: unknown) => {

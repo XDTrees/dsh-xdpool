@@ -57,7 +57,9 @@ export function MagpieAwareCreditDot(input: {
   const probe = useCallback(async () => {
     try {
       const body = await probeMagpieStatus()
-      setStatus(body?.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieStatus : null)
+      // Keep local account-pool CreditDot in Local model lane; MagpieCreditDot serves Magpie lane (shared store inside).
+      if (body?.mode === 'local') setStatus(null)
+      else setStatus(body?.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieStatus : null)
     } catch {
       setStatus(null)
     }
@@ -88,7 +90,6 @@ function MagpieCreditDot({
   initial: MagpieStatus
   onModeReprobe: () => Promise<void>
 }): ReactElement {
-  const [status, setStatus] = useState<MagpieStatus>(initial)
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [privacyRevealed, setPrivacyRevealed] = useState(false)
@@ -99,35 +100,21 @@ function MagpieCreditDot({
   const hoverRef = useRef<HTMLDivElement | null>(null)
   const hoverTimerRef = useRef<number | undefined>(undefined)
 
-  const refreshStatus = useCallback(async (forceRefresh = true) => {
-    try {
-      const body = await probeMagpieStatus(forceRefresh)
-      if (body?.ok === true && body.magpieMode !== undefined) {
-        setStatus(body.magpieMode as MagpieStatus)
-      }
-    } catch {}
-  }, [])
-
-  const gateway = status.health?.gateway
-  const online = gateway?.online === true
-  const paired = status.paired === true
-  const tone = !online ? 'error' : !paired ? 'nodata' : 'ok'
-  const bridgeUrl = resolveMagpieManageUrl(status)
-
-  // Unified Quota Center hook (shared data & actions with main panel!)
-  const center = useQuotaCenter({
-    enabled: online && paired,
-    pollIntervalMs: 30_000,
-    loadGroups: false,
+  // Single shared store replaces the previous 30s status polling loop here.
+  const center = useQuotaCenter()
+  const storeStatus = center.bridge.state.status
+  const gateway = storeStatus?.magpieMode?.health?.gateway ?? initial.health?.gateway
+  const online = storeStatus !== null
+    ? (storeStatus.bridgeOnline === true || gateway?.online === true)
+    : gateway?.online === true
+  const paired = storeStatus !== null ? storeStatus.paired === true : initial.paired === true
+  const tone = !online ? 'error' : !paired || center.bridge.dimmed ? 'nodata' : 'ok'
+  const manageUrlResolved = storeStatus?.manageUrl ?? initial.manageUrl
+  const controlUrlResolved = storeStatus?.controlUrl ?? initial.controlUrl
+  const bridgeUrl = resolveMagpieManageUrl({
+    ...(manageUrlResolved !== undefined ? { manageUrl: manageUrlResolved } : {}),
+    ...(controlUrlResolved !== undefined ? { controlUrl: controlUrlResolved } : {}),
   })
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      void refreshStatus(true)
-    }, 30_000)
-    return () => { window.clearInterval(timer) }
-  }, [refreshStatus])
 
   const cancelHoverClose = useCallback(() => {
     if (hoverTimerRef.current !== undefined) {
@@ -178,7 +165,6 @@ function MagpieCreditDot({
 
   useEffect(() => {
     if (!open) return
-    void refreshStatus(true)
     void center.refreshAll(false)
     const onDown = (event: MouseEvent): void => {
       const target = event.target as Node | null
@@ -193,7 +179,7 @@ function MagpieCreditDot({
       document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open, refreshStatus, center.refreshAll])
+  }, [open, center])
 
   // Format dock bar text strictly per Section 3:
   // `[Channel Icon] WorkBuddy  剩余 92%  剩余 16,280 积分`

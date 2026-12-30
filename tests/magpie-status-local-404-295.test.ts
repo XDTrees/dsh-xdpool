@@ -1,6 +1,6 @@
 /**
- * #295 剩余 404：本地模式不得请求仅 Magpie 模式挂载的 /dsh-xdpool/magpie/status。
- * 先查始终存在的 GET /dsh-xdpool/mode，只有真实模式为 magpie 才探测状态接口。
+ * #295 404 修复（P2 新契约）：桥状态/配对/只读快照路由常驻根作用域，本地模式也可直接探测。
+ * 不再要求先命中 `mode === 'magpie'` 才允许访问状态接口。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -20,50 +20,35 @@ function fakeFetch(handler: (url: string, init?: { cache?: string }) => Response
 const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } })
 
-describe('#295 Magpie 状态探测先问运行模式', () => {
-  it('本地模式只请求 /mode，绝不请求 /magpie/status（不产生 404）', async () => {
-    const f = fakeFetch(() => json({ ok: true, mode: 'local' }))
+describe('P2 #295 常驻桥状态路由探测', () => {
+  it('本地模式直接请求常驻 /magpie/status（由根路由 200 应答，绝不返回 404）', async () => {
+    const f = fakeFetch(url => url === POOL_MAGPIE_STATUS_PATH
+      ? json({ ok: true, mode: 'local', bridgeOnline: true, paired: false, magpieMode: { controlUrl: 'http://127.0.0.1:3477', manageUrl: 'http://127.0.0.1:3477' } })
+      : json({ error: 'not found' }, 404))
     const result = await probeMagpieStatus(false, f.fetcher)
-    expect(result).toBeNull()
-    expect(f.calls.map(call => call.url)).toEqual([POOL_MODE_PATH])
-    expect(f.calls.some(call => call.url.includes(POOL_MAGPIE_STATUS_PATH))).toBe(false)
+    expect(f.calls.map(call => call.url)).toEqual([POOL_MAGPIE_STATUS_PATH])
+    expect(result?.ok).toBe(true)
+    expect(result?.mode).toBe('local')
   })
 
-  it('Magpie 模式才请求状态接口并返回信封', async () => {
-    const f = fakeFetch(url => url === POOL_MODE_PATH
-      ? json({ ok: true, mode: 'magpie' })
-      : json({ ok: true, magpieMode: { paired: true, provider: 'magpie' } }))
+  it('Magpie 模型 lane 下同样复用同一常驻状态接口（不依赖模型 lane 挂载）', async () => {
+    const f = fakeFetch(() => json({ ok: true, mode: 'magpie', magpieMode: { paired: true } }))
     const result = await probeMagpieStatus(false, f.fetcher)
-    expect(f.calls.map(call => call.url)).toEqual([POOL_MODE_PATH, POOL_MAGPIE_STATUS_PATH])
     expect(result?.ok).toBe(true)
-    expect(result?.magpieMode).toEqual({ paired: true, provider: 'magpie' })
+    expect(result?.magpieMode).toEqual({ paired: true })
     expect(f.calls.every(call => call.init?.cache === 'no-store')).toBe(true)
   })
 
-  it('强制刷新时状态请求带 refresh=1，模式探测不带', async () => {
-    const f = fakeFetch(url => url === POOL_MODE_PATH ? json({ mode: 'magpie' }) : json({ ok: true, magpieMode: {} }))
+  it('强制刷新时状态请求带 refresh=1', async () => {
+    const f = fakeFetch(() => json({ ok: true, magpieMode: {} }))
     await probeMagpieStatus(true, f.fetcher)
-    expect(f.calls[0]?.url).toBe(POOL_MODE_PATH)
-    expect(f.calls[1]?.url).toBe(`${POOL_MAGPIE_STATUS_PATH}?refresh=1`)
+    expect(f.calls.map(c => c.url)).toEqual([`${POOL_MAGPIE_STATUS_PATH}?refresh=1`])
   })
 
-  it('模式接口不可用（旧宿主 / 404）返回 null，且不继续探测', async () => {
-    const f = fakeFetch(() => json({ error: 'not found' }, 404))
-    expect(await probeMagpieStatus(false, f.fetcher)).toBeNull()
-    expect(f.calls).toHaveLength(1)
-  })
-
-  it('模式响应非法 JSON 返回 null，不抛错', async () => {
-    const f = fakeFetch(() => new Response('not-json', { status: 200 }))
-    expect(await probeMagpieStatus(false, f.fetcher)).toBeNull()
-    expect(f.calls).toHaveLength(1)
-  })
-
-  it('Magpie 模式下状态接口 404 / 非法 JSON 返回 null', async () => {
-    const notFound = fakeFetch(url => url === POOL_MODE_PATH ? json({ mode: 'magpie' }) : json({}, 404))
+  it('旧宿主若仍 404 / 返回非法 JSON 则优雅返回 null，不抛错', async () => {
+    const notFound = fakeFetch(() => json({ error: 'not found' }, 404))
     expect(await probeMagpieStatus(false, notFound.fetcher)).toBeNull()
-    expect(notFound.calls).toHaveLength(2)
-    const badJson = fakeFetch(url => url === POOL_MODE_PATH ? json({ mode: 'magpie' }) : new Response('x', { status: 200 }))
+    const badJson = fakeFetch(() => new Response('x', { status: 200 }))
     expect(await probeMagpieStatus(false, badJson.fetcher)).toBeNull()
   })
 
@@ -73,15 +58,17 @@ describe('#295 Magpie 状态探测先问运行模式', () => {
   })
 })
 
-describe('#295 两个 Magpie UI 入口都走受模式保护的探测', () => {
+describe('P2 状态探测入口不裸 fetch 旧状态 URL', () => {
   const root = new URL('../src/client/', import.meta.url)
   for (const file of ['MagpieAwareCreditDot.tsx', 'MagpieAwareCard.tsx']) {
-    it(`${file} 不再直接 fetch Magpie 状态接口`, () => {
+    it(`${file} 通过受控入口探测状态`, () => {
       const source = readFileSync(new URL(file, root), 'utf8')
       expect(source).toContain('probeMagpieStatus(')
       expect(source).not.toContain('fetch(POOL_MAGPIE_STATUS_PATH')
-      expect(source).not.toContain('fetch(url, { cache: \'no-store\' })')
       expect(source).not.toContain('POOL_MAGPIE_STATUS_PATH,')
     })
   }
+  it('status-paths 常量不再与 mode 路由混为同一地址', () => {
+    expect(POOL_MAGPIE_STATUS_PATH).not.toBe(POOL_MODE_PATH)
+  })
 })
