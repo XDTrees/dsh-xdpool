@@ -23,6 +23,7 @@ import { switchRunMode, XDPOOL_MODE_CHANGED_EVENT } from './mode-switch.ts'
 import { displayAuthSummary } from './privacy-mask.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
+import { LocalBridgeAccessPanel } from './LocalBridgeAccessPanel.tsx'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { isMagpieRouteGroupId, MAGPIE_ROUTE_GROUP_LABEL } from '../backend/magpie-model-name.ts'
 import {
@@ -148,7 +149,6 @@ const SIM_SCENARIOS: ReadonlyArray<{ id: SimScenario; label: string }> = [
   { id: 'complex', label: '复杂任务' },
   { id: 'compact', label: '上下文压缩' },
 ]
-const MAGPIE_POLL_INTERVAL_MS = 15_000
 const MAX_VISIBLE_PROVIDER_MODELS = 40
 
 /** Validate a loopback URL returned by the plugin backend before rendering a link. */
@@ -200,7 +200,9 @@ export function MagpieAwareCard(props: PoolCardProps) {
         setStatus(null)
         return
       }
-      setStatus(body.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieModeStatus : null)
+      const runMode = typeof body.mode === 'string' ? body.mode : undefined
+      // Local model lane keeps PoolCard untouched (Bridge entry is rendered alongside it, never replacing local lanes).
+      setStatus(body.ok === true && body.magpieMode !== undefined && runMode !== 'local' ? body.magpieMode as MagpieModeStatus : null)
       setLastSyncedAt(Date.now())
     } catch {
       if (!mounted.current) return
@@ -225,7 +227,7 @@ export function MagpieAwareCard(props: PoolCardProps) {
     mounted.current = true
     void probe(false)
     const onModeChanged = () => {
-      void probe(true)
+      void probe(false)
     }
     window.addEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
     return () => {
@@ -233,15 +235,7 @@ export function MagpieAwareCard(props: PoolCardProps) {
       window.removeEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
     }
   }, [probe])
-
-  useEffect(() => {
-    if (status === undefined || status === null) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      void probe(true)
-    }, MAGPIE_POLL_INTERVAL_MS)
-    return () => { window.clearInterval(timer) }
-  }, [probe, status === undefined || status === null])
+  // P3: 15s status interval removed; status/quota snapshots share one `BridgeSnapshotStore` (open/manual refresh only).
 
   if (status === undefined) {
     return (
@@ -270,10 +264,15 @@ export function MagpieAwareCard(props: PoolCardProps) {
   }
   if (status === null) {
     /*
-     * 本地模式就是账号池本身：Magpie 作为一个普通页签出现在侧栏里，不再有
-     * 「先选模式」这一步，所以这里不再往外壳塞任何模式控件。
+     * 本地模式保留原账号池 PoolCard；Bridge 额度/配对入口作为外层伴随卡片渲染
+     * （位于 `.app` 之外），用户无需切换模型 lane 即可配对、看快照与回放夹具。
      */
-    return <PoolCard {...props} />
+    return (
+      <>
+        <LocalBridgeAccessPanel />
+        <PoolCard {...props} />
+      </>
+    )
   }
   return (
     <MagpieModePanel
@@ -344,11 +343,7 @@ function MagpieModePanel({
   const bridgeUrl = resolveMagpieManageUrl(status)
 
   // Shared unified Quota Center hook (identical data, sorting, check-in & usage as dock small window)
-  const quotaCenter = useQuotaCenter({
-    enabled: paired && online,
-    pollIntervalMs: 30_000,
-    loadGroups: false,
-  })
+  const quotaCenter = useQuotaCenter()
 
   const loadProviders = useCallback(async () => {
     if (!paired || !online) return
@@ -930,18 +925,14 @@ function MagpieModePanel({
 
           {activeTab === 'pool' && (
             <section className="sec">
-              {!paired || !online ? (
-                <p className="note">请先确保 Magpie 在线且已完成配对。</p>
-              ) : (
-                <QuotaCenter
-                  variant="fullscreen"
-                  center={quotaCenter}
-                  privacyRevealed={privacyRevealed}
-                  bridgeUrl={bridgeUrl}
-                  settingsScope={settingsScope}
-                  section="all"
-                />
-              )}
+              <QuotaCenter
+                variant="fullscreen"
+                center={quotaCenter}
+                privacyRevealed={privacyRevealed}
+                bridgeUrl={bridgeUrl}
+                settingsScope={settingsScope}
+                section="all"
+              />
             </section>
           )}
 
@@ -1425,18 +1416,14 @@ function MagpieModePanel({
 
           {activeTab === 'ledger' && (
             <section className="sec">
-              {!paired || !online ? (
-                <p className="note">请先确保 Magpie 在线且已完成配对。</p>
-              ) : (
-                <QuotaCenter
-                  variant="fullscreen"
-                  center={quotaCenter}
-                  privacyRevealed={privacyRevealed}
-                  bridgeUrl={bridgeUrl}
-                  settingsScope={settingsScope}
-                  section="usage"
-                />
-              )}
+              <QuotaCenter
+                variant="fullscreen"
+                center={quotaCenter}
+                privacyRevealed={privacyRevealed}
+                bridgeUrl={bridgeUrl}
+                settingsScope={settingsScope}
+                section="usage"
+              />
             </section>
           )}
 

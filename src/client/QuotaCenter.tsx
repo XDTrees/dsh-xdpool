@@ -20,6 +20,7 @@ import {
 import { displaySensitive } from './privacy-mask.ts'
 import { switchRunMode, type ModeSettingsScope } from './mode-switch.ts'
 import type { CheckinStatus, QuotaUsagePeriod, useQuotaCenter } from './useQuotaCenter.ts'
+import { BridgeQuotaPanel } from './BridgeQuotaPanel.tsx'
 
 export type QuotaCenterModel = ReturnType<typeof useQuotaCenter>
 
@@ -958,10 +959,14 @@ export function QuotaCenter({
     </>
   )
 
+  const bridgePanel = center.bridge !== undefined
+    ? <BridgeQuotaPanel bridge={center.bridge} privacyRevealed={privacyRevealed} bridgeUrl={bridgeUrl} />
+    : null
+
   if (!isPop) {
     return (
       <div className="qc-root qc-fullscreen" data-testid="qc-fullscreen">
-        {bodyContent}
+        {bridgePanel ?? bodyContent}
       </div>
     )
   }
@@ -1016,7 +1021,7 @@ export function QuotaCenter({
       </div>
 
       <div className="qc-pop-body">
-        {bodyContent}
+        {bridgePanel ?? bodyContent}
       </div>
 
       <div className="qc-pop-foot">
