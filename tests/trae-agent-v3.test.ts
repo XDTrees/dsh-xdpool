@@ -20,6 +20,7 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 
 import {
   TRAE_AGENT_V3_OLD_IMAGE,
+  TRAE_AGENT_V3_RAW_RULES_MAX_CHARS,
   resetTraeAgentV3StateForTests,
   traeAgentV3Available,
   traeAgentV3BodySummary,
@@ -39,6 +40,7 @@ import {
   traeAgentV3Scrub,
   traeAgentV3Seal,
   traeAgentV3StickyKey,
+  traeAgentV3TaskFor,
   traeAgentV3Tools,
   traeAgentV3Unseal,
   traeAgentV3UnwrapCall,
@@ -267,6 +269,106 @@ describe('Agent V3 准入与设备号', () => {
       { role: 'user', content: [{ type: 'text', text: 'hi' }] },
     ])
     expect(flat).toEqual({ prompt: 'User: hi', system: '你是助手' })
+  })
+})
+
+describe('B1：超长 system 前移至主提示（阈值切换）', () => {
+  const userText = '3 加 5 等于几？'
+  const userPrompt = `User: ${userText}`
+
+  function taskFor(system: string, tools: unknown[] = []): Record<string, any> {
+    const task = traeAgentV3TaskFor(
+      { remoteMeta: new Map(), fallbackIndex: new Map() },
+      fakeCredential() as never,
+      {
+        model: 'deepseek-v4.1-flash-1214',
+        messages: [
+          { role: 'system', content: [{ type: 'text', text: system }] },
+          { role: 'user', content: [{ type: 'text', text: userText }] },
+        ],
+        tools,
+      } as never,
+    )
+    expect(task).not.toBeNull()
+    return task as Record<string, any>
+  }
+
+  function variablesOf(task: Record<string, any>): Record<string, any> {
+    return JSON.parse(String(task.render_context.variables)) as Record<string, any>
+  }
+
+  function queryContentOf(query: unknown): string {
+    const parsed = JSON.parse(String(query)) as Array<{ type: string, data: { content: string } }>
+    expect(parsed[0]?.type).toBe('text')
+    return parsed[0]!.data.content
+  }
+
+  it('未超阈值（含 57.8k 常规 ptc 与 64,000 边界）维持 raw_rules[0] + custom_agent_prompt', () => {
+    for (const system of ['你是助手', 'P'.repeat(57_800), 'B'.repeat(TRAE_AGENT_V3_RAW_RULES_MAX_CHARS)]) {
+      const task = taskFor(system)
+      expect(task.raw_rules).toEqual([{ file_path: 'SYSTEM_INSTRUCTIONS.md', content: system, rule_type: 'always_apply' }])
+      expect(variablesOf(task).custom_agent_prompt).toBe(system)
+      expect(variablesOf(task).raw_input).toBe(userPrompt)
+      expect(variablesOf(task).input).toBe(userPrompt)
+      expect(task.user_input.messages[0].text_content).toBe(userPrompt)
+      expect(queryContentOf(task.query)).toBe(userPrompt)
+      expect(queryContentOf(task.user_input.query)).toBe(userPrompt)
+    }
+  })
+
+  it.each([70_000, 97_000])('超阈值 %i：system 完整前置，raw_rules/custom_agent_prompt 清空，且不重复膨胀到 4 个字段', (size) => {
+    const head = 'B1_SYSTEM_HEAD '
+    const tail = ' B1_SYSTEM_TAIL_MARKER'
+    const system = `${head}${'x'.repeat(size - head.length - tail.length)}${tail}`
+    expect(system.length).toBe(size)
+    const task = taskFor(system)
+    const promoted = `${system}\n\n${userPrompt}`
+    const vars = variablesOf(task)
+    const serialized = JSON.stringify(task)
+
+    expect(task.raw_rules).toEqual([])
+    expect(vars.custom_agent_prompt).toBeNull()
+    // 0.2.114 的 variablesOf 接收组合后的 prompt，raw_input/input 是上游实际取用的主提示。
+    expect(vars.raw_input).toBe(promoted)
+    expect(vars.input).toBe(promoted)
+    expect(vars.raw_input.startsWith(system)).toBe(true)
+    expect(vars.raw_input.endsWith(userPrompt)).toBe(true)
+    // query/text_content 维持原始用户提示，不重复塞入超长 system。
+    expect(task.user_input.messages[0].text_content).toBe(userPrompt)
+    expect(queryContentOf(task.query)).toBe(userPrompt)
+    expect(queryContentOf(task.user_input.query)).toBe(userPrompt)
+    // 仅 raw_input/input 两处承载完整 promoted 文本，不得再落入 raw_rules/custom_agent_prompt/query/text_content。
+    expect(serialized.split('B1_SYSTEM_TAIL_MARKER').length - 1).toBe(2)
+    expect(serialized.length).toBeLessThan(system.length * 4)
+  })
+
+  it('阈值边界 64,001 即切换，且与 B2 拦截 / standard 唯一 subagent 别名映射共存', () => {
+    const justOver = 'B'.repeat(TRAE_AGENT_V3_RAW_RULES_MAX_CHARS + 1)
+    expect(taskFor(justOver).raw_rules).toEqual([])
+    expect(variablesOf(taskFor(justOver)).custom_agent_prompt).toBeNull()
+
+    const subagentSchema = {
+      type: 'object',
+      required: ['prompt'],
+      properties: { prompt: { type: 'string' } },
+    }
+    const system = `B1_TOOL_MARKER ${'z'.repeat(70_000)}`
+    const task = taskFor(system, [
+      { name: 'run_code', description: 'run', parameters: { type: 'object', properties: {} } },
+      { name: 'subagent', description: 'sub', parameters: subagentSchema },
+    ])
+    expect(task.raw_rules).toEqual([])
+    expect(task.mcp_tool_name).toEqual({ client: ['run_code', 'subagent'] })
+    expect((task.available_tool_list as string[]).slice(0, 2)).toEqual(['client_run_code', 'client_subagent'])
+    // 未声明唯一 subagent 时 B2 仍拦截原生 Agent；声明后 standard 的 Agent/Task→subagent 映射仍可用。
+    expect(traeAgentV3CallBlocked('Agent', ['run_code'])).toBe(true)
+    expect(traeAgentV3CallBlocked('Agent', ['run_code', 'subagent'])).toBe(false)
+    expect(traeAgentV3UnwrapCall(
+      'Agent',
+      { query: '1+1', subagent_type: '通用' },
+      ['run_code', 'subagent'],
+      new Map([['subagent', subagentSchema]]),
+    )).toEqual({ name: 'subagent', args: { prompt: '1+1' } })
   })
 })
 

@@ -37,6 +37,10 @@ export const TRAE_AGENT_V3_CLIENT = { version: '3.4.38', code: '20261124' } as c
 const TRAE_AGENT_V3_BASE_KEY = '6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955'
 const TRAE_AGENT_V3_BRAND = 'ASUS TUF Gaming A15 FA507RM_FA507RM'
 const TRAE_AGENT_V3_MAX_SUFFIX = '-max'
+// B1：Trae CN 会丢弃超长的 raw_rules（0.2.114 实测 70k 字符到达、90k 不到达）。
+// standard（~6.6k）与常规 ptc（~57.8k）仍走 raw_rules；超过此阈值时把 system 前置到
+// 主提示正文（对齐 opencode-trae-auth 0.2.96+ 的 prompt 布局），避免整段丢失。
+export const TRAE_AGENT_V3_RAW_RULES_MAX_CHARS = 64_000
 export const TRAE_AGENT_V3_OLD_IMAGE = '[历史图片（早前轮次已发过，本轮未重新附上）]'
 const TRAE_AGENT_V3_ENTERPRISE_HOST = 'console.enterprise.trae.cn'
 
@@ -443,7 +447,14 @@ export function traeAgentV3DayOf(now: Date): { date: string; stamp: string } {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, stamp: `${parts.year}${parts.month}${parts.day} 00:00:00, ${parts.weekday}` }
 }
 
-export function traeAgentV3Variables(credential: TraeCredential, model: string, prompt: string, system: string, now: Date): Record<string, unknown> {
+export function traeAgentV3Variables(
+  credential: TraeCredential,
+  model: string,
+  prompt: string,
+  system: string,
+  now: Date,
+  systemInPrompt = false,
+): Record<string, unknown> {
   const day = traeAgentV3DayOf(now)
   return {
     agent_name: 'Agent', agent_type: 'solo_agent', is_solo_mode: true, is_in_chat_mode: false, is_in_plan_v2: true,
@@ -451,7 +462,7 @@ export function traeAgentV3Variables(credential: TraeCredential, model: string, 
     powered_by: model, date: day.date, current_time: day.stamp, user_timezone: 'Asia/Shanghai',
     workspace_folder: '', workspace_folders: '', workspace_rule: '', global_rule: '', left_turns: null,
     enable_multi_agent_reader: false, sub_agents: null, parent_agent_instruction: null, user_auto_run_prompt: null,
-    custom_agent_prompt: system.length > 0 ? system : null, system_type: 'Windows', locale: 'zh-cn', language_settings: 'zh-cn',
+    custom_agent_prompt: !systemInPrompt && system.length > 0 ? system : null, system_type: 'Windows', locale: 'zh-cn', language_settings: 'zh-cn',
     environment_context: '', os_version: 'Windows 11 Pro', available_commands: null, actived_environments: '',
     supported_environments: '', init_env_enabled: 'true', has_terminal_info: true, max_terminals_count: 5,
     available_terminals_count: 0,
@@ -903,6 +914,13 @@ export function traeAgentV3TaskFor(ctx: Pick<TraeAgentV3HostContext, 'remoteMeta
   if (flat === null) return null
   const model = traeAgentV3ModelFor(ctx, options.model)
   const tools = traeAgentV3Tools(options.tools, (options as unknown as { toolChoice?: unknown }).toolChoice)
+  const promoteSystem = flat.system.length > TRAE_AGENT_V3_RAW_RULES_MAX_CHARS
+  // B1：超长 system 不能完整通过 raw_rules 到达；对齐 0.2.114，把 system 放在主提示最前。
+  // 0.2.114 将组合后的 prompt 传给 variablesOf，raw_input/input 才是上游实际取用的主提示；
+  // query/text_content 仍保留用户提示，custom_agent_prompt 与 raw_rules 置空，避免多字段重复放大。
+  const mainPrompt = promoteSystem
+    ? (flat.prompt.length > 0 ? `${flat.system}\n\n${flat.prompt}` : flat.system)
+    : flat.prompt
   const query = JSON.stringify([{ type: 'text', data: { content: flat.prompt } }])
   const task: Record<string, unknown> = {
     agent_id: null, tunnel_id: null, is_custom_model: false, provider: '',
@@ -919,7 +937,7 @@ export function traeAgentV3TaskFor(ctx: Pick<TraeAgentV3HostContext, 'remoteMeta
     user_input: { id: randomBytes(12).toString('hex'), messages: [{ type: 'text', text_content: flat.prompt }], query },
     history_id_list: [], missing_history: null, available_tool_list: tools.available,
     mcp_tool_list: tools.list, mcp_tool_name: tools.names,
-    render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, new Date())), references: {} },
+    render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, mainPrompt, flat.system, new Date(), promoteSystem)), references: {} },
     request_seq: 1, queue_id: null, custom_agent_list: [], custom_subagent_info: {},
     extra_config: {
       disable_parallel_agent: true, enable_todo_list: true, enable_core_memory: false,
@@ -929,7 +947,7 @@ export function traeAgentV3TaskFor(ctx: Pick<TraeAgentV3HostContext, 'remoteMeta
     },
     skill_list: [], skill_list_changed: false, access_type: 0, is_remote_req: false, mcp_folder_base_path: '',
     enable_decouple_model_extra_config: true, history_message_limit: 600,
-    raw_rules: flat.system.length > 0 ? [{ file_path: 'SYSTEM_INSTRUCTIONS.md', content: flat.system, rule_type: 'always_apply' }] : [],
+    raw_rules: !promoteSystem && flat.system.length > 0 ? [{ file_path: 'SYSTEM_INSTRUCTIONS.md', content: flat.system, rule_type: 'always_apply' }] : [],
   }
   if (typeof options.reasoningEffort === 'string' && options.reasoningEffort.length > 0) {
     task.reasoning_effort_level = options.reasoningEffort

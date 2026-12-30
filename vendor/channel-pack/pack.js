@@ -40951,6 +40951,7 @@ var TRAE_AGENT_V3_CLIENT = { version: "3.4.38", code: "20261124" };
 var TRAE_AGENT_V3_BASE_KEY = "6195f24ca4d430f8a4833de7db8dac37d148a084e7464a351ffa68585c16b955";
 var TRAE_AGENT_V3_BRAND = "ASUS TUF Gaming A15 FA507RM_FA507RM";
 var TRAE_AGENT_V3_MAX_SUFFIX = "-max";
+var TRAE_AGENT_V3_RAW_RULES_MAX_CHARS = 64e3;
 var TRAE_AGENT_V3_OLD_IMAGE = "[\u5386\u53F2\u56FE\u7247\uFF08\u65E9\u524D\u8F6E\u6B21\u5DF2\u53D1\u8FC7\uFF0C\u672C\u8F6E\u672A\u91CD\u65B0\u9644\u4E0A\uFF09]";
 var TRAE_AGENT_V3_ENTERPRISE_HOST = "console.enterprise.trae.cn";
 var TRAE_AGENT_V3_LAPSED = [1001, "1001", 401, "401"];
@@ -41250,7 +41251,7 @@ function traeAgentV3DayOf(now) {
   const parts = Object.fromEntries(format.formatToParts(now).map((part) => [part.type, part.value]));
   return { date: `${parts.year}-${parts.month}-${parts.day}`, stamp: `${parts.year}${parts.month}${parts.day} 00:00:00, ${parts.weekday}` };
 }
-function traeAgentV3Variables(credential, model, prompt, system, now) {
+function traeAgentV3Variables(credential, model, prompt, system, now, systemInPrompt = false) {
   const day = traeAgentV3DayOf(now);
   return {
     agent_name: "Agent",
@@ -41275,7 +41276,7 @@ function traeAgentV3Variables(credential, model, prompt, system, now) {
     sub_agents: null,
     parent_agent_instruction: null,
     user_auto_run_prompt: null,
-    custom_agent_prompt: system.length > 0 ? system : null,
+    custom_agent_prompt: !systemInPrompt && system.length > 0 ? system : null,
     system_type: "Windows",
     locale: "zh-cn",
     language_settings: "zh-cn",
@@ -41697,6 +41698,10 @@ function traeAgentV3TaskFor(ctx, credential, options) {
   if (flat === null) return null;
   const model = traeAgentV3ModelFor(ctx, options.model);
   const tools = traeAgentV3Tools(options.tools, options.toolChoice);
+  const promoteSystem = flat.system.length > TRAE_AGENT_V3_RAW_RULES_MAX_CHARS;
+  const mainPrompt = promoteSystem ? flat.prompt.length > 0 ? `${flat.system}
+
+${flat.prompt}` : flat.system : flat.prompt;
   const query = JSON.stringify([{ type: "text", data: { content: flat.prompt } }]);
   const task = {
     agent_id: null,
@@ -41729,7 +41734,7 @@ function traeAgentV3TaskFor(ctx, credential, options) {
     available_tool_list: tools.available,
     mcp_tool_list: tools.list,
     mcp_tool_name: tools.names,
-    render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, flat.prompt, flat.system, /* @__PURE__ */ new Date())), references: {} },
+    render_context: { variables: JSON.stringify(traeAgentV3Variables(credential, model, mainPrompt, flat.system, /* @__PURE__ */ new Date(), promoteSystem)), references: {} },
     request_seq: 1,
     queue_id: null,
     custom_agent_list: [],
@@ -41753,7 +41758,7 @@ function traeAgentV3TaskFor(ctx, credential, options) {
     mcp_folder_base_path: "",
     enable_decouple_model_extra_config: true,
     history_message_limit: 600,
-    raw_rules: flat.system.length > 0 ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : []
+    raw_rules: !promoteSystem && flat.system.length > 0 ? [{ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" }] : []
   };
   if (typeof options.reasoningEffort === "string" && options.reasoningEffort.length > 0) {
     task.reasoning_effort_level = options.reasoningEffort;

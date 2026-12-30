@@ -6,7 +6,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3021637 | `1ef15fb1e8eeb237667eb1fb400f5a53dc213ba41cb773b4eebd3f8450125655` |
+| `pack.js` | 3021962 | `73a404321688d2734d1b985c9b3cfdf3854e24debbf21b9d893a2fa20e5901d5` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 7340 | `9c8cd3aeaf1c9706fc4241ce98e97db49f86a90e0cb29de3687666af5e930436` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -52,6 +52,7 @@
   - 替换后新 `vendor/channel-pack/pack.js`：**3,019,172 字节**，SHA-256 **`9409c28429602eab6601b1040d7b79a3c148799affc5e9ed421f9dec155afaa7`**，**`[xdpool-local]` 计数为 0**，与 B4a 验收产物 `.tmp/pack.b4.js` 字节完全一致。
   - 后续热修重建备注：上方 L52 为 `step3-b4-snapshot` 首次替换时的历史快照值；当前第 9 行表格摘要对应 **TRAE `Agent` / `Task` 别名解包至唯一宿主 `subagent` 并剥离未声明多余键的热修**（`fix(trae): map Agent/Task alias to unique subagent and strip extra keys`，`pack.js` **3,020,451 字节**，SHA-256 `78fe31d69dc991774ac409d85619c4bdfb4c50e12764ddc0b7b05a00797be8bf`）。
   - 后续热修重建备注（2026-12-30）：TRAE 无唯一顶层 `subagent` 且模型误调原生 `Agent`/`Task` 时不再静默空完成，改为抛出 `INVALID_REQUEST` 可读诊断；重建后 `pack.js` **3,021,637 字节**，SHA-256 `1ef15fb1e8eeb237667eb1fb400f5a53dc213ba41cb773b4eebd3f8450125655`。
+  - 后续热修重建备注（2026-12-31）：TRAE B1——`system` 超过 64,000 字符阈值时不再走会被上游整段丢弃的 `raw_rules[0]`，改为按 `opencode-trae-auth` 0.2.114 的 `variablesOf(..., prompt, ...)` 约定把组合后的主提示写入 `render_context.variables.raw_input` / `input`（`query` / `user_input` 保持原始用户提示），同时清空 `raw_rules` 与 `custom_agent_prompt`；重建后 `pack.js` **3,021,962 字节**，SHA-256 `73a404321688d2734d1b985c9b3cfdf3854e24debbf21b9d893a2fa20e5901d5`。
 
 ## esbuild 构建参数（与 `scripts/build-channel-pack.mjs` 一致）
 
