@@ -52,7 +52,8 @@ export const TRAE_AGENT_V3_TOOL_SLOT = '__trae_client_tool_slot_'
 const TRAE_AGENT_V3_INTERNAL_TOOLS: ReadonlySet<string> = new Set([
   'ToolSearch', 'DeferExecuteTool', 'Agent', 'SendMessage', 'new_context', 'parent_agent_run_id',
 ])
-const TRAE_AGENT_V3_TASK_ALIASES: readonly string[] = ['Task', 'task']
+// subagent 受控别名（Agent 虽在内部工具表中，但在 CallBlocked / UnwrapCall 中先走别名判定）。
+const TRAE_AGENT_V3_TASK_ALIASES: readonly string[] = ['Task', 'task', 'Agent', 'agent']
 const TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i
 const TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i
 
@@ -716,13 +717,51 @@ function traeAgentV3Record(value: unknown): AnyRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as AnyRecord) : {}
 }
 
+/**
+ * subagent 别名路径（Task / task / Agent / agent）的参数宽容裁剪：
+ * 宿主 schema 声明 `prompt` 且未声明 `query` 时，若参数缺 `prompt` 但有字符串 `query`，先把 `query` 映射为 `prompt`；
+ * 随后剥离未在 `properties`（及 `required`）中声明的多余键（如 `subagent_type` / `response_language`），
+ * 再复用严格 schema 校验确保必填键存在且所有保留键的类型/枚举通过；否则返回 null（fail-closed）。
+ */
+function traeAgentV3SubagentAliasArgs(schema: unknown, args: unknown): Record<string, unknown> | null {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) return null
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return null
+  const s = schema as AnyRecord
+  if (traeAgentV3Has(s, 'properties') && (s.properties === null || typeof s.properties !== 'object' || Array.isArray(s.properties))) {
+    return null
+  }
+  const props = traeAgentV3Has(s, 'properties') ? (s.properties as AnyRecord) : {}
+  const candidate: Record<string, unknown> = { ...traeAgentV3Record(args) }
+  if (
+    traeAgentV3Has(props, 'prompt')
+    && !traeAgentV3Has(props, 'query')
+    && !traeAgentV3Has(candidate, 'prompt')
+    && typeof candidate.query === 'string'
+  ) {
+    candidate.prompt = candidate.query
+  }
+  const allowedKeys = new Set<string>(Object.keys(props))
+  if (Array.isArray(s.required)) {
+    for (const key of s.required) {
+      if (typeof key === 'string') allowedKeys.add(key)
+    }
+  }
+  const pruned: Record<string, unknown> = {}
+  for (const key of Object.keys(candidate)) {
+    if (allowedKeys.has(key)) pruned[key] = candidate[key]
+  }
+  return traeAgentV3ArgsFit(s, pruned) ? pruned : null
+}
+
 export function traeAgentV3CallBlocked(name: unknown, declared: unknown): boolean {
   const whitelist = traeAgentV3DeclaredSet(declared)
   const raw = String(name ?? '').trim()
   if (raw.length === 0) return false
-  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true
-  if (raw === 'run_mcp') return false
+  if (traeAgentV3PlaceholderName(raw)) return true
+  // 受控别名优先于内部工具早退（Agent 在内部表中，但仅在宿主存在唯一 subagent 时放行）。
   if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0
+  if (traeAgentV3InternalName(raw)) return true
+  if (raw === 'run_mcp') return false
   return traeAgentV3HostToolName(raw, whitelist).length === 0
 }
 
@@ -735,7 +774,15 @@ export function traeAgentV3UnwrapCall(
   const whitelist = traeAgentV3DeclaredSet(declared)
   const record = traeAgentV3Record(args)
   const raw = String(name ?? '').trim()
-  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: '', args: {} }
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw)) return { name: '', args: {} }
+  // 受控别名：宿主确实声明了唯一的 subagent 且裁剪后参数通过其 schema 才映射。
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
+    const alias = traeAgentV3SubagentName(whitelist)
+    if (alias.length === 0) return { name: '', args: {} }
+    const mapped = traeAgentV3SubagentAliasArgs(traeAgentV3SchemaOf(schemas, alias), args)
+    return mapped === null ? { name: '', args: {} } : { name: alias, args: mapped }
+  }
+  if (traeAgentV3InternalName(raw)) return { name: '', args: {} }
   if (raw === 'run_mcp') {
     // `server_name` 只允许 `client`（显式给别的 server 一律拦截）；缺省按 client 处理。
     const server = record.server_name
@@ -754,11 +801,6 @@ export function traeAgentV3UnwrapCall(
   }
   const direct = traeAgentV3HostToolName(raw, whitelist)
   if (direct.length > 0) return { name: direct, args: record }
-  // 受控别名：宿主确实声明了唯一的 subagent 且参数通过其 schema 才映射。
-  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
-    const alias = traeAgentV3SubagentName(whitelist)
-    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record }
-  }
   return { name: '', args: {} }
 }
 

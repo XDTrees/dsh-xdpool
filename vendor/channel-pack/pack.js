@@ -40969,7 +40969,7 @@ var TRAE_AGENT_V3_INTERNAL_TOOLS = /* @__PURE__ */ new Set([
   "new_context",
   "parent_agent_run_id"
 ]);
-var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task"];
+var TRAE_AGENT_V3_TASK_ALIASES = ["Task", "task", "Agent", "agent"];
 var TRAE_AGENT_V3_LAPSED_WORDS = /not ?log(ged)? ?in|unauthori[sz]ed|token (is )?(expired|invalid)|jwt|未登录|登录(已)?(过期|失效)/i;
 var TRAE_AGENT_V3_QUOTA_WORDS = /quota|credit|insufficient|exceed|limit|额度|积分|次数|上限|用完/i;
 var lastAgentV3Failure = null;
@@ -41560,20 +41560,52 @@ function traeAgentV3SchemaOf(schemas, name2) {
 function traeAgentV3Record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
+function traeAgentV3SubagentAliasArgs(schema, args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return null;
+  if (schema === null || typeof schema !== "object" || Array.isArray(schema)) return null;
+  const s = schema;
+  if (traeAgentV3Has(s, "properties") && (s.properties === null || typeof s.properties !== "object" || Array.isArray(s.properties))) {
+    return null;
+  }
+  const props = traeAgentV3Has(s, "properties") ? s.properties : {};
+  const candidate = { ...traeAgentV3Record(args) };
+  if (traeAgentV3Has(props, "prompt") && !traeAgentV3Has(props, "query") && !traeAgentV3Has(candidate, "prompt") && typeof candidate.query === "string") {
+    candidate.prompt = candidate.query;
+  }
+  const allowedKeys = new Set(Object.keys(props));
+  if (Array.isArray(s.required)) {
+    for (const key of s.required) {
+      if (typeof key === "string") allowedKeys.add(key);
+    }
+  }
+  const pruned = {};
+  for (const key of Object.keys(candidate)) {
+    if (allowedKeys.has(key)) pruned[key] = candidate[key];
+  }
+  return traeAgentV3ArgsFit(s, pruned) ? pruned : null;
+}
 function traeAgentV3CallBlocked(name2, declared) {
   const whitelist = traeAgentV3DeclaredSet(declared);
   const raw = String(name2 ?? "").trim();
   if (raw.length === 0) return false;
-  if (traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return true;
-  if (raw === "run_mcp") return false;
+  if (traeAgentV3PlaceholderName(raw)) return true;
   if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) return traeAgentV3SubagentName(whitelist).length === 0;
+  if (traeAgentV3InternalName(raw)) return true;
+  if (raw === "run_mcp") return false;
   return traeAgentV3HostToolName(raw, whitelist).length === 0;
 }
 function traeAgentV3UnwrapCall(name2, args, declared, schemas) {
   const whitelist = traeAgentV3DeclaredSet(declared);
   const record = traeAgentV3Record(args);
   const raw = String(name2 ?? "").trim();
-  if (raw.length === 0 || traeAgentV3PlaceholderName(raw) || traeAgentV3InternalName(raw)) return { name: "", args: {} };
+  if (raw.length === 0 || traeAgentV3PlaceholderName(raw)) return { name: "", args: {} };
+  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
+    const alias = traeAgentV3SubagentName(whitelist);
+    if (alias.length === 0) return { name: "", args: {} };
+    const mapped = traeAgentV3SubagentAliasArgs(traeAgentV3SchemaOf(schemas, alias), args);
+    return mapped === null ? { name: "", args: {} } : { name: alias, args: mapped };
+  }
+  if (traeAgentV3InternalName(raw)) return { name: "", args: {} };
   if (raw === "run_mcp") {
     const server = record.server_name;
     if (server !== void 0 && server !== null && String(server).trim() !== "client") return { name: "", args: {} };
@@ -41591,10 +41623,6 @@ function traeAgentV3UnwrapCall(name2, args, declared, schemas) {
   }
   const direct = traeAgentV3HostToolName(raw, whitelist);
   if (direct.length > 0) return { name: direct, args: record };
-  if (TRAE_AGENT_V3_TASK_ALIASES.includes(raw)) {
-    const alias = traeAgentV3SubagentName(whitelist);
-    if (alias.length > 0 && traeAgentV3ArgsFit(traeAgentV3SchemaOf(schemas, alias), record)) return { name: alias, args: record };
-  }
   return { name: "", args: {} };
 }
 function traeAgentV3RefusedRequest(why) {

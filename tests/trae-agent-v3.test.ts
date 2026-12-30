@@ -1083,11 +1083,10 @@ describe('Task → subagent 受控映射', () => {
     }
   })
 
-  it('参数不符合 schema（类型 / 未知字段 / 缺 required / 无 properties）时不放行', async () => {
+  it('参数不符合 schema（类型 / 缺 required / 无 properties）时不放行', async () => {
     const cases: Array<{ label: string, args: string, tools?: unknown[] }> = [
       { label: 'prompt 类型不符', args: '{"prompt":123}' },
       { label: 'prompt 是 null', args: '{"prompt":null}' },
-      { label: '未知字段', args: '{"prompt":"x","unknown_key":1}' },
       { label: '缺 required', args: '{"description":"没有 prompt"}' },
       { label: 'properties 缺失却带参数', args: '{"prompt":"x"}', tools: [{ name: 'subagent', parameters: { type: 'object' } }] },
     ]
@@ -1364,12 +1363,193 @@ describe('Task → subagent 受控映射', () => {
     const cases: Array<{ label: string, tools: unknown[], args: string }> = [
       { label: '两个 subagent', tools: [subagent, { name: 'Subagent' }], args: '{"prompt":"x"}' },
       { label: '缺 required', tools: [subagent], args: '{"description":"没有 prompt"}' },
-      { label: '未知字段', tools: [subagent], args: '{"prompt":"x","unknown_key":1}' },
       { label: '参数不是对象', tools: [subagent], args: '"just a string"' },
     ]
     for (const entry of cases) {
       const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
       expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
+  it('别名路径只剥离未声明多余键，已声明键与嵌套对象仍按 schema 严格校验', async () => {
+    const ok = await drain(agentEvents(taskTurn('{"prompt":"x","unknown_key":1,"subagent_type":"通用"}'), [subagent]))
+    expect(toolBlocks(ok.chunks)).toHaveLength(1)
+    expect(toolBlocks(ok.chunks)[0]!.name).toBe('subagent')
+    expect(JSON.parse(toolBlocks(ok.chunks)[0]!.arguments)).toEqual({ prompt: 'x' })
+  })
+})
+
+describe('Agent / agent → subagent 条件映射与 0.2.89 参数宽容裁剪', () => {
+  const subagent = {
+    name: 'subagent',
+    parameters: {
+      type: 'object',
+      required: ['prompt'],
+      properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+      additionalProperties: false,
+    },
+  }
+  const subagentBothRequired = {
+    name: 'subagent',
+    parameters: {
+      type: 'object',
+      required: ['prompt', 'description'],
+      properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+    },
+  }
+  const declared = ['subagent', 'get_time']
+  const schemas = new Map<string, unknown>([['subagent', subagent.parameters]])
+  const bothSchemas = new Map<string, unknown>([['subagent', subagentBothRequired.parameters]])
+
+  const namedTurn = (name: string, args: string, extra: Record<string, unknown> = {}) => toolTurn([
+    ['tool_call', { toolcall_id: 'ta1', tool_name: name, arguments: args, ...extra }],
+  ])
+  const finishReason = (chunks: Array<Record<string, unknown>>) =>
+    chunks.find(chunk => chunk.type === 'finish')?.reason
+  const schemaMapOf = (tools: Array<Record<string, unknown>>) => new Map(
+    tools.filter(tool => tool.parameters !== undefined).map(tool => [String(tool.name), tool.parameters]),
+  )
+
+  it('Agent / agent + TRAE 多余键解包为 subagent，参数只剩声明子集且 finish 为 tool-calls（不再静默成 stop）', async () => {
+    const input = { description: '验证加法', prompt: '计算 1+1', subagent_type: '通用', response_language: '中文' }
+    const expected = { description: '验证加法', prompt: '计算 1+1' }
+    for (const name of ['Agent', 'agent']) {
+      expect(traeAgentV3CallBlocked(name, declared)).toBe(false)
+      expect(traeAgentV3UnwrapCall(name, input, declared, schemas)).toEqual({ name: 'subagent', args: expected })
+
+      const { chunks, error } = await drain(agentEvents(namedTurn(name, JSON.stringify(input)), [subagent]))
+      expect(error, name).toBeUndefined()
+      const blocks = toolBlocks(chunks)
+      expect(blocks, name).toHaveLength(1)
+      expect(blocks[0]!.name).toBe('subagent')
+      expect(JSON.parse(blocks[0]!.arguments)).toEqual(expected)
+      expect(Object.keys(JSON.parse(blocks[0]!.arguments) as Record<string, unknown>).sort()).toEqual(['description', 'prompt'])
+      expect(finishReason(chunks), name).toEqual({ kind: 'tool-calls' })
+    }
+  })
+
+  it('Task + { description, query, subagent_type } 映射为 subagent 且 query 转为 prompt', async () => {
+    const input = { description: '计算题', query: '1+1', subagent_type: '通用' }
+    const expected = { description: '计算题', prompt: '1+1' }
+    expect(traeAgentV3UnwrapCall('Task', input, declared, schemas)).toEqual({ name: 'subagent', args: expected })
+
+    const { chunks, error } = await drain(agentEvents(namedTurn('Task', JSON.stringify(input)), [subagent]))
+    expect(error).toBeUndefined()
+    const blocks = toolBlocks(chunks)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.name).toBe('subagent')
+    expect(JSON.parse(blocks[0]!.arguments)).toEqual(expected)
+    expect(finishReason(chunks)).toEqual({ kind: 'tool-calls' })
+  })
+
+  it('无唯一 subagent（未声明 / 重名冲突 / 只声明 Agent）时 Agent 与 agent 仍被拦截', async () => {
+    const hostVariants: Array<Record<string, unknown>[]> = [
+      [{ name: 'get_time', parameters: { type: 'object', required: [], properties: {} } }],
+      [subagent, { name: 'Subagent', parameters: subagent.parameters }],
+      [{ name: 'Agent', parameters: { type: 'object', required: [], properties: {} } }],
+    ]
+    for (const tools of hostVariants) {
+      const names = tools.map(tool => String(tool.name))
+      const toolSchemas = schemaMapOf(tools)
+      for (const alias of ['Agent', 'agent']) {
+        expect(traeAgentV3CallBlocked(alias, names), JSON.stringify(names)).toBe(true)
+        expect(traeAgentV3UnwrapCall(alias, { prompt: 'x' }, names, toolSchemas)).toEqual({ name: '', args: {} })
+
+        const { chunks } = await drain(agentEvents(namedTurn(alias, '{"prompt":"x"}'), tools))
+        expect(toolBlocks(chunks)).toHaveLength(0)
+        expect(finishReason(chunks)).toEqual({ kind: 'stop' })
+      }
+    }
+  })
+
+  it('带非空 parent_agent_run_id 或 require_local_execution === false 的 Agent 仍被忽略（对照组正常放行）', async () => {
+    const args = JSON.stringify({ description: '子任务', prompt: '查一下' })
+
+    const byParent = await drain(agentEvents(namedTurn('Agent', args, { parent_agent_run_id: 'run-parent-1' }), [subagent]))
+    expect(toolBlocks(byParent.chunks)).toHaveLength(0)
+    expect(finishReason(byParent.chunks)).toEqual({ kind: 'stop' })
+
+    const byLocalFlag = await drain(agentEvents(namedTurn('Agent', args, { require_local_execution: false }), [subagent]))
+    expect(toolBlocks(byLocalFlag.chunks)).toHaveLength(0)
+
+    // parent_agent_run_id 为空字符串不算非空子代理内层事件，正常映射。
+    const emptyParent = await drain(agentEvents(namedTurn('Agent', args, { parent_agent_run_id: '' }), [subagent]))
+    expect(toolBlocks(emptyParent.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    // 无过滤字段的同参数对照组正常 emit。
+    const control = await drain(agentEvents(namedTurn('Agent', args), [subagent]))
+    expect(toolBlocks(control.chunks).map(block => block.name)).toEqual(['subagent'])
+  })
+
+  it('缺必填 prompt / query、query 非字符串或已声明键类型/枚举错误时仍 fail-closed 拦截', async () => {
+    const enumSchema = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['prompt', 'mode'],
+        properties: { prompt: { type: 'string' }, mode: { type: 'string', enum: ['fast', 'deep'] } },
+      },
+    }
+    const cases: Array<{ label: string, args: unknown, tools: unknown[], schemasMap: unknown }> = [
+      { label: '缺 prompt 且无 query', args: { description: '只有描述' }, tools: [subagent], schemasMap: schemas },
+      { label: 'prompt 为 null', args: { prompt: null }, tools: [subagent], schemasMap: schemas },
+      { label: 'prompt 为数字', args: { prompt: 42 }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 非字符串', args: { query: 123 }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 为 null', args: { query: null }, tools: [subagent], schemasMap: schemas },
+      { label: '显式错误 prompt 不被 query 覆盖', args: { prompt: null, query: '兜底文本' }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 映射后仍缺其它必填 description', args: { query: '1+1', subagent_type: '通用' }, tools: [subagentBothRequired], schemasMap: bothSchemas },
+      { label: 'enum 非法值不放宽', args: { prompt: 'x', mode: 'turbo', subagent_type: '通用' }, tools: [enumSchema], schemasMap: schemaMapOf([enumSchema]) },
+    ]
+    for (const entry of cases) {
+      for (const alias of ['Agent', 'Task']) {
+        const unwrapped = traeAgentV3UnwrapCall(alias, entry.args, declared, entry.schemasMap)
+        expect(unwrapped, `${entry.label}/${alias}`).toEqual({ name: '', args: {} })
+      }
+      const { chunks } = await drain(agentEvents(namedTurn('Agent', JSON.stringify(entry.args)), entry.tools))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
+  it('query 仅在缺 prompt 时映射（已有合法 prompt 不被覆盖），裁剪仅限 subagent 别名路径', () => {
+    // 已有合法 prompt 时保留 prompt，未声明的 query 作为多余键剥离。
+    expect(traeAgentV3UnwrapCall('Agent', { prompt: '保留原值', query: '不要覆盖' }, declared, schemas)).toEqual({
+      name: 'subagent',
+      args: { prompt: '保留原值' },
+    })
+
+    // 宿主 schema 同时声明 query 与 prompt 时不做改名，query 按已声明键原样透传。
+    const withQuery = {
+      subagent: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, prompt: { type: 'string' } } },
+    }
+    expect(traeAgentV3UnwrapCall('Agent', { query: '原始 query', subagent_type: '通用' }, ['subagent'], withQuery)).toEqual({
+      name: 'subagent',
+      args: { query: '原始 query' },
+    })
+
+    // 直接以宿主工具名 subagent 调用属于 direct 路径：不做宽容裁剪、不改动原参数。
+    const directArgs = { description: 'd', prompt: 'p', subagent_type: '通用' }
+    expect(traeAgentV3UnwrapCall('subagent', directArgs, declared, schemas)).toEqual({
+      name: 'subagent',
+      args: directArgs,
+    })
+
+    // run_mcp 内部工具名不走 Task / Agent 别名解包。
+    expect(traeAgentV3UnwrapCall('run_mcp', { tool_name: 'Agent', server_name: 'client', args: { prompt: 'p' } }, declared, schemas)).toEqual({
+      name: '',
+      args: {},
+    })
+  })
+
+  it('SendMessage / TodoWrite / ToolSearch / DeferExecuteTool 在声明 subagent 后仍被拦截', async () => {
+    const whitelist = ['subagent', 'get_time']
+    for (const name of ['SendMessage', 'TodoWrite', 'ToolSearch', 'DeferExecuteTool', 'new_context']) {
+      expect(traeAgentV3CallBlocked(name, whitelist), name).toBe(true)
+      expect(traeAgentV3UnwrapCall(name, { description: 'd', prompt: 'p' }, whitelist, schemas), name).toEqual({ name: '', args: {} })
+    }
+
+    for (const name of ['SendMessage', 'TodoWrite']) {
+      const { chunks } = await drain(agentEvents(namedTurn(name, '{"description":"d","prompt":"p"}'), [subagent]))
+      expect(toolBlocks(chunks), name).toHaveLength(0)
     }
   })
 })

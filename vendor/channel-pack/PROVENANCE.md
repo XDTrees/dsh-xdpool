@@ -6,7 +6,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3019172 | `9409c28429602eab6601b1040d7b79a3c148799affc5e9ed421f9dec155afaa7` |
+| `pack.js` | 3020451 | `78fe31d69dc991774ac409d85619c4bdfb4c50e12764ddc0b7b05a00797be8bf` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 7340 | `9c8cd3aeaf1c9706fc4241ce98e97db49f86a90e0cb29de3687666af5e930436` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -50,6 +50,7 @@
   - 替换前（B4b 之前）旧 `vendor/channel-pack/pack.js`：3,156,546 字节，SHA-256 `fd543b2ae7838e639b1bfd94cbaea0de718a82abc0592ba3c1bc59c8f490e892`，含 108 处本地补丁标记。
   - 首次替换命令：`node scripts/build-channel-pack.mjs --force-overwrite-shipped`（执行前已验证无参 `pnpm build:pack` 在旧包仍含本地标记时被护栏拒绝且不改动旧包）。
   - 替换后新 `vendor/channel-pack/pack.js`：**3,019,172 字节**，SHA-256 **`9409c28429602eab6601b1040d7b79a3c148799affc5e9ed421f9dec155afaa7`**，**`[xdpool-local]` 计数为 0**，与 B4a 验收产物 `.tmp/pack.b4.js` 字节完全一致。
+  - 后续热修重建备注：上方 L52 为 `step3-b4-snapshot` 首次替换时的历史快照值；当前第 9 行表格摘要对应 **TRAE `Agent` / `Task` 别名解包至唯一宿主 `subagent` 并剥离未声明多余键的热修**（`fix(trae): map Agent/Task alias to unique subagent and strip extra keys`，`pack.js` **3,020,451 字节**，SHA-256 `78fe31d69dc991774ac409d85619c4bdfb4c50e12764ddc0b7b05a00797be8bf`）。
 
 ## esbuild 构建参数（与 `scripts/build-channel-pack.mjs` 一致）
 
