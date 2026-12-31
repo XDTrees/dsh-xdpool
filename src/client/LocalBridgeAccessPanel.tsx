@@ -9,6 +9,7 @@
 import { useState, type ReactElement } from 'react'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
+import { selectBridgePairingView } from './bridge-snapshot-store.ts'
 
 function loopbackManageUrl(manageUrl?: string, controlUrl?: string): string | undefined {
   const raw = manageUrl ?? controlUrl
@@ -29,25 +30,34 @@ export function LocalBridgeAccessPanel(): ReactElement {
   const center = useQuotaCenter()
   const st = center.bridge.state
   const online = st.status?.bridgeOnline === true || st.status?.magpieMode?.health?.gateway?.online === true
-  const paired = st.status?.paired === true
+  const pairingView = selectBridgePairingView(st)
   const bridgeUrl = loopbackManageUrl(st.status?.manageUrl, st.status?.controlUrl)
+  const pairingColor = pairingView.tone === 'ok' ? 'var(--qc-ok)' : pairingView.tone === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)'
 
   return (
-    <div style={{ padding: '12px 14px 0', background: 'transparent' }} data-testid="local-bridge-access-wrapper">
-      <div className="qc-root" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div style={{ padding: '8px 10px 0', background: 'transparent' }} data-testid="local-bridge-access-wrapper">
+      <div className="qc-root" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div
           className="qc-hero"
-          style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}
+          style={{ padding: '8px 12px', display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'nowrap' }}
+          data-testid="local-bridge-header"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
-            <strong style={{ fontSize: 13 }}>Magpie Bridge 额度与连接</strong>
-            <span className="qc-unit-tag">{online ? 'Bridge 在线' : 'Bridge 未连接'}</span>
-            <span className="qc-unit-tag">{paired ? '已配对' : '未配对'}</span>
-            <span style={{ fontSize: 11, color: 'var(--qc-muted)' }}>独立于模型 lane · 当前保持 Local 模式也可配对与看额度</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0, flex: '1 1 auto' }}>
+            <strong
+              style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}
+              title="独立于模型 lane · 当前保持 Local 模式也可配对与查看 Bridge 额度"
+            >
+              Magpie Bridge 额度与连接
+            </strong>
+            <span className="qc-unit-tag" style={{ marginLeft: 0 }}>{online ? 'Bridge 在线' : 'Bridge 未连接'}</span>
+            <span className="qc-unit-tag" data-testid="local-bridge-pairing-tag" data-tone={pairingView.tone} style={{ marginLeft: 0, color: pairingColor }}>
+              {pairingView.label}
+            </span>
           </div>
           <button
             type="button"
             className="qc-btn"
+            style={{ flexShrink: 0, marginLeft: 'auto' }}
             data-testid="local-bridge-toggle-btn"
             aria-expanded={open}
             onClick={() => { setOpen((v) => !v) }}

@@ -263,6 +263,61 @@ export function selectEffectiveSnapshot(state: BridgeSnapshotStoreState): Bridge
   return state.snapshot
 }
 
+/** 状态响应里只有两端都未明确否定时才算已配对，防止顶层与 magpieMode 自相矛盾。 */
+export function bridgeStatusFlagsPaired(status: BridgeStatusInfo | null | undefined): boolean {
+  if (status == null) return false
+  if (status.paired === false || status.magpieMode?.paired === false) return false
+  return status.paired === true || status.magpieMode?.paired === true
+}
+
+/** Bridge 或本机薄路由返回的「凭据无效 / 需要重新配对」口径（大小写与蛇形命名都认）。 */
+export function isBridgePairingRejected(code: string | null | undefined, httpStatus?: number | null): boolean {
+  if (httpStatus === 401) return true
+  if (code == null) return false
+  const normalized = code.trim().toUpperCase()
+  return normalized === 'PAIRING_REQUIRED'
+    || normalized === 'NOT_PAIRED'
+    || normalized === 'AUTH_INVALID'
+    || normalized === 'PAIRING_EXPIRED'
+}
+
+export interface BridgePairingView {
+  /** 是否可亮绿标 / 直接拉快照的有效配对态（认证被拒或 pairing_required 时恒为 false）。 */
+  paired: boolean
+  needsRepair: boolean
+  label: '本地回放中' | 'Bridge 未连接' | '未配对' | '需重新配对' | '等待批准' | '已配对'
+  tone: 'ok' | 'warn' | 'muted'
+}
+
+/**
+ * 顶部伴随卡与 QuotaCenter 折叠条共用的唯一配对展示口径：
+ * 绝不在未配对 / pairing_required 时输出绿标「已配对」。
+ */
+export function selectBridgePairingView(state: Pick<
+  BridgeSnapshotStoreState,
+  'fixture' | 'status' | 'bridgeActive' | 'errorCode' | 'errorStatus' | 'snapshot' | 'pairing'
+>): BridgePairingView {
+  const flagsPaired = bridgeStatusFlagsPaired(state.status)
+  const rejected = isBridgePairingRejected(state.errorCode, state.errorStatus)
+  const normalizedCode = state.errorCode?.trim().toUpperCase() ?? ''
+  const needsRepair = !state.pairing.pending && rejected && (
+    normalizedCode === 'PAIRING_REQUIRED'
+    || normalizedCode === 'PAIRING_EXPIRED'
+    || state.snapshot !== null
+    || flagsPaired
+  )
+  const paired = flagsPaired && !rejected
+
+  if (state.fixture !== null) return { paired, needsRepair, label: '本地回放中', tone: 'warn' }
+  if (state.pairing.pending && !rejected) return { paired, needsRepair: false, label: '等待批准', tone: 'warn' }
+  if (rejected || !flagsPaired) {
+    if (needsRepair) return { paired: false, needsRepair: true, label: '需重新配对', tone: 'warn' }
+    if (!state.bridgeActive && state.status === null) return { paired: false, needsRepair: false, label: 'Bridge 未连接', tone: 'muted' }
+    return { paired: false, needsRepair: false, label: '未配对', tone: 'muted' }
+  }
+  return { paired: true, needsRepair: false, label: '已配对', tone: 'ok' }
+}
+
 /** Pure selector: whether metric area should be dimmed (stale / disconnected / AUTH_INVALID). */
 export function selectDimmed(state: BridgeSnapshotStoreState, vm: QuotaCenterVM | null): boolean {
   if (state.fixture !== null) return vm?.dimmed ?? false
@@ -427,12 +482,12 @@ export class BridgeSnapshotStore {
     if (this.state.fixture !== null && options.force !== true) return Promise.resolve()
     if (options.origin === 'auto' && this.isHidden()) return Promise.resolve()
     if (this.inflightRefresh !== null) return this.inflightRefresh
-    this.inflightRefresh = this.runRefresh(options.live === true)
+    this.inflightRefresh = this.runRefresh(options.live === true, options.force === true)
       .finally(() => { this.inflightRefresh = null })
     return this.inflightRefresh
   }
 
-  private async runRefresh(live: boolean): Promise<void> {
+  private async runRefresh(live: boolean, force = false): Promise<void> {
     this.patch({ loading: this.state.snapshot === null, refreshing: true, lastAttemptAt: this.nowIso() })
     try {
       const statusRes = await this.requestJson(`${POOL_MAGPIE_STATUS_PATH}${live ? '?refresh=1' : ''}`, { method: 'GET' })
@@ -446,7 +501,7 @@ export class BridgeSnapshotStore {
         status = null
       }
 
-      const paired = status?.paired === true || status?.magpieMode?.paired === true
+      const paired = bridgeStatusFlagsPaired(status)
       let pairing: PairingUiState = { ...this.state.pairing, checking: false }
       if (status !== null) {
         if (isRecord(status.pending) && typeof status.pending.requestId === 'string') {
@@ -470,8 +525,9 @@ export class BridgeSnapshotStore {
         this.patch({ loading: false, refreshing: false })
         return
       }
-      if (!paired && this.state.snapshot === null && !live) {
+      if (!paired && this.state.snapshot === null && !live && !force) {
         // Not paired yet: pairing card is primary, avoid noisy 401 banner before user acts.
+        // 显式 force（如配对刚批准后）不被可能滞后的 status.paired=false 挡住。
         this.patch({ loading: false, refreshing: false })
         return
       }
@@ -516,9 +572,17 @@ export class BridgeSnapshotStore {
     const message = extractErrorMessage(res.body, res.networkError ?? `读取 Bridge 快照失败（${code}）`)
     // Adopt server-provided last-known snapshot if caller has none; never drop existing numbers.
     const baseSnapshot = this.state.snapshot ?? incoming
-    const isAuth = code === 'AUTH_INVALID' || res.status === 401
-    const status = this.state.status !== null && isAuth
-      ? { ...this.state.status, paired: false }
+    // Bridge 可能用 pairing_required / not_paired 或 HTTP 401 拒绝旧本地 token：
+    // 顶层与嵌套 magpieMode.paired 必须同步撤销，否则两处标签一红一绿。
+    const isPairingRejected = isBridgePairingRejected(code, res.status)
+    const status = this.state.status !== null && isPairingRejected
+      ? {
+          ...this.state.status,
+          paired: false,
+          ...(this.state.status.magpieMode !== undefined
+            ? { magpieMode: { ...this.state.status.magpieMode, paired: false, handshakeState: 'unpaired' } }
+            : {}),
+        }
       : this.state.status
     this.patch({
       status,
@@ -528,7 +592,7 @@ export class BridgeSnapshotStore {
       errorCode: code,
       errorMessage: message,
       errorStatus: res.status,
-      pairing: isAuth ? { pending: false, checking: false } : this.state.pairing,
+      pairing: isPairingRejected ? { pending: false, checking: false } : this.state.pairing,
     })
   }
 

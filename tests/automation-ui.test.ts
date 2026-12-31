@@ -7,6 +7,8 @@ import {
   automationJobChip,
   automationLastRunText,
   automationScheduleText,
+  autoClaimChipText,
+  usesPackAutoCheckin,
 } from '../src/client/ChannelPoolSection.tsx'
 import { AUTOMATION_JOBS } from '../src/client/PoolCard.tsx'
 
@@ -139,6 +141,28 @@ describe('labels and tones', () => {
   it('marks the pressed row as running, not the others', () => {
     expect(section).toContain('const thisRow = automationJob?.job === kind')
     expect(section).toContain("row.autoRunning")
+  })
+})
+
+describe('TRAE 等渠道包渠道的自动签开关口径', () => {
+  it('只对渠道包签到渠道使用 usage.autoCheckin，不与 WorkBuddy DSH 调度器混用', () => {
+    expect(usesPackAutoCheckin('trae')).toBe(true)
+    expect(usesPackAutoCheckin('')).toBe(false)
+    expect(usesPackAutoCheckin('buddy')).toBe(false)
+    expect(usesPackAutoCheckin('workbuddy')).toBe(false)
+    expect(usesPackAutoCheckin('doubao')).toBe(false)
+    expect(usesPackAutoCheckin('astudio')).toBe(false)
+  })
+
+  it('读取完成前不抢报「关」，读到后按 pack autoCheckin.enabled 显示', () => {
+    expect(autoClaimChipText(undefined)).toBe('自动签：…')
+    expect(autoClaimChipText(true)).toBe('自动签：开')
+    expect(autoClaimChipText(false)).toBe('自动签：关')
+    expect(section).toContain("callPack('usage.autoCheckin', {})")
+    expect(section).toContain("callPack('usage.autoCheckin', { enabled: next })")
+    expect(section).toContain('autoCheckinFrom(envelope)')
+    expect(section).toContain('aria-checked={effectiveAutoClaim === true}')
+    expect(section).not.toContain('`自动签：${autoClaim === true')
   })
 })
 

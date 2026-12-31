@@ -1573,6 +1573,22 @@ const OWN_CHECKIN_CHANNELS: Readonly<Record<string, string>> = {
   'autoclaw-intl': POOL_MAGICREW_INTL_CHECKIN_PATH,
 }
 
+/**
+ * 渠道包渠道用 pack 的全局自动签到开关（usage.autoCheckin / auto-checkin.json）；
+ * WorkBuddy lane、doubao、marvis 与插件自有签到路由的渠道不走这套。
+ */
+export function usesPackAutoCheckin(provider: string): boolean {
+  return provider !== ''
+    && laneRegionOf(provider) === undefined
+    && provider !== 'doubao'
+    && provider !== 'marvis'
+    && OWN_CHECKIN_CHANNELS[provider] === undefined
+}
+
+export function autoClaimChipText(enabled: boolean | undefined): string {
+  return `自动签：${enabled === undefined ? '…' : enabled ? '开' : '关'}`
+}
+
 /** One verified lane account to check in; the id is always the plugin pool id. */
 export interface LaneCheckinTarget {
   provider: 'buddy' | 'workbuddy'
@@ -2617,6 +2633,19 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const [marvisNative, setMarvisNative] = useState<MarvisNativeState | undefined>(undefined)
   const [marvisNativeChecking, setMarvisNativeChecking] = useState(false)
   const [usageBusy, setUsageBusy] = useState(false)
+  /** pack 的全局自动签到开关（读 usage.autoCheckin）；undefined = 尚未读到，绝不抢报「关」。 */
+  const [packAutoClaimEnabled, setPackAutoClaimEnabled] = useState<boolean | undefined>(undefined)
+  const [packAutoClaimBusy, setPackAutoClaimBusy] = useState(false)
+  useEffect(() => {
+    if (!usesPackAutoCheckin(chosen)) return undefined
+    let live = true
+    void callPack('usage.autoCheckin', {}).then(envelope => {
+      if (!live) return
+      const state = autoCheckinFrom(envelope)
+      if (envelope.ok === true && state !== undefined) setPackAutoClaimEnabled(state.enabled)
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [chosen])
   useEffect(() => {
     let live = true
     void (async () => {
@@ -4641,7 +4670,31 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     （pack 声明了 claim，或插件自己有签到路由）。
     原来这里写死 `channel.id === 'buddy'`，是基于「只跑国内版」的旧认知。
   */
-  const showAutomation = canClaim && onAutoClaim !== undefined
+  const packChannelAuto = usesPackAutoCheckin(channel.id)
+  const effectiveAutoClaim = packChannelAuto ? packAutoClaimEnabled : autoClaim
+  const effectiveAutoClaimBusy = packChannelAuto ? packAutoClaimBusy : autoClaimBusy === true
+  const showAutomation = canClaim && (packChannelAuto || onAutoClaim !== undefined)
+  const toggleAutoClaim = async (next: boolean): Promise<void> => {
+    if (!packChannelAuto) {
+      onAutoClaim?.(next)
+      return
+    }
+    if (packAutoClaimBusy) return
+    setPackAutoClaimBusy(true)
+    try {
+      const envelope = await callPack('usage.autoCheckin', { enabled: next })
+      const state = autoCheckinFrom(envelope)
+      if (envelope.ok === true && state !== undefined) {
+        if (mountedRef.current) setPackAutoClaimEnabled(state.enabled)
+      } else if (mountedRef.current) {
+        setNotice(envelope.error?.message ?? '渠道包自动签到开关保存失败')
+      }
+    } catch (cause: unknown) {
+      if (mountedRef.current) setNotice(`渠道包自动签到开关保存失败：${cause instanceof Error ? cause.message : String(cause)}`)
+    } finally {
+      if (mountedRef.current) setPackAutoClaimBusy(false)
+    }
+  }
 
   /*
    * 只有 WorkBuddy 两条 lane 有「按任务运行」的调度器。
@@ -5120,14 +5173,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   type="button"
                   role="switch"
                   className="sw"
-                  aria-checked={autoClaim === true}
+                  aria-checked={effectiveAutoClaim === true}
                   aria-label={t?.('channelpool.autoClaim') ?? '积分自动化'}
-                  disabled={autoClaimBusy === true}
-                  onClick={() => { onAutoClaim?.(autoClaim !== true) }}
+                  disabled={effectiveAutoClaimBusy || (packChannelAuto && effectiveAutoClaim === undefined)}
+                  onClick={() => { void toggleAutoClaim(effectiveAutoClaim !== true) }}
                 />
               </div>
               <span className="policy-hint">
-                {t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。'}
+                {packChannelAuto
+                  ? '渠道包全局自动签到（auto-checkin.json），对所有支持签到的渠道包渠道生效；与 WorkBuddy 调度器开关相互独立。'
+                  : (t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。')}
               </span>
               {/*
                 按任务运行（#222 的界面部分）。
@@ -5503,8 +5558,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               {`策略：${MODE_LABEL[mode](t)}${modeIsOwn(channel.id) ? '' : '（跟随全局）'}`}
             </span>
             {showAutomation ? (
-              <span className="ic-chip">
-                {`自动签：${autoClaim === true ? '开' : '关'}`}
+              <span
+                className="ic-chip"
+                title={packChannelAuto
+                  ? '渠道包全局自动签到开关（auto-checkin.json / usage.autoCheckin）'
+                  : 'WorkBuddy 调度器自动签到开关（DSH automation）'}
+              >
+                {autoClaimChipText(effectiveAutoClaim)}
               </span>
             ) : null}
             {canClaim && enabledAccounts.length > 0 && claimInfo.tone !== 'none' ? (

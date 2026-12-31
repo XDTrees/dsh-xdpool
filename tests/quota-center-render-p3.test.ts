@@ -1184,5 +1184,46 @@ describe('GPT review client regressions (P0 #1, P1 #7, P1 #8, P2 #11, P2 #12)', 
       clearTimeoutSpy.mockRestore()
     }
   })
+
+  it('Bridge pairing_required 且无快照：折叠条不亮绿已配对、红框并入紧凑空态、空态自带明确刷新入口', async () => {
+    const { store } = makeStoreWithFetch((url) => {
+      if (url.startsWith('/dsh-xdpool/magpie/status')) return { status: 200, body: bridgeStatusBody(true) }
+      if (url.startsWith('/dsh-xdpool/magpie/snapshot')) {
+        return {
+          status: 403,
+          body: { ok: false, code: 'pairing_required', error: { code: 'pairing_required', message: 'pairing required' } },
+        }
+      }
+      return { status: 200, body: { ok: false, code: 'UNEXPECTED' } }
+    })
+    await store.refresh({ origin: 'user' })
+    const result = createMountedRenderer().renderStatic(makeCenterApp(store, 'fullscreen'))
+
+    const connTag = findOneHost(result, 'qc-bridge-conn-tag')
+    expect(connTag.html).toContain('需重新配对')
+    expect(connTag.html).not.toContain('已配对')
+    expect(connTag.props['data-tone']).toBe('warn')
+    expect(store.getState().status?.paired).toBe(false)
+    expect(store.getState().status?.magpieMode?.paired).toBe(false)
+
+    // 未配对且无快照：不再叠加独立大红框（qc-hero 只剩设置折区与紧凑空态两层）
+    expect(findHost(result, 'bridge-error-banner')).toHaveLength(0)
+    expect(result.hosts.filter((h) => h.props.className === 'qc-hero')).toHaveLength(2)
+    const empty = findOneHost(result, 'qc-bridge-empty-state')
+    expect(empty.html).toContain('data-testid="bridge-empty-refresh-btn"')
+    expect(empty.html).toContain('配对后再点击「刷新额度」')
+    expect(findOneHost(result, 'bridge-empty-refresh-btn').props.disabled).toBe(true)
+    expect(findOneHost(result, 'bridge-empty-error').props['data-code']).toBe('pairing_required')
+  })
+
+  it('Bridge 面板头部使用同一配对口径且「收起」按钮固定在第一行右侧', () => {
+    const panelSrc = readFileSync(new URL('../src/client/LocalBridgeAccessPanel.tsx', import.meta.url), 'utf8')
+    expect(panelSrc).toContain('selectBridgePairingView(st)')
+    expect(panelSrc).toContain('{pairingView.label}')
+    expect(panelSrc).toContain("flexDirection: 'row'")
+    expect(panelSrc).toContain("flexWrap: 'nowrap'")
+    expect(panelSrc).toContain('flexShrink: 0')
+    expect(panelSrc).not.toContain("paired ? '已配对' : '未配对'")
+  })
 })
 

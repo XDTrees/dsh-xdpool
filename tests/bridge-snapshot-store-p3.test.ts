@@ -9,6 +9,8 @@ import {
   BridgeSnapshotStore,
   GOLDEN_FIXTURE_OPTIONS,
   MIN_KEEPALIVE_INTERVAL_MS,
+  isBridgePairingRejected,
+  selectBridgePairingView,
   type BridgeSnapshotStoreState,
 } from '../src/client/bridge-snapshot-store.ts'
 import { selectEffectiveSnapshot } from '../src/client/bridge-snapshot-store.ts'
@@ -476,6 +478,69 @@ describe('P3 Fixture 回放、SCHEMA_MISMATCH 与脱敏诊断导出', () => {
     const meta = res.payload.meta as Record<string, unknown>
     expect(meta).toBeDefined()
     expect(JSON.stringify(meta)).toContain('handshakeState')
+    store.dispose()
+  })
+
+  it('旧本地配对被 Bridge 以 pairing_required（含非 401 HTTP 码）拒绝时，同步撤销两层 paired 并显示需重新配对', async () => {
+    let rejectPairing = false
+    const fake = makeFakeFetch(async (url) => {
+      if (url.startsWith('/dsh-xdpool/magpie/status')) return jsonResponse(pairedStatus({ paired: true }))
+      if (url.startsWith('/dsh-xdpool/magpie/snapshot')) {
+        if (rejectPairing) {
+          return jsonResponse({
+            ok: false,
+            code: 'pairing_required',
+            error: { code: 'pairing_required', message: 'pairing required' },
+          }, 403)
+        }
+        return jsonResponse({ ok: true, snapshot: f01, etag: 'W/"e-ok"' })
+      }
+      return jsonResponse({}, 404)
+    })
+    const store = new BridgeSnapshotStore({ fetchImpl: fake.fetchImpl, autoLoadOnFirstSubscriber: false })
+    await store.refresh({ live: true, origin: 'user' })
+    expect(selectBridgePairingView(store.getState())).toMatchObject({ paired: true, label: '已配对', tone: 'ok' })
+
+    rejectPairing = true
+    await store.refresh({ live: true, origin: 'user', force: true })
+    const st = store.getState()
+    expect(st.status?.paired).toBe(false)
+    expect(st.status?.magpieMode?.paired).toBe(false)
+    expect(st.status?.magpieMode?.handshakeState).toBe('unpaired')
+    expect(st.errorCode).toBe('pairing_required')
+    // 已有额度保留不清零，但配对展示绝不亮绿「已配对」
+    expect(metricValues(st.snapshot)).toEqual([120, 800, 650000, 4200])
+    expect(selectBridgePairingView(st)).toEqual({ paired: false, needsRepair: true, label: '需重新配对', tone: 'warn' })
+    store.dispose()
+  })
+
+  it('纯选择器对顶层 false / 嵌套 true 的矛盾状态与 pairing_required 都不判为绿标已配对', () => {
+    const store = new BridgeSnapshotStore({ autoLoadOnFirstSubscriber: false })
+    store.loadGoldenFixture('01')
+    const base = store.getState()
+    const contradictory = {
+      ...base,
+      fixture: null,
+      errorCode: null,
+      errorStatus: null,
+      status: {
+        ok: true,
+        mode: 'local',
+        paired: false,
+        bridgeOnline: true,
+        magpieMode: { mode: 'local', paired: true, handshakeState: 'paired' },
+      } as unknown as NonNullable<typeof base.status>,
+    }
+    expect(selectBridgePairingView(contradictory)).toMatchObject({ paired: false, label: '未配对', tone: 'muted' })
+
+    const noSnapshotRejected = {
+      ...contradictory,
+      snapshot: null,
+      errorCode: 'PAIRING_REQUIRED',
+      errorStatus: 401,
+    }
+    expect(selectBridgePairingView(noSnapshotRejected)).toEqual({ paired: false, needsRepair: true, label: '需重新配对', tone: 'warn' })
+    expect(isBridgePairingRejected('pairing_required', 200)).toBe(true)
     store.dispose()
   })
 })

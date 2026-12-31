@@ -17,6 +17,8 @@ import { switchRunMode, type ModeSettingsScope } from './mode-switch.ts'
 import type { QuotaUsagePeriod, useQuotaCenter } from './useQuotaCenter.ts'
 import {
   GOLDEN_FIXTURE_OPTIONS,
+  isBridgePairingRejected,
+  selectBridgePairingView,
   type BridgePanelModel,
 } from './bridge-snapshot-store.ts'
 import type {
@@ -327,7 +329,8 @@ export function QuotaCenter({
   const [switchingMode, setSwitchingMode] = useState(false)
   const [modeErr, setModeErr] = useState<string | undefined>(undefined)
 
-  const paired = bState.status?.paired === true || bState.status?.magpieMode?.paired === true
+  const pairingView = selectBridgePairingView(bState)
+  const paired = pairingView.paired
   const [settingsOpen, setSettingsOpen] = useState(() => bState.status !== null && !paired)
   const [controlUrlInput, setControlUrlInput] = useState<string>(
     bState.status?.controlUrl ?? bState.status?.magpieMode?.controlUrl ?? 'http://127.0.0.1:3477',
@@ -663,6 +666,8 @@ export function QuotaCenter({
 
   const hasPartial = bState.warningCode === 'UPSTREAM_PARTIAL'
     || (vm !== null && vm.groups.some((g) => g.errorCode === 'UPSTREAM_PARTIAL'))
+  // 无快照时不再叠一层大红框：错误/认证拒绝原因并入下面的紧凑空态卡。
+  const mergeBridgeErrorIntoEmpty = vm === null && bState.fixture === null
   const showPairingCard = bState.fixture === null
     && (bState.bridgeActive || bState.status !== null || bState.errorCode !== null)
     && (!paired || bState.pairing.pending)
@@ -761,7 +766,7 @@ export function QuotaCenter({
             上次成功更新时间（lastGoodAt）：{vm.banner.lastGoodAt ?? vm.lastGoodAt ?? '未知'}
           </span>
         </div>
-      ) : (bState.errorCode !== null && bState.fixture === null && bState.errorCode !== 'UPSTREAM_PARTIAL') && (
+      ) : (bState.errorCode !== null && bState.fixture === null && bState.errorCode !== 'UPSTREAM_PARTIAL' && !mergeBridgeErrorIntoEmpty) && (
         <div
           className="qc-hero"
           role="alert"
@@ -811,8 +816,13 @@ export function QuotaCenter({
             {settingsOpen ? '▾' : '▸'} 连接与设置（回环安全 · 配对 · 脱敏导出 / 本地回放）
           </button>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <span className="qc-unit-tag" data-testid="qc-bridge-conn-tag" style={{ color: bState.fixture !== null ? 'var(--qc-warn)' : paired ? 'var(--qc-ok)' : 'var(--qc-muted)' }}>
-              {bState.fixture !== null ? '本地回放中' : !bState.bridgeActive && bState.status === null ? 'Bridge 未连接' : paired ? '已配对' : '未配对'}
+            <span
+              className="qc-unit-tag"
+              data-testid="qc-bridge-conn-tag"
+              data-tone={pairingView.tone}
+              style={{ color: pairingView.tone === 'ok' ? 'var(--qc-ok)' : pairingView.tone === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)' }}
+            >
+              {pairingView.label}
             </span>
           </div>
         </div>
@@ -915,7 +925,7 @@ export function QuotaCenter({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <strong style={{ fontSize: 12 }}>连接本机 XDPool Bridge</strong>
                   <span className="qc-unit-tag" data-testid="bridge-handshake-state">
-                    {bState.pairing.pending ? '等待批准' : paired ? '已配对' : '未配对'}
+                    {bState.pairing.pending ? '等待批准' : pairingView.paired ? '已配对' : pairingView.label}
                   </span>
                 </div>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--qc-muted)' }}>
@@ -1135,11 +1145,56 @@ export function QuotaCenter({
         )}
 
         {showQuotas && vm === null && (
-          <div className="qc-hero" data-testid="qc-bridge-empty-state">
-            <strong style={{ fontSize: 12.5 }}>暂无 Bridge 额度快照</strong>
-            <span style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
-              {bState.loading ? '正在读取本机 Bridge 快照…' : '点击「刷新额度」读取本机 Bridge 快照；未配对时可在上方「连接与设置」发起配对，或回放本地夹具。'}
+          <div className="qc-hero" data-testid="qc-bridge-empty-state" style={{ padding: '8px 10px', gap: 5, borderRadius: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 12 }}>
+                {pairingView.paired ? '暂无 Bridge 额度快照' : pairingView.label}
+              </strong>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {bState.fixture === null && !pairingView.paired && !settingsOpen && (
+                  <button
+                    type="button"
+                    className="qc-btn"
+                    data-testid="bridge-empty-open-pairing-btn"
+                    onClick={() => { settingsInitializedRef.current = true; setSettingsOpen(true) }}
+                  >
+                    去配对
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="qc-btn qc-btn-primary"
+                  data-testid="bridge-empty-refresh-btn"
+                  disabled={bState.refreshing || bState.loading || (!pairingView.paired && bState.fixture === null)}
+                  title={!pairingView.paired && bState.fixture === null ? '请先完成 Bridge 配对后再刷新额度' : '读取本机 Bridge 快照'}
+                  onClick={() => { void bridge.actions.refresh(true) }}
+                >
+                  {bState.refreshing || bState.loading ? '刷新中…' : '刷新额度'}
+                </button>
+              </div>
+            </div>
+            <span style={{ fontSize: 11, color: 'var(--qc-muted)' }}>
+              {bState.loading
+                ? '正在读取本机 Bridge 快照…'
+                : bState.fixture !== null
+                  ? '回放快照暂无分组读数；可在「连接与设置」切换回放或读取实时 Bridge。'
+                  : pairingView.paired
+                    ? '点击「刷新额度」读取本机 Bridge 快照；也可在「连接与设置」回放本地夹具。'
+                    : pairingView.label === 'Bridge 未连接'
+                      ? '本机 Bridge 未连接；请在上方「连接与设置」检查回环地址，或回放本地夹具。'
+                      : '请先在上方「连接与设置」完成配对，配对后再点击「刷新额度」。'}
             </span>
+            {mergeBridgeErrorIntoEmpty && bState.errorCode !== null && bState.errorCode !== 'UPSTREAM_PARTIAL' && (
+              <span
+                data-testid="bridge-empty-error"
+                data-code={bState.errorCode}
+                style={{ fontSize: 11, color: isBridgePairingRejected(bState.errorCode, bState.errorStatus) ? 'var(--qc-warn)' : 'var(--qc-bad)' }}
+              >
+                {isBridgePairingRejected(bState.errorCode, bState.errorStatus)
+                  ? 'Bridge 未接受当前配对凭据（需重新配对），请在「连接与设置」发起配对。'
+                  : (bState.errorMessage ?? bState.errorCode)}
+              </span>
+            )}
           </div>
         )}
 
