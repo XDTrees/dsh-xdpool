@@ -804,7 +804,11 @@ export function QuotaCenter({
       )}
 
       {/* Settings fold: loopback warning, pairing, reset handshake, redacted export, local JSON replay */}
-      <div className="qc-hero" style={{ padding: '8px 12px', gap: settingsOpen ? 8 : 0 }} data-testid="qc-bridge-settings">
+      <div
+        className="qc-hero"
+        style={{ padding: '10px 12px', gap: settingsOpen ? 10 : 0, border: '1px solid var(--qc-bd-sub)', borderRadius: 12 }}
+        data-testid="qc-bridge-settings"
+      >
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -820,7 +824,7 @@ export function QuotaCenter({
               className="qc-unit-tag"
               data-testid="qc-bridge-conn-tag"
               data-tone={pairingView.tone}
-              style={{ color: pairingView.tone === 'ok' ? 'var(--qc-ok)' : pairingView.tone === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)' }}
+              style={{ borderRadius: 999, border: '1px solid var(--qc-bd-sub)', padding: '2px 10px', color: pairingView.tone === 'ok' ? 'var(--qc-ok)' : pairingView.tone === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)' }}
             >
               {pairingView.label}
             </span>
@@ -828,69 +832,79 @@ export function QuotaCenter({
         </div>
 
         {settingsOpen && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--qc-bd-sub)', paddingTop: 8 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--qc-bd-sub)', paddingTop: 10, minWidth: 0 }}>
+            {/* Loopback notice + diagnostic export card */}
             <div
-              data-testid="bridge-loopback-warning"
-              style={{ fontSize: 11.5, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <strong style={{ color: 'var(--qc-accent)' }}>仅限本地回环</strong>
-                <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>Bridge v{effective?.bridgeVersion ?? '0.3'} · schemaVersion 1</span>
+              <div
+                data-testid="bridge-loopback-warning"
+                style={{ fontSize: 11.5, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <strong style={{ color: 'var(--qc-accent)' }}>仅限本地回环</strong>
+                  <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>Bridge v{effective?.bridgeVersion ?? '0.3'} · schemaVersion 1</span>
+                </div>
+                <div>
+                  {bState.status?.warning
+                    ?? '仅连接本机 127.0.0.1 / ::1 上的 XDPool Bridge；额度查看与配对独立于模型 lane 切换，非回环地址直接拒绝。'}
+                </div>
               </div>
-              <div>
-                {bState.status?.warning
-                  ?? '仅连接本机 127.0.0.1 / ::1 上的 XDPool Bridge；额度查看与配对独立于模型 lane 切换，非回环地址直接拒绝。'}
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-export-diag-btn"
+                  onClick={() => { void handleExport() }}
+                >
+                  导出脱敏 JSON
+                </button>
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-reset-handshake-btn"
+                  disabled={bState.resetting}
+                  title="调用 Bridge /pair/reset（scope=self）撤销当前 DSH 客户端握手；本地保留旧数值并标记非实时"
+                  onClick={() => { void bridge.actions.resetHandshake() }}
+                >
+                  {bState.resetting ? '重置中…' : '重置握手'}
+                </button>
               </div>
+
+              {exportNote !== null && (
+                <div style={{ fontSize: 11, color: exportNote.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }} data-testid="bridge-export-note">
+                  {exportNote.text}
+                </div>
+              )}
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-              <button
-                type="button"
-                className="qc-btn"
-                data-testid="bridge-export-diag-btn"
-                onClick={() => { void handleExport() }}
-              >
-                导出脱敏 JSON
-              </button>
-              <button
-                type="button"
-                className="qc-btn"
-                data-testid="bridge-reset-handshake-btn"
-                disabled={bState.resetting}
-                title="调用 Bridge /pair/reset（scope=self）撤销当前 DSH 客户端握手；本地保留旧数值并标记非实时"
-                onClick={() => { void bridge.actions.resetHandshake() }}
-              >
-                {bState.resetting ? '重置中…' : '重置握手'}
-              </button>
-            </div>
-
-            {exportNote !== null && (
-              <div style={{ fontSize: 11, color: exportNote.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }} data-testid="bridge-export-note">
-                {exportNote.text}
+            {/* Local fixture replay card */}
+            <div
+              style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
+              data-testid="bridge-fixture-toolbar"
+            >
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--qc-ink)' }}>本地 JSON 回放</span>
+              <div style={{ width: '100%', maxWidth: 280, minWidth: 160, flex: '0 1 280px' }}>
+                <select
+                  aria-label="选择回放夹具"
+                  data-testid="bridge-fixture-select"
+                  className="select"
+                  style={{ width: '100%', borderColor: 'var(--line-2, var(--qc-bd-sub))', background: 'var(--surface, var(--qc-s2))', color: 'var(--text, var(--qc-ink))' }}
+                  value={bState.fixture?.key ?? ''}
+                  onChange={(event) => {
+                    const next = event.target.value
+                    if (next === '') void bridge.actions.clearFixture()
+                    else bridge.actions.loadGoldenFixture(next)
+                  }}
+                >
+                  <option value="">关闭回放（Bridge 快照）</option>
+                  {GOLDEN_FIXTURE_OPTIONS.map((item) => (
+                    <option key={item.key} value={item.key}>{item.label}</option>
+                  ))}
+                </select>
               </div>
-            )}
-
-            {/* Local fixture replay (single set inside fold, none duplicated in preview chrome) */}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }} data-testid="bridge-fixture-toolbar">
-              <span style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>本地 JSON 回放</span>
-              <select
-                aria-label="选择回放夹具"
-                data-testid="bridge-fixture-select"
-                className="qc-btn"
-                style={{ background: 'var(--qc-s2)', color: 'var(--qc-ink)' }}
-                value={bState.fixture?.key ?? ''}
-                onChange={(event) => {
-                  const next = event.target.value
-                  if (next === '') void bridge.actions.clearFixture()
-                  else bridge.actions.loadGoldenFixture(next)
-                }}
-              >
-                <option value="">关闭回放（Bridge 快照）</option>
-                {GOLDEN_FIXTURE_OPTIONS.map((item) => (
-                  <option key={item.key} value={item.key}>{item.label}</option>
-                ))}
-              </select>
-              <label className="qc-btn" style={{ cursor: 'pointer' }}>
+              <label className="qc-btn" style={{ cursor: 'pointer', margin: 0 }}>
                 导入本地 JSON
                 <input
                   type="file"
@@ -921,26 +935,33 @@ export function QuotaCenter({
             </div>
 
             {showPairingCard && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderTop: '1px solid var(--qc-bd-sub)', paddingTop: 8 }} data-testid="bridge-pairing-card">
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
+                data-testid="bridge-pairing-card"
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <strong style={{ fontSize: 12 }}>连接本机 XDPool Bridge</strong>
-                  <span className="qc-unit-tag" data-testid="bridge-handshake-state">
+                  <strong style={{ fontSize: 12.5 }}>连接本机 XDPool Bridge</strong>
+                  <span
+                    className="qc-unit-tag"
+                    data-testid="bridge-handshake-state"
+                    style={{ borderRadius: 999, border: '1px solid var(--qc-bd-sub)', padding: '2px 10px' }}
+                  >
                     {bState.pairing.pending ? '等待批准' : pairingView.paired ? '已配对' : pairingView.label}
                   </span>
                 </div>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: 'var(--qc-muted)' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5, color: 'var(--qc-muted)', width: '100%', maxWidth: 360 }}>
                   Bridge 控制地址（仅允许 http://127.0.0.1、localhost 或 [::1]）
                   <input
                     type="text"
-                    className="qc-btn"
+                    className="input"
                     data-testid="bridge-control-url-input"
                     value={controlUrlInput}
                     placeholder="http://127.0.0.1:3477"
                     onChange={(event) => { settingsInitializedRef.current = true; setControlUrlInput(event.target.value) }}
-                    style={{ width: '100%', justifyContent: 'flex-start', background: 'var(--qc-s3)' }}
+                    style={{ width: '100%', borderColor: 'var(--line-2, var(--qc-bd-sub))', background: 'var(--surface, var(--qc-s3))', color: 'var(--text, var(--qc-ink))' }}
                   />
                 </label>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <button
                     type="button"
                     className="qc-btn qc-btn-primary"

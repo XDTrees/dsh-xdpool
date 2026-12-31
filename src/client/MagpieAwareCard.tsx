@@ -23,7 +23,6 @@ import { switchRunMode } from './mode-switch.ts'
 import { displayAuthSummary } from './privacy-mask.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
-import { LocalBridgeAccessPanel } from './LocalBridgeAccessPanel.tsx'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { isMagpieRouteGroupId, MAGPIE_ROUTE_GROUP_LABEL } from '../backend/magpie-model-name.ts'
 import {
@@ -224,15 +223,11 @@ export function MagpieAwareCard(props: PoolCardProps) {
   }
   if (status === null) {
     /*
-     * 本地模式保留原账号池 PoolCard；Bridge 额度/配对入口作为外层伴随卡片渲染
-     * （位于 `.app` 之外），用户无需切换模型 lane 即可配对、看快照与回放夹具。
+     * 本地模式直接渲染原账号池主壳。Bridge 额度/配对面板已移入 PoolCard 的
+     * Magpie 页内容区（主导航下方、`magpieEntry` 开启时才挂载），不再作为
+     * `.app` 之前的页外顶栏压住 Logo、出现在每个页签并扰动 PoolShell 高度测量。
      */
-    return (
-      <>
-        <LocalBridgeAccessPanel />
-        <PoolCard {...props} />
-      </>
-    )
+    return <PoolCard {...props} />
   }
   return (
     <MagpieModePanel

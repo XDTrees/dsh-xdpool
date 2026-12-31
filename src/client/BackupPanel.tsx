@@ -497,7 +497,8 @@ export function BackupPanel({
         <section className="sec ic-settings-sec">
           <div className="sec-head">
             <span className="sec-title">外观与入口</span>
-            <span className="sec-n">1</span>
+            {/* 计数对应下方实际渲染的设置行：4 个固定行（侧栏入口/额度指示器/Magpie 融合/verbose）+ 可选主题配色行 */}
+            <span className="sec-n">{theme !== undefined && onTheme !== undefined ? 5 : 4}</span>
           </div>
           <div className="card stack ic-settings-card">
             <div className="ic-settings-row">

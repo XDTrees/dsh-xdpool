@@ -6,7 +6,7 @@
  * `.acct`, `.btn`, `.tiny`, `.pill`) with zero custom layout prefixes or inline
  * stylesheet blocks, and talks exclusively to `/dsh-xdpool/magpie-fusion/*`.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   POOL_MAGPIE_FUSION_ACTION_PATH,
   POOL_MAGPIE_FUSION_CONFIG_PATH,
@@ -16,6 +16,8 @@ import type { XdPoolSettingsKey } from './locales.ts'
 
 export interface MagpieFusionPageProps {
   t?: ((key: XdPoolSettingsKey, params?: Record<string, unknown>) => string) | undefined
+  /** Bridge 额度与连接入口卡片：由 PoolCard 在本页（主导航下方、magpieEntry 开启时）注入。 */
+  bridgePanel?: ReactNode | undefined
 }
 
 interface FusionConfig {
@@ -93,7 +95,7 @@ export interface FusionStatusDoc {
   }
 }
 
-export function MagpieFusionPage({ t: _t }: MagpieFusionPageProps) {
+export function MagpieFusionPage({ t: _t, bridgePanel }: MagpieFusionPageProps) {
   const [doc, setDoc] = useState<FusionStatusDoc | undefined>(undefined)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -232,6 +234,7 @@ export function MagpieFusionPage({ t: _t }: MagpieFusionPageProps) {
       </header>
 
       <div className="mbody">
+        {bridgePanel ?? null}
         {notice !== undefined && (
           <p className="hint" role="status">
             <b>提示</b>

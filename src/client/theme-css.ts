@@ -312,25 +312,77 @@ export const ACCENT_FG_CSS = `
  * 只覆盖设计稿已有的 `.sw` 选择器，没有新造类名。
  */
 export const SWITCH_CSS = `
-/* ---- 关闭态：中性轨道 + 看得见的滑块 ---- */
-.sw::before {
+/* ---- 按钮本体：清掉宿主 button 默认底色/边框，只由轨道与滑块表达状态 ---- */
+.app .sw {
+  position: relative;
+  width: 40px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+  display: grid;
+  place-items: center;
+}
+
+/* ---- 基础轨道/滑块几何：绝对定位锚在按钮中心，不随宿主 padding/line-height 漂移 ---- */
+.app .sw::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 15px;
+  margin-left: -13px;
+  margin-top: -7.5px;
+  border-radius: 999px;
+  background: var(--surface-3);
   box-shadow: inset 0 0 0 1px var(--line-2);
 }
-.sw::after {
+.app .sw::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  right: auto;
+  width: 12px;
+  height: 12px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: none;
+}
+
+/* ---- 关闭态（aria-checked=false）：显式压住宿主同名类规则，滑块在左、中性轨道 ---- */
+.app .sw[aria-checked="false"]::before {
+  background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.app .sw[aria-checked="false"]::after {
+  left: 8px;
+  right: auto;
+  transform: none;
   background: var(--muted);
 }
 
-/* ---- 开启态：主色轨道 + 反色滑块 + 一圈内描边 ---- */
-.sw[aria-checked="true"]::before,
-.sw:has(input:checked)::before {
+/* ---- 开启态（aria-checked=true）：主色轨道 + 反色滑块 + 一圈内描边 + 滑块在右 ---- */
+.app .sw[aria-checked="true"]::before,
+.app .sw:has(input:checked)::before {
   background: var(--accent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-fg) 28%, transparent);
 }
-.sw[aria-checked="true"]::after,
-label.sw:has(input:checked)::after {
+.app .sw[aria-checked="true"]::after,
+.app label.sw:has(input:checked)::after {
+  left: 8px;
+  right: auto;
   transform: translateX(12px);
   background: var(--accent-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fg) 30%, transparent);
+}
+
+.app .sw:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 `
 

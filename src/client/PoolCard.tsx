@@ -54,6 +54,7 @@ import { PoolShell, PageHero, initialShellTab, rememberedShellTab, rememberShell
 import { LedgerPage } from './LedgerPage.tsx'
 import { AggregatePage } from './AggregatePage.tsx'
 import { MagpieFusionPage } from './MagpieFusionPage.tsx'
+import { LocalBridgeAccessPanel } from './LocalBridgeAccessPanel.tsx'
 import { ApixdPage } from './ApixdPage.tsx'
 import { RoutingPage } from './RoutingPage.tsx'
 import { GatewayPage } from './GatewayPage.tsx'
@@ -1735,7 +1736,7 @@ export function PoolCard({ t, settingsScope }: PoolCardProps) {
     >
       {page === 'aggregate' ? <AggregatePage t={t} />
         : page === 'apixd' ? <ApixdPage />
-        : page === 'magpie' && magpieEntry ? <MagpieFusionPage t={t} />
+        : page === 'magpie' && magpieEntry ? <MagpieFusionPage t={t} bridgePanel={<LocalBridgeAccessPanel />} />
         : page === 'ledger' ? <LedgerPage t={t} usage={usage} />
                   : page === 'routing' ? <RoutingPage t={t} />
                 : page === 'gateway' ? <GatewayPage t={t} />
