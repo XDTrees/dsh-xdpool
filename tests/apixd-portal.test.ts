@@ -118,9 +118,8 @@ let home = ''
  * there — the exact moment the orphan window used to be created.
  */
 interface FakeSession {
-  port: number
   dir: string
-  child: { on: (event: string, handler: () => void) => void }
+  isExited: () => boolean
 }
 
 const browserStub = vi.hoisted(() => ({
@@ -129,19 +128,24 @@ const browserStub = vi.hoisted(() => ({
   closed: [] as FakeSession[],
 }))
 
-vi.mock('../src/browser-login.ts', () => ({
-  launchLoginBrowser: async (url: string, tag: string): Promise<FakeSession> => {
-    if (browserStub.launch === null) throw new Error('launchLoginBrowser was not stubbed for this test')
-    return browserStub.launch(url, tag)
+vi.mock('../src/apixd-clean-browser.ts', () => ({
+  launchCleanApixdWindow: async (url: string): Promise<FakeSession> => {
+    if (browserStub.launch === null) throw new Error('clean browser launch was not stubbed for this test')
+    return browserStub.launch(url, 'apixd')
   },
-  closeLoginBrowser: async (session: FakeSession): Promise<void> => {
-    browserStub.closed.push(session)
+  closeCleanApixdWindow: async (session: FakeSession, options?: { cleanupProfile?: boolean }): Promise<boolean> => {
+    // 阶段 2 确认锁释放用 `cleanupProfile: false` 预检；最终清理临时 profile 只计一次。
+    if (options?.cleanupProfile !== false) browserStub.closed.push(session)
+    return true
   },
-  readBrowserCookies: async (): Promise<{ name: string; value: string }[]> => browserStub.cookies,
+  readOfflineApixdCookies: async (): Promise<{ cookies: { name: string; value: string }[]; cookieHeader: string }> => ({
+    cookies: browserStub.cookies,
+    cookieHeader: browserStub.cookies.map(c => `${c.name}=${c.value}`).join('; '),
+  }),
 }))
 
-function fakeSession(): FakeSession {
-  return { port: 0, dir: 'stub-profile', child: { on: () => { /* no exit event in the stub */ } } }
+function fakeSession(exited = false): FakeSession {
+  return { dir: 'stub-profile', isExited: () => exited }
 }
 
 beforeEach(() => {
@@ -861,7 +865,8 @@ describe('cancelling a sign-in that has not finished starting', () => {
   it('refuses a window that signed in as a different account', async () => {
     await saveApixdSession('sid=a', 283)
     browserStub.cookies = [{ name: 'sid', value: 'b' }]
-    browserStub.launch = async () => fakeSession()
+    // 用户完成登录后关窗（exited=true），随后阶段 3 离线读到 Cookie 并由后端校验出他人账号。
+    browserStub.launch = async () => fakeSession(true)
     vi.stubGlobal('fetch', vi.fn(async () => new Response(
       JSON.stringify({ data: { member: { id: 999, balance: 0, concurrency: 1 } } }),
       { status: 200 },
