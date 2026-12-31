@@ -219,15 +219,15 @@ describe('探测失败：状态永远最新，标 stale，不清冷却', () => {
     expect(typeof failed.lastSuccessAt).toBe('string')
 
     /*
-     * 命中缓存：给的必须是**本次失败**的状态（仍是 dead、仍带错误分类），
-     * 只额外标 stale 与上次成功时间。以前这里返回整份旧文档，会把刚拿到的
-     * `credentialDead` 一起丢掉，卡片又画成正常。
+     * 命中缓存：给的必须是**本次失败**的状态（带 `creditsErrorKind`、无 `credits`），
+     * 只额外标 stale 与上次成功时间。网关 401 HTML 不再写 `credentialDead` 持久标死
+     *（对齐 bare 401 保护），但本次探测失败状态仍须如实缓存，不能被旧文档顶替。
      */
     const cached = await poolWebStatus(deps, 'cn')
     expect(cached.stale).toBe(true)
     expect(cached.accounts[0]?.credits).toBeUndefined()
     expect(cached.accounts[0]?.creditsErrorKind).toBe('gateway_401_html')
-    expect(cached.accounts[0]?.credentialDead).toBe(true)
+    expect(cached.accounts[0]?.credentialDead).toBe(false)
     expect(typeof cached.lastSuccessAt).toBe('string')
     /* 命中不重新跑探测 → 成功路径的 clearCredentialDead 不会再被调用。 */
     expect(cleared.mock.calls.length).toBe(clearedAfterSuccess)

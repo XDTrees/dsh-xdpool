@@ -40,8 +40,10 @@ export function credentialOwnerOf(credential: CredentialOwnerInput): CredentialO
   if (credential.owner === 'desktop') return 'desktop'
   if (credential.owner === 'import') return 'import'
   if (credential.sourcePath.startsWith('channel-pack:')) return 'channel-pack'
-  const name = credential.sourcePath.split(/[\\/]/).pop() ?? ''
+  const normalized = credential.sourcePath.replace(/\\/g, '/')
+  const name = normalized.split('/').pop() ?? ''
   if (name.startsWith('workbuddy-desktop') && name.endsWith('.info')) return 'desktop'
+  if (normalized.includes('/.workbuddy/auth/')) return 'desktop'
   return 'import'
 }
 
@@ -154,6 +156,7 @@ export function isBareWorkBuddy401(input: {
   const looksHtml = contentType.includes('html') || /<\s*html\b|<head>\s*<title>\s*401\b|openresty|apisix/i.test(body)
   if (!looksHtml && /\binvalid_token\b/i.test(body)) return false
   if (isDeterministic12153({ body })) return false
+  if (!looksHtml && /offline user session not found/i.test(body)) return false
   if (!looksHtml && /(?:access\s+token|token|jwt)\s+(?:is\s+)?expired|token_expired/i.test(body)) return false
   return true
 }

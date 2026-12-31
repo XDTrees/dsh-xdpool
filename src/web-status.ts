@@ -23,7 +23,7 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
-import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
+import { regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
 import { PACK_REGION_CHANNELS } from './pack-accounts.ts'
 import type { WorkBuddyShim } from './shim.ts'
@@ -1344,6 +1344,7 @@ async function probeAccountRows(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
   isCurrent: () => boolean,
+  force = false,
 ): Promise<{ probes: Map<string, AccountProbes>; probed: number; failed: boolean }> {
   const accounts = deps.pool.list(region)
   const probes = new Map<string, AccountProbes>()
@@ -1392,9 +1393,8 @@ async function probeAccountRows(
     probed += 1
 
     const result: AccountProbes = {}
-    let deadNow = false
     try {
-      const credits = await deps.client.fetchCredits(credential)
+      const credits = await deps.client.fetchCredits(credential, undefined, { force })
       // Feed the pool too: the reserve check reads the last known balance, and
       // the card refresh is the most frequent place we learn it. A superseded
       // probe must not write this — see `beginProbe`.
@@ -1411,22 +1411,13 @@ async function probeAccountRows(
         ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
       } })
     } catch (error: unknown) {
-      // The gateway answering HTML 401/403 is not a transient hiccup: it is the
-      // same proof of a stale sign-in that a revoked refresh token is. Mark the
-      // account dead here so the mark survives past the next refresh (which
-      // never sees this error when the token has not expired yet), the row goes
-      // red instead of printing a paragraph, and later refreshes skip the
-      // account entirely instead of earning the same 401 again.
-      if (isGatewayRejectionError(error)) {
-        if (isCurrent()) deps.pool.penalizeCredentialDead(account.id)
-        deadNow = true
-      }
       /*
-       * 分类与时间戳单独落一行。
-       *
-       * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
-       * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
-       * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
+       * Gateway HTML 401/403 (`gateway_401_html` / `apisix_html_401`) is a gateway
+       * auth interception, NOT proof of a dead sign-in (same rule as the chat
+       * lane's `isBare401Failure` protection). Keep it on this round's status
+       * (`creditsError` + `creditsErrorKind`) so the UI can show the query failure,
+       * but NEVER call `penalizeCredentialDead`, never mark the account dead,
+       * and never write `revokedRefreshSha256`.
        */
       Object.assign(result, {
         creditsError: safeMessage(error),
@@ -1435,10 +1426,10 @@ async function probeAccountRows(
       })
       failed = true
     }
-    // A dead sign-in cannot check in either, and probing it is another
-    // guaranteed 401 — so the second probe is skipped, not just folded. A
-    // superseded probe stops here as well: its answer would be discarded.
-    if (!deadNow && isCurrent()) {
+    // A superseded probe stops here as well: its answer would be discarded.
+    // Gateway 401 HTML on `quota_probe` no longer skips check-in (`deadNow` removed):
+    // each probe is deduped at the client layer and non-punitive on failure.
+    if (isCurrent()) {
       try {
         const checkin = await deps.client.fetchCheckinStatus(credential)
         Object.assign(result, { checkin: {
@@ -1513,7 +1504,7 @@ export async function poolWebStatus(
   const flights = options.force === true ? forceFlight : normalFlight
   const existing = flights.get(region)
   if (existing !== undefined) return await existing
-  const run = runProbe(deps, region, signature)
+  const run = runProbe(deps, region, signature, options.force === true)
   flights.set(region, run)
   try {
     return await run
@@ -1531,10 +1522,11 @@ async function runProbe(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
   signature: string,
+  force = false,
 ): Promise<PoolWebStatus> {
   const started = Date.now()
   const isCurrent = beginProbe(region)
-  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent)
+  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent, force)
   /*
    * "Nothing was probed" is not a success either.
    *

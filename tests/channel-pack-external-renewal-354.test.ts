@@ -316,7 +316,7 @@ describe('普通账号：认证失败与死标记行为不回归', () => {
     expect(calls).toContain('refreshToken')
   })
 
-  it('9b. 普通账号上游 401 仍正常写死标记（不放宽认证失败）', async () => {
+  it('9b. 普通账号 quota_probe 网关 401 HTML 不再写死标记、不花 RT（对齐 bare 401 保护）', async () => {
     const auth = await fakeAuthDir()
     const calls: string[] = []
     const client = {
@@ -328,12 +328,15 @@ describe('普通账号：认证失败与死标记行为不回归', () => {
     } as unknown as WorkBuddyUpstreamClient
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
     await pool.scan()
-    const id = pool.list('cn')[0]!.id
+    const penalized = vi.spyOn(pool, 'penalizeCredentialDead')
 
     const doc = await poolWebStatus(statusDeps(pool, client), 'cn')
-    expect(doc.accounts[0]?.credentialDead).toBe(true)
-    expect(doc.accounts[0]?.credentialDeadReason).toBe('gateway_rejected')
-    expect((pool.list('cn')[0]!.credentialDeadUntilMs ?? 0)).toBeGreaterThan(Date.now())
+    expect(doc.accounts[0]?.credentialDead).toBe(false)
+    expect(doc.accounts[0]?.credits).toBeUndefined()
+    expect(typeof doc.accounts[0]?.creditsError).toBe('string')
+    expect(penalized).not.toHaveBeenCalled()
+    expect(pool.list('cn')[0]?.credentialDeadUntilMs ?? 0).toBe(0)
+    expect(calls).not.toContain('refreshToken')
   })
 
   it('9c. 普通账号 deferred 语义保持：持租约时返回 deferred 而非 externally-managed', async () => {

@@ -80,7 +80,7 @@ export interface TokenRefresher {
  * — keeps working untouched; a client without it simply warms nothing.
  */
 export interface CreditReader {
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<{
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: { force?: boolean }): Promise<{
     total: number
     /** Absent (or undefined) when no one-off pack has a deadline. */
     nearestExpiryMs?: number | undefined
@@ -109,6 +109,8 @@ export interface ExpiryReading {
 
 /** Live auth file name the WorkBuddy desktop app writes. */
 export const WORKBUDDY_LIVE_FILENAME = 'workbuddy-desktop.info'
+/** Alternate live auth file name written by the WorkBuddy AI desktop build. */
+export const WORKBUDDY_AI_LIVE_FILENAME = 'workbuddy-desktop-ai.info'
 
 /** Snapshot files left behind by previous logins share this prefix. */
 
@@ -269,20 +271,27 @@ export function defaultDesktopAuthDirs(
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
+  const dotAuth = join(home, '.workbuddy', 'auth')
   if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    return [dotAuth, join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
   }
   if (platform === 'win32') {
     const local = nonEmptyEnv(env['LOCALAPPDATA']) ?? join(home, 'AppData', 'Local')
     const roaming = nonEmptyEnv(env['APPDATA']) ?? join(home, 'AppData', 'Roaming')
     return [
+      dotAuth,
       join(local, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join(roaming, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ]
   }
   if (platform === 'linux') {
     const config = nonEmptyEnv(env['XDG_CONFIG_HOME']) ?? join(home, '.config')
-    return [join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    const data = nonEmptyEnv(env['XDG_DATA_HOME']) ?? join(home, '.local', 'share')
+    return [
+      dotAuth,
+      join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    ]
   }
   return []
 }
@@ -463,7 +472,8 @@ export function parseWorkBuddyAuth(
 function isLiveAuthFile(path: string): boolean {
   // 必须真的 stat：只认文件名会让一个被删掉的桌面端登录态继续霸占 compareFreshness
   // 的 rank 2，把更晚扫到的渠道凭据压住（issue #240）。
-  return basename(path) === WORKBUDDY_LIVE_FILENAME && existsSync(path)
+  const name = basename(path)
+  return (name === WORKBUDDY_LIVE_FILENAME || name === WORKBUDDY_AI_LIVE_FILENAME) && existsSync(path)
 }
 
 /**
@@ -2209,7 +2219,9 @@ export class WorkBuddyAccountPool {
     this.expiryWarmInflight.add(account.id)
     this.expiryWarmAttemptAt.set(account.id, Date.now())
     try {
-      const credits = await client.fetchCredits(account.credential)
+      // Pool expiry warmer owns its own TTL: bypass short client-side settled cache
+      // (still shares an already in-flight request at the client layer).
+      const credits = await client.fetchCredits(account.credential, undefined, { force: true })
       // Deadline only: the balance is the reserve's business and this read was
       // not asked for by the user (S7).
       this.noteExpiryOnly(account.id, credits.nearestExpiryMs)
@@ -2283,6 +2295,27 @@ export class WorkBuddyAccountPool {
   list(region?: WorkBuddyRegion): readonly WorkBuddyAccount[] {
     if (region === undefined) return this.accounts
     return this.accounts.filter(account => regionOf(account.credential.domain) === region)
+  }
+
+  /**
+   * Eligible catalog-seed candidates for a region, in pool discovery order.
+   *
+   * Skips accounts that are switched off, Magpie-frozen, cooling down, marked
+   * credential-dead, refresh-revoked (including `revokedRefreshSha256` match on
+   * the current RT), or carrying an already-expired access token. Seed callers
+   * iterate this list so one failing account never blocks catalog failover.
+   */
+  catalogSeedCandidates(region: WorkBuddyRegion, now: number = Date.now()): WorkBuddyAccount[] {
+    return this.accounts.filter(account => {
+      if (regionOf(account.credential.domain) !== region) return false
+      if (this.disabledIds.has(account.id)) return false
+      if (isHandoffFrozenAccount(account.id)) return false
+      if (account.cooldownUntilMs > now) return false
+      if ((account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account)) return false
+      const expiresAtMs = account.credential.expiresAtMs
+      if (typeof expiresAtMs === 'number' && expiresAtMs > 0 && expiresAtMs <= now) return false
+      return true
+    })
   }
 
   /**

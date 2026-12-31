@@ -48,6 +48,7 @@ import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool, workbuddyAccountId } from './accounts.ts'
 import { purgeAccountLocally } from './account-purge.ts'
 import { WorkBuddyCatalog, legacyModelSelection, mergeModelSelection, normalizeModelSelection } from './catalog.ts'
+import { seedCatalogsWithFailover } from './wb-seed.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -1240,32 +1241,14 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
   const seedCatalog = async (): Promise<{
     regions: Record<WorkBuddyRegion, { source: 'live' | 'fallback'; models: number; error?: string }>
   }> => {
-    const accounts = await core.pool.scan()
-    const regions = {} as Record<WorkBuddyRegion, { source: 'live' | 'fallback'; models: number; error?: string }>
-    for (const region of ['cn', 'global'] as const) {
-      try {
-        const credential = accounts.find(account => regionOf(account.credential.domain) === region)?.credential
-        if (credential === undefined) {
-          ctx.logger.info?.(`dsh-xdpool: no ${region} account yet; keeping the static ${region} catalog`)
-          regions[region] = { source: 'fallback', models: core.catalogs[region].current().length }
-          continue
-        }
-        const models = await core.client.fetchModels(credential)
-        core.catalogs[region].updateFromUpstream(models)
-        ctx.logger.info?.(`dsh-xdpool: ${region} catalog seeded with ${models.length} model(s)`)
-        regions[region] = { source: 'live', models: models.length }
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error)
-        core.catalogs[region].noteFetchFailure(message)
-        ctx.logger.warn(`dsh-xdpool: ${region} model catalog unavailable; using static fallback`, error)
-        regions[region] = {
-          source: core.catalogs[region].currentSource(),
-          models: core.catalogs[region].current().length,
-          error: message,
-        }
-      }
-    }
-    return { regions }
+    await core.pool.scan()
+    return await seedCatalogsWithFailover({
+      candidates: region => core.pool.catalogSeedCandidates(region),
+      fetchModels: credential => core.client.fetchModels(credential),
+      catalogs: core.catalogs,
+      onInfo: message => ctx.logger.info?.(message),
+      onWarn: (message, error) => ctx.logger.warn(message, error),
+    })
   }
   /**
    * Invalidate the provider snapshot so the picker re-reads the catalog.
@@ -2143,9 +2126,19 @@ function canonicalJson(value: unknown): string {
   }, 10_000)
   selectionWatch.unref?.()
 
+  // 6h catalog auto-refresh (failover across eligible seeds; never blocks startup).
+  const catalogRefreshWatch = setInterval(() => {
+    if (stopped) return
+    void seedCatalog()
+      .then(() => { if (!stopped) invalidateCatalog() })
+      .catch((error: unknown) => { ctx.logger.warn('dsh-xdpool: scheduled 6h catalog refresh failed', error) })
+  }, 6 * 60 * 60 * 1_000)
+  catalogRefreshWatch.unref?.()
+
   let channelsPackHandle: MountedChannelPack = { state: () => ({ state: 'pending' }) }
   ctx.effect(() => () => {
     clearInterval(selectionWatch)
+    clearInterval(catalogRefreshWatch)
     stopped = true
     try { channelsPackHandle.dispose?.() } catch {}
     // Before the shim it points at: a relay must not outlive the listener it

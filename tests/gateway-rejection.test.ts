@@ -111,7 +111,7 @@ describe('telling a gateway rejection apart from a hiccup', () => {
   })
 })
 
-describe('a gateway rejection marks the sign-in dead instead of printing a paragraph', () => {
+describe('a gateway rejection is reported as a row error without persisting a dead mark', () => {
   /** Route the billing probes by path so each can be counted separately. */
   function billingFetch(credits: () => Response, urls: string[], checkin?: () => Response) {
     return (async (url: unknown) => {
@@ -123,7 +123,7 @@ describe('a gateway rejection marks the sign-in dead instead of printing a parag
     }) as unknown as typeof fetch
   }
 
-  it('flags the row, marks the account dead, and skips the second probe', async () => {
+  it('flags the failure on the row without marking the account dead or touching its RT', async () => {
     const instance = await pool(1)
     const urls: string[] = []
     const client = new WorkBuddyUpstreamClient({
@@ -133,17 +133,15 @@ describe('a gateway rejection marks the sign-in dead instead of printing a parag
     const status = await poolWebStatus({ pool: instance, catalogs: catalogs(), client })
 
     expect(status.accounts).toHaveLength(1)
-    expect(status.accounts[0]!.credentialDead).toBe(true)
+    expect(status.accounts[0]!.credentialDead).toBe(false)
     // The full sentence still travels with the row — the card folds it into a
     // marker with this as the tooltip — so the reason is not lost.
     expect(status.accounts[0]!.creditsError ?? '').toContain('gateway rejected this credential')
-    // The pool now knows, so the shim rotates past it instead of spending the
-    // retry budget on it.
-    expect(instance.deadCredentials().map(a => a.id)).toEqual([status.accounts[0]!.id])
-    // Check-in cannot succeed for a dead sign-in, so it is not asked at all:
-    // exactly one upstream call, not the two-per-refresh the report complained about.
+    // Bare/gateway HTML 401 is not affirmative revocation: the account is NOT
+    // marked credentialDead and is not rotated out of chat on that signal alone.
+    expect(instance.deadCredentials()).toHaveLength(0)
+    expect(instance.list()[0]!.credentialDeadUntilMs ?? 0).toBe(0)
     expect(urls.filter(href => href.includes('get-user-resource'))).toHaveLength(1)
-    expect(urls.filter(href => href.includes('checkin-activity-status'))).toHaveLength(0)
   })
 
   it('leaves a plain network failure alone, even though the row still reports it', async () => {
@@ -184,11 +182,11 @@ describe('a gateway rejection marks the sign-in dead instead of printing a parag
 
     const rejecting = new WorkBuddyUpstreamClient({ fetchImpl: billingFetch(htmlRejection, []) })
     const first = await poolWebStatus({ pool: instance, catalogs: catalogs(), client: rejecting })
-    expect(first.accounts[0]!.credentialDead).toBe(true)
+    expect(first.accounts[0]!.credentialDead).toBe(false)
+    expect(first.accounts[0]!.creditsError).toBeDefined()
 
-    // The desktop app writes a NEW refresh token, which is the one signal that
-    // revives a rejected account — without it the dead mark would outlive the
-    // very fix it is waiting for.
+    // The desktop app writes a NEW refresh token, so the next forced probe reads
+    // live credits from the fresh credential without any stale dead mark.
     await writeFile(join(dir, 'workbuddy-desktop.info'), JSON.stringify({
       auth: {
         accessToken: 'token-new',
@@ -203,7 +201,7 @@ describe('a gateway rejection marks the sign-in dead instead of printing a parag
 
     const urls: string[] = []
     const healthy = new WorkBuddyUpstreamClient({ fetchImpl: billingFetch(creditsOk, urls) })
-    const second = await poolWebStatus({ pool: instance, catalogs: catalogs(), client: healthy })
+    const second = await poolWebStatus({ pool: instance, catalogs: catalogs(), client: healthy }, 'cn', { force: true })
 
     expect(second.accounts[0]!.credentialDead).toBe(false)
     expect(second.accounts[0]!.creditsError).toBeUndefined()

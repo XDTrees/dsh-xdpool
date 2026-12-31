@@ -380,7 +380,7 @@ describe('the client identifies as the build it is talking to', () => {
     // An empty roster is a refusal by this client's own rule; the header it sent
     // is what this case is about.
     await client.fetchModels(credential({ domain: 'www.workbuddy.ai' })).catch(() => undefined)
-    expect(seen[0]).toBe('WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0')
+    expect(seen[0]).toBe('WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0')
   })
 })
 

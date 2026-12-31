@@ -458,6 +458,8 @@ describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', (
         code: 0, msg: 'ok',
         data: { Response: { Data: { Accounts: [{ CapacitySize: 100, CapacityRemain: 50, PackageName: `${secretNick}-${phone}` }] } } },
       }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      // /v3/config fails with a transient 503 → client falls back to /v2 personal models.
+      new Response(JSON.stringify({ code: 50301, msg: 'v3 temporarily unavailable' }), { status: 503 }),
       new Response(MODELS_OK, { status: 200, headers: { 'content-type': 'application/json' } }),
       new Response(JSON.stringify({ code: 0, msg: 'ok', data: { accessToken: 'brand-new-access-token-secret-9999', refreshToken: 'brand-new-refresh-secret-8888' } }), { status: 200 }),
       new Response(JSON.stringify({ code: 0, msg: 'ok', data: { credit: 50, streak_days: 1, is_streak_day: false } }), { status: 200 }),
@@ -477,7 +479,8 @@ describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', (
     const entries = readEntries()
     const byAction = (name: string) => entries.find(e => e['action'] === name)
     expect(byAction('quota_probe')).toMatchObject({ event: 'quota_probe', ok: true, status: 200, channel: 'cn', businessCode: 0, host: 'www.codebuddy.cn', path: '/v2/billing/meter/get-user-resource' })
-    expect(byAction('catalog_fetch')).toMatchObject({ action: 'catalog_fetch', ok: true, status: 200, channel: 'cn', path: '/v2/enterprises/personal/models' })
+    expect(byAction('catalog_fetch')).toMatchObject({ action: 'catalog_fetch', ok: false, status: 503, channel: 'cn', path: '/v3/config' })
+    expect(entries.find(e => e['action'] === 'catalog_fetch' && e['ok'] === true)).toMatchObject({ action: 'catalog_fetch', ok: true, status: 200, channel: 'cn', path: '/v2/enterprises/personal/models' })
     expect(byAction('token_refresh')).toMatchObject({ action: 'token_refresh', ok: true, status: 200, channel: 'cn', path: '/v2/plugin/auth/token/refresh' })
     expect(byAction('checkin')).toMatchObject({ action: 'checkin', ok: true, status: 200, channel: 'cn', path: '/v2/billing/meter/daily-checkin' })
     const expectedHash = createHash('sha256').update(uid).digest('hex').slice(0, 8)
@@ -492,9 +495,9 @@ describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', (
     const globalClient = new WorkBuddyUpstreamClient({ fetchImpl: globalFetch as unknown as typeof fetch, catalogRetryBackoffMs: [] })
     await globalClient.fetchModels(fakeCredential(uid, 'www.workbuddy.ai'))
     expect(byAction('catalog_fetch')!['channel']).toBe('cn')
-    const globalCatalog = readEntries().filter(e => e['action'] === 'catalog_fetch')
-    expect(globalCatalog).toHaveLength(2)
-    expect(globalCatalog[1]).toMatchObject({ channel: 'global', host: 'www.workbuddy.ai', path: '/v3/config' })
+    const okCatalog = readEntries().filter(e => e['action'] === 'catalog_fetch' && e['ok'] === true)
+    expect(okCatalog.filter(e => e['channel'] === 'cn')).toHaveLength(1)
+    expect(okCatalog.find(e => e['channel'] === 'global')).toMatchObject({ channel: 'global', host: 'www.workbuddy.ai', path: '/v3/config' })
 
     const raw = readRaw()
     expect(urls.length).toBeGreaterThanOrEqual(4)
@@ -512,7 +515,8 @@ describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', (
     const longSecret = 's3cr3tLongTokenValue'.repeat(3)
     const queue: Array<Response | Error> = [
       new Response(JSON.stringify({ code: 11133, msg: 'model_param_invalid', extError: { code: 'model_param_invalid', message: extMsg } }), { status: 400 }),
-      new Response(JSON.stringify({ code: 50301, msg: `bad gateway token=${longSecret}` }), { status: 503 }),
+      new Response(JSON.stringify({ code: 50301, msg: `bad gateway v3 token=${longSecret}` }), { status: 503 }),
+      new Response(JSON.stringify({ code: 50301, msg: `bad gateway v2 token=${longSecret}` }), { status: 503 }),
       new Error(`connect timeout refresh_token=${longSecret}`),
       new Response(JSON.stringify({ code: 40001, msg: 'claim denied 13911112222 email@secret.test' }), { status: 400 }),
     ]
@@ -530,14 +534,15 @@ describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', (
     await expect(client.claimDailyCheckin(cred)).rejects.toThrow()
 
     const probes = readEntries().filter(e => typeof e['action'] === 'string')
-    expect(probes).toHaveLength(4)
-    const [p1, p2, p3, p4] = probes as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>]
+    expect(probes).toHaveLength(5)
+    const [p1, p2, p3, p4, p5] = probes as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>]
     expect(p1).toMatchObject({ action: 'quota_probe', ok: false, status: 400, businessCode: 11133 })
     expect(String(p1['snippet'])).toContain(marker)
     expect(String(p1['snippet']).length).toBeLessThanOrEqual(512)
-    expect(p2).toMatchObject({ action: 'catalog_fetch', ok: false, status: 503, businessCode: 50301 })
-    expect(p3).toMatchObject({ action: 'token_refresh', ok: false, status: 0, errorKind: 'transport' })
-    expect(p4).toMatchObject({ action: 'checkin', ok: false, status: 400, businessCode: 40001 })
+    expect(p2).toMatchObject({ action: 'catalog_fetch', ok: false, status: 503, businessCode: 50301, path: '/v3/config' })
+    expect(p3).toMatchObject({ action: 'catalog_fetch', ok: false, status: 503, businessCode: 50301, path: '/v2/enterprises/personal/models' })
+    expect(p4).toMatchObject({ action: 'token_refresh', ok: false, status: 0, errorKind: 'transport' })
+    expect(p5).toMatchObject({ action: 'checkin', ok: false, status: 400, businessCode: 40001 })
     const raw = readRaw()
     expect(raw).not.toContain(longSecret)
     expect(raw).not.toContain('13911112222')

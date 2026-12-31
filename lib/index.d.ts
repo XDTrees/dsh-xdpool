@@ -17,6 +17,56 @@ export declare function safeFetch(input: string | URL | Request, init?: RequestI
  */
 export declare function installSafeFetch(): boolean;
 //#endregion
+//#region src/wb-promo.d.ts
+/**
+ * WorkBuddy catalog promotion / tier badges and time-window resolution.
+ *
+ * Pure, DOM-free and zero `node:*` imports so both the host (`upstream.ts`,
+ * `adapter.ts`) and the browser card (`ModelArea.tsx`) share one implementation.
+ * All window evaluation takes an explicit `nowMs` so a 60s clock tick can
+ * recompute badges without re-fetching the catalog.
+ *
+ * @module dsh-xdpool/wb-promo
+ */
+type PromoSource = 'promotion' | 'tier';
+interface WorkBuddyPromoBadge {
+  label: string;
+  labelEn?: string;
+  shortLabel?: string;
+  shortLabelEn?: string;
+  color?: string;
+  display?: 'activeOnly';
+}
+interface WorkBuddyPromoHover {
+  textZh?: string;
+  textEn?: string;
+}
+interface WorkBuddyPromoDailyWindow {
+  start: string;
+  end: string;
+}
+interface WorkBuddyPromoSchedule {
+  timezone?: string;
+  validFrom?: number;
+  validUntil?: number;
+  daily?: readonly WorkBuddyPromoDailyWindow[];
+  dailyUnusable?: true;
+}
+interface WorkBuddyPromoDiscount {
+  multiplier?: number;
+  displayMode?: 'replace' | 'strikethrough';
+}
+interface WorkBuddyPromo {
+  id: string;
+  source: PromoSource;
+  modelIds: readonly string[];
+  badge: WorkBuddyPromoBadge;
+  hover?: WorkBuddyPromoHover;
+  schedule?: WorkBuddyPromoSchedule;
+  discount?: WorkBuddyPromoDiscount;
+  priority: number;
+}
+//#endregion
 //#region src/task-events.d.ts
 /**
  * The event chains that light up the client-scored daily tasks.
@@ -219,7 +269,7 @@ type UpstreamErrorKind = 'hard_credit' | 'soft_rate' | 'session_dead' |
  * wants the other accounts in the pool and, if all of them are flagged, a word with the
  * vendor.
  */
-'risk_blocked' | 'not_found' | 'server' | 'client';
+'risk_blocked' | 'not_found' | 'server' | 'channel_reject' | 'client';
 /** Token-refresh answer; fields the upstream omits stay absent. */
 interface WorkBuddyRefreshOutcome {
   accessToken: string;
@@ -248,6 +298,10 @@ interface WorkBuddyUpstreamModel {
   descriptionZh?: string;
   descriptionEn?: string;
   supportsToolCall?: boolean;
+  /** Time-window promotions / tier badges attached from a promo feed (`/v3/config`). */
+  promos?: readonly WorkBuddyPromo[];
+  /** True when this row came from a promo-capable feed (`/v3/config`) rather than `/v2` or legacy tags. */
+  promoFeed?: boolean;
   /**
    * Promo tags the upstream attaches to a model.
    *
@@ -598,6 +652,10 @@ export declare class WorkBuddyUpstreamClient {
     warn?(...args: unknown[]): void;
     info?(...args: unknown[]): void;
   } | undefined;
+  /** In-flight `quota_probe` requests shared by concurrent callers on the same account+token. */
+  private readonly creditInFlight;
+  /** Short-TTL settled `quota_probe` results so fan-out callers do not stampede one account. */
+  private readonly creditRecent;
   constructor(options?: UpstreamClientOptions);
   /**
    * Run one REAL outbound probe request with an optional verbose trace around it.
@@ -732,6 +790,10 @@ export declare class WorkBuddyUpstreamClient {
    * list is missing half its entries for the rest of the session".
    */
   private fetchModelsOnce;
+  private fetchCatalogData;
+  /** Enterprise custom catalog (`/console/enterprises/<id>/config/models`); failures never block main roster. */
+  private fetchEnterpriseCustom;
+  private parseCatalogModels;
   /**
    * Read-only credits query, aggregated by package. Does not consume credits.
    *
@@ -742,7 +804,20 @@ export declare class WorkBuddyUpstreamClient {
    * combining these (see the pricing probe in the shim), and the timeout stays
    * in force so a signal-less caller keeps the old behaviour exactly.
    */
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyCredits>;
+  /**
+   * Quota probe with in-flight sharing and a short settled-result window.
+   *
+   * Concurrent callers probing the same account + access token always share the
+   * single in-flight request (even `force: true` joins an in-flight request).
+   * Settled results are reused briefly (10s success / 3s failure) unless the
+   * caller asks `force: true` (card `refresh=1` keeps a single direct read).
+   * Callers passing an explicit `signal` bypass shared caching so cancellation
+   * never crosses callers.
+   */
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: {
+    force?: boolean;
+  }): Promise<WorkBuddyCredits>;
+  private fetchCreditsOnce;
   /**
    * One page of the per-request billing meter.
    *
@@ -1071,7 +1146,9 @@ interface TokenRefresher {
  * — keeps working untouched; a client without it simply warms nothing.
  */
 interface CreditReader {
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<{
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: {
+    force?: boolean;
+  }): Promise<{
     total: number;
     /** Absent (or undefined) when no one-off pack has a deadline. */
     nearestExpiryMs?: number | undefined;
@@ -1764,6 +1841,15 @@ export declare class WorkBuddyAccountPool {
   warmExpiryReadingFor(accountId: string): void;
   /** All accounts, cooldown state included. */
   list(region?: WorkBuddyRegion): readonly WorkBuddyAccount[];
+  /**
+   * Eligible catalog-seed candidates for a region, in pool discovery order.
+   *
+   * Skips accounts that are switched off, Magpie-frozen, cooling down, marked
+   * credential-dead, refresh-revoked (including `revokedRefreshSha256` match on
+   * the current RT), or carrying an already-expired access token. Seed callers
+   * iterate this list so one failing account never blocks catalog failover.
+   */
+  catalogSeedCandidates(region: WorkBuddyRegion, now?: number): WorkBuddyAccount[];
   /**
    * Accounts currently eligible to serve a request.
    *

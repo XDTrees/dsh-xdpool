@@ -30,6 +30,7 @@ import {
   tagRefreshBusinessError,
 } from './workbuddy-auth-policy.ts'
 import { finishVerboseRequest, finishVerboseStreamEnd, isVerboseLoggingEnabled, startVerboseRequest, verboseEvent, verboseProbeEvent } from './verbose-log.ts'
+import { attachCatalogFeed, attachPromos, parseWorkBuddyPromos, type WorkBuddyPromo } from './wb-promo.ts'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
 
@@ -53,6 +54,7 @@ export type UpstreamErrorKind =
   | 'risk_blocked'
   | 'not_found'
   | 'server'
+  | 'channel_reject'
   | 'client'
 
 /** Token-refresh answer; fields the upstream omits stay absent. */
@@ -80,6 +82,10 @@ export interface WorkBuddyUpstreamModel {
   descriptionZh?: string
   descriptionEn?: string
   supportsToolCall?: boolean
+  /** Time-window promotions / tier badges attached from a promo feed (`/v3/config`). */
+  promos?: readonly WorkBuddyPromo[]
+  /** True when this row came from a promo-capable feed (`/v3/config`) rather than `/v2` or legacy tags. */
+  promoFeed?: boolean
   /**
    * Promo tags the upstream attaches to a model.
    *
@@ -1238,6 +1244,80 @@ function dayKeyLocal(date: Date): string {
 
 
 /** Billing request headers. */
+/**
+ * Headers for `quota_probe` (`POST /v2/billing/meter/get-user-resource`).
+ *
+ * The CN billing endpoint lives on `www.codebuddy.cn`: sending the international
+ * desktop UA (`WorkBuddy/... workbuddy-ai/...`) there was one of the mismatches
+ * behind CN APISIX 401 responses. CN uses the CN client UA (`WorkBuddy/5.13.2 ...`)
+ * plus the `X-IDE-*` and `X-Client-*` identity headers measured on CN chat.
+ */
+export function quotaProbeHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  if (regionOf(credential.domain) === 'global') return billingHeaders(credential)
+  return {
+    ...billingHeaders(credential),
+    'User-Agent': CLIENT_UA,
+    ...chatIdentityHeaders('cn'),
+    'X-Client-Version': IDE_APP_VERSION.cn,
+    'X-Client-Product': 'WorkBuddy',
+  }
+}
+
+/** International 5.13.4 desktop catalog UA (`workbuddy-ai` product segment). */
+export const GLOBAL_CATALOG_DESKTOP_UA_5134 = 'WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0'
+/** International 5.13.4 CLI identity UA, used for CLI fallback and credit-multiplier overlay. */
+export const GLOBAL_CATALOG_CLI_UA_5134 = 'WorkBuddy/5.13.4 WorkBuddy/5.13.4 CLI/2.185.0'
+
+/** Shared account identity headers for catalog requests (`X-User-Id`, `X-Domain`, enterprise headers). */
+export function wbCatalogIdentityHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (credential.uid !== undefined && credential.uid !== '') headers['X-User-Id'] = credential.uid
+  if (credential.domain !== '') headers['X-Domain'] = credential.domain
+  if (credential.uid !== undefined && credential.uid !== '' && credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
+    headers['X-Enterprise-Id'] = credential.enterpriseId
+    headers['X-Tenant-Id'] = credential.enterpriseId
+  }
+  return headers
+}
+
+/**
+ * CN catalog headers (`/v3/config` and `/v2/enterprises/personal/models`).
+ *
+ * Uses the CN client UA, `X-Product: SaaS`, `X-IDE-*`, `X-Client-*` and identity
+ * headers, and omits cross-origin `Origin`/`Referer` (the catalog hosts on
+ * `copilot.tencent.com`, not `www.codebuddy.cn` — matching CN chat headers).
+ */
+export function cnCatalogHeaders(credential: WorkBuddyCredential): Record<string, string> {
+  return {
+    'Authorization': `Bearer ${credential.accessToken}`,
+    'Accept': 'application/json',
+    'User-Agent': CLIENT_UA,
+    'X-Product': 'SaaS',
+    'X-Requested-With': 'XMLHttpRequest',
+    ...wbCatalogIdentityHeaders(credential),
+    ...chatIdentityHeaders('cn'),
+    'X-Client-Version': IDE_APP_VERSION.cn,
+    'X-Client-Product': 'WorkBuddy',
+  }
+}
+
+/** Global catalog headers for the 5.13.4 desktop identity or 5.13.4 CLI identity. */
+export function globalCatalogHeaders(credential: WorkBuddyCredential, userAgent: string): Record<string, string> {
+  const desktop = userAgent === GLOBAL_CATALOG_DESKTOP_UA_5134
+  return {
+    'Authorization': `Bearer ${credential.accessToken}`,
+    'Accept': 'application/json',
+    ...wbCatalogIdentityHeaders(credential),
+    'X-Product': 'SaaS',
+    'X-Requested-With': 'XMLHttpRequest',
+    'Connection': 'close',
+    'User-Agent': userAgent,
+    ...desktop
+      ? { 'X-IDE-Name': 'WorkBuddy', 'X-IDE-Type': 'WorkBuddy', 'X-IDE-Version': '5.13.4' }
+      : {},
+  }
+}
+
 function billingHeaders(credential: WorkBuddyCredential): Record<string, string> {
   const headers: Record<string, string> = {
     'Authorization': `Bearer ${credential.accessToken}`,
@@ -1299,6 +1379,18 @@ export const GATEWAY_REJECTION_MESSAGE = 'the WorkBuddy gateway rejected this cr
 export function isGatewayRejectionError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   return message.startsWith(GATEWAY_REJECTION_MESSAGE)
+}
+
+/**
+ * Auth rejections that must NOT be blindly retried on the catalog backoff ladder
+ * (`[1s, 3s, 8s]`): HTTP 401 (JSON envelope or HTML APISIX page) and gateway HTML
+ * rejections. Retrying them only multiplies 401s from one account in one second.
+ */
+function isCatalogAuthRejection(error: unknown): boolean {
+  if (isGatewayRejectionError(error)) return true
+  if (typeof error !== 'object' || error === null) return false
+  const carrier = error as { httpStatus?: unknown; status?: unknown }
+  return carrier.httpStatus === 401 || carrier.status === 401
 }
 
 async function readEnvelope(response: Response): Promise<Envelope> {
@@ -1469,6 +1561,7 @@ export function classifyEnvelopeCode(code: number): UpstreamErrorKind | undefine
   const text = String(code)
   if (RISK_BLOCK_CODES.includes(text)) return 'risk_blocked'
   if (HARD_CREDIT_CODES.includes(text)) return 'hard_credit'
+  if (text === '11128') return 'channel_reject'
   if (text === '12153') return 'session_dead'
   return undefined
 }
@@ -1537,7 +1630,15 @@ export function classifyUpstreamError(status: number, body: string): UpstreamErr
     for (const code of RISK_BLOCK_CODES) {
       if (bodyHasCode(body, code)) return 'risk_blocked'
     }
+    if (
+      bodyHasCode(body, '11128')
+      || /illegal api invocation from an unapproved channel/i.test(body)
+      || /conversation id missing/i.test(body)
+    ) {
+      return 'channel_reject'
+    }
   }
+  if (/offline user session not found/i.test(body)) return 'session_dead'
   if (status === 401 || status === 403) return 'session_dead'
   // 正文里的限流标记必须早于额度/会话的"字样"匹配。上游把 6004 写成
   // "使用量已超出频率限制"，一旦先命中"额度不足"之类的文案，就会被当成
@@ -2176,6 +2277,11 @@ export class WorkBuddyUpstreamClient {
    */
   logger: { warn?(...args: unknown[]): void; info?(...args: unknown[]): void } | undefined
 
+  /** In-flight `quota_probe` requests shared by concurrent callers on the same account+token. */
+  private readonly creditInFlight = new Map<string, Promise<WorkBuddyCredits>>()
+  /** Short-TTL settled `quota_probe` results so fan-out callers do not stampede one account. */
+  private readonly creditRecent = new Map<string, { atMs: number; ok: true; value: WorkBuddyCredits } | { atMs: number; ok: false; error: unknown }>()
+
   constructor(options: UpstreamClientOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.clientVersion = options.clientVersion ?? '2.0.4'
@@ -2671,7 +2777,9 @@ export class WorkBuddyUpstreamClient {
         lastError = error
         // An aborted request is the CALLER giving up, not a flaky network:
         // retrying it would keep working after the caller asked us to stop.
-        if (isAbortError(error)) throw error
+        // 401 / gateway HTML rejections are also not transient hiccups: never
+        // hammer the same account on the [1s, 3s, 8s] ladder for an auth failure.
+        if (isAbortError(error) || isCatalogAuthRejection(error)) throw error
         const wait = this.catalogRetryBackoffMs[attempt]
         if (wait === undefined) break
         this.logger?.warn?.(
@@ -2697,42 +2805,147 @@ export class WorkBuddyUpstreamClient {
     credential: WorkBuddyCredential,
     signal?: AbortSignal,
   ): Promise<readonly WorkBuddyUpstreamModel[]> {
-    const global = regionOf(credential.domain) === 'global'
-    const url = global
-      ? `${globalBase(credential)}${GLOBAL_CONFIG_PATH}`
-      : `${chatBase(credential)}${MODELS_CATALOG_PATH}`
-
-    const headers: Record<string, string> = global
-      ? {
-          'Authorization': `Bearer ${credential.accessToken}`,
-          'Accept': 'application/json',
-          ...credential.uid === undefined || credential.uid === '' ? {} : { 'X-User-Id': credential.uid },
-          ...credential.domain === '' ? {} : { 'X-Domain': credential.domain },
-          'X-Product': 'SaaS',
-          'X-Requested-With': 'XMLHttpRequest',
-          'Connection': 'close',
-          'User-Agent': DESKTOP_UA,
+    const mergeEnterprise = (
+      models: readonly WorkBuddyUpstreamModel[],
+      custom: { models: readonly WorkBuddyUpstreamModel[]; tiers: unknown },
+    ): WorkBuddyUpstreamModel[] => {
+      const known = new Set(models.map(model => model.id))
+      const merged: WorkBuddyUpstreamModel[] = [...models]
+      for (const extra of custom.models) {
+        if (!known.has(extra.id)) {
+          known.add(extra.id)
+          merged.push(extra)
         }
-      : {
-          'Authorization': `Bearer ${credential.accessToken}`,
-          'Accept': 'application/json',
-          'Origin': originReferer(credential),
-          'Referer': `${originReferer(credential)}/`,
-          'User-Agent': CLIENT_UA,
+      }
+      if (Array.isArray(custom.tiers) && custom.tiers.length > 0) {
+        const tierPromos = parseWorkBuddyPromos(undefined, custom.tiers)
+        if (tierPromos.length > 0) {
+          return attachPromos(merged, tierPromos).map(model => ({
+            ...model,
+            ...(model.promos !== undefined && model.promos.length > 0 ? { promoFeed: true as const } : {}),
+          }))
         }
-    if (!global && credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
-      headers['X-Enterprise-Id'] = credential.enterpriseId
+      }
+      return merged
     }
 
+    if (regionOf(credential.domain) !== 'global') {
+      const headers = cnCatalogHeaders(credential)
+      let primary: WorkBuddyUpstreamModel[] | undefined
+      try {
+        const v3Data = await this.fetchCatalogData(`${chatBase(credential)}${GLOBAL_CONFIG_PATH}`, headers, credential, signal)
+        primary = this.parseCatalogModels(v3Data, true)
+      } catch (error: unknown) {
+        if (signal?.aborted || isAbortError(error)) throw error
+        this.logger?.info?.('dsh-xdpool: CN /v3/config catalog unavailable; falling back to /v2 personal models')
+      }
+      if (primary === undefined) {
+        const legacyData = await this.fetchCatalogData(`${chatBase(credential)}${MODELS_CATALOG_PATH}`, headers, credential, signal)
+        primary = this.parseCatalogModels(legacyData, false)
+      }
+      return mergeEnterprise(primary, await this.fetchEnterpriseCustom(credential, signal))
+    }
+
+    const url = `${globalBase(credential)}${GLOBAL_CONFIG_PATH}`
+    let desktopModels: WorkBuddyUpstreamModel[]
+    try {
+      const data = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_DESKTOP_UA_5134), credential, signal)
+      desktopModels = this.parseCatalogModels(data, true)
+    } catch (error: unknown) {
+      if (signal?.aborted || isAbortError(error)) throw error
+      this.logger?.info?.('dsh-xdpool: global 5.13.4 desktop catalog failed; falling back to CLI identity')
+      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal)
+      return this.parseCatalogModels(cliData, true)
+    }
+
+    // Overlay CLI-published base multipliers on the desktop roster. Promo discounts
+    // are computed dynamically from `promos` at render time, so base overlay never
+    // clobbers an active time-window discount. Best-effort only.
+    try {
+      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal)
+      const cliModels = this.parseCatalogModels(cliData, true)
+      const cliRates = new Map<string, number>()
+      for (const model of cliModels) {
+        if (model.creditMultiplier !== undefined) cliRates.set(model.id, model.creditMultiplier)
+      }
+      if (cliRates.size > 0) {
+        return desktopModels.map(model => {
+          const rate = cliRates.get(model.id)
+          return rate === undefined || rate === model.creditMultiplier ? model : { ...model, creditMultiplier: rate }
+        })
+      }
+    } catch { /* CLI multiplier overlay is optional */ }
+    return desktopModels
+  }
+
+  private async fetchCatalogData(
+    url: string,
+    headers: Record<string, string>,
+    credential: WorkBuddyCredential,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
     const response = await this.fetchProbeLogged('catalog_fetch', url, {
       headers,
       ...signal === undefined ? {} : { signal },
     }, credential)
     const envelope = await readEnvelope(response)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
-    const data = typeof envelope.data === 'object' && envelope.data !== null
+    return typeof envelope.data === 'object' && envelope.data !== null && !Array.isArray(envelope.data)
       ? envelope.data as Record<string, unknown>
       : {}
+  }
+
+  /** Enterprise custom catalog (`/console/enterprises/<id>/config/models`); failures never block main roster. */
+  private async fetchEnterpriseCustom(
+    credential: WorkBuddyCredential,
+    signal?: AbortSignal,
+  ): Promise<{ models: WorkBuddyUpstreamModel[]; tiers: unknown }> {
+    const enterpriseId = typeof credential.enterpriseId === 'string' ? credential.enterpriseId : ''
+    if (enterpriseId === '') return { models: [], tiers: undefined }
+    try {
+      const origin = originReferer(credential)
+      const url = `${billingBase(credential)}/console/enterprises/${encodeURIComponent(enterpriseId)}/config/models`
+      const response = await this.fetchProbeLogged('catalog_fetch', url, {
+        headers: {
+          'Authorization': `Bearer ${credential.accessToken}`,
+          'Accept': 'application/json, text/plain, */*',
+          'Origin': origin,
+          'Referer': `${origin}/`,
+          'User-Agent': CLIENT_UA,
+          'X-Requested-With': 'XMLHttpRequest',
+          ...wbCatalogIdentityHeaders(credential),
+        },
+        ...signal === undefined ? {} : { signal },
+      }, credential)
+      if (!response.ok) return { models: [], tiers: undefined }
+      const envelope = await readEnvelope(response)
+      if (envelope.code !== 0) return { models: [], tiers: undefined }
+      const payload = envelope.data
+      const list = Array.isArray(payload)
+        ? payload
+        : typeof payload === 'object' && payload !== null && Array.isArray((payload as Record<string, unknown>)['models'])
+          ? (payload as Record<string, unknown>)['models'] as unknown[]
+          : []
+      const models: WorkBuddyUpstreamModel[] = []
+      for (const entry of list) {
+        const parsed = parseUpstreamModel(entry)
+        if (parsed !== undefined) models.push(parsed)
+      }
+      return {
+        models,
+        tiers: typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)['modelTiers']
+          : undefined,
+      }
+    } catch {
+      return { models: [], tiers: undefined }
+    }
+  }
+
+  private parseCatalogModels(
+    data: Record<string, unknown>,
+    fromPromoFeed: boolean,
+  ): WorkBuddyUpstreamModel[] {
     const rawModels = Array.isArray(data['models']) ? data['models'] : []
     const agents = Array.isArray(data['agents']) ? data['agents'] : []
     let cliIds: readonly string[] | undefined
@@ -2751,26 +2964,17 @@ export class WorkBuddyUpstreamClient {
       if (parsed !== undefined) byId.set(parsed.id, parsed)
     }
     /**
-     * Every modelled entry, not just the CLI agent's whitelist.
-     *
-     * The payload carries 13 agents and one of them — `cli` — lists the 16 models IT offers.
-     * Applying that as a filter was inherited from a client that only ever served that agent,
-     * and it hid half the catalogue: models an account can call (`hunyuan-chat`, `glm-5.0`,
-     * `deepseek-v3-2-volc`, the `fast/balanced/deep` aliases) never reached the picker, which
-     * read as "the refresh found nothing new".
-     *
-     * The whitelist is still consulted, but only to ORDER: a model the CLI agent offers is one
-     * the vendor considers first-class, so it stays at the front. Nothing is dropped for being
-     * absent from it.
+     * Every modelled entry, not just the CLI agent's whitelist — the whitelist only orders.
      */
     const whitelisted = new Set(cliIds ?? [])
     const all = [...byId.values()]
-    const models = all.length === 0
+    const ordered = all.length === 0
       ? []
       : [
         ...all.filter(model => whitelisted.has(model.id)),
         ...all.filter(model => !whitelisted.has(model.id)),
       ]
+    const models = attachCatalogFeed(ordered, data, fromPromoFeed)
     if (models.length === 0) throw new Error('workbuddy model catalog resolved to an empty list')
     return models
   }
@@ -2785,7 +2989,60 @@ export class WorkBuddyUpstreamClient {
    * combining these (see the pricing probe in the shim), and the timeout stays
    * in force so a signal-less caller keeps the old behaviour exactly.
    */
-  async fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyCredits> {
+  /**
+   * Quota probe with in-flight sharing and a short settled-result window.
+   *
+   * Concurrent callers probing the same account + access token always share the
+   * single in-flight request (even `force: true` joins an in-flight request).
+   * Settled results are reused briefly (10s success / 3s failure) unless the
+   * caller asks `force: true` (card `refresh=1` keeps a single direct read).
+   * Callers passing an explicit `signal` bypass shared caching so cancellation
+   * never crosses callers.
+   */
+  async fetchCredits(
+    credential: WorkBuddyCredential,
+    signal?: AbortSignal,
+    options?: { force?: boolean },
+  ): Promise<WorkBuddyCredits> {
+    if (signal !== undefined) return await this.fetchCreditsOnce(credential, signal)
+    const tokenPart = createHash('sha256').update(credential.accessToken).digest('hex').slice(0, 16)
+    const key = `${billingBase(credential)}|${credential.uid ?? ''}|${tokenPart}`
+    const running = this.creditInFlight.get(key)
+    if (running !== undefined) return await running
+
+    const nowMs = Date.now()
+    if (options?.force !== true) {
+      const cached = this.creditRecent.get(key)
+      if (cached !== undefined) {
+        const ttl = cached.ok ? 10_000 : 3_000
+        if (nowMs - cached.atMs < ttl) {
+          if (cached.ok) return cached.value
+          throw cached.error
+        }
+      }
+    }
+
+    const tracked = this.fetchCreditsOnce(credential, undefined).then(
+      value => {
+        if (this.creditRecent.size > 256) this.creditRecent.clear()
+        this.creditRecent.set(key, { atMs: Date.now(), ok: true, value })
+        return value
+      },
+      (error: unknown) => {
+        if (this.creditRecent.size > 256) this.creditRecent.clear()
+        this.creditRecent.set(key, { atMs: Date.now(), ok: false, error })
+        throw error
+      },
+    )
+    this.creditInFlight.set(key, tracked)
+    void tracked.then(
+      () => { if (this.creditInFlight.get(key) === tracked) this.creditInFlight.delete(key) },
+      () => { if (this.creditInFlight.get(key) === tracked) this.creditInFlight.delete(key) },
+    )
+    return await tracked
+  }
+
+  private async fetchCreditsOnce(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyCredits> {
     const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
     const now = new Date()
     const fmt = (date: Date): string => {
@@ -2794,7 +3051,7 @@ export class WorkBuddyUpstreamClient {
     }
     const response = await this.fetchProbeLogged('quota_probe', `${billingBase(credential)}/v2/billing/meter/get-user-resource`, {
       method: 'POST',
-      headers: billingHeaders(credential),
+      headers: quotaProbeHeaders(credential),
       body: JSON.stringify({
         PageNumber: 1,
         PageSize: 100,

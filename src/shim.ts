@@ -20,6 +20,11 @@ import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
 import {
+  channelRescueForceNeutralHead,
+  channelRescueForceSystemHead,
+  channelRescuePerturbFingerprints,
+} from './wb-channel-rescue.ts'
+import {
   isRiskChatSessionRefusal,
   isWorkBuddyPoolBreakerOpen,
   recordWorkBuddyPoolRevocation,
@@ -357,6 +362,7 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   risk_blocked: 403,
   not_found: 502,
   server: 502,
+  channel_reject: 400,
   client: 400,
 }
 /**
@@ -1999,7 +2005,7 @@ function withBareModelId(raw: string, modelId: string): string {
         return
       }
       tried.push(account.label)
-      let result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+      let result = await runChatWithChannelRescue(client, account.credential, prepared, controller.signal, conversationKey)
       // bare 401（含 APISIX/OpenResty HTML 401）：绝不花 RT、不落 credentialDead/吊销标记、不跨号连坐重试。
       if (!result.ok && isBare401Failure(result)) {
         logger?.warn(
@@ -2888,6 +2894,41 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
 }
 
 type FailedChat = Extract<ChatStreamResult, { ok: false }>
+
+/**
+ * Same-account `11128` channel-reject rescue ladder.
+ *
+ * Only runs when the first answer is `channel_reject` on THIS account. Each rung
+ * is skipped when it produces no new body (never resends an unmodified body just
+ * to fill a step), and at most 4 extra requests are sent — never spends a refresh
+ * token, never marks the credential dead and never rotates to another account.
+ */
+async function runChatWithChannelRescue(
+  client: Pick<WorkBuddyUpstreamClient, 'chatStream'>,
+  credential: Parameters<WorkBuddyUpstreamClient['chatStream']>[0],
+  prepared: string,
+  signal?: AbortSignal,
+  conversationKey?: string,
+): Promise<ChatStreamResult> {
+  const first = await client.chatStream(credential, prepared, signal, conversationKey)
+  if (first.ok || first.kind !== 'channel_reject' || signal?.aborted) return first
+  const rungs: readonly (() => string | undefined)[] = [
+    () => channelRescueForceSystemHead(prepared),
+    () => channelRescuePerturbFingerprints(prepared, false),
+    () => channelRescuePerturbFingerprints(prepared, true),
+    () => channelRescueForceNeutralHead(prepared),
+  ]
+  let last: ChatStreamResult = first
+  for (const rung of rungs) {
+    if (signal?.aborted) return last
+    const body = rung()
+    if (body === undefined || body === prepared) continue
+    const attempt = await client.chatStream(credential, body, signal, conversationKey)
+    if (attempt.ok || attempt.kind !== 'channel_reject') return attempt
+    last = attempt
+  }
+  return last
+}
 
 function isBare401Failure(result: FailedChat): boolean {
   if (result.status !== 401) return false
