@@ -1,6 +1,50 @@
 # Changelog
 本项目的所有重要变更都会记录在此文件。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+## [3.10.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.9.0...dsh-xdpool-v3.10.0) (2026-12-31)
+
+
+### Features
+
+* **channel-pack:** migrate pack.js to TS source build and B1-B5 upstream fixes (from step4-b5-ready) ([40895c7](https://github.com/XDTrees/dsh-xdpool/commit/40895c77efff6427c21df580c8bea2765f14fe58))
+* integrate Magpie Bridge v1, fix SSE chunk-boundary parsing, and apply review fixes ([814e487](https://github.com/XDTrees/dsh-xdpool/commit/814e4878a87072fb4b94cc82aab18c910c380d9a))
+* **log:** add opt-in redacted verbose upstream logging mode ([3ba1610](https://github.com/XDTrees/dsh-xdpool/commit/3ba16104bae51c8eea3575dd113df615811913dd))
+* **log:** expand verbose coverage to marvis/probes, 512c snippets, stream end and 5MBx3 rotation ([47abbbc](https://github.com/XDTrees/dsh-xdpool/commit/47abbbc4bfc64df4467fc30d77ab38e5ec5c75e5))
+* **p2:** root-mounted bridge v1 core routes, strict loopback, lifecycle and cold-start fixes ([c178a2b](https://github.com/XDTrees/dsh-xdpool/commit/c178a2befba0f0bbdd28442dbcb5b208f10c90b3))
+* **p3:** unify Bridge quota state into single Snapshot Store and upgrade QuotaCenter ([9c9476b](https://github.com/XDTrees/dsh-xdpool/commit/9c9476b4a3aa536229c702eba09abbd6bb04e84d))
+* **p4:** one-way local-&gt;Magpie account handoff state machine (72h grace) ([d45a89d](https://github.com/XDTrees/dsh-xdpool/commit/d45a89d9e759d429f369c57b2ccc65dcff4e97e1))
+* **workbuddy:** enrich model catalog with /v3 tiers, multipliers and time-window badges ([98d39ad](https://github.com/XDTrees/dsh-xdpool/commit/98d39ad0ee098addb517e34334fa12c8c7137ee4))
+
+
+### Bug Fixes
+
+* **apixd:** launch clean browser without debug flags during login ([e20bfe4](https://github.com/XDTrees/dsh-xdpool/commit/e20bfe4020feb459eb4b66dfa1c3cb30fe104320))
+* apply GPT review fixes across handoff, SSE, pairing and quota center ([7075cd2](https://github.com/XDTrees/dsh-xdpool/commit/7075cd28086aee6c7d0cdc48624bb027997bd391))
+* **dotpanel:** prevent flex-shrink from collapsing same-channel account list ([7173ba6](https://github.com/XDTrees/dsh-xdpool/commit/7173ba6e23e9579d201c01b90e4a3eddd94d7faa))
+* **marvis,log:** break ply/lsf in safe non-user text zones and stop redacting model id ([2bfc99f](https://github.com/XDTrees/dsh-xdpool/commit/2bfc99f14999441f7e3ac59b828df16364457d44))
+* **marvis:** align 0.2.65 model catalogue and tighten 4100406 filter diagnostics ([3c27497](https://github.com/XDTrees/dsh-xdpool/commit/3c27497b9eca7f1aff9fb8e520235c75c9cec00f))
+* **marvis:** apply ply/lsf filter breaking to all user messages after role conversion ([ff32281](https://github.com/XDTrees/dsh-xdpool/commit/ff32281b13beb30f5e48ef9cf65f8eebc6be3ba4))
+* **marvis:** reversibly alias tool names containing ply/lsf ([b80986a](https://github.com/XDTrees/dsh-xdpool/commit/b80986acaa7799f7b62b5c9778c711dcb60e63dd))
+* **marvis:** sanitize assistant reasoning/arg text values, refine zone diagnostics and refresh models after relogin ([69c8bc1](https://github.com/XDTrees/dsh-xdpool/commit/69c8bc1b10f40b3f6cc2cfd9e135ddbab4357ac9))
+* parse SSE by complete event boundaries and keep error/abort semantics ([fcfeaa4](https://github.com/XDTrees/dsh-xdpool/commit/fcfeaa4115fefb780de122754535e4380aa05f22))
+* **trae:** map Agent/Task alias to unique subagent and strip extra keys ([9818837](https://github.com/XDTrees/dsh-xdpool/commit/981883729cc09a4fba165a1612d9b21e3b29213e))
+* **trae:** promote &gt;64k system prompt to raw_input/input to avoid raw_rules drop ([95862a6](https://github.com/XDTrees/dsh-xdpool/commit/95862a663be1335da39befdf41793f95d0a5934d))
+* **trae:** report blocked native Agent/Task instead of silent empty completion ([3d0761c](https://github.com/XDTrees/dsh-xdpool/commit/3d0761c73526d7fe82e82ca80d323c4fab6e324f))
+* **ui:** align pool loading pane, add apixd icon, fix danger contrast, model label and host scheme ([98bda80](https://github.com/XDTrees/dsh-xdpool/commit/98bda8062d389aecf2d4fcd3c34776b26ddf6fc5))
+* **ui:** fix Bridge banner placement, settings counter, switch styling and card layout ([5ff79fc](https://github.com/XDTrees/dsh-xdpool/commit/5ff79fc83ad96ff9c17509aa5620cb59209e38a5))
+* **ui:** unify bridge pairing state, compact bridge panel and fix pack auto-checkin switch ([ed30ac3](https://github.com/XDTrees/dsh-xdpool/commit/ed30ac387eb5483300cbd875326e906e1b7f0faa))
+* **updater,log:** resolve pnpm on Windows, decode CP936 stderr and unredact reason codes ([c619eaa](https://github.com/XDTrees/dsh-xdpool/commit/c619eaaa62a41fe5c19649a4fe5ff4ef54a323ab))
+* **updater:** repair one-click self-update and support stable/dev channel switching ([900face](https://github.com/XDTrees/dsh-xdpool/commit/900face8e573fbf8c23716edcd6798070e10b3b3))
+* **updater:** use path.win32 helpers in win32 pnpm resolution ([9f7cfa3](https://github.com/XDTrees/dsh-xdpool/commit/9f7cfa30bf63e8d25e5c2e7a88f5f8cec06f313b))
+* **workbuddy:** align CN 5.13.2 chat headers, unify openConversation and halt 401/12153 cascade ([4067136](https://github.com/XDTrees/dsh-xdpool/commit/40671364a4aa042d1a0c3bce783c7687a0578752))
+* **workbuddy:** harden 401/refresh state machine, uncertain-refresh guard and pool breaker ([680a89b](https://github.com/XDTrees/dsh-xdpool/commit/680a89b835887e4bb767994b5d9f8b225695daa1))
+* **workbuddy:** harden CN probe bare-401/retry/dedupe and add catalog seed failover ([6f828f2](https://github.com/XDTrees/dsh-xdpool/commit/6f828f26ade1621d4dabf50f7e689f2d6f111292))
+
+
+### Reverts
+
+* **marvis:** drop toolsName aliasing and clarify 4100406 account-limit hint ([b3e6f5c](https://github.com/XDTrees/dsh-xdpool/commit/b3e6f5c63c54f4e5a6cc147a336db4dbd6d31af8))
+
 ## [3.9.0](https://github.com/XDTrees/dsh-xdpool/compare/dsh-xdpool-v3.8.0...dsh-xdpool-v3.9.0) (2026-12-28)
 
 
