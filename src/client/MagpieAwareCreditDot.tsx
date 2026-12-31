@@ -5,11 +5,10 @@
  * - Mouse Hover: lightweight preview card above the dock bar (never closes while pointer is inside, 180ms leave delay)
  * - Click: opens the unified `QuotaCenter` (`variant="popover"`) sharing 100% of data & actions with the main panel
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { CreditDot } from './CreditDot.tsx'
 import { resolveMagpieManageUrl } from './MagpieAwareCard.tsx'
-import { XDPOOL_MODE_CHANGED_EVENT } from './mode-switch.ts'
 import {
   channelGlyph,
   earliestChannelExpiry,
@@ -18,7 +17,7 @@ import {
 } from './quota-aggregate.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
-import { probeMagpieStatus } from './magpie-status-probe.ts'
+import { useBridgeSnapshotStore, type BridgeSnapshotStoreState } from './bridge-snapshot-store.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
@@ -48,47 +47,36 @@ function fmtShortTokens(n: number): string {
 
 export { pickDockChannel }
 
+export function magpieModeFromBridgeStatus(
+  state: Pick<BridgeSnapshotStoreState, 'status' | 'statusLoaded'>,
+): MagpieStatus | null | undefined {
+  const raw = state.status
+  if (raw === null) return state.statusLoaded ? null : undefined
+  if (raw.mode === 'local') return null
+  const mm = raw.magpieMode
+  if (raw.ok !== false && mm !== undefined && mm !== null && typeof mm === 'object') {
+    return mm as unknown as MagpieStatus
+  }
+  return null
+}
+
 export function MagpieAwareCreditDot(input: {
   readonly t?: Translate | undefined
   readonly sessionId?: string | undefined
 }): ReactElement | null {
-  const [status, setStatus] = useState<MagpieStatus | null | undefined>(undefined)
-
-  const probe = useCallback(async () => {
-    try {
-      const body = await probeMagpieStatus()
-      setStatus(body?.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieStatus : null)
-    } catch {
-      setStatus(null)
-    }
-  }, [])
-
-  useEffect(() => {
-    void probe()
-    const onModeChanged = () => { void probe() }
-    if (typeof window !== 'undefined') {
-      window.addEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-    }
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.removeEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-      }
-    }
-  }, [probe])
+  const { state } = useBridgeSnapshotStore()
+  const status = useMemo(() => magpieModeFromBridgeStatus(state), [state.status, state.statusLoaded])
 
   if (status === undefined) return null
   if (status === null) return <CreditDot t={input.t} sessionId={input.sessionId} />
-  return <MagpieCreditDot initial={status} onModeReprobe={probe} />
+  return <MagpieCreditDot initial={status} />
 }
 
 function MagpieCreditDot({
   initial,
-  onModeReprobe,
 }: {
   initial: MagpieStatus
-  onModeReprobe: () => Promise<void>
 }): ReactElement {
-  const [status, setStatus] = useState<MagpieStatus>(initial)
   const [open, setOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [privacyRevealed, setPrivacyRevealed] = useState(false)
@@ -99,35 +87,21 @@ function MagpieCreditDot({
   const hoverRef = useRef<HTMLDivElement | null>(null)
   const hoverTimerRef = useRef<number | undefined>(undefined)
 
-  const refreshStatus = useCallback(async (forceRefresh = true) => {
-    try {
-      const body = await probeMagpieStatus(forceRefresh)
-      if (body?.ok === true && body.magpieMode !== undefined) {
-        setStatus(body.magpieMode as MagpieStatus)
-      }
-    } catch {}
-  }, [])
-
-  const gateway = status.health?.gateway
-  const online = gateway?.online === true
-  const paired = status.paired === true
-  const tone = !online ? 'error' : !paired ? 'nodata' : 'ok'
-  const bridgeUrl = resolveMagpieManageUrl(status)
-
-  // Unified Quota Center hook (shared data & actions with main panel!)
-  const center = useQuotaCenter({
-    enabled: online && paired,
-    pollIntervalMs: 30_000,
-    loadGroups: false,
+  // Single shared store replaces the previous 30s status polling loop here.
+  const center = useQuotaCenter()
+  const storeStatus = center.bridge.state.status
+  const gateway = storeStatus?.magpieMode?.health?.gateway ?? initial.health?.gateway
+  const online = storeStatus !== null
+    ? (storeStatus.bridgeOnline === true || gateway?.online === true)
+    : gateway?.online === true
+  const paired = storeStatus !== null ? storeStatus.paired === true : initial.paired === true
+  const tone = !online ? 'error' : !paired || center.bridge.dimmed ? 'nodata' : 'ok'
+  const manageUrlResolved = storeStatus?.manageUrl ?? initial.manageUrl
+  const controlUrlResolved = storeStatus?.controlUrl ?? initial.controlUrl
+  const bridgeUrl = resolveMagpieManageUrl({
+    ...(manageUrlResolved !== undefined ? { manageUrl: manageUrlResolved } : {}),
+    ...(controlUrlResolved !== undefined ? { controlUrl: controlUrlResolved } : {}),
   })
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      void refreshStatus(true)
-    }, 30_000)
-    return () => { window.clearInterval(timer) }
-  }, [refreshStatus])
 
   const cancelHoverClose = useCallback(() => {
     if (hoverTimerRef.current !== undefined) {
@@ -178,7 +152,6 @@ function MagpieCreditDot({
 
   useEffect(() => {
     if (!open) return
-    void refreshStatus(true)
     void center.refreshAll(false)
     const onDown = (event: MouseEvent): void => {
       const target = event.target as Node | null
@@ -193,7 +166,7 @@ function MagpieCreditDot({
       document.removeEventListener('mousedown', onDown, true)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open, refreshStatus, center.refreshAll])
+  }, [open, center.refreshAll])
 
   // Format dock bar text strictly per Section 3:
   // `[Channel Icon] WorkBuddy  剩余 92%  剩余 16,280 积分`
@@ -385,8 +358,9 @@ function MagpieCreditDot({
             onTogglePrivacy={() => { setPrivacyRevealed((v) => !v) }}
             bridgeUrl={bridgeUrl}
             onModeSwitched={() => {
+              // `switchRunMode` dispatches `XDPOOL_MODE_CHANGED_EVENT`; the shared
+              // `BridgeSnapshotStore` already listens once and performs the single refresh.
               setOpen(false)
-              void onModeReprobe()
             }}
             onClose={() => { setOpen(false) }}
           />

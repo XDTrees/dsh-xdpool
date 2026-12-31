@@ -48,6 +48,7 @@ import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import { WorkBuddyAccountPool, workbuddyAccountId } from './accounts.ts'
 import { purgeAccountLocally } from './account-purge.ts'
 import { WorkBuddyCatalog, legacyModelSelection, mergeModelSelection, normalizeModelSelection } from './catalog.ts'
+import { seedCatalogsWithFailover } from './wb-seed.ts'
 import {
   mountChannelPack,
   POOL_OWNED_CHANNELS,
@@ -67,7 +68,7 @@ import {
   type AdapterHandle,
   type WorkBuddyAdapter,
 } from './adapter.ts'
-import { registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
+import { createCoalescedAdapterRefresher, registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
 import { AggregateCatalog, probeAggregateProvider, type AggregateModelRow } from './aggregate.ts'
 import { adoptChannelPackAccounts, readPackCredentialFor, readPackAccountPool } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
@@ -124,6 +125,12 @@ import {
 } from './model-visibility.ts'
 import { probeModelConnectivity } from './model-probe.ts'
 import { applyMagpieMode } from './backend/magpie-mode.ts'
+import { createBridgeCoreController, registerBridgeCoreRoutes } from './backend/bridge-core-controller.ts'
+import {
+  createBridgeHandoffPort, createMigrationHandoff, createNodeHandoffFs,
+  createRegistryLocalStatePort, isHandoffFrozenAccount,
+  registerMigrationHandoffRoute, restoreHandoffFrozenRegistrySync,
+} from './backend/migration-handoff.ts'
 import { createModeController, registerModeRoute } from './backend/mode-controller.ts'
 /**
  * One aggregate catalog row as the card renders it.
@@ -432,6 +439,8 @@ export const XDPOOL_SETTINGS_NS = 'xdpool' as SettingsNamespace
  * call a disposed handle.
  */
 const ownAdapterRefresherSlot: { current: (() => void) | undefined } = { current: undefined }
+/** Late-bound local-pool removal for post-grace handoff sweep (Local lane owns core.pool). */
+const handoffLocalRemovalSlot: { current: ((sourceAccountId: string) => Promise<void>) | undefined } = { current: undefined }
 /** Plugin configuration. */
 export interface Config {
   /** Explicit WorkBuddy desktop auth-file path override. */
@@ -562,8 +571,8 @@ export interface Config {
   /**
    * Marvis 的 system 首行改写策略。
    *
-   * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`。`blocked`（默认）只在被拦
-   * 之后换兜底句重发一次；`always` 每个请求都改；`off` 一个字节都不动。
+   * `off`（默认）不改写首行也不兜底重发；`always` 每个请求改写首行；`blocked` 仅作旧配置的
+   * 兼容枚举值保留，运行时等同 `off`。`4100406` 是上游网关对请求形状的拒绝，不做首行重发。
    */
   marvisFirstLineMode?: 'off' | 'blocked' | 'always'
   /**
@@ -858,8 +867,8 @@ export const Config: z<Config> = z.object({
    * `asVolatile`：卡片改完立刻生效，宿主每次请求现读，不用重启。
    */
   marvisFirstLineMode: asVolatile(
-    z.union(['off', 'blocked', 'always']).default('blocked')
-      .description('Marvis system-prompt first line: off, rewrite only after a 4100406 (blocked), or rewrite every request (always)'),
+    z.union(['off', 'blocked', 'always']).default('off')
+      .description('Marvis system-prompt first line: off (default; "blocked" is a legacy alias of off and never resends on 4100406) or always (rewrite every request)'),
   ),
   marvisFirstLineText: asVolatile(
     z.string().default('')
@@ -1058,6 +1067,11 @@ export function apply(ctx: Context, config: Config = {}): void {
    */
   const earlyConfig = unwrapVolatileDeep(config)
   const rootFiber = ctx.fiber
+  // Root-level bridge core: survives Local↔Magpie lane switches and is mounted in BOTH lanes.
+  const bridgeCore = createBridgeCoreController({
+    getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
+    logger: ctx.logger,
+  })
   const controller = createModeController({
     initialMode: earlyConfig.magpieMode === true ? 'magpie' : 'local',
     getControlUrl: () => unwrapVolatileDeep(config).magpieControlUrl,
@@ -1067,7 +1081,11 @@ export function apply(ctx: Context, config: Config = {}): void {
         let resolveReady: (ready: boolean) => void = () => {}
         const ready = new Promise<boolean>(resolve => { resolveReady = resolve })
         const handle = ctx.plugin((childCtx) => {
-          void applyMagpieMode(childCtx, { ...unwrapVolatileDeep(config), magpieMode: true }).then(
+          void applyMagpieMode(childCtx, {
+            ...unwrapVolatileDeep(config),
+            magpieMode: true,
+            onModelLaneState: (info) => bridgeCore.setModelLaneState(info),
+          }).then(
             resolveReady,
             (error: unknown) => {
               childCtx.logger.warn(`dsh-xdpool: Magpie 模式异常退出：${error instanceof Error ? error.message : String(error)}`)
@@ -1089,11 +1107,40 @@ export function apply(ctx: Context, config: Config = {}): void {
   ctx.effect(() => () => { controller.dispose() })
   // R7a：模式路由的注册与释放由 mode-controller 模块自己负责，这里只接线。
   registerModeRoute(ctx, controller)
+  // Bridge connection/pairing/read-only snapshot routes live on ROOT ctx, independent of model lanes.
+  registerBridgeCoreRoutes(ctx, bridgeCore)
+  // P4 one-way `local -> Magpie` handoff: root-scoped thin route, only active while runMode === 'local'.
+  // Restore persisted freeze table synchronously at boot so routing/refresh skip frozen accounts
+  // immediately even before the async machine loadStatus() journal cache settles.
+  restoreHandoffFrozenRegistrySync(pluginDataDir())
+  const handoffMachine = createMigrationHandoff({
+    dataDir: pluginDataDir(),
+    getRunMode: () => controller.status().mode,
+    getControlUrl: () => bridgeCore.controlUrl,
+    bridge: createBridgeHandoffPort({
+      openImportSession: () => bridgeCore.client().openImportSession(),
+      importAccounts: (importToken, accounts) => bridgeCore.client().importAccounts(importToken, accounts),
+      health: () => bridgeCore.client().health(),
+      snapshot: () => bridgeCore.client().snapshot(),
+    }, () => bridgeCore.paired),
+    local: createRegistryLocalStatePort({
+      onRemoveFromPool: async (sourceAccountId) => {
+        if (!isHandoffFrozenAccount(sourceAccountId)) return
+        await handoffLocalRemovalSlot.current?.(sourceAccountId)
+      },
+    }),
+    fs: createNodeHandoffFs(),
+  })
+  registerMigrationHandoffRoute(ctx, { machine: handoffMachine, getRunMode: () => controller.status().mode })
+  void handoffMachine.loadStatus().catch((error: unknown) => {
+    ctx.logger.warn(`dsh-xdpool: 恢复迁出冻结 journal 失败：${error instanceof Error ? error.message : String(error)}`)
+  })
 }
 
 function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber']): void {
   // A fresh mount must not call the previous mount's disposed handles.
   ownAdapterRefresherSlot.current = undefined
+  handoffLocalRemovalSlot.current = undefined
   const core = createCore(ctx.logger)
   // Cross-generation guard, checked ONCE at load.
   //
@@ -1151,6 +1198,21 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
     ignoredAccounts = readIgnoredAccountsSync(ignoredPath)
     core.pool.applyIgnored(ignoredAccounts)
   }
+  // Post-grace handoff sweep removes ONLY frozen handed-off accounts from the local pool
+  // (never a non-frozen id); writes purged tombstone + refreshes pool ignore view.
+  const handoffRemoveLocal = async (sourceAccountId: string): Promise<void> => {
+    if (!isHandoffFrozenAccount(sourceAccountId)) return
+    const known = core.pool.list().find(account => account.id === sourceAccountId)
+    await purgeAccountLocally(core.pool, sourceAccountId, {
+      ignoredPath,
+      ...(known === undefined ? {} : { label: known.label, region: regionOf(known.credential.domain) }),
+    })
+    refreshIgnored()
+  }
+  handoffLocalRemovalSlot.current = handoffRemoveLocal
+  ctx.effect(() => () => {
+    if (handoffLocalRemovalSlot.current === handoffRemoveLocal) handoffLocalRemovalSlot.current = undefined
+  })
   // The pinned account, read the same way and for the same reason.
   //
   // A stale pin is harmless by construction — `acquire()` falls back to the
@@ -1179,32 +1241,14 @@ function applyLocalLane(ctx: Context, config: Config, rootFiber: Context['fiber'
   const seedCatalog = async (): Promise<{
     regions: Record<WorkBuddyRegion, { source: 'live' | 'fallback'; models: number; error?: string }>
   }> => {
-    const accounts = await core.pool.scan()
-    const regions = {} as Record<WorkBuddyRegion, { source: 'live' | 'fallback'; models: number; error?: string }>
-    for (const region of ['cn', 'global'] as const) {
-      try {
-        const credential = accounts.find(account => regionOf(account.credential.domain) === region)?.credential
-        if (credential === undefined) {
-          ctx.logger.info?.(`dsh-xdpool: no ${region} account yet; keeping the static ${region} catalog`)
-          regions[region] = { source: 'fallback', models: core.catalogs[region].current().length }
-          continue
-        }
-        const models = await core.client.fetchModels(credential)
-        core.catalogs[region].updateFromUpstream(models)
-        ctx.logger.info?.(`dsh-xdpool: ${region} catalog seeded with ${models.length} model(s)`)
-        regions[region] = { source: 'live', models: models.length }
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error)
-        core.catalogs[region].noteFetchFailure(message)
-        ctx.logger.warn(`dsh-xdpool: ${region} model catalog unavailable; using static fallback`, error)
-        regions[region] = {
-          source: core.catalogs[region].currentSource(),
-          models: core.catalogs[region].current().length,
-          error: message,
-        }
-      }
-    }
-    return { regions }
+    await core.pool.scan()
+    return await seedCatalogsWithFailover({
+      candidates: region => core.pool.catalogSeedCandidates(region),
+      fetchModels: credential => core.client.fetchModels(credential),
+      catalogs: core.catalogs,
+      onInfo: message => ctx.logger.info?.(message),
+      onWarn: (message, error) => ctx.logger.warn(message, error),
+    })
   }
   /**
    * Invalidate the provider snapshot so the picker re-reads the catalog.
@@ -2082,9 +2126,21 @@ function canonicalJson(value: unknown): string {
   }, 10_000)
   selectionWatch.unref?.()
 
+  // 6h catalog auto-refresh (failover across eligible seeds; never blocks startup).
+  const catalogRefreshWatch = setInterval(() => {
+    if (stopped) return
+    void seedCatalog()
+      .then(() => { if (!stopped) invalidateCatalog() })
+      .catch((error: unknown) => { ctx.logger.warn('dsh-xdpool: scheduled 6h catalog refresh failed', error) })
+  }, 6 * 60 * 60 * 1_000)
+  catalogRefreshWatch.unref?.()
+
+  let channelsPackHandle: MountedChannelPack = { state: () => ({ state: 'pending' }) }
   ctx.effect(() => () => {
     clearInterval(selectionWatch)
+    clearInterval(catalogRefreshWatch)
     stopped = true
+    try { channelsPackHandle.dispose?.() } catch {}
     // Before the shim it points at: a relay must not outlive the listener it
     // forwards to, or it keeps accepting requests it can only answer with 502.
     void relay.close()
@@ -2388,13 +2444,14 @@ function canonicalJson(value: unknown): string {
         ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
         loginType: account.loginType,
       })),
-      // R4h：Marvis 的适配器每次现读账号，不需要刷新适配器，但渠道目录缓存同样要立即失效。
-      adopted: () => { channelLane.invalidate() },
+      // 适配器本身每次现读账号，但宿主按 provider 缓存 listModels 且 Marvis 无账号时返回 []；
+      // 删号/重登必须同时失效渠道目录缓存并触发 handle.replace 发布 llm/adapters-updated。
+      adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() },
       /**
        * 首行改写的读写：卡片改完立刻生效（`current()` 每次现读设置，宿主不用重启）。
        */
       options: async () => ({
-        mode: current().marvisFirstLineMode ?? 'blocked',
+        mode: current().marvisFirstLineMode ?? 'off',
         text: current().marvisFirstLineText ?? '',
         uskeyMode: current().marvisUskeyMode ?? 'auto',
         softCapTokens: current().marvisSoftCapTokens ?? 0,
@@ -2840,8 +2897,16 @@ function canonicalJson(value: unknown): string {
       const credential = await readPackCredentialFor(packPoolGetter?.(), provider, signInId)
       if (credential === undefined) return { adopted: false }
       const accountId = workbuddyAccountId(credential)
+      // 每次显式扫码/授权/导入重登计数：30 分钟内第 4 次起给出风控告警（后端计数与提示，不改 UI）。
+      const relogin = core.pool.noteAccountRelogin(accountId)
       const outcome = await adoptIgnoredSignedIn(accountId, ignoredPath)
-      if (!outcome.readmitted) return { adopted: false, accountId }
+      if (!outcome.readmitted) {
+        return {
+          adopted: false,
+          accountId,
+          ...(relogin.warning === undefined ? {} : { reloginWarning: relogin.warning }),
+        }
+      }
       /*
         清单解除之后必须立刻重扫：清单一解除，账号就在池子的扫描源里了，但池子内存
         列表只在自己 `scan()` 时更新。不重扫的话卡片下一次轮询看到的是「已移出里没了、
@@ -2849,7 +2914,12 @@ function canonicalJson(value: unknown): string {
       */
       refreshIgnored()
       await core.pool.scan()
-      return { adopted: true, accountId, hadTombstone: outcome.hadTombstone }
+      return {
+        adopted: true,
+        accountId,
+        hadTombstone: outcome.hadTombstone,
+        ...(relogin.warning === undefined ? {} : { reloginWarning: relogin.warning }),
+      }
     },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.
@@ -3083,6 +3153,8 @@ function canonicalJson(value: unknown): string {
         // `reason` is omitted rather than set for a pending mount: "not ready yet"
         // is not a failure and must not be rendered as one.
         ...state.state === 'unavailable' ? { reason: state.reason } : {},
+        ...state.state === 'unavailable' && state.code !== undefined ? { code: state.code } : {},
+        ...state.state === 'unavailable' && state.ownedBySibling !== undefined ? { ownedBySibling: state.ownedBySibling } : {},
         channels: REGISTERED_CHANNELS.map((channel) => ({
           id: channel.id,
           name: channel.name,
@@ -3257,6 +3329,7 @@ function canonicalJson(value: unknown): string {
   // installs its own effects on the scoped fiber, so mounting one after this
   // plugin has been torn down would leave it running with nothing to unhook it.
   let channels: MountedChannelPack = { state: () => ({ state: 'pending' }) }
+  channelsPackHandle = channels
   ctx.inject(['credentials', 'commands'], (scoped) => {
     // The `llm` gate is the plugin's own, already resolved before `apply` was
     // called — so only the two the pack adds are requested here. A composition
@@ -3272,9 +3345,14 @@ function canonicalJson(value: unknown): string {
         scoped,
         ctx.logger,
         () => current().distribution ?? 'priority',
+        { isDisposed: () => stopped },
       )
-      if (stopped) return
+      if (stopped) {
+        mounted.dispose?.()
+        return
+      }
       channels = mounted
+      channelsPackHandle = mounted
     }
     void mount()
       .catch((error: unknown) => {
@@ -3555,7 +3633,7 @@ function canonicalJson(value: unknown): string {
               softCapTokens: () => current().marvisSoftCapTokens ?? 0,
               /** 每次请求现读：卡片上改完立刻生效，不必重启宿主。 */
               firstLine: () => ({
-                mode: current().marvisFirstLineMode ?? 'blocked',
+                mode: current().marvisFirstLineMode ?? 'off',
                 text: current().marvisFirstLineText ?? '',
               }),
               /** 每次请求现读；改设置立刻生效。 */
@@ -3651,24 +3729,17 @@ function canonicalJson(value: unknown): string {
            * refreshes every open view. Without it a freshly signed-in channel stays invisible
            * until DSH restarts, which is exactly the complaint that started this whole batch.
            */
-          const refreshOwnAdapters = (): void => {
-            for (const [handle, route] of [
-              [releaseAdapterAstudio, ASTUDIO_PROVIDER_ID],
-              [releaseAdapterBaizhi, BAIZHI_PROVIDER_ID],
-              [releaseAdapterAccio, ACCIO_PROVIDER_ID],
-              [releaseAdapterMonkeycode, MONKEYCODE_CN.id],
-              [releaseAdapterMonkeycodeIntl, MONKEYCODE_INTL.id],
-              [releaseAdapterAutoclaw, AUTOCLAW_INTL.id],
-              [releaseAdapterAutoclawCn, AUTOCLAW_CN.id],
-            ] as const) {
-              if (handle === undefined) continue
-              try {
-                handle.replace([route])
-              } catch {
-                // A disposed handle answers here; the next mount re-registers it.
-              }
-            }
-          }
+          const refreshOwnAdapters = createCoalescedAdapterRefresher([
+            { handle: () => releaseAdapterMarvis, providers: [MARVIS_PROVIDER_ID] },
+            { handle: () => releaseAdapterAstudio, providers: [ASTUDIO_PROVIDER_ID] },
+            { handle: () => releaseAdapterBaizhi, providers: [BAIZHI_PROVIDER_ID] },
+            { handle: () => releaseAdapterAccio, providers: [ACCIO_PROVIDER_ID] },
+            { handle: () => releaseAdapterMonkeycode, providers: [MONKEYCODE_CN.id] },
+            { handle: () => releaseAdapterMonkeycodeIntl, providers: [MONKEYCODE_INTL.id] },
+            { handle: () => releaseAdapterAutoclaw, providers: [AUTOCLAW_INTL.id] },
+            { handle: () => releaseAdapterAutoclawCn, providers: [AUTOCLAW_CN.id] },
+          ], { isCancelled: () => ownAdapterRefresherSlot.current !== refreshOwnAdapters })
+          ownAdapterRefresherSlot.current = refreshOwnAdapters
         } catch (error: unknown) {
           // An adapter that cannot be created is not survivable — the picker
           // would advertise a provider with nothing behind it — so this is the
@@ -4015,6 +4086,7 @@ function canonicalJson(value: unknown): string {
         syncApixdLanes()
         /** Release everything the providers registered, once. */
         const releaseProviders = (): void => {
+          ownAdapterRefresherSlot.current = undefined
           for (const entry of [...apixdGroupLanes.values()]) entry.release()
           apixdGroupLanes.clear()
           releaseAdapterHandles([

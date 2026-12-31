@@ -22,7 +22,7 @@ import { ignoredRowsForRegion } from './ignored-accounts.tsx'
 import { modelsFrom, type ChannelModel, type ChannelCreditStatus } from './channel-rpc.ts'
 import { localDateKey } from './pool-health.ts'
 import { freeBadgeKind } from '../badges.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 
 /** Which settings region a pool-owned lane belongs to, or undefined when not a lane. */
 export function laneRegionOf(provider: string): 'cn' | 'global' | undefined {
@@ -120,6 +120,12 @@ export async function readLaneModels(region: string, options: LaneReadOptions = 
       ...free === undefined ? {} : { isFree: true },
       ...row.enabled === false ? { disabled: true } : {},
       ...typeof row.multiplier === 'number' ? { multiplier: row.multiplier } : {},
+      ...row.tags === undefined ? {} : { tags: row.tags },
+      ...row.promos === undefined ? {} : { promos: row.promos },
+      ...row.promoFeed === undefined ? {} : { promoFeed: row.promoFeed },
+      ...row.promoBadge === undefined ? {} : { promoBadge: row.promoBadge },
+      ...row.promoBadges === undefined ? {} : { promoBadges: row.promoBadges },
+      ...row.effectiveMultiplier === undefined ? {} : { effectiveMultiplier: row.effectiveMultiplier },
       ...typeof row.contextWindow === 'number' && row.contextWindow > 0 ? { contextWindow: row.contextWindow } : {},
       ...row.nativeContextWindow > 0 ? { nativeContextWindow: row.nativeContextWindow } : {},
       ...row.maxOutputTokens > 0 ? { maxTokens: row.maxOutputTokens } : {},

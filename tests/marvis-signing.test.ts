@@ -169,7 +169,7 @@ describe('setCommonParams follows the account in use', () => {
 })
 
 describe('error frames inside an HTTP 200 stream', () => {
-  it('retries a 4100406 once, with a freshly signed identity', async () => {
+  it('never retries a 4100406 stream error frame and surfaces non-retryable 400', async () => {
     const { mod } = fakeBeacon()
     setMarvisBeaconLoaderForTesting(() => mod)
     const calls = recordFetch([
@@ -177,12 +177,11 @@ describe('error frames inside an HTTP 200 stream', () => {
       okStream(),
     ])
 
-    const result = await chat(QQ, { firstLine: { mode: 'blocked', text: 'You are Marvis.' } })
-    expect(result.text).toBe('ok')
-    expect(calls).toHaveLength(2)
-    // 重发换了请求上下文，所以 uskey 的签名原文（ext）也必须变。
-    expect(calls[1]!.headers['Ual-Access-MarvisExt']).not.toBe(calls[0]!.headers['Ual-Access-MarvisExt'])
-    expect(calls[1]!.headers['Marvis-Response-ID']).not.toBe(calls[0]!.headers['Marvis-Response-ID'])
+    const error = await chat(QQ, { firstLine: { mode: 'blocked', text: 'You are Marvis.' } })
+      .catch((caught: unknown) => caught)
+    expect((error as { status?: number }).status).toBe(400)
+    expect((error as { kind?: string }).kind).toBe('invalid_request')
+    expect(calls).toHaveLength(1)
   })
 
   it('does not retry once a delta has already been shown', async () => {

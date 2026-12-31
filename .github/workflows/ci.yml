@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # 这两个环境变量要喂给所有子进程，包括 pnpm 自己触发的自动 install
+      pnpm_config_auto_install_peers: 'false'
       npm_config_auto_install_peers: 'false'
       npm_config_registry: 'https://registry.npmjs.org'
     steps:

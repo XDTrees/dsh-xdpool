@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { ROUTE_OWNED_ELSEWHERE } from './status-paths.ts'
+import { ROUTE_OWNED_ELSEWHERE, CHANNEL_PACK_OWNED_ELSEWHERE_CODE } from './status-paths.ts'
 import { REGISTERED_CHANNELS as ROSTER } from './channel-roster.ts'
 import { publishChannelUsage } from './channel-usage.ts'
 /**
@@ -48,10 +48,18 @@ interface ChannelPackModule {
 export type ChannelPackState =
   | { state: 'pending' }
   | { state: 'ready'; providers: number }
-  | { state: 'unavailable'; reason: string }
+  | { state: 'unavailable'; reason: string; code?: string; ownedBySibling?: boolean }
 export interface MountedChannelPack {
   /** Current mount state, read by the card on every poll. */
   state(): ChannelPackState
+  /** Idempotent lifecycle cleanup: cancels pending pack.apply and restores env vars. */
+  dispose?(): void
+}
+export interface MountChannelPackLifecycleOptions {
+  /** Outer lane disposal flag (e.g. Local lane `stopped`); checked BEFORE `pack.apply`. */
+  isDisposed?: () => boolean
+  /** Injectable module loader for deterministic offline tests (defaults to dynamic import). */
+  loadPack?: () => Promise<ChannelPackModule>
 }
 /** The ids the pack registers. Spelled out rather than derived from the table. */
 export type ChannelProviderId =
@@ -267,74 +275,92 @@ export function mountChannelPack(
   ctx: unknown,
   logger?: ChannelPackLogger,
   pool: () => string = () => 'priority',
+  lifecycle: MountChannelPackLifecycleOptions = {},
 ): MountedChannelPack {
   let state: ChannelPackState = { state: 'pending' }
-  if (!channelPackFilesPresent()) {
+  const envKey = 'DSH_XDPOOL_OWNS_POOL_LANES'
+  // Capture BEFORE mount mutates process.env so dispose/failure never leaks process state.
+  const prevOwnsLanesEnv = process.env[envKey]
+  let disposed = false
+  let ownsEnvModified = false
+
+  const restoreOwnsLanesEnv = (): void => {
+    if (!ownsEnvModified) return
+    ownsEnvModified = false
+    if (prevOwnsLanesEnv === undefined) delete process.env[envKey]
+    else process.env[envKey] = prevOwnsLanesEnv
+  }
+
+  const isCancelled = (): boolean => disposed || (lifecycle.isDisposed?.() ?? false)
+
+  const dispose = (): void => {
+    disposed = true
+    restoreOwnsLanesEnv()
+    if (state.state === 'pending') state = { state: 'unavailable', reason: 'channel-pack-disposed-before-mount' }
+  }
+
+  if (!lifecycle.loadPack && !channelPackFilesPresent()) {
     state = {
       state: 'unavailable',
       reason: 'vendor/channel-pack is missing from the installed package',
     }
     logger?.warn?.(`[xdpool] ${state.reason}; the login channels are disabled`)
-    return { state: () => state }
+    return { state: () => state, dispose }
   }
-  void import(PACK_ENTRY_URL)
+  const loader = lifecycle.loadPack ?? (() => import(PACK_ENTRY_URL) as Promise<ChannelPackModule>)
+  void loader()
     .then((loaded) => {
-      const pack = loaded as ChannelPackModule
+      // CRITICAL: disposal check AFTER async import and BEFORE `pack.apply`.
+      if (isCancelled()) {
+        restoreOwnsLanesEnv()
+        if (state.state === 'pending') state = { state: 'unavailable', reason: 'channel-pack-disposed-before-mount' }
+        return
+      }
+      const pack = ((loaded as { default?: ChannelPackModule }).default ?? loaded) as ChannelPackModule
       if (typeof pack.apply !== 'function') {
         state = { state: 'unavailable', reason: 'the channel pack exposes no apply()' }
         logger?.warn?.(`[xdpool] ${state.reason}; the login channels are disabled`)
         return
       }
-      // `disableOpencode` because OpenCode is not an IDE this host runs. The pack
-      // would otherwise register an OpenCode account lane with no way to reach
-      // it, and its `account.create` for that provider would fail at the point
-      // where a user is waiting on a login.
-      /**
-       * Tell the pack which lanes this plugin serves (2.7.7).
-       *
-       * Both register adapters for the same two account pools: this plugin under `xdpool` /
-       * `xdpool-global` (its own pool, which is where a desktop-discovered account lives) and
-       * the pack under `buddy` / `workbuddy` (its own pool, empty in that case). Listing both is
-       * what produced four picker groups; dropping this plugin's two is what made those
-       * accounts' models disappear entirely.
-       *
-       * So the plugin keeps its registrations and the pack's lanes stand aside — decided HERE,
-       * at mount, because only this side knows whether it holds accounts.
-       *
-       * The decision is read from the pool rather than assumed: a machine where nobody signed
-       * into either lane must still get the pack's own listing, since that is the only one that
-       * can work there.
-       */
-      if (poolHoldsAccounts()) process.env['DSH_XDPOOL_OWNS_POOL_LANES'] = 'buddy,workbuddy'
-      else delete process.env['DSH_XDPOOL_OWNS_POOL_LANES']
-      /**
-       * The per-channel usage strategies, handed to the pack.
-       *
-       * The channel page's 「账号使用方式」 writes these; the pack's `getAvailableAccount` reads
-       * them when it picks an account. Passing them through the environment is what lets the
-       * pane work on the accounts the pack holds — which, for a scan login, is all of them.
-       */
+      ownsEnvModified = true
+      if (poolHoldsAccounts()) process.env[envKey] = 'buddy,workbuddy'
+      else delete process.env[envKey]
       publishChannelUsage(pool())
-      pack.apply(ctx, { disableOpencode: true })
+      // Re-check immediately before the actual side-effectful apply call.
+      if (isCancelled()) {
+        restoreOwnsLanesEnv()
+        state = { state: 'unavailable', reason: 'channel-pack-disposed-before-mount' }
+        return
+      }
+      try {
+        pack.apply(ctx, { disableOpencode: true })
+      } catch (error) {
+        restoreOwnsLanesEnv()
+        throw error
+      }
+      if (isCancelled()) restoreOwnsLanesEnv()
       state = { state: 'ready', providers: REGISTERED_CHANNELS.length }
       logger?.info?.(`[xdpool] free-channel pack mounted (${REGISTERED_CHANNELS.length} login channels)`)
     })
     .catch((error: unknown) => {
-      // Losing the mount race to the sibling build is one event with two
-      // spellings: the fetch route if the pack got that far, the cordis service
-      // if it did not. Both mean "the other copy already owns this", so both get
-      // the sibling's own words rather than the host's internal wording.
+      restoreOwnsLanesEnv()
+      if (isCancelled()) return
       if (isDuplicateMountError(error)) {
-        state = { state: 'unavailable', reason: ROUTE_OWNED_ELSEWHERE }
+        state = {
+          state: 'unavailable',
+          reason: ROUTE_OWNED_ELSEWHERE,
+          code: CHANNEL_PACK_OWNED_ELSEWHERE_CODE,
+          ownedBySibling: true,
+        }
         logger?.info?.(
-          `[xdpool] the login channels are already served by another plugin (${ROUTE_OWNED_ELSEWHERE}); the account pool is unaffected`,
+          `[xdpool] the login channels are already served by another plugin (code=${CHANNEL_PACK_OWNED_ELSEWHERE_CODE}, reason=${ROUTE_OWNED_ELSEWHERE}); the account pool is unaffected`,
         )
         return
       }
       state = { state: 'unavailable', reason: errorMessage(error) }
       logger?.warn?.(`[xdpool] free-channel pack unavailable (${state.reason}); the account pool is unaffected`)
     })
-  return { state: () => state }
+  return { state: () => state, dispose }
 }
 /**
  * Why a duplicate mount is not a failure worth an error line.
@@ -345,7 +371,7 @@ export function mountChannelPack(
  * them". The value lives in `status-paths.ts` because that module is what the
  * browser bundle is allowed to import by value — `channels.ts` reaches `node:fs`.
  */
-export { ROUTE_OWNED_ELSEWHERE }
+export { ROUTE_OWNED_ELSEWHERE, CHANNEL_PACK_OWNED_ELSEWHERE_CODE }
 /**
  * Whether this throw means another copy of the pack is already mounted.
  *
@@ -382,88 +408,8 @@ function isDuplicateMountError(error: unknown): boolean {
  * types, so a cast at the call site would hide the real contract — and this
  * contract is the one thing on the card that is not ours to change.
  */
-export interface ChannelRpcEnvelope {
-  ok: boolean
-  value?: unknown
-  error?: { code?: string; message?: string }
-}
-/** `account.create` → the account being created and where to sign in. */
-export interface ChannelAccountCreated {
-  accountId: string
-  loginUrl: string
-}
-/** `login.poll` → whether the login finished. */
-export interface ChannelLoginPoll {
-  done: boolean
-  success?: boolean
-  error?: string
-}
-/** `account.list` → one connected account. */
-export interface ChannelAccount {
-  id: string
-  provider: string
-  nickname?: string
-  label?: string
-  enabled?: boolean
-  /**
-   * When the credential runs out, in epoch milliseconds; absent when the
-   * vendor does not publish an expiry or the login never finished.
-   *
-   * The two are not the same and are not merged here: a placeholder row
-   * (nickname still the generated id) and a completed login can both exist in
-   * the pack's list, and only the difference in this field tells them apart.
-   */
-  expiresAt?: number
-  /** Whether the pack can renew this credential without a new login. */
-  refreshable?: boolean
-  /**
-   * When the pack wrote this row, in epoch milliseconds.
-   *
-   * The one field that can answer "which channel did I add most recently" without
-   * guessing: the pack stamps it at `account.create` and keeps it through the
-   * rename that a completed login performs. Absent for a row the pack synthesised
-   * from a credential it found on disk with no pool entry (that path writes
-   * `createdAt: 0`), which is why the readers treat a missing or zero stamp as
-   * "unknown" rather than as "very old".
-   */
-  createdAt?: number
-  /**
-   * Remaining credits as the status bridge reports them, when present.
-   *
-   * Shape matches the status route { total, used, remaining, unit }; duck-typed
-   * here (see where it is consumed) because a channel pack does not publish
-   * credits at all and the card must still render those accounts.
-   */
-  credits?: { total?: number; used?: number; remaining?: number; unit?: string }
-  /**
-   * 这个账号的登录态已被上游拒绝（`credentialDead`）。
-   *
-   * 池文档里一直有这个字段，但 lane 的账号行以前没把它带过来，于是卡片只能看
-   * 到「启用中」——徽标是绿的「正常」，积分却是 0，用户无从判断该重登。
-   * 现在由 `readLaneAccounts` 原样透传；缺省表示「没有这个标记」，不是「正常」。
-   */
-  credentialDead?: boolean
-  /**
-   * 为什么被判失效（`revoked` / `expired` / `gateway_rejected`），见 status 文档。
-   *
-   * 卡片据此区分「需重新授权」和「已过期」；缺省表示后端没给原因，按「登录失效」讲。
-   */
-  credentialDeadReason?: 'revoked' | 'expired' | 'gateway_rejected'
-  /**
-   * 上一次读余额失败时的脱敏分类（见 `credential-errors.ts`）。
-   *
-   * 界面用它决定是「登录失效」还是「查询失败，稍后重试」，不读长文案。
-   */
-  creditsErrorKind?: string
-  /**
-   * 这个账号是不是账号池的首选。
-   *
-   * 首选是**整个池**的属性（下一次请求优先用它），不是某个渠道的 ——
-   * 后端把它放在 `/dsh-xdpool/accounts/preferred` 上。
-   * `account.list` 回来时会带上这个标记。
-   */
-  preferred?: boolean
-}
+import type { ChannelAccount, ChannelAccountCreated, ChannelLoginPoll, ChannelRpcEnvelope } from './shared/channel-rpc-types.ts'
+export type { ChannelAccount, ChannelAccountCreated, ChannelLoginPoll, ChannelRpcEnvelope }
 /** What `apply` and `inject` look like on the bundle. */
 export interface ChannelPackLogger {
   info?: (message: string) => void

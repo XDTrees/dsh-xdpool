@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -173,22 +173,23 @@ describe('poolWebStatus 把网关拒绝写成可读的失效状态', () => {
     }
   }
 
-  it('网关 401 HTML：标记失效 + 记下分类与时间戳，且不写 credits', async () => {
+  it('网关 401 HTML：当轮记下分类与时间戳且不写 credits，但不落 credentialDead 持久标死', async () => {
     const rejection = Object.assign(new Error(`${GATEWAY_REJECTION_MESSAGE} sign in again`), {
       httpStatus: 401,
       contentType: 'text/html',
       failureKind: 'gateway_401_html',
     })
     const { deps, pool } = await statusDeps(1, async () => { throw rejection })
+    const penalized = vi.spyOn(pool, 'penalizeCredentialDead')
     const document = await poolWebStatus(deps, 'cn')
     const row = document.accounts[0]
-    expect(row?.credentialDead).toBe(true)
+    expect(row?.credentialDead).toBe(false)
     expect(row?.credits).toBeUndefined()
     expect(row?.creditsErrorKind).toBe('gateway_401_html')
     expect(typeof row?.creditsErrorAt).toBe('string')
     expect(Number.isNaN(Date.parse(String(row?.creditsErrorAt)))).toBe(false)
-    /* 池里同一个账号也应被标记，后续轮次才有据可依。 */
-    expect(pool.list('cn')[0]?.credentialDeadUntilMs ?? 0).toBeGreaterThan(Date.now())
+    expect(penalized).not.toHaveBeenCalled()
+    expect(pool.list('cn')[0]?.credentialDeadUntilMs ?? 0).toBe(0)
   })
 
   it('失效后的下一次刷新不再空撞上游', async () => {

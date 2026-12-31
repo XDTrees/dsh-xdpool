@@ -89,17 +89,20 @@ describe('the sign-in refresh', () => {
      * re-committed. An adapter that re-reads its store is not enough: without `replace` the
      * freshly signed-in channel stays invisible until DSH restarts.
      */
+    const helper = readFileSync(new URL('../src/adapter-registration.ts', import.meta.url), 'utf8')
     expect(host).toContain('ownAdapterRefresherSlot')
-    expect(host).toContain('.replace([route])')
+    expect(host).toContain('ownAdapterRefresherSlot.current = refreshOwnAdapters')
+    expect(helper).toContain('handle.replace(')
   })
 
   it('wires every paste channel to the refresher', () => {
     // A channel whose `adopted` is a no-op is a channel that needs a restart to appear.
-    // R4h：登录/移除后还要让渠道目录缓存立即失效，再刷新适配器。
-    // Marvis 不刷新适配器，但同样要失效缓存，所以单独匹配。
+    // R4h：登录/移除后还要让渠道目录缓存立即失效，再刷新适配器（Marvis 同样如此）。
     const wired = [...host.matchAll(/adopted: \(\) => \{ channelLane\.invalidate\(\); ownAdapterRefresherSlot\.current\?\.\(\) \}/gu)]
-    expect(wired.length, 'one per own-channel route group').toBeGreaterThanOrEqual(6)
-    expect(host).toContain("adopted: () => { channelLane.invalidate() }")
+    expect(wired.length, 'one per own-channel route group (including Marvis)').toBeGreaterThanOrEqual(7)
+    const marvisIdx = host.indexOf('registerMarvisRoutes(webCtx')
+    expect(marvisIdx).toBeGreaterThan(-1)
+    expect(host.slice(marvisIdx, marvisIdx + 900)).toContain('adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() }')
     expect(host).not.toContain('adopted: () => {},')
   })
 

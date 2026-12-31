@@ -18,6 +18,7 @@ import {
   chatHeaders,
   marvisBeaconProblem,
   marvisContext,
+  marvisQimei36,
   normalizeMarvisUskeyMode,
   ualSignature,
   type MarvisAccount,
@@ -28,6 +29,7 @@ import { failureMessage } from './error-body.ts'
 import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
+import { modelLabelForLog, redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
 
 /** Optional listener invoked whenever a live Marvis wallet read succeeds. */
 let marvisWalletObserver: ((openid: string, wallet: MarvisWallet) => void) | undefined
@@ -565,7 +567,7 @@ export type MarvisFirstLineMode = 'off' | 'blocked' | 'always'
 
 /** The card's two controls, as one value. */
 export interface MarvisFirstLineOption {
-  /** `off` 一个字节都不改；`blocked` 只在 4100406 之后兜底重发；`always` 每个请求都改。 */
+  /** `off`（默认）不改写首行；`always` 每个请求都改写；`blocked` 为旧配置兼容枚举值，运行时等同 `off`。 */
   mode: MarvisFirstLineMode
   /** 要写进去的第一行；空串表示用内置兜底句。 */
   text: string
@@ -575,7 +577,7 @@ export interface MarvisFirstLineOption {
  * 内置兜底首行。
  *
  * 与 magpie-marvis 当前有效的默认值一致（`You are Marvis, Tencent's AI assistant.`，实测 200）：
- * 不含任何 agent 产品名，所以不会命中「身份词」过滤。
+ * 仅作为显式改写模式的默认文本保留；4100406 为网关拒收请求形状，与首句措辞无关。
  */
 export const MARVIS_FALLBACK_FIRST_LINE = "You are Marvis, Tencent's AI assistant."
 
@@ -640,6 +642,531 @@ export function rewriteFirstLineInMessages(
   return { messages: out, changed: touched }
 }
 
+/**
+ * 上游接入网关拒收 `system` / `developer` 角色消息本身（4100406），与首句内容无关。
+ * 对齐 magpie-marvis `572ae59`：只改 `role` 为 `user`，正文、顺序与其他字段原样保留。
+ */
+export function convertMarvisSystemMessagesToUser(
+  messages: readonly Record<string, unknown>[],
+): { messages: Record<string, unknown>[]; converted: number } {
+  let converted = 0
+  const out = messages.map((message) => {
+    const role = message['role']
+    if (role !== 'system' && role !== 'developer') return message
+    converted += 1
+    return { ...message, role: 'user' }
+  })
+  return { messages: out, converted }
+}
+
+/**
+ * 上游内容过滤会对 user 文本做去空白/零宽后子串匹配 `ply` / `lsf`（不区分大小写、
+ * 无词边界，`reply` / `pixels from` 也会命中）。在首字母后插 U+2060 打断即可放行。
+ *
+ * 这里只匹配**连续**的目标词，或词内夹零宽字符（`\u200B-\u200D`），不再把普通空白算进去：
+ * 旧正则的 `[\s\u200B-\u200D]*` 会把 `edit calls for changes` 里的 `ls f`、`tools from` 里的
+ * `ls f` 和 `p l y` 当成跨词命中，既多插了无意义字符，也干扰对命中原因的归因。
+ * 字符类刻意不含 U+2060，保证已插入 U+2060 的文本再次执行时不会重复追加。
+ */
+const MARVIS_FILTER_PATTERN = /p[\u200B-\u200D]*l[\u200B-\u200D]*y|l[\u200B-\u200D]*s[\u200B-\u200D]*f/giu
+
+/** Whether a hit sits inside a code identifier (e.g. `apply_patch`); never insert zero-width chars there. */
+function isProtectedMarvisFilterIdentifier(text: string, start: number, end: number): boolean {
+  let wordStart = start
+  let wordEnd = end
+  while (wordStart > 0 && /[A-Za-z0-9_]/.test(text[wordStart - 1] ?? '')) wordStart -= 1
+  while (wordEnd < text.length && /[A-Za-z0-9_]/.test(text[wordEnd] ?? '')) wordEnd += 1
+  const token = text.slice(wordStart, wordEnd)
+  // Any underscore identifier (including `apply_patch`, the SDK tool name the model must copy
+  // verbatim) is left untouched; single words like `reply` / `lsf` are still broken.
+  return token.includes('_')
+}
+
+export interface MarvisFilterSkipStats {
+  fencedCode: number
+  inlineCode: number
+  underscoreIdent: number
+}
+
+function countMarvisFilterMatches(text: string): number {
+  if (text === '') return 0
+  return text.match(/p[\u200B-\u200D]*l[\u200B-\u200D]*y|l[\u200B-\u200D]*s[\u200B-\u200D]*f/giu)?.length ?? 0
+}
+
+function breakMarvisFilterSegment(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  let breaks = 0
+  const next = text.replace(MARVIS_FILTER_PATTERN, (match: string, offset: number) => {
+    if (isProtectedMarvisFilterIdentifier(text, offset, offset + match.length)) {
+      if (skipStats !== undefined) skipStats.underscoreIdent += 1
+      return match
+    }
+    breaks += 1
+    return match[0] + '\u2060' + match.slice(1)
+  })
+  return { text: next, breaks }
+}
+
+/**
+ * Insert U+2060 into `ply` / `lsf` hits in plain text, but skip fenced code blocks, inline code
+ * spans, and underscore identifiers (`apply_patch`, SDK names) so copied SDK snippets stay valid.
+ */
+export function breakMarvisFilterText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  let out = ''
+  let breaks = 0
+  let i = 0
+  const n = text.length
+  const appendPlain = (segment: string): void => {
+    if (segment === '') return
+    const r = breakMarvisFilterSegment(segment, skipStats)
+    breaks += r.breaks
+    out += r.text
+  }
+  const findFence = (lineStart: number): { start: number; char: string; len: number } | undefined => {
+    let p = lineStart
+    while (p < n && (text[p] === ' ' || text[p] === '\t')) p += 1
+    if (p >= n) return undefined
+    const char = text[p]
+    if (char !== '`' && char !== '~') return undefined
+    let len = 0
+    while (text[p + len] === char) len += 1
+    if (len < 3) return undefined
+    return { start: p, char, len }
+  }
+  while (i < n) {
+    const atLineStart = i === 0 || text[i - 1] === '\n'
+    if (atLineStart) {
+      const fence = findFence(i)
+      if (fence !== undefined) {
+        out += text.slice(i, fence.start)
+        const fenceText = fence.char.repeat(fence.len)
+        const openingLineEnd = text.indexOf('\n', fence.start)
+        let closeEnd = n
+        if (openingLineEnd !== -1) {
+          let pos = openingLineEnd + 1
+          while (pos < n) {
+            const lineEnd = text.indexOf('\n', pos)
+            const end = lineEnd === -1 ? n : lineEnd
+            const line = text.slice(pos, end)
+            if (line.trimStart().startsWith(fenceText)) {
+              closeEnd = lineEnd === -1 ? n : lineEnd + 1
+              break
+            }
+            pos = lineEnd === -1 ? n : lineEnd + 1
+          }
+        }
+        if (skipStats !== undefined) skipStats.fencedCode += countMarvisFilterMatches(text.slice(fence.start, closeEnd))
+        out += text.slice(fence.start, closeEnd)
+        i = closeEnd
+        continue
+      }
+    }
+    if (text[i] === '`') {
+      let run = 0
+      while (i + run < n && text[i + run] === '`') run += 1
+      const ticks = '`'.repeat(run)
+      const close = text.indexOf(ticks, i + run)
+      if (close !== -1) {
+        if (skipStats !== undefined) skipStats.inlineCode += countMarvisFilterMatches(text.slice(i, close + run))
+        out += text.slice(i, close + run)
+        i = close + run
+        continue
+      }
+      out += text.slice(i, i + run)
+      i += run
+      continue
+    }
+    let j = i
+    while (j < n) {
+      if (text[j] === '`') break
+      if (j > 0 && text[j - 1] === '\n' && findFence(j) !== undefined) break
+      j += 1
+    }
+    if (j === i) {
+      out += text[i]
+      i += 1
+      continue
+    }
+    appendPlain(text.slice(i, j))
+    i = j
+  }
+  return { text: out, breaks }
+}
+
+/**
+ * 遍历所有 `role: 'user'` 消息（字符串正文与数组里的 `text` 文本块），累计所有 `ply` / `lsf` 命中次数。
+ * `assistant` / `tool` / `system` 等非 user 消息与非文本内容块原样不动；在 system/developer → user 之后调用。
+ */
+export function sanitizeMarvisUserFilter(
+  messages: readonly Record<string, unknown>[],
+  skipStats?: MarvisFilterSkipStats,
+): { messages: Record<string, unknown>[]; breaks: number } {
+  let totalBreaks = 0
+  let changed = false
+  const out = messages.map((message) => {
+    if (message === undefined || message['role'] !== 'user') return message
+    const content = message['content']
+    if (typeof content === 'string') {
+      const r = breakMarvisFilterText(content, skipStats)
+      if (r.breaks === 0) return message
+      totalBreaks += r.breaks
+      changed = true
+      return { ...message, content: r.text }
+    }
+    if (Array.isArray(content)) {
+      let blocksBreaks = 0
+      const blocks = (content as unknown[]).map((block) => {
+        if (block === null || typeof block !== 'object') return block
+        const b = block as Record<string, unknown>
+        if (typeof b['text'] !== 'string') return block
+        const r = breakMarvisFilterText(b['text'], skipStats)
+        if (r.breaks === 0) return block
+        blocksBreaks += r.breaks
+        return { ...b, text: r.text }
+      })
+      if (blocksBreaks === 0) return message
+      totalBreaks += blocksBreaks
+      changed = true
+      return { ...message, content: blocks }
+    }
+    return message
+  })
+  return { messages: changed ? out : [...messages], breaks: totalBreaks }
+}
+
+/**
+ * Walk a parseable JSON object/array string and run `breakMarvisFilterText` on string leaf VALUES
+ * only. Object KEYS, numbers, booleans and null are never touched. Returns `undefined` when `text`
+ * is not a JSON object/array so the caller decides the fallback policy. Re-serializes only when
+ * at least one leaf changed (otherwise returns the original string byte-for-byte).
+ */
+function breakMarvisJsonLeafStrings(
+  text: string,
+  skipStats?: MarvisFilterSkipStats,
+): { text: string; breaks: number } | undefined {
+  const trimmed = text.trim()
+  if (!((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
+    return undefined
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (parsed === null || typeof parsed !== 'object') return undefined
+    const walk = (node: unknown): { value: unknown; breaks: number } => {
+      if (typeof node === 'string') {
+        const r = breakMarvisFilterText(node, skipStats)
+        return { value: r.text, breaks: r.breaks }
+      }
+      if (Array.isArray(node)) {
+        let sum = 0
+        const next = node.map(item => { const r = walk(item); sum += r.breaks; return r.value })
+        return { value: next, breaks: sum }
+      }
+      if (node !== null && typeof node === 'object') {
+        let sum = 0
+        const out: Record<string, unknown> = {}
+        for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+          const r = walk(val)
+          sum += r.breaks
+          out[key] = r.value
+        }
+        return { value: out, breaks: sum }
+      }
+      return { value: node, breaks: 0 }
+    }
+    const result = walk(parsed)
+    return { text: result.breaks === 0 ? text : JSON.stringify(result.value), breaks: result.breaks }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Tool `content` guard: plain text goes through the normal code/identifier-aware filter.
+ * When `content` is a parseable JSON object/array, only string leaf values are scanned.
+ */
+function breakMarvisToolContentText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  return breakMarvisJsonLeafStrings(text, skipStats) ?? breakMarvisFilterText(text, skipStats)
+}
+
+/**
+ * Tool-call `arguments` guard: ONLY a valid JSON object/array is opened, and ONLY its string
+ * leaf values go through `breakMarvisFilterText`. Non-JSON strings, JSON keys, numbers, booleans
+ * and null are returned byte-for-byte; `function.name`, `id` and `type` are never referenced.
+ */
+function breakMarvisArgumentsJsonValues(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  return breakMarvisJsonLeafStrings(text, skipStats) ?? { text, breaks: 0 }
+}
+
+function emptyMarvisSkipStats(): MarvisFilterSkipStats {
+  return { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
+}
+
+function mergeMarvisSkipStats(target: MarvisFilterSkipStats, source: MarvisFilterSkipStats): void {
+  target.fencedCode += source.fencedCode
+  target.inlineCode += source.inlineCode
+  target.underscoreIdent += source.underscoreIdent
+}
+
+function totalMarvisSkips(stats: MarvisFilterSkipStats): number {
+  return stats.fencedCode + stats.inlineCode + stats.underscoreIdent
+}
+
+/** Rewrite string content (string or `{ text }` blocks) in place on an immutable copy only when breaks > 0. */
+function breakMarvisStringOrBlocks(
+  value: unknown,
+  transform: (s: string) => { text: string; breaks: number },
+): { value: unknown; breaks: number; changed: boolean } {
+  if (typeof value === 'string') {
+    const r = transform(value)
+    return { value: r.text, breaks: r.breaks, changed: r.breaks > 0 }
+  }
+  if (Array.isArray(value)) {
+    let breaks = 0
+    const next = value.map((block) => {
+      if (block === null || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      if (typeof b['text'] !== 'string') return block
+      const r = transform(b['text'])
+      if (r.breaks === 0) return block
+      breaks += r.breaks
+      return { ...b, text: r.text }
+    })
+    return { value: next, breaks, changed: breaks > 0 }
+  }
+  return { value, breaks: 0, changed: false }
+}
+
+/**
+ * Break `ply`/`lsf` in non-user natural-language text zones:
+ *   - `tool.content` (plain text, or string leaf values when JSON object/array);
+ *   - `assistant.content` and `assistant.reasoning_content` (string or text blocks);
+ *   - `assistant.tool_calls[].function.arguments` string leaf values inside valid JSON object/array ONLY.
+ * Protocol identifiers are NEVER rewritten: `tool_calls[].id`, `tool_calls[].function.name`,
+ * `type`, `tool_call_id`, JSON keys, non-string scalars and non-text blocks stay byte-identical.
+ */
+export function breakMarvisNonUserMessages(
+  messages: readonly Record<string, unknown>[],
+  skipStats?: MarvisFilterSkipStats,
+): {
+  messages: Record<string, unknown>[]
+  assistantBreaks: number
+  toolBreaks: number
+  skippedByZone: { assistant: number; tool: number }
+} {
+  let assistantBreaks = 0
+  let toolBreaks = 0
+  const aSkip = emptyMarvisSkipStats()
+  const tSkip = emptyMarvisSkipStats()
+  const out = messages.map((message) => {
+    const role = message['role']
+    if (role !== 'assistant' && role !== 'tool') return message
+    if (role === 'tool') {
+      const c = breakMarvisStringOrBlocks(message['content'], s => breakMarvisToolContentText(s, tSkip))
+      toolBreaks += c.breaks
+      return c.changed ? { ...message, content: c.value } : message
+    }
+    let localBreaks = 0
+    const next: Record<string, unknown> = { ...message }
+    let changed = false
+    const c = breakMarvisStringOrBlocks(message['content'], s => breakMarvisFilterText(s, aSkip))
+    if (c.changed) { next['content'] = c.value; changed = true }
+    localBreaks += c.breaks
+    if (message['reasoning_content'] !== undefined && message['reasoning_content'] !== null) {
+      const r = breakMarvisStringOrBlocks(message['reasoning_content'], s => breakMarvisFilterText(s, aSkip))
+      if (r.changed) { next['reasoning_content'] = r.value; changed = true }
+      localBreaks += r.breaks
+    }
+    const calls = message['tool_calls']
+    if (Array.isArray(calls)) {
+      let callsChanged = false
+      const nextCalls = (calls as unknown[]).map((call) => {
+        if (call === null || typeof call !== 'object') return call
+        const cRec = call as Record<string, unknown>
+        const fn = cRec['function']
+        if (fn === null || typeof fn !== 'object') return call
+        const fnRec = fn as Record<string, unknown>
+        if (typeof fnRec['arguments'] !== 'string') return call
+        const r = breakMarvisArgumentsJsonValues(fnRec['arguments'], aSkip)
+        if (r.breaks === 0) return call
+        localBreaks += r.breaks
+        callsChanged = true
+        return { ...cRec, function: { ...fnRec, arguments: r.text } }
+      })
+      if (callsChanged) { next['tool_calls'] = nextCalls; changed = true }
+    }
+    assistantBreaks += localBreaks
+    return changed ? next : message
+  })
+  if (skipStats !== undefined) {
+    mergeMarvisSkipStats(skipStats, aSkip)
+    mergeMarvisSkipStats(skipStats, tSkip)
+  }
+  return {
+    messages: out,
+    assistantBreaks,
+    toolBreaks,
+    skippedByZone: { assistant: totalMarvisSkips(aSkip), tool: totalMarvisSkips(tSkip) },
+  }
+}
+
+/** Walk a JSON schema and transform ONLY `description` string values (never keys or structural fields). */
+function breakMarvisSchemaDescriptions(node: unknown, skipStats?: MarvisFilterSkipStats): { value: unknown; breaks: number } {
+  if (Array.isArray(node)) {
+    let sum = 0
+    const next = node.map(item => { const r = breakMarvisSchemaDescriptions(item, skipStats); sum += r.breaks; return r.value })
+    return { value: next, breaks: sum }
+  }
+  if (node !== null && typeof node === 'object') {
+    let sum = 0
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'description' && typeof val === 'string') {
+        const r = breakMarvisFilterText(val, skipStats)
+        sum += r.breaks
+        out[key] = r.text
+      } else if (val !== null && typeof val === 'object') {
+        const r = breakMarvisSchemaDescriptions(val, skipStats)
+        sum += r.breaks
+        out[key] = r.value
+      } else {
+        out[key] = val
+      }
+    }
+    return { value: out, breaks: sum }
+  }
+  return { value: node, breaks: 0 }
+}
+
+/** Break `ply`/`lsf` in `function.description` and nested schema `description` fields, never `function.name`. */
+export function breakMarvisNonUserToolDescriptions(
+  tools: readonly Record<string, unknown>[] | undefined,
+  skipStats?: MarvisFilterSkipStats,
+): { tools: Record<string, unknown>[] | undefined; breaks: number } {
+  if (tools === undefined) return { tools: undefined, breaks: 0 }
+  let breaks = 0
+  const out = tools.map((tool) => {
+    const inner = tool['function']
+    const hasFn = inner !== null && typeof inner === 'object'
+    const fn = hasFn ? inner as Record<string, unknown> : tool
+    let localBreaks = 0
+    const nextFn: Record<string, unknown> = { ...fn }
+    if (typeof fn['description'] === 'string') {
+      const r = breakMarvisFilterText(fn['description'], skipStats)
+      localBreaks += r.breaks
+      nextFn['description'] = r.text
+    }
+    if (fn['parameters'] !== null && typeof fn['parameters'] === 'object') {
+      const r = breakMarvisSchemaDescriptions(fn['parameters'], skipStats)
+      localBreaks += r.breaks
+      nextFn['parameters'] = r.value
+    }
+    breaks += localBreaks
+    return hasFn ? { ...tool, function: nextFn } : nextFn
+  })
+  return { tools: out, breaks }
+}
+
+function countRawContinuous(text: string): number {
+  return text === '' ? 0 : text.match(/ply|lsf/giu)?.length ?? 0
+}
+
+/** Count continuous raw `ply`/`lsf` hits in top-level `description` and every nested schema `description`. */
+function countToolDescriptionsRaw(fn: Record<string, unknown>): number {
+  let total = typeof fn['description'] === 'string' ? countRawContinuous(fn['description']) : 0
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const item of node) walk(item); return }
+    if (node === null || typeof node !== 'object') return
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'description' && typeof val === 'string') total += countRawContinuous(val)
+      else if (val !== null && typeof val === 'object') walk(val)
+    }
+  }
+  walk(fn['parameters'])
+  return total
+}
+
+export interface MarvisRawPlyLsfSubzones {
+  assistantContent: number
+  assistantReasoning: number
+  assistantToolCallArgs: number
+  assistantToolCallName: number
+  toolsName: number
+  toolsDesc: number
+  toolsOther: number
+}
+
+/**
+ * Integer-only raw continuous `ply`/`lsf` counts on the PRE-CONVERSION WIRE messages (diagnostics,
+ * never text). `byZone.assistant` sums natural-language fields (`content` + `reasoning_content` +
+ * `arguments` string leaves' source string), excluding `function.name` which is never rewritten;
+ * `assistantToolCallName` and the `tools*` fields expose those untouched-name / structural counts.
+ * `toolsName + toolsDesc + toolsOther === byZone.tools` by construction (`toolsOther` covers keys,
+ * `enum`/`const`/`$ref` values and other non-description strings).
+ */
+function rawPlyLsfStatsOf(
+  messages: readonly Record<string, unknown>[],
+  wireTools: readonly Record<string, unknown>[] | undefined,
+): {
+  byZone: { system: number; user: number; assistant: number; tool: number; tools: number }
+  subzones: MarvisRawPlyLsfSubzones
+} {
+  const byZone = { system: 0, user: 0, assistant: 0, tool: 0, tools: 0 }
+  const subzones: MarvisRawPlyLsfSubzones = {
+    assistantContent: 0,
+    assistantReasoning: 0,
+    assistantToolCallArgs: 0,
+    assistantToolCallName: 0,
+    toolsName: 0,
+    toolsDesc: 0,
+    toolsOther: 0,
+  }
+  for (const message of messages) {
+    const role = message['role']
+    if (role === 'assistant') {
+      const rc = message['reasoning_content']
+      const cHits = countRawContinuous(textOf(message['content']))
+      const rHits = countRawContinuous(typeof rc === 'string' ? rc : textOf(rc))
+      let aArgs = 0
+      let aName = 0
+      const calls = message['tool_calls']
+      if (Array.isArray(calls)) {
+        for (const call of calls) {
+          if (call === null || typeof call !== 'object') continue
+          const fn = (call as Record<string, unknown>)['function']
+          if (fn === null || typeof fn !== 'object') continue
+          const fnRec = fn as Record<string, unknown>
+          if (typeof fnRec['name'] === 'string') aName += countRawContinuous(fnRec['name'])
+          if (typeof fnRec['arguments'] === 'string') aArgs += countRawContinuous(fnRec['arguments'])
+        }
+      }
+      subzones.assistantContent += cHits
+      subzones.assistantReasoning += rHits
+      subzones.assistantToolCallArgs += aArgs
+      subzones.assistantToolCallName += aName
+      byZone.assistant += cHits + rHits + aArgs
+      continue
+    }
+    const hits = countRawContinuous(textOf(message['content']))
+    if (role === 'system' || role === 'developer') byZone.system += hits
+    else if (role === 'user') byZone.user += hits
+    else if (role === 'tool') byZone.tool += hits
+  }
+  if (wireTools !== undefined && wireTools.length > 0) {
+    byZone.tools = countRawContinuous(JSON.stringify(wireTools))
+    let toolsName = 0
+    let toolsDesc = 0
+    for (const tool of wireTools) {
+      const inner = tool['function']
+      const fn = inner !== null && typeof inner === 'object' ? inner as Record<string, unknown> : tool
+      if (typeof fn['name'] === 'string') toolsName += countRawContinuous(fn['name'])
+      toolsDesc += countToolDescriptionsRaw(fn)
+    }
+    subzones.toolsName = toolsName
+    subzones.toolsDesc = toolsDesc
+    subzones.toolsOther = Math.max(0, byZone.tools - toolsName - toolsDesc)
+  }
+  return { byZone, subzones }
+}
+
 /** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
 function bizCodeOf(text: string): number | undefined {
   try {
@@ -680,16 +1207,38 @@ const MARVIS_CONTEXT_PATTERN =
  *   `4100404` 风控拦截 —— 不是配额也不是登录问题；换账号、重登无效。是否本地生成票
  *               由实际使用的来源（`ticket`）决定文案，且**不会**换一种生成方式重试。
  *   普通 403 —— 只有正文明确写风控才归 risk，否则归 forbidden（权限 / 请求特征拒绝）。
- *   `4100406` 非法请求 / 内容过滤 —— 首行改写才是它的修法。
+ *   `4100406` 网关拒收请求（多为 system/developer 角色）—— 不可重试 400，不改写首行重发。
  *   402 / 配额文案 —— 额度用完，等重置或换有额度的账号。
  *   429 / 限流文案 —— 降低频率后重试。
  */
+interface MarvisRequestDiagnostics {
+  roleConversions: number
+  filterBreaks: number
+  qimeiLength: number
+  /** Total characters across system/developer messages before conversion to user. */
+  systemChars: number
+  /** Number of wire tool schemas sent with this request. */
+  toolsCount: number
+}
+
+/**
+ * `3000101`（`invalid parameter`）瞬时参数抖动判定。
+ *
+ * 行为参考上游 hub@20cee1114a764d162b9ddbb62da532db092972e4（clean-room 实现，不拷贝源码）：
+ * 该码在同 body 重放时可恢复成功，与 `4130001` 等确定性非法参数不同；
+ * 调用方只可在尚未 emit 任何流式内容时使用它换下一个候选账号，且不得写冷却标记。
+ */
+export function isTransientMarvisInvalidParameter(error: unknown): boolean {
+  return error instanceof MarvisError
+    && error.kind === 'invalid_request'
+    && error.code === '3000101'
+}
+
 function marvisFailure(
   status: number,
   text: string,
   code: number | undefined,
-  mode: MarvisFirstLineMode,
-  retried: boolean,
+  diag: MarvisRequestDiagnostics,
   ticket?: MarvisUskeyTicket,
   uskeyMode: MarvisUskeyMode = 'auto',
 ): never {
@@ -705,13 +1254,20 @@ function marvisFailure(
     )
   }
   if (code === 4100406) {
-    const hint = mode === 'always'
-      ? '已开启「每个请求都改写首行」，说明当前这句替换文本本身也被上游识别了 —— 请换一句不含任何 agent 产品名的话。'
-      : retried
-        ? '已按兜底句改写首行并重发一次，上游仍然拒绝 —— 请把替换文本换成一句更普通的开场白。'
-        : '这次请求的 system 首行没有可改写的文本，或者设置里仍是「不改写」—— 请到「账号池 → 腾讯 Marvis」'
-          + '确认首行改写已开启，并填写一句替换文本。'
-    throw new MarvisError(`腾讯 Marvis 拒绝了这个请求（4100406 非法请求）：${hint}`, 403, '4100406', 'content')
+    throw new MarvisError(
+      `腾讯 Marvis 拒绝了本次请求（HTTP ${String(status)}，业务码 4100406 非法请求，上游网关拒绝，非密钥/登录或额度问题）。`
+        + `诊断：已做角色转换 system/developer→user ${String(diag.roleConversions)} 条；`
+        + `${diag.filterBreaks > 0 ? `已命中 ply/lsf 打断（${String(diag.filterBreaks)} 处）` : '未命中 ply/lsf 打断'}；`
+        + `qimei36 状态：${diag.qimeiLength > 0 ? `已提供（长度 ${String(diag.qimeiLength)}）` : '缺失（长度 0）'}；`
+        + `systemChars：${String(diag.systemChars)}；toolsCount：${String(diag.toolsCount)}`
+        + (diag.systemChars > 64_000 ? '（system 超过 64,000 字符，若持续 4100406 请优先排查超长系统提示/工具声明长度）' : '')
+        + '。'
+        + '本次返回不可重试 400，未自动重发、未切换账号、未轮换 qimei36、未触发风控冷却。'
+        + '若新会话仍报 4100406 且 ply/lsf 诊断无明显异常，可能是当前账号被上游限制了多工具调用（tools ≥ 3），建议尝试切换或更换其他账号。',
+      400,
+      '4100406',
+      'invalid_request',
+    )
   }
   if (code === 4100404) {
     /**
@@ -720,22 +1276,24 @@ function marvisFailure(
      * 2026-11-17 之后随机票会被直接拒绝，但即使使用原生 SDK 现签也可能因请求节奏、
      * 环境或组件版本被拦 —— 所以文案按**实际使用的来源**区分，而不是一律断言「组件缺失」。
      * 无论哪种来源，都不在这里换一种生成方式重发：那只会把服务端限制伪装成一次新请求。
+     * 文案点明 uskey 门禁与「换 IP 无效」的行为参考 hub@facc00fea20d1b09263df9f718d223dea9826b23
+     *（clean-room 按本仓出票现状改写；上游“本插件无法通过 / 该渠道不可用”结论不适用于本仓本地出票，未采纳）。
      */
     let cause: string
     if (ticket?.source === 'local') {
-      cause = '本次 uskey 由纯 JS 本地现签（504 字符，模式 auto），仍被拒绝：'
+      cause = '本次 uskey 由纯 JS 本地现签（504 字符，模式 auto），仍被 uskey 门禁拒绝：'
         + '可能是请求节奏或环境触发了设备风控，也可能是 qimei36 与当前设备不符。'
     } else if (ticket?.source === 'native') {
-      cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被拒绝：`
+      cause = `本次 uskey 由原生组件现签（目录 ${ticket.dir ?? '未知'}，模式 ${uskeyMode}），仍被 uskey 门禁拒绝：`
         + '官方 SDK 的 524 字符票自 2026-12-18 起已被上游弃用，请改用 auto 模式的纯 JS 本地现签。'
     } else {
       const problem = marvisBeaconProblem()
       cause = problem === ''
-        ? '本次 uskey 未被上游接受。'
-        : `设备指纹出票不可用（${problem}）。`
+        ? '本次 uskey 未通过上游 uskey 门禁。'
+        : `设备指纹出票不可用（${problem}），无法通过 uskey 门禁。`
     }
     throw new MarvisError(
-      `腾讯 Marvis 风控拦截（4100404）：${cause}换账号或重新登录无效；不会自动切换 uskey 生成方式重试。`,
+      `腾讯 Marvis 风控拦截（4100404，uskey 门禁）：${cause}换账号、换 IP 或重新登录无效；不会自动切换 uskey 生成方式重试。`,
       403,
       '4100404',
       'risk',
@@ -849,11 +1407,70 @@ export async function marvisChat(input: {
   /** 最近一次 send 实际拿到的票；4100404 的归因按它区分本地/原生。 */
   let lastTicket: MarvisUskeyTicket | undefined
   const baseMessages = serializeMarvisMessages(messages, system, images)
+  // 兼容保留显式 `always` 首行改写配置；`blocked` 自动重发已停用（4100406 改为不重试 400）。
   const forced = firstLine.mode === 'always'
-    ? rewriteFirstLineInMessages(baseMessages, firstLine.text)
-    : { messages: baseMessages, changed: false }
+    ? rewriteFirstLineInMessages(baseMessages, firstLine.text).messages
+    : baseMessages
+  // 可选首行改写（forced）保持在最前且语义不变；先把所有 system/developer 转成 user，
+  // 再对所有 user 消息做幂等 ply/lsf 打断，保证刚转出的 system/developer 与历史 user 都被覆盖。
+  const vctx = startVerboseRequest({ url: MARVIS_CHAT_URL, method: 'POST', headers: {}, uid: account.openid, channel: 'marvis' })
+  const skipStats: MarvisFilterSkipStats | undefined = vctx === undefined
+    ? undefined
+    : { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
+  const converted = convertMarvisSystemMessagesToUser(forced)
+  const skipBeforeUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  const sanitized = sanitizeMarvisUserFilter(converted.messages, skipStats)
+  const skipBeforeNonUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  // 非 user 自然语言安全区：assistant content/reasoning_content/tool_calls arguments 字符串叶子值、
+  // tool content 与工具 description；绝不碰 function.name / id / tool_call_id / JSON 键名与非字符串标量。
+  const nonUserSanitized = breakMarvisNonUserMessages(sanitized.messages, skipStats)
+  const finalMessages = nonUserSanitized.messages
+  const rawWireTools = normalizeMarvisTools(input.tools)
+  const skipBeforeTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  const toolsSanitized = breakMarvisNonUserToolDescriptions(rawWireTools, skipStats)
+  const skipAfterTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  const plyLsfSkippedByZone = {
+    system: 0, // system/developer 已转为 user，其豁免次数计入 user（与 plyLsfHitsByZone 同口径）
+    user: Math.max(0, skipBeforeNonUser - skipBeforeUser),
+    assistant: nonUserSanitized.skippedByZone.assistant,
+    tool: nonUserSanitized.skippedByZone.tool,
+    tools: Math.max(0, skipAfterTools - skipBeforeTools),
+  }
+  const wireTools = toolsSanitized.tools
+  const totalFilterBreaks = sanitized.breaks + nonUserSanitized.assistantBreaks + nonUserSanitized.toolBreaks + toolsSanitized.breaks
+  const plyLsfHitsByZone = {
+    system: 0, // system/developer 已在上方转为 user，其打断次数计入 user
+    user: sanitized.breaks,
+    assistant: nonUserSanitized.assistantBreaks,
+    tool: nonUserSanitized.toolBreaks,
+    tools: toolsSanitized.breaks,
+  }
+  const qimeiLength = marvisQimei36(account).length
+  const systemChars = forced.reduce((sum, message) => {
+    const role = message['role']
+    if (role !== 'system' && role !== 'developer') return sum
+    const content = message['content']
+    if (typeof content === 'string') return sum + content.length
+    if (Array.isArray(content)) {
+      return sum + content.reduce<number>((acc, block) => {
+        if (block === null || typeof block !== 'object') return acc
+        const text = (block as Record<string, unknown>)['text']
+        return typeof text === 'string' ? acc + text.length : acc
+      }, 0)
+    }
+    return sum
+  }, 0)
+  const diag: MarvisRequestDiagnostics = {
+    roleConversions: converted.converted,
+    filterBreaks: totalFilterBreaks,
+    qimeiLength,
+    systemChars,
+    toolsCount: wireTools === undefined ? 0 : wireTools.length,
+  }
+  const rawStats = vctx === undefined ? undefined : rawPlyLsfStatsOf(baseMessages, rawWireTools)
+  const plyLsfRawByZone = rawStats?.byZone
+  const plyLsfRawSubzones = rawStats?.subzones
   const body: Record<string, unknown> = { model, stream: true }
-  const wireTools = normalizeMarvisTools(input.tools)
   if (wireTools !== undefined) body['tools'] = wireTools
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
     body['temperature'] = input.temperature
@@ -864,6 +1481,56 @@ export async function marvisChat(input: {
   if (input.stop !== undefined && input.stop.length > 0) body['stop'] = [...input.stop]
   if (input.reasoningEffort !== undefined && input.reasoningEffort !== '') {
     body['reasoning_effort'] = input.reasoningEffort
+  }
+
+  let lastBodyChars = 0
+  const t0 = Date.now()
+  let headersAtMs = t0
+  let firstByteAtMs: number | undefined
+
+  const emitMarvisLog = (outcome: {
+    ok: boolean
+    status: number
+    businessCode?: number | undefined
+    contentType?: string | null | undefined
+    errorText?: string | undefined
+    ttftMs?: number | undefined
+  }): void => {
+    if (vctx === undefined || plyLsfRawByZone === undefined || skipStats === undefined) return
+    try {
+      const now = Date.now()
+      const ttftMs = Math.max(0, Math.round(outcome.ttftMs ?? (firstByteAtMs !== undefined ? firstByteAtMs - t0 : headersAtMs - t0)))
+      writeVerboseEntry({
+        event: 'marvis_chat',
+        requestId: vctx.requestId,
+        channel: 'marvis',
+        model: modelLabelForLog(model),
+        ...(vctx.uidHash === undefined ? {} : { uidHash: vctx.uidHash }),
+        method: vctx.method,
+        host: vctx.host,
+        path: vctx.path,
+        ok: outcome.ok,
+        status: Math.round(outcome.status),
+        ...(outcome.businessCode === undefined || !Number.isFinite(outcome.businessCode) ? {} : { businessCode: Math.round(outcome.businessCode) }),
+        contentType: outcome.contentType == null ? '' : redactForLog(outcome.contentType, 60),
+        ttftMs,
+        elapsedMs: Math.max(ttftMs, now - t0),
+        messagesCount: finalMessages.length,
+        systemChars,
+        toolsCount: diag.toolsCount,
+        stream: true,
+        bodyChars: lastBodyChars,
+        roleConvertedCount: diag.roleConversions,
+        plyLsfHitCount: diag.filterBreaks,
+        plyLsfHitsByZone,
+        qimei36State: { present: qimeiLength > 0, length: qimeiLength },
+        plyLsfRawByZone,
+        ...(plyLsfRawSubzones === undefined ? {} : { plyLsfRawSubzones }),
+        plyLsfSkippedByReason: { ...skipStats },
+        plyLsfSkippedByZone,
+        ...(outcome.errorText === undefined ? {} : { error: summarizeErrorBody(outcome.status, outcome.errorText) }),
+      })
+    } catch { /* logging must never affect a Marvis turn */ }
   }
 
   /**
@@ -884,24 +1551,35 @@ export async function marvisChat(input: {
         lastTicket = ticket
       },
     })
+    const payload = JSON.stringify({ ...body, messages: wire })
+    lastBodyChars = payload.length
     return fetch(MARVIS_CHAT_URL, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...body, messages: wire }),
+      body: payload,
       signal,
     })
   }
 
-  let response = await send(forced.messages)
-  let retriedFirstLine = false
-  /** 本轮是否已经往外吐过可见 delta —— 有的话就不能再换首行重发，否则用户会看到两遍半截话。 */
-  let emittedAny = false
+  let response: Response
+  try {
+    response = await send(finalMessages)
+    headersAtMs = Date.now()
+  } catch (error: unknown) {
+    emitMarvisLog({
+      ok: false,
+      status: 0,
+      errorText: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      ttftMs: Date.now() - t0,
+    })
+    throw error
+  }
 
   /**
    * 读完一次响应。
    *
-   * 抽成函数是因为 HTTP 200 的 SSE 正文里也可能出现错误帧；重发时必须从干净的累加器重新读，
-   * 不能接着上一次的 text / reasoning 往下写。
+   * HTTP 200 的 SSE 正文里也可能出现错误帧；遇到 4100406 直接交给 `marvisFailure`
+   * 抛不可重试 400，绝不换首行重发。
    */
   const runTurn = async (res: Response): Promise<MarvisResult> => {
     if (res.body === null) throw new MarvisError('上游没有返回内容', res.status)
@@ -915,6 +1593,7 @@ export async function marvisChat(input: {
     let buffer = ''
 
     for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      if (firstByteAtMs === undefined) firstByteAtMs = Date.now()
       buffer += decoder.decode(chunk, { stream: true })
       // SSE frames are separated by a blank line; a frame may be split across chunks.
       let boundary = buffer.indexOf('\n\n')
@@ -974,7 +1653,6 @@ export async function marvisChat(input: {
             const d = delta as Record<string, unknown>
             const piece = typeof d['content'] === 'string' ? d['content'] : ''
             if (piece !== '') {
-              emittedAny = true
               text += piece
               onDelta?.({ type: 'text', text: piece })
             }
@@ -988,7 +1666,6 @@ export async function marvisChat(input: {
               ? d['reasoning_content']
               : typeof d['reasoning'] === 'string' ? d['reasoning'] : ''
             if (thought !== '') {
-              emittedAny = true
               reasoning += thought
               onDelta?.({ type: 'reasoning', text: thought })
             }
@@ -1008,7 +1685,6 @@ export async function marvisChat(input: {
                 const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
                   ? tc['index']
                   : 0
-                emittedAny = true
                 onDelta?.({
                   type: 'tool-call-delta',
                   index: slot,
@@ -1033,47 +1709,44 @@ export async function marvisChat(input: {
     }
   }
 
-  for (;;) {
-    if (!response.ok) {
-      const text = await response.text().catch(() => '')
-      const code = bizCodeOf(text)
-      /**
-       * 只给 `4100406`（非法请求 / 内容过滤）一次兜底重发，且只在 `blocked` 模式下、还没重发过。
-       *
-       * `4100404` 是 uskey 被拒 —— 换首行对它没有任何作用，所以这个分支绝不能碰它。
-       * `always` 模式首屏已经是替换后的文本，再发一次还是同一句，属于白打一次请求。
-       */
-      if (code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine) {
-        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
-        if (rewritten.changed) {
-          response = await send(rewritten.messages)
-          retriedFirstLine = true
-          continue
-        }
-      }
-      marvisFailure(response.status, text, code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
-    }
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    const businessCode = bizCodeOf(text)
+    emitMarvisLog({
+      ok: false,
+      status: response.status,
+      ...(businessCode === undefined ? {} : { businessCode }),
+      contentType: response.headers.get('content-type'),
+      errorText: text !== '' ? text : `HTTP ${String(response.status)}`,
+      ttftMs: headersAtMs - t0,
+    })
+    marvisFailure(response.status, text, businessCode, diag, lastTicket, uskeyMode)
+  }
 
-    try {
-      return await runTurn(response)
-    } catch (error: unknown) {
-      if (!(error instanceof MarvisStreamError)) throw error
-      /**
-       * 流内错误帧：HTTP 已经是 200，但上游在正文里拒绝了这一轮。
-       *
-       * 4100406 在「还没吐过任何 delta」时也值得换首行重发一次；一旦已经吐出内容，重发会让
-       * 用户看到两遍半截话，所以只归因、不重发。4100404 / 4100403 从不重发。
-       */
-      if (error.code === 4100406 && firstLine.mode === 'blocked' && !retriedFirstLine && !emittedAny) {
-        const rewritten = rewriteFirstLineInMessages(baseMessages, firstLine.text)
-        if (rewritten.changed) {
-          response = await send(rewritten.messages)
-          retriedFirstLine = true
-          continue
-        }
-      }
-      marvisFailure(error.status, error.body, error.code, firstLine.mode, retriedFirstLine, lastTicket, uskeyMode)
+  try {
+    const result = await runTurn(response)
+    emitMarvisLog({ ok: true, status: response.status, businessCode: 0, contentType: response.headers.get('content-type') })
+    return result
+  } catch (error: unknown) {
+    if (error instanceof MarvisStreamError) {
+      const streamCode = error.code ?? bizCodeOf(error.body)
+      emitMarvisLog({
+        ok: false,
+        status: error.status,
+        ...(streamCode === undefined ? {} : { businessCode: streamCode }),
+        contentType: response.headers.get('content-type'),
+        errorText: error.body !== '' ? error.body : error.message,
+      })
+      // 流内错误帧：HTTP 已是 200，但业务码仍按同一套归因映射（4100406 → 不可重试 400）。
+      marvisFailure(error.status, error.body, error.code, diag, lastTicket, uskeyMode)
     }
+    emitMarvisLog({
+      ok: false,
+      status: response.status,
+      contentType: response.headers.get('content-type'),
+      errorText: error instanceof Error ? error.message : String(error),
+    })
+    throw error
   }
 }
 

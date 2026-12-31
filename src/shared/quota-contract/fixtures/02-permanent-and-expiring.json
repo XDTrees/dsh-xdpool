@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "bridgeVersion": "0.1.0-fixture",
+  "generatedAt": "2026-12-30T08:00:00.000Z",
+  "snapshotId": "c3e2128f30fc3187c38367526ac1f3640728607d5ea6e563e4597e2c53781f37",
+  "source": {
+    "mode": "fixture",
+    "fetchedAt": "2026-12-30T08:00:00.000Z",
+    "lastGoodAt": "2026-12-30T08:00:00.000Z",
+    "stale": false
+  },
+  "capabilities": {
+    "supportsCheckin": false,
+    "supportsPerAccountCheckin": false,
+    "supportsRefresh": true
+  },
+  "groups": [
+    {
+      "id": "demo-credits",
+      "title": "示例积分渠道",
+      "providerId": "demo-credits",
+      "status": "ok",
+      "metrics": [
+        {
+          "id": "w-0-2-credits",
+          "label": "元旦临期包",
+          "value": 400,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 400,
+            "limit": 800,
+            "remaining": 400,
+            "percent": 50
+          },
+          "expiryKind": "expiring",
+          "expiresAt": "2027-01-05T00:00:00.000Z",
+          "badge": {
+            "label": "临期",
+            "tone": "warn"
+          }
+        },
+        {
+          "id": "w-0-0-credits",
+          "label": "永久加油包",
+          "value": 1500,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 500,
+            "limit": 2000,
+            "remaining": 1500,
+            "percent": 75
+          },
+          "expiryKind": "permanent",
+          "expiresAt": null,
+          "badge": {
+            "label": "永久有效",
+            "tone": "good"
+          }
+        },
+        {
+          "id": "w-0-1-credits",
+          "label": "无到期日赠送积分",
+          "value": 90,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 210,
+            "limit": 300,
+            "remaining": 90,
+            "percent": 30
+          },
+          "expiryKind": "unknown",
+          "expiresAt": null,
+          "badge": {
+            "label": "到期未知",
+            "tone": "default"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "refresh",
+          "label": "刷新额度",
+          "scope": "group"
+        }
+      ],
+      "accounts": [
+        {
+          "id": "demo-credits-0",
+          "label": "示例积分渠道",
+          "checkinState": "unknown"
+        }
+      ]
+    }
+  ]
+}

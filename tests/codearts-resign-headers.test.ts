@@ -1,86 +1,114 @@
 /**
- * The CodeArts resign headers the signed-request gateway wants.
- *
- * CodeArts signs every chat completion with SDK-HMAC-SHA256, and the signature
- * covers the request BODY. billion-context sits in front of it inside DSH and
- * compresses context, which necessarily rewrites the body — and a rewritten body
- * invalidates the signature. bili has no credential for this scheme, so it takes
- * its `compress-or-refuse` exit and answers the request locally with
- * `403 {"code":"bili_resign_unavailable"}`. The pack only sees a 403, and
- * `httpErrorCode()` maps every 403 to `AUTH`, so it surfaces as "API 密钥无效"
- * even though the credential is perfectly valid.
- *
- * Handing bili the three signing inputs lets it re-sign after compressing, which
- * is what keeps the link compressed.
- *
- * Two things are pinned here that are easy to get wrong:
- *
- * 1. The headers must be set AFTER `signRequestHuawei` and BEFORE the fetch. The
- *    Huawei signature is computed over a fixed header set that does not include
- *    them, so adding them earlier would either be overwritten by the signed map
- *    or (worse) silently change what gets signed.
- * 2. They are OFF unless explicitly enabled. billion-context is an
- *    `optionalDependency`: when it is absent these headers reach the upstream
- *    verbatim, with `secret_access_key` inside (base64, trivially decodable).
- *    bili does strip both headers and re-sign with its own credential when it is
- *    present — verified against a local echo upstream — but the switch must not
- *    depend on that, and bili's in-process native client builds its own
- *    `resignExtra` regardless of what the pack sends.
- *
- * `pack.js` is a build artifact of another repository (`vendor/channel-pack/src`
- * is not even tracked here), so it cannot be imported and driven; a source
- * assertion is the only check that survives the next pack refresh. It fails
- * loudly if a pack update drops the patch — the same shape as the 11128
- * coverage assertions in `tests/chat-identity-headers.test.ts`.
+ * CodeArts optional re-sign headers for billion-context (x-bili-resign / x-bili-resign-credential).
+ * Tests TS source window in llm-adapter.ts plus real wire headers via CodeArtsAdapter.stream.
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { CodeArtsAdapter } from '../vendor/channel-pack/src/llm-adapter.ts'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+const pack = readFileSync(new URL('../vendor/channel-pack/src/llm-adapter.ts', import.meta.url), 'utf8')
 
-/** The CodeArts adapter's chat loop, bounded by anchors unique to it. */
 function codeArtsChatWindow(): string {
-  // The anchor moved when the benefit header was retired (issue #150): the loop now sets
-  // `extraSignedHeaders` to undefined, so the line is found by the plain assignment.
-  const started = pack.indexOf('const extraSignedHeaders = void 0')
+  const started = pack.indexOf('const extraSignedHeaders')
   expect(started).toBeGreaterThan(-1)
   const fetched = pack.indexOf('response = await this.fetchImpl(url, {', started)
   expect(fetched).toBeGreaterThan(started)
   return pack.slice(started, fetched)
 }
 
-describe('the vendored pack can hand billion-context a re-sign credential', () => {
+const CA_WIRE_CRED = {
+  access_key_id: 'AK_TEST',
+  secret_access_key: 'SK_TEST',
+  security_token: 'ST_TEST',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+}
+
+async function runCodeArtsWire(opts: {
+  model?: string
+  maxTokens?: number
+  extraOptions?: Record<string, unknown>
+} = {}): Promise<{ headers: Record<string, string>; body: Record<string, unknown>; error: unknown }> {
+  let capturedHeaders: Record<string, string> = {}
+  let capturedBody: Record<string, unknown> = {}
+  const sse = 'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    'data: [DONE]\n\n'
+  const fetchImpl = async (_url: string | URL, init?: RequestInit): Promise<Response> => {
+    const h = new Headers(init?.headers)
+    capturedHeaders = Object.fromEntries(Array.from(h.entries()).map(([k, v]) => [k.toLowerCase(), v]))
+    capturedBody = JSON.parse(String(init?.body ?? '{}'))
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  const adapter = new CodeArtsAdapter({
+    credentialRef: 'CODEARTS_TEST',
+    resolveCredential: async () => CA_WIRE_CRED,
+    refresh: async () => {},
+    fetchImpl,
+    ...(opts.extraOptions ?? {}),
+  } as never)
+  ;(adapter as unknown as { remoteModels: unknown[] }).remoteModels = []
+  let error: unknown
+  try {
+    const gen = adapter.stream({
+      model: opts.model ?? 'glm-5.2',
+      messages: [{ role: 'user', content: 'hi' }],
+      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+    } as unknown as GenerateOptions)
+    for await (const _chunk of gen) { void _chunk }
+  } catch (err) {
+    error = err
+  }
+  return { headers: capturedHeaders, body: capturedBody, error }
+}
+
+describe('the vendored TS source can hand billion-context a re-sign credential', () => {
   it('sets both resign headers by name', () => {
     const window = codeArtsChatWindow()
-    expect(window).toContain('headers.set("x-bili-resign", "sdk-hmac-sha256")')
+    expect(window).toContain("headers.set('x-bili-resign', 'sdk-hmac-sha256')")
     expect(window).toContain('headers.set(')
-    expect(window).toContain('"x-bili-resign-credential"')
+    expect(window).toContain("'x-bili-resign-credential'")
   })
 
   it('sends the three fields decodeApigCredential reads', () => {
-    // bili's decodeApigCredential() parses base64 JSON and reads exactly `ak`,
-    // `sk` and `token` (token defaulting to ""). Any other spelling silently
-    // decodes to undefined and the refusal comes straight back.
     const window = codeArtsChatWindow()
     expect(window).toContain('ak: credential.access_key_id')
     expect(window).toContain('sk: credential.secret_access_key')
     expect(window).toContain('token: credential.security_token')
-    expect(window).toContain('"base64"')
+    expect(window).toContain("'base64'")
   })
 
   it('sets them after the signature is computed, not before', () => {
-    // Signing happens first; the resign headers are added to the outgoing
-    // Headers object afterwards, so they are never part of the signed set.
     const window = codeArtsChatWindow()
     const signed = window.indexOf('const signed = await signRequestHuawei(')
-    const stamped = window.indexOf('headers.set("x-bili-resign"')
+    const stamped = window.indexOf("headers.set('x-bili-resign'")
     expect(signed).toBeGreaterThan(-1)
     expect(stamped).toBeGreaterThan(signed)
   })
 
-  it('stays off unless explicitly enabled', () => {
-    // Default-off is the safety property, not a style choice: without bili
-    // stripping the header, the credential reaches the upstream.
+  it('stays off unless explicitly enabled (and keeps source tag)', () => {
     expect(codeArtsChatWindow()).toContain('if (this.options.codeartsResignHeaders === true)')
+    expect(pack).toContain('[xdpool-migrated: codearts-resign-headers]')
+  })
+
+  it('wire: default off sends no bili/benefit headers, explicit true sends correct ak/sk/token payload', async () => {
+    for (const opts of [{}, { codeartsResignHeaders: false }]) {
+      const off = await runCodeArtsWire({ extraOptions: opts })
+      expect(off.error).toBeUndefined()
+      expect(off.headers['user-agent']).toBe('CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)')
+      expect(off.headers['x-bili-resign']).toBeUndefined()
+      expect(off.headers['x-bili-resign-credential']).toBeUndefined()
+      expect(off.headers['maas_type']).toBeUndefined()
+      expect(Object.keys(off.headers).some(k => /benefit/iu.test(k))).toBe(false)
+    }
+
+    const on = await runCodeArtsWire({ extraOptions: { codeartsResignHeaders: true } })
+    expect(on.error).toBeUndefined()
+    expect(on.headers['user-agent']).toBe('CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)')
+    expect(on.headers['x-bili-resign']).toBe('sdk-hmac-sha256')
+    const payload = JSON.parse(Buffer.from(on.headers['x-bili-resign-credential']!, 'base64').toString('utf8'))
+    expect(payload).toEqual({ ak: 'AK_TEST', sk: 'SK_TEST', token: 'ST_TEST' })
+    expect(on.headers['maas_type']).toBeUndefined()
+    expect(Object.keys(on.headers).some(k => /benefit/iu.test(k))).toBe(false)
   })
 })

@@ -660,8 +660,7 @@ describe('the free lane transport', () => {
             'data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":2}}',
             'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
             'data: [DONE]',
-            '',
-          ].join('\n'),
+          ].join('\n\n') + '\n\n',
         },
       },
       async requestLog => {
@@ -734,8 +733,7 @@ describe('the free lane transport', () => {
             'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell","arguments":"{}"}}]}}]}',
             'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
             'data: [DONE]',
-            '',
-          ].join('\n'),
+          ].join('\n\n') + '\n\n',
         },
       },
       async () => {
@@ -779,8 +777,7 @@ describe('the free lane transport', () => {
             'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]}}]}',
             'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}',
             'data: [DONE]',
-            '',
-          ].join('\n'),
+          ].join('\n\n') + '\n\n',
         },
       },
       async () => {

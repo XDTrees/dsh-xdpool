@@ -329,6 +329,43 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
     process.env['DSH_HOME'] = w.dsh
     process.env['DSH_PROFILE_DIR'] = w.profile
     delete process.env['DSH_CHANNEL_PACK_STATE_DIR']
+    write(join(w.profile, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+  }
+
+  function tarHeader(name: string, size: number): Buffer {
+    const header = Buffer.alloc(512, 0)
+    header.write(name.slice(0, 100), 0, 'utf8')
+    header.write('0000644\0', 100, 'ascii')
+    header.write('0000000\0', 108, 'ascii')
+    header.write('0000000\0', 116, 'ascii')
+    header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 'ascii')
+    header.write(`${Math.floor(Date.now() / 1000).toString(8).padStart(11, '0')}\0`, 136, 'ascii')
+    header.write('        ', 148, 'ascii')
+    header.write('0', 156, 'ascii')
+    header.write('ustar\0', 257, 'ascii')
+    header.write('00', 263, 'ascii')
+    let sum = 0
+    for (let i = 0; i < 512; i += 1) sum += header[i]!
+    header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii')
+    return header
+  }
+
+  function fixtureTarGz(targetVersion: string, rootPrefix = 'package'): Buffer {
+    const files: Array<[string, string]> = [
+      [`${rootPrefix}/package.json`, JSON.stringify({ name: 'dsh-xdpool', version: targetVersion })],
+      [`${rootPrefix}/lib/index.js`, `// built index for ${targetVersion}\n`],
+      [`${rootPrefix}/lib/client.js`, `// built client for ${targetVersion}\n`],
+      [`${rootPrefix}/lib/index.d.ts`, 'export {}\n'],
+    ]
+    const parts: Buffer[] = []
+    for (const [name, text] of files) {
+      const data = Buffer.from(text, 'utf8')
+      parts.push(tarHeader(name, data.length), data)
+      const pad = (512 - (data.length % 512)) % 512
+      if (pad > 0) parts.push(Buffer.alloc(pad, 0))
+    }
+    parts.push(Buffer.alloc(1024, 0))
+    return gzipSync(Buffer.concat(parts))
   }
 
   function serve(body: Uint8Array | string, status = 200): void {
@@ -338,7 +375,7 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
   it('成功时四步都打勾，返回备份目录和旧版本号，package.json 指向新包', async () => {
     const w = world()
     point(w)
-    serve(gzipSync(Buffer.from('fake tarball')))
+    serve(fixtureTarGz(version))
     const result = await installVersion(version)
     expect(result.ok, result.error).toBe(true)
     expect(result.restartRequired).toBe(true)
@@ -372,7 +409,7 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
     point(w)
     write(join(w.data, 'pre-update'), 'not a directory')
     const before = readFileSync(join(w.profile, 'package.json'), 'utf8')
-    serve(gzipSync(Buffer.from('fake tarball')))
+    serve(fixtureTarGz(version))
     const result = await installVersion(version)
     expect(result.ok).toBe(false)
     expect(result.restartRequired).toBe(false)
@@ -420,7 +457,7 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
     const w = world()
     point(w)
     writeFileSync(join(w.profile, 'package.json'), JSON.stringify({ dependencies: { other: '1' } }), 'utf8')
-    serve(gzipSync(Buffer.from('fake tarball')))
+    serve(fixtureTarGz(version))
     const result = await installVersion(version)
     expect(result.ok).toBe(false)
     expect(result.error).toContain('没有 dsh-xdpool')
@@ -433,7 +470,7 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
     point(w)
     let last = ''
     for (let round = 0; round < 7; round += 1) {
-      serve(gzipSync(Buffer.from(`fake tarball ${String(round)}`)))
+      serve(fixtureTarGz(version, round % 2 === 0 ? 'package' : `dsh-xdpool-${'abcdef0123456789abcdef0123456789abcdef01'}`))
       const result = await installVersion(version)
       expect(result.ok, result.error).toBe(true)
       last = result.backupPath ?? ''
@@ -443,5 +480,13 @@ describe('installVersion：下载 → 校验 → 备份 → 写入', () => {
     expect(left.map(name => join(w.data, 'pre-update', name))).toContain(last)
   })
 
-  setSyncImplementationForTest(async () => ({ ok: true, detail: 'test stub' }))
+  setSyncImplementationForTest(async (profile) => {
+    const installed = join(profile, 'node_modules', 'dsh-xdpool')
+    mkdirSync(join(installed, 'lib'), { recursive: true })
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({ name: 'dsh-xdpool', version }), 'utf8')
+    writeFileSync(join(installed, 'lib', 'index.js'), `// installed ${version}\n`, 'utf8')
+    writeFileSync(join(installed, 'lib', 'client.js'), `// client ${version}\n`, 'utf8')
+    writeFileSync(join(profile, 'pnpm-lock.yaml'), `lockfileVersion: '9.0'\n# synced ${version}\n`, 'utf8')
+    return { ok: true, detail: 'test stub' }
+  })
 })

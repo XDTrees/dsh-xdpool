@@ -44,6 +44,7 @@ jobs:
       # 版本范围，进而撞上 @deepseek-ai/dsh-* 预发布版的
       # ERR_PNPM_NO_MATCHING_VERSION。用环境变量把配置喂给所有子进程，
       # 自动 install 才会和上面那次显式 install 用同一套设置。
+      pnpm_config_auto_install_peers: 'false'
       npm_config_auto_install_peers: 'false'
       npm_config_registry: 'https://registry.npmjs.org'
     steps:

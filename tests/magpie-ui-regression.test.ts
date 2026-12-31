@@ -7,9 +7,11 @@ const qcSrc = readFileSync(new URL('../src/client/QuotaCenter.tsx', import.meta.
 const hookSrc = readFileSync(new URL('../src/client/useQuotaCenter.ts', import.meta.url), 'utf8')
 const pageSrc = readFileSync(new URL('../src/client/page.tsx', import.meta.url), 'utf8')
 const modeSrc = readFileSync(new URL('../src/backend/magpie-mode.ts', import.meta.url), 'utf8')
+const coreSrc = readFileSync(new URL('../src/backend/bridge-core-controller.ts', import.meta.url), 'utf8')
 const settingsSrc = readFileSync(new URL('../src/client/BackupPanel.tsx', import.meta.url), 'utf8')
 const shellSrc = readFileSync(new URL('../src/client/shell.tsx', import.meta.url), 'utf8')
 const poolCardSrc = readFileSync(new URL('../src/client/PoolCard.tsx', import.meta.url), 'utf8')
+const storeSrc = readFileSync(new URL('../src/client/bridge-snapshot-store.ts', import.meta.url), 'utf8')
 const magpieEntrySrc = readFileSync(new URL('../src/client/magpie-entry.ts', import.meta.url), 'utf8')
 
 describe('Magpie × XDPool UI regressions', () => {
@@ -28,18 +30,20 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(dotSrc).not.toContain('3455')
     expect(cardSrc).toContain('resolveMagpieManageUrl')
     expect(dotSrc).toContain('resolveMagpieManageUrl')
-    expect(modeSrc).toContain('manageUrl: controlUrl')
+    expect(coreSrc).toContain('manageUrl: controlUrl')
   })
 
   it('keeps MagpieModePanel loading/offline intact and moves entry switches to Settings', () => {
     expect(cardSrc).toContain('正在检测运行模式')
     expect(cardSrc).toContain('Magpie 当前离线')
-    expect(cardSrc).toContain('?refresh=1')
+    // Live refresh is driven through BridgeSnapshotStore (`?refresh=1` lives in store).
+    expect(cardSrc).toContain('store.refresh({ live: true')
+    expect(storeSrc).toContain('?refresh=1')
     // 外壳杂项已收进设置页；Magpie 模式不再单独维护第二套开关。
     expect(cardSrc).not.toContain('SIDEBAR_ROW_FIELD')
     expect(settingsSrc).toContain('sidebarRowTitle')
     expect(settingsSrc).toContain('xdpool-quota-indicator-toggle')
-    expect(modeSrc).toContain("searchParams.get('refresh') === '1'")
+    expect(coreSrc).toContain("searchParams.get('refresh') === '1'")
   })
 
   it('opens MagpieAwareCreditDot popover upward from the bottom composer dock', () => {
@@ -47,18 +51,30 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(dotSrc).toContain('above >= margin ? above')
   })
 
-  it('exposes multi-tab management console and real CLI-backed actions in Magpie mode', () => {
-    expect(cardSrc).toContain('POOL_MAGPIE_PROVIDERS_PATH')
-    expect(cardSrc).toContain('POOL_MAGPIE_GROUPS_PATH')
-    expect(cardSrc).toContain('POOL_MAGPIE_ACTION_PATH')
-    expect(cardSrc).toContain('POOL_MAGPIE_MIGRATION_PLAN_PATH')
+  it('exposes multi-tab management console without retired-route 404 fetches in Magpie mode (P1 #7)', () => {
+    // Retired Bridge v0.3 endpoints (previously 404 loops) are NEVER referenced by the card.
+    expect(cardSrc).not.toContain('POOL_MAGPIE_PROVIDERS_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_GROUPS_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_MIGRATION_PLAN_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_CATALOG_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_PROVIDER_MODELS_PATH')
+    // Live bridge routes that DO exist remain wired.
+    expect(cardSrc).toContain('POOL_MAGPIE_PAIR_START_PATH')
+    expect(cardSrc).toContain('POOL_MAGPIE_PAIR_STATUS_PATH')
+    expect(cardSrc).toContain('POOL_MAGPIE_UNPAIR_PATH')
+    expect(cardSrc).toContain('runCheckin')
+    // Action identifiers kept in the UI for local handling/feedback.
     expect(cardSrc).toContain("id: 'provider.toggle'")
     expect(cardSrc).toContain("id: 'group.routing'")
     expect(cardSrc).toContain("id: 'accounts.checkin'")
-    expect(modeSrc).toContain('POOL_MAGPIE_PROVIDERS_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_GROUPS_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_ACTION_PATH')
-    expect(modeSrc).toContain('POOL_MAGPIE_MIGRATION_PLAN_PATH')
+    // P2: dangerous admin/proxy routes are NEVER registered by the model lane or root bridge core.
+    expect(modeSrc).not.toContain('POOL_MAGPIE_PROVIDERS_PATH')
+    expect(modeSrc).not.toContain('POOL_MAGPIE_GROUPS_PATH')
+    expect(modeSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(coreSrc).not.toContain('POOL_MAGPIE_GATEWAY_KEYS_PATH')
+    expect(coreSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(coreSrc).toContain('POOL_MAGPIE_SNAPSHOT_PATH')
   })
 
   it('distinguishes XDPool Bridge from Magpie native app and includes 3-level hierarchy, privacy toggle, model test, and visual routing', () => {
@@ -69,8 +85,11 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(dotSrc).not.toContain('在 Magpie 中管理')
     expect(hookSrc).toContain('buildChannelHierarchy')
     expect(cardSrc).toContain('xdpool-privacy-toggle')
-    expect(cardSrc).toContain('POOL_MAGPIE_PROVIDER_MODELS_PATH')
-    expect(cardSrc).toContain("id: 'provider.model.test'")
+    // Online model test / provider model route is retired in Bridge v0.3: local explanation only, no request.
+    expect(cardSrc).not.toContain('POOL_MAGPIE_PROVIDER_MODELS_PATH')
+    expect(cardSrc).not.toContain('POOL_MAGPIE_ACTION_PATH')
+    expect(cardSrc).not.toContain("id: 'provider.model.test'")
+    expect(cardSrc).toContain('runExactModelTest')
     expect(cardSrc).toContain('路由可视化与策略控制')
     expect(qcSrc).toContain('Magpie 用量统计')
     expect(cardSrc).toContain('只读 Dry-Run 迁移预检')
@@ -120,7 +139,9 @@ describe('Magpie × XDPool UI regressions', () => {
     expect(cardSrc).toContain('Magpie 模式')
     expect(cardSrc).toContain('Local 模式')
     expect(cardSrc).toContain('switchRunMode')
-    expect(dotSrc).toContain('XDPOOL_MODE_CHANGED_EVENT')
+    expect(dotSrc).toContain('useBridgeSnapshotStore')
+    expect(dotSrc).not.toContain('probeMagpieStatus(')
+    expect(storeSrc).toContain('XDPOOL_MODE_CHANGED_EVENT')
     // 入口显隐由设置页的开关决定，默认关闭
     expect(settingsSrc).toContain('xdpool-magpie-entry-toggle')
     expect(magpieEntrySrc).toContain("MAGPIE_ENTRY_FIELD = 'magpieEntry'")

@@ -2,96 +2,112 @@
  * CodeArts tops out at 65536 output tokens, and it enforces that with an
  * HTTP-200 SSE error frame rather than a 4xx.
  *
- * `max_tokens: options.maxTokens ?? 65536` looks like a default but behaves like
- * "whatever the caller says", and the host does say: the model catalog carries
- * `maxTokens: 384000` for providers whose ceiling really is 384000
- * (deepseek-v4-pro, fireworks, huggingface...). When CodeArts is the provider and
- * the resolved model does not advertise a ceiling of its own, that 384000 goes
- * out verbatim and Huawei answers
- * `HTTP 200` + `data.error_code: "InferHub.4001.200"` + "The request param is
- * invalid, Please check it", which `httpErrorCode()`/`classifyUpstreamError()`
- * turn into an opaque INVALID_REQUEST (or, via the 403 path, "API 密钥无效").
- * A brand-new session sending "你好" fails, which points the finger at the key.
- *
- * Measured against a live endpoint on 2026-10-25 with the failing session's exact
- * system/user prompts and all 133 tools:
- *
- *   max_tokens=384000 -> HTTP 200, SSE error frame InferHub.4001.200, empty reply
- *   max_tokens=131072 -> HTTP 200, empty stream
- *   max_tokens=65536  -> normal streaming reply
- *
- * TRAE and Cline already treat their ceilings the same way
- * (`clampTraeMaxTokens`, `clampClineMaxTokens`) and both also publish the value
- * through `resolved.defaultMaxTokens`, which `catalogFactsFor()` forwards as
- * `fact.maxTokens` so the host can size its own budget. CodeArts did neither.
- *
- * `pack.js` is a build artifact of another repository (`vendor/channel-pack/src`
- * is not even tracked here), so it cannot be imported and driven; source
- * assertions are the only checks that survive the next pack refresh. Same shape
- * as `tests/codearts-resign-headers.test.ts`.
+ * Tests both the migrated TS source in llm-adapter.ts and real wire requests
+ * driven through CodeArtsAdapter.stream with an injected local fetchImpl.
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { CODEARTS_MAX_OUTPUT_TOKENS, CodeArtsAdapter } from '../vendor/channel-pack/src/llm-adapter.ts'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+const pack = readFileSync(new URL('../vendor/channel-pack/src/llm-adapter.ts', import.meta.url), 'utf8')
 
-const ADAPTER_DECL = 'var CodeArtsAdapter = class extends LlmAdapter {'
+const ADAPTER_DECL = 'export class CodeArtsAdapter extends LlmAdapter'
 
-/**
- * The whole CodeArtsAdapter, bounded by the next adapter subclass.
- *
- * The bound has to allow the numeric suffix the bundler appends
- * (`LlmAdapter3`, `LlmAdapter4`, ... per import binding), and it must start
- * searching past this declaration's own header, otherwise the anchor matches the
- * very class it is meant to bound and the window collapses to 21 characters.
- */
 function codeArtsAdapterWindow(): string {
   const started = pack.indexOf(ADAPTER_DECL)
   expect(started).toBeGreaterThan(-1)
-  const rest = pack.slice(started + ADAPTER_DECL.length)
-  const nextAdapter = rest.search(/var \w+ = class extends LlmAdapter\d* \{/)
-  expect(nextAdapter).toBeGreaterThan(-1)
-  return rest.slice(0, nextAdapter)
+  const end = pack.indexOf('function registerCodeArtsLlm(', started)
+  expect(end).toBeGreaterThan(started)
+  return pack.slice(started, end)
+}
+
+const CA_WIRE_CRED = {
+  access_key_id: 'AK_TEST',
+  secret_access_key: 'SK_TEST',
+  security_token: 'ST_TEST',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+}
+
+async function runCodeArtsWire(opts: {
+  model?: string
+  maxTokens?: number
+  extraOptions?: Record<string, unknown>
+} = {}): Promise<{ headers: Record<string, string>; body: Record<string, unknown>; error: unknown }> {
+  let capturedHeaders: Record<string, string> = {}
+  let capturedBody: Record<string, unknown> = {}
+  const sse = 'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    'data: [DONE]\n\n'
+  const fetchImpl = async (_url: string | URL, init?: RequestInit): Promise<Response> => {
+    const h = new Headers(init?.headers)
+    capturedHeaders = Object.fromEntries(Array.from(h.entries()).map(([k, v]) => [k.toLowerCase(), v]))
+    capturedBody = JSON.parse(String(init?.body ?? '{}'))
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  const adapter = new CodeArtsAdapter({
+    credentialRef: 'CODEARTS_TEST',
+    resolveCredential: async () => CA_WIRE_CRED,
+    refresh: async () => {},
+    fetchImpl,
+    ...(opts.extraOptions ?? {}),
+  } as never)
+  ;(adapter as unknown as { remoteModels: unknown[] }).remoteModels = []
+  let error: unknown
+  try {
+    const gen = adapter.stream({
+      model: opts.model ?? 'glm-5.2',
+      messages: [{ role: 'user', content: 'hi' }],
+      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+    } as unknown as GenerateOptions)
+    for await (const _chunk of gen) { void _chunk }
+  } catch (err) {
+    error = err
+  }
+  return { headers: capturedHeaders, body: capturedBody, error }
 }
 
 describe('the CodeArts adapter keeps its output ceiling at 65536', () => {
   it('declares the ceiling once, as a named constant', () => {
-    // A magic number repeated in three places drifts; the constant is what the
-    // model listing, the model facts and the wire request all share. It sits at
-    // module scope just above the class, so this one is asserted against the
-    // whole pack rather than the adapter window below.
-    const decl = 'var CODEARTS_MAX_OUTPUT_TOKENS = 65536;'
+    expect(CODEARTS_MAX_OUTPUT_TOKENS).toBe(65536)
+    const decl = 'CODEARTS_MAX_OUTPUT_TOKENS = 65536'
     expect(pack.split(decl).length - 1).toBe(1)
   })
 
   it('advertises the ceiling on every model it lists', () => {
-    // listModels() feeds the host's model catalog; without maxTokens here the
-    // host has no reason to cap its own 384000.
     const adapter = codeArtsAdapterWindow()
     expect(adapter.includes('maxTokens: Math.min(m.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS),')).toBe(true)
   })
 
   it('reports the ceiling through resolveModel, where the host reads facts', () => {
-    // catalogFactsFor() only forwards `fact.maxTokens` when
-    // `resolved.defaultMaxTokens` is a positive safe integer.
     const adapter = codeArtsAdapterWindow()
     expect(adapter.includes('defaultMaxTokens: Math.min(remoteModel?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS)')).toBe(true)
   })
 
   it('clamps the final wire request instead of trusting the caller', () => {
-    // This is the actual regression: `options.maxTokens ?? 65536` forwards a
-    // caller-supplied 384000 untouched.
     const adapter = codeArtsAdapterWindow()
     expect(adapter.includes('max_tokens: Math.min(options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS, CODEARTS_MAX_OUTPUT_TOKENS, this.remoteModels?.find((m) => m.id === options.model)?.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS),')).toBe(true)
     expect(adapter).not.toContain('max_tokens: options.maxTokens ?? 65536,')
   })
 
   it('still honours a caller that asks for less than the ceiling', () => {
-    // A clamp, not an override: hosts legitimately lower max_tokens for short
-    // turns, and Math.min keeps that intact. A plain assignment would not.
     const adapter = codeArtsAdapterWindow()
     const wire = adapter.indexOf('max_tokens: Math.min(')
     expect(wire).toBeGreaterThan(-1)
     expect(adapter.slice(wire, wire + 140)).toContain('options.maxTokens ?? CODEARTS_MAX_OUTPUT_TOKENS')
+  })
+
+  it('sends clamped max_tokens on real wire requests (384000 -> 65536, 1024 -> 1024, default -> 65536)', async () => {
+    const big = await runCodeArtsWire({ maxTokens: 384000 })
+    expect(big.error).toBeUndefined()
+    expect(big.body['max_tokens']).toBe(65536)
+
+    const small = await runCodeArtsWire({ maxTokens: 1024 })
+    expect(small.error).toBeUndefined()
+    expect(small.body['max_tokens']).toBe(1024)
+
+    const omitted = await runCodeArtsWire({})
+    expect(omitted.error).toBeUndefined()
+    expect(omitted.body['max_tokens']).toBe(65536)
   })
 })

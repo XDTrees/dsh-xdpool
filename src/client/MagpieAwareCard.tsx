@@ -19,24 +19,19 @@ import { PoolShell } from './shell.tsx'
 import { POOL_CARD_AVATAR } from './avatar.ts'
 import { POOL_VERSION } from '../version.ts'
 import { copyText } from './clipboard.ts'
-import { switchRunMode, XDPOOL_MODE_CHANGED_EVENT } from './mode-switch.ts'
+import { switchRunMode } from './mode-switch.ts'
 import { displayAuthSummary } from './privacy-mask.ts'
 import { useQuotaCenter } from './useQuotaCenter.ts'
 import { QuotaCenter } from './QuotaCenter.tsx'
 import { withRouteNotMountedHintFromText } from './http-hint.ts'
 import { isMagpieRouteGroupId, MAGPIE_ROUTE_GROUP_LABEL } from '../backend/magpie-model-name.ts'
 import {
-  POOL_MAGPIE_ACTION_PATH,
-  POOL_MAGPIE_CATALOG_PATH,
-  POOL_MAGPIE_GROUPS_PATH,
-  POOL_MAGPIE_MIGRATION_PLAN_PATH,
   POOL_MAGPIE_PAIR_START_PATH,
   POOL_MAGPIE_PAIR_STATUS_PATH,
-  POOL_MAGPIE_PROVIDER_MODELS_PATH,
-  POOL_MAGPIE_PROVIDERS_PATH,
   POOL_MAGPIE_UNPAIR_PATH,
 } from '../status-paths.ts'
-import { probeMagpieStatus } from './magpie-status-probe.ts'
+import { useBridgeSnapshotStore, type BridgeSnapshotStoreState } from './bridge-snapshot-store.ts'
+import { magpieModeFromBridgeStatus } from './MagpieAwareCreditDot.tsx'
 
 interface MagpieModeStatus {
   controlUrl?: string
@@ -148,7 +143,6 @@ const SIM_SCENARIOS: ReadonlyArray<{ id: SimScenario; label: string }> = [
   { id: 'complex', label: '复杂任务' },
   { id: 'compact', label: '上下文压缩' },
 ]
-const MAGPIE_POLL_INTERVAL_MS = 15_000
 const MAX_VISIBLE_PROVIDER_MODELS = 40
 
 /** Validate a loopback URL returned by the plugin backend before rendering a link. */
@@ -185,63 +179,22 @@ function fmtIsoShort(iso: string | null | undefined): string {
   return new Date(ms).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
+function cardModeStatus(state: Pick<BridgeSnapshotStoreState, 'status' | 'statusLoaded'>): MagpieModeStatus | null | undefined {
+  return magpieModeFromBridgeStatus(state) as MagpieModeStatus | null | undefined
+}
+
 export function MagpieAwareCard(props: PoolCardProps) {
-  const [status, setStatus] = useState<MagpieModeStatus | null | undefined>(undefined)
-  const [probing, setProbing] = useState(false)
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | undefined>(undefined)
-  const mounted = useRef(true)
-
-  const probe = useCallback(async (forceRefresh = false) => {
-    setProbing(true)
-    try {
-      const body = await probeMagpieStatus(forceRefresh)
-      if (!mounted.current) return
-      if (body === null) {
-        setStatus(null)
-        return
-      }
-      setStatus(body.ok === true && body.magpieMode !== undefined ? body.magpieMode as MagpieModeStatus : null)
-      setLastSyncedAt(Date.now())
-    } catch {
-      if (!mounted.current) return
-      setStatus((prev) => (prev === undefined || prev === null ? null : {
-        ...prev,
-        health: {
-          ...prev.health,
-          gateway: {
-            baseUrl: prev.health?.gateway?.baseUrl ?? 'http://127.0.0.1:3425',
-            online: false,
-            version: prev.health?.gateway?.version ?? null,
-            latencyMs: null,
-          },
-        },
-      }))
-    } finally {
-      if (mounted.current) setProbing(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    mounted.current = true
-    void probe(false)
-    const onModeChanged = () => {
-      void probe(true)
-    }
-    window.addEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-    return () => {
-      mounted.current = false
-      window.removeEventListener(XDPOOL_MODE_CHANGED_EVENT, onModeChanged)
-    }
-  }, [probe])
-
-  useEffect(() => {
-    if (status === undefined || status === null) return
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return
-      void probe(true)
-    }, MAGPIE_POLL_INTERVAL_MS)
-    return () => { window.clearInterval(timer) }
-  }, [probe, status === undefined || status === null])
+  const { state, store } = useBridgeSnapshotStore()
+  const status = useMemo(
+    () => cardModeStatus(state),
+    [state.status, state.statusLoaded],
+  )
+  const probing = state.loading || state.refreshing
+  const lastSyncedAt = useMemo(() => {
+    if (state.lastAttemptAt === null) return undefined
+    const ms = Date.parse(state.lastAttemptAt)
+    return Number.isFinite(ms) ? ms : undefined
+  }, [state.lastAttemptAt])
 
   if (status === undefined) {
     return (
@@ -270,8 +223,9 @@ export function MagpieAwareCard(props: PoolCardProps) {
   }
   if (status === null) {
     /*
-     * 本地模式就是账号池本身：Magpie 作为一个普通页签出现在侧栏里，不再有
-     * 「先选模式」这一步，所以这里不再往外壳塞任何模式控件。
+     * 本地模式直接渲染原账号池主壳。Bridge 额度/配对面板已移入 PoolCard 的
+     * Magpie 页内容区（主导航下方、`magpieEntry` 开启时才挂载），不再作为
+     * `.app` 之前的页外顶栏压住 Logo、出现在每个页签并扰动 PoolShell 高度测量。
      */
     return <PoolCard {...props} />
   }
@@ -281,7 +235,7 @@ export function MagpieAwareCard(props: PoolCardProps) {
       status={status}
       probing={probing}
       lastSyncedAt={lastSyncedAt}
-      onRefresh={() => probe(true)}
+      onRefresh={() => store.refresh({ live: true, origin: 'user' })}
     />
   )
 }
@@ -344,120 +298,48 @@ function MagpieModePanel({
   const bridgeUrl = resolveMagpieManageUrl(status)
 
   // Shared unified Quota Center hook (identical data, sorting, check-in & usage as dock small window)
-  const quotaCenter = useQuotaCenter({
-    enabled: paired && online,
-    pollIntervalMs: 30_000,
-    loadGroups: false,
-  })
+  const quotaCenter = useQuotaCenter()
 
   const loadProviders = useCallback(async () => {
-    if (!paired || !online) return
-    setTabLoading(true)
-    try {
-      const res = await fetch(POOL_MAGPIE_PROVIDERS_PATH, { cache: 'no-store' })
-      const body = await res.json().catch(() => ({})) as { ok?: boolean; providers?: MagpieProviderItem[]; error?: { message?: string } }
-      if (!res.ok || !body.ok) throw new Error(body.error?.message ?? `读取供应商失败 (HTTP ${res.status})`)
-      setProviders(Array.isArray(body.providers) ? body.providers : [])
-    } catch (error) {
-      setFeedback({ tone: 'err', text: error instanceof Error ? error.message : String(error) })
-    } finally {
-      setTabLoading(false)
-    }
-  }, [paired, online])
-
-  const loadProviderModels = useCallback(async (providerId: string) => {
-    setProviderModelsMap((prev) => ({
-      ...prev,
-      [providerId]: { loading: true, models: prev[providerId]?.models ?? [], truncatedCount: prev[providerId]?.truncatedCount ?? 0 },
-    }))
-    try {
-      const res = await fetch(`${POOL_MAGPIE_PROVIDER_MODELS_PATH}?providerId=${encodeURIComponent(providerId)}`, { cache: 'no-store' })
-      const body = await res.json().catch(() => ({})) as { ok?: boolean; models?: ProviderModelItem[]; truncatedCount?: number; error?: { message?: string } }
-      if (!res.ok || !body.ok) throw new Error(body.error?.message ?? `读取模型列表失败 (HTTP ${res.status})`)
-      setProviderModelsMap((prev) => ({
-        ...prev,
-        [providerId]: {
-          loading: false,
-          models: Array.isArray(body.models) ? body.models : [],
-          truncatedCount: typeof body.truncatedCount === 'number' ? body.truncatedCount : 0,
-        },
-      }))
-    } catch (error) {
-      setProviderModelsMap((prev) => ({
-        ...prev,
-        [providerId]: {
-          loading: false,
-          models: prev[providerId]?.models ?? [],
-          truncatedCount: 0,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      }))
-    }
+    // Bridge v0.3 does not register `/magpie/providers` (would 404). Never fetch it.
+    setProviders([])
+    setTabLoading(false)
+    setFeedback({ tone: 'err', text: 'Bridge v0.3 未提供供应商管理接口；请在 Magpie 客户端管理渠道，此处不再请求已下线路由。' })
   }, [])
 
-  const loadRoutingAndCatalog = useCallback(async (forceCatalog = false) => {
-    if (!paired || !online) return
-    setTabLoading(true)
-    setGroupsLoading(true)
-    const catalogPromise = fetch(forceCatalog ? `${POOL_MAGPIE_CATALOG_PATH}?refresh=1` : POOL_MAGPIE_CATALOG_PATH, { cache: 'no-store' })
-      .then(async (cRes) => {
-        if (!cRes.ok) return
-        const cBody = await cRes.json() as { ok?: boolean; catalog?: { models?: MagpieCatalogModel[] } }
-        if (cBody.ok && Array.isArray(cBody.catalog?.models)) setCatalogModels(cBody.catalog.models)
-      })
-      .catch(() => {})
-    const groupsPromise = fetch(POOL_MAGPIE_GROUPS_PATH, { cache: 'no-store' })
-      .then(async (gRes) => {
-        const gBody = await gRes.json().catch(() => ({})) as { ok?: boolean; groups?: MagpieGroupItem[]; error?: { message?: string } }
-        if (!gRes.ok || !gBody.ok) {
-          if (activeTabRef.current === 'routing') {
-            setFeedback({ tone: 'err', text: gBody.error?.message ?? `读取路由组失败 (HTTP ${gRes.status})` })
-          }
-          return
-        }
-        if (Array.isArray(gBody.groups)) {
-          setGroups(gBody.groups)
-          if (!groupsInitRef.current && gBody.groups.length > 0) {
-            groupsInitRef.current = true
-            setExpandedGroups(new Set([gBody.groups[0]!.id]))
-          }
-        }
-      })
-      .catch((error: unknown) => {
-        if (activeTabRef.current === 'routing') {
-          setFeedback({ tone: 'err', text: error instanceof Error ? error.message : String(error) })
-        }
-      })
-      .finally(() => { setGroupsLoading(false) })
-    try {
-      await Promise.all([catalogPromise, groupsPromise])
-    } finally {
-      setTabLoading(false)
-    }
-  }, [paired, online])
+  const loadProviderModels = useCallback(async (providerId: string) => {
+    // `/magpie/provider/models` is retired (would 404); never fetch it.
+    setProviderModelsMap((prev) => ({
+      ...prev,
+      [providerId]: {
+        loading: false,
+        models: [],
+        truncatedCount: 0,
+        error: 'Bridge v0.3 未提供供应商模型列表接口；请在 Magpie 客户端查看与测试模型。',
+      },
+    }))
+  }, [])
+
+  const loadRoutingAndCatalog = useCallback(async (_forceCatalog = false) => {
+    // `/magpie/groups` and `/magpie/catalog` are retired (would 404); never fetch them.
+    setGroups([])
+    setCatalogModels([])
+    setGroupsLoading(false)
+    setTabLoading(false)
+    setFeedback({ tone: 'err', text: 'Bridge v0.3 未提供路由组与目录在线接口；修改请到 Magpie 客户端完成。' })
+  }, [])
 
   const loadMigrationPlan = useCallback(async () => {
-    setTabLoading(true)
-    try {
-      const res = await fetch(POOL_MAGPIE_MIGRATION_PLAN_PATH, { cache: 'no-store' })
-      const body = await res.json().catch(() => ({})) as MigrationPlanDoc & { ok?: boolean; error?: { message?: string } }
-      if (!res.ok || !body.ok) throw new Error(body.error?.message ?? `预检失败 (HTTP ${res.status})`)
-      setMigrationDoc({ localPresent: body.localPresent, plan: body.plan })
-    } catch (error) {
-      setFeedback({ tone: 'err', text: error instanceof Error ? error.message : String(error) })
-    } finally {
-      setTabLoading(false)
-    }
+    // `/magpie/migration/plan` is not registered by bridge-core-controller (would 404).
+    setMigrationDoc(undefined)
+    setTabLoading(false)
+    setFeedback({ tone: 'err', text: 'Bridge v0.3 未挂载在线迁移预检接口；本地配置未被修改，可在设置页导出脱敏配置或前往 Magpie 客户端。' })
   }, [])
 
   useEffect(() => {
-    if (activeTab === 'aggregate' && paired && online) void loadProviders()
-    else if (activeTab === 'routing' && paired && online) void loadRoutingAndCatalog(false)
-    else if (activeTab === 'backup') void loadMigrationPlan()
-  }, [
-    activeTab, paired, online,
-    loadProviders, loadRoutingAndCatalog, loadMigrationPlan,
-  ])
+    setTabLoading(false)
+    setGroupsLoading(false)
+  }, [activeTab])
 
   const runAction = async (
     key: string,
@@ -468,22 +350,26 @@ function MagpieModePanel({
     setBusyKey(key)
     setFeedback(undefined)
     try {
-      const response = await fetch(POOL_MAGPIE_ACTION_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
+      const actionId = typeof payload.id === 'string' ? payload.id : key
+      // `/magpie/action` is not registered on Bridge v0.3 (would 404). Only live store
+      // actions are dispatched; retired management actions never touch the network.
+      if (actionId === 'accounts.checkin') {
+        await quotaCenter.runCheckin('workbuddy')
+        await onRefresh()
+        if (after !== undefined) await after()
+        setFeedback({ tone: 'ok', text: '已发起 Bridge 全局签到并同步最新状态。' })
+        return
+      }
+      if (actionId === 'refresh' || actionId === 'accounts.refresh') {
+        await onRefresh()
+        if (after !== undefined) await after()
+        setFeedback({ tone: 'ok', text: '已触发受冷却保护的实时额度刷新。' })
+        return
+      }
+      setFeedback({
+        tone: 'err',
+        text: 'Bridge v0.3 已下线在线供应商/路由组管理接口，本次未发送请求；请在 Magpie 客户端中执行该操作。',
       })
-      const body = await response.json().catch(() => ({})) as {
-        ok?: boolean
-        result?: { output?: string }
-        error?: { message?: string }
-      }
-      if (!response.ok || !body.ok) {
-        throw new Error(body.error?.message ?? `操作失败 (HTTP ${response.status})`)
-      }
-      await onRefresh()
-      if (after !== undefined) await after()
-      setFeedback({ tone: 'ok', text: body.result?.output || '操作已执行完成并同步最新状态。' })
     } catch (error) {
       setFeedback({ tone: 'err', text: error instanceof Error ? error.message : String(error) })
     } finally {
@@ -492,60 +378,18 @@ function MagpieModePanel({
   }
 
   const runExactModelTest = async (providerId: string, modelId: string) => {
-    const key = `mtest:${providerId}/${modelId}`
-    if (busyKey !== undefined) return
-    setBusyKey(key)
+    // `/magpie/action` (`provider.model.test`) is retired (would 404); never fetch it.
     setPendingModelTest(undefined)
-    try {
-      const response = await fetch(POOL_MAGPIE_ACTION_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: 'provider.model.test', providerId, modelId, confirmed: true }),
-      })
-      const body = await response.json().catch(() => ({})) as {
-        ok?: boolean
-        result?: { latencyMs?: number; output?: string; testedAt?: string }
-        error?: { message?: string; latencyMs?: number }
-      }
-      if (!response.ok || !body.ok) {
-        setModelTestResults((prev) => ({
-          ...prev,
-          [`${providerId}/${modelId}`]: {
-            ok: false,
-            providerId,
-            modelId,
-            ...(typeof body.error?.latencyMs === 'number' ? { latencyMs: body.error.latencyMs } : {}),
-            error: body.error?.message ?? `HTTP ${response.status}`,
-            testedAt: new Date().toISOString(),
-          },
-        }))
-        return
-      }
-      setModelTestResults((prev) => ({
-        ...prev,
-        [`${providerId}/${modelId}`]: {
-          ok: true,
-          providerId,
-          modelId,
-          ...(typeof body.result?.latencyMs === 'number' ? { latencyMs: body.result.latencyMs } : {}),
-          output: body.result?.output ?? '连通成功',
-          testedAt: body.result?.testedAt ?? new Date().toISOString(),
-        },
-      }))
-    } catch (error) {
-      setModelTestResults((prev) => ({
-        ...prev,
-        [`${providerId}/${modelId}`]: {
-          ok: false,
-          providerId,
-          modelId,
-          error: error instanceof Error ? error.message : String(error),
-          testedAt: new Date().toISOString(),
-        },
-      }))
-    } finally {
-      setBusyKey(undefined)
-    }
+    setModelTestResults((prev) => ({
+      ...prev,
+      [`${providerId}/${modelId}`]: {
+        ok: false,
+        providerId,
+        modelId,
+        error: 'Bridge v0.3 未挂载在线模型测试接口；请在 Magpie 客户端执行模型连通性测试。',
+        testedAt: new Date().toISOString(),
+      },
+    }))
   }
 
   const startPairing = async () => {
@@ -726,14 +570,11 @@ function MagpieModePanel({
                             setFeedback({ tone: 'err', text: res.error ?? '切换到 Local 模式失败，已保留 Magpie 模式。' })
                             return
                           }
-                          if (res.warning !== undefined) {
-                            setConfirmSwitchLocal(false)
-                            setFeedback({ tone: 'err', text: res.warning })
-                            await onRefresh()
-                            return
-                          }
+                          // Store already refreshes once on `XDPOOL_MODE_CHANGED_EVENT`; no second manual probe here.
                           setConfirmSwitchLocal(false)
-                          await onRefresh()
+                          if (res.warning !== undefined) {
+                            setFeedback({ tone: 'err', text: res.warning })
+                          }
                         } finally {
                           setModeSwitching(false)
                         }
@@ -930,18 +771,14 @@ function MagpieModePanel({
 
           {activeTab === 'pool' && (
             <section className="sec">
-              {!paired || !online ? (
-                <p className="note">请先确保 Magpie 在线且已完成配对。</p>
-              ) : (
-                <QuotaCenter
-                  variant="fullscreen"
-                  center={quotaCenter}
-                  privacyRevealed={privacyRevealed}
-                  bridgeUrl={bridgeUrl}
-                  settingsScope={settingsScope}
-                  section="all"
-                />
-              )}
+              <QuotaCenter
+                variant="fullscreen"
+                center={quotaCenter}
+                privacyRevealed={privacyRevealed}
+                bridgeUrl={bridgeUrl}
+                settingsScope={settingsScope}
+                section="all"
+              />
             </section>
           )}
 
@@ -1425,18 +1262,14 @@ function MagpieModePanel({
 
           {activeTab === 'ledger' && (
             <section className="sec">
-              {!paired || !online ? (
-                <p className="note">请先确保 Magpie 在线且已完成配对。</p>
-              ) : (
-                <QuotaCenter
-                  variant="fullscreen"
-                  center={quotaCenter}
-                  privacyRevealed={privacyRevealed}
-                  bridgeUrl={bridgeUrl}
-                  settingsScope={settingsScope}
-                  section="usage"
-                />
-              )}
+              <QuotaCenter
+                variant="fullscreen"
+                center={quotaCenter}
+                privacyRevealed={privacyRevealed}
+                bridgeUrl={bridgeUrl}
+                settingsScope={settingsScope}
+                section="usage"
+              />
             </section>
           )}
 
@@ -1530,7 +1363,7 @@ function MagpieModePanel({
                   )}
                 </>
               ) : (
-                <p className="note">正在扫描本地配置保留状态…</p>
+                <p className="note">Bridge v0.3 未提供在线迁移预检接口；本地配置未被改动，可在设置页导出脱敏诊断配置或前往 Magpie 客户端操作。</p>
               )}
             </section>
           )}

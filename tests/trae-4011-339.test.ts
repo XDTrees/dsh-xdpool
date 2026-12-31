@@ -1,38 +1,49 @@
 /**
- * TRAE issue #339：三处确定性修复的回归。
+ * TRAE issue #339：三处确定性修复的回归（B3 起直测 TS 源码）。
  *
- * `pack.js` 是另一个仓库的构建产物，在本仓库以 `[xdpool-local]` 原地补丁维护，
- * 所以这里切出 bundle 里**真实的**实现执行，而不是只对打包后的文本做存在性检查：
+ * 测试口径：直接 import `vendor/channel-pack/src/` 下的 TS 实现并跑真实
+ * `TraeAdapter.stream()`（不再从 shipped `pack.js` 切字符串 `new Function`）：
  *
- *   1. 回退通道表：`solo_agent` / `builder_v3` 已剔除，顺序按上游实测优先级；
- *      `DSH_TRAE_CHANNELS` 显式覆盖仍然原样生效。
- *   2. 单凭据回退前的全池限流检查：只统计池内已启用账号；池为空（只用
- *      `TRAE_ACCESS_TOKEN`）时 `allAccountsRateLimitedForModel` 返回 undefined，
- *      不拦截单凭据路径。注册块里该检查必须排在读取默认凭据之前。
- *   3. 共用 `isTrae4011(raw)`：JSON 正文只认业务码字段，JSON 解析成功但业务码
- *      不是 4011 时绝不回退正则；非 JSON 才用排除连字符的词边界兜底。`classifyTraeError`
- *      与 HTTP 穷尽分支都改用它，命中统一映射 QUOTA_EXCEEDED。
+ *   1. 回退通道表：`resolveChannelList` / `TRAE_FALLBACK_CHANNELS_339` 来自 `trae-product.ts`；
+ *   2. 全池限流检查：`allAccountsRateLimitedForModel` 来自 `account-pool.ts`，
+ *      守卫顺序检查 `vendor/channel-pack/src/index.ts` 的 `registerTraeLlm`；
+ *   3. `isTrae4011` / `classifyTraeError` 来自 `trae-errors.ts`；完整 HTTP 路径
+ *      通过真实 `TraeAdapter.stream`（mock `send` 返回假 `Response`）触发：
+ *      - 隔离点仅为 `(adapter as any).send`（HTTP 传输层）与 `agentV3Eligible`
+ *        （固定 false，避免 #339 HTTP 分类用例跨入 Agent V3 封包/网络分支）；
+ *      - `accountPool` 只提供空可用账号（`getAvailableAccount → null`），
+ *        保证有池/无池两种穷尽分支都走真实适配器逻辑并抛真实 `LlmError`。
  *
- * 完整 HTTP 路径的用例先跑真实 `classifyTraeError(status, body)`，再把分类结果
- * 交给真实的穷尽分支执行，而不是绕开前置分类直接塞 `lastErrorText`。
- *
- * 全部是切出的纯函数与假错误类：不联网、不读写用户数据。
+ * 不联网、不读写用户数据；`tests/trae-rotation-271.test.ts` 亦直测 TS 源码。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { LlmError } from '@deepseek-ai/dsh-llm'
+import { resolveChannelList, TRAE_FALLBACK_CHANNELS_339 } from '../vendor/channel-pack/src/trae-product.ts'
+import { allAccountsRateLimitedForModel } from '../vendor/channel-pack/src/account-pool.ts'
+import {
+  classifyTraeError,
+  isTrae4011,
+  shouldRotateTraeAccount,
+} from '../vendor/channel-pack/src/trae-errors.ts'
+import { TraeAdapter } from '../vendor/channel-pack/src/trae-adapter.ts'
+import type { TraeCredential } from '../vendor/channel-pack/src/trae-auth.ts'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
-/** pack.js 同时含 CRLF 与 LF；切片与断言统一在 LF 视图上做。 */
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
-  .replaceAll('\r\n', '\n')
+const root = join(import.meta.dirname, '..')
+const indexTsSource = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'index.ts'), 'utf8')
+const traeErrorsTsSource = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'trae-errors.ts'), 'utf8')
+const traeAdapterTsSource = readFileSync(join(root, 'vendor', 'channel-pack', 'src', 'trae-adapter.ts'), 'utf8')
 
 function sliceBetween(text: string, start: string, end: string): string {
   const at = text.indexOf(start)
-  if (at < 0) throw new Error(`pack.js: missing start marker ${start}`)
+  if (at < 0) throw new Error(`missing start marker ${start}`)
   if (text.indexOf(start, at + start.length) !== -1) {
-    throw new Error(`pack.js: start marker is not unique: ${start}`)
+    throw new Error(`start marker is not unique: ${start}`)
   }
   const endAt = text.indexOf(end, at + start.length)
-  if (endAt < 0) throw new Error(`pack.js: missing end marker ${end}`)
+  if (endAt < 0) throw new Error(`missing end marker ${end}`)
   return text.slice(at, endAt)
 }
 
@@ -53,139 +64,44 @@ const EXPECTED_CHANNELS = [
   'system_diagnosis',
 ]
 
-const resolveChannelList = new Function(
-  `${sliceBetween(pack, 'function resolveChannelList(raw) {', 'function isTruthyFlag(raw) {')}
-   return resolveChannelList;`,
-)() as (raw?: string) => string[]
-
-const allAccountsRateLimitedForModel = new Function(
-  `${sliceBetween(
-    pack,
-    'function allAccountsRateLimitedForModel(accounts, modelId, now = Date.now()) {',
-    'var XDPOOL_CHANNEL_USAGE_STRATEGIES',
-  )}
-   return allAccountsRateLimitedForModel;`,
-)() as (
-  accounts: { modelRateLimits?: Record<string, number> }[],
-  modelId: string,
-  now?: number,
-) => { resetAtMs: number; accountCount: number } | undefined
-
-const errorDetail5 = new Function(
-  `${sliceBetween(pack, 'function errorDetail5(body) {', 'function httpErrorCode5(status) {')}
-   return errorDetail5;`,
-)() as (body: string) => string
-
-const httpErrorCode5 = new Function(
-  `${sliceBetween(pack, 'function httpErrorCode5(status) {', 'function traeStreamErrorMessage')}
-   return httpErrorCode5;`,
-)() as (status: number) => string
-
-const traeRotateFailureSuffix = new Function(
-  `${sliceBetween(
-    pack,
-    'function traeRotateFailureSuffix(notes) {',
-    'var TRAE_ROTATABLE_STREAM_ERROR',
-  )}
-   return traeRotateFailureSuffix;`,
-)() as (notes: string[]) => string
-
-/** trae-errors 模块：markers + isTrae4011 + classifyTraeError + shouldRotate。 */
-const traeErrorsSource = sliceBetween(
-  pack,
-  'var SESSION_DEAD_MARKERS = [',
-  'function recordsTraeRateLimit(kind) {',
-)
-
-const traeErrors = new Function(
-  `${traeErrorsSource}
-   return { isTrae4011, classifyTraeError, shouldRotateTraeAccount };`,
-)() as {
-  isTrae4011: (raw: unknown) => boolean
-  classifyTraeError: (status: number, body: string) => string
-  shouldRotateTraeAccount: (kind: string) => boolean
-}
-
-class TestLlmError extends Error {
-  readonly code: string
-  readonly extra: unknown
-
-  constructor(message: string, code: string, extra?: unknown) {
-    super(message)
-    this.name = 'TestLlmError'
-    this.code = code
-    this.extra = extra
-  }
-}
-
 /**
- * HTTP 穷尽分支的真实源码：从 4011 判定到方法结尾的全部兜底映射（不含方法外层 `}`）。
- * 它引用 `this.options.accountPool`，执行时用 `.call()` 注入最小宿主。
+ * 完整 HTTP 路径：真实 `TraeAdapter.stream` 从 `send` 收到非 2xx 一路跑到分类、
+ * 续期/换号与穷尽兜底抛出真实 `LlmError`。
  */
-const exhaustionTail = sliceBetween(
-  pack,
-  '    // [xdpool-local] issue #339: 上游以业务码 4011',
-  '  }\n  /**\n   * [xdpool-local] issue #271: 换到下一个',
-)
-
-const runExhaustionTail = new Function(
-  'lastErrorText',
-  'failures',
-  'lastStatus',
-  'lastKind',
-  'options',
-  'LlmError8',
-  'errorDetail5',
-  'httpErrorCode5',
-  'traeRotateFailureSuffix',
-  'isTrae4011',
-  'shouldRotateTraeAccount',
-  `"use strict";
-   ${exhaustionTail}
-   return undefined;`,
-) as (
-  this: { options: { accountPool?: object } },
-  lastErrorText: string,
-  failures: string[],
-  lastStatus: number,
-  lastKind: string,
-  options: { model: string },
-  errorClass: typeof TestLlmError,
-  detail: typeof errorDetail5,
-  httpCode: typeof httpErrorCode5,
-  suffix: typeof traeRotateFailureSuffix,
-  is4011: (raw: unknown) => boolean,
-  shouldRotate: (kind: string) => boolean,
-) => undefined
-
-/**
- * 完整 HTTP 路径：真实分类 → 真实穷尽分支。
- *
- * `hasPool` 对应适配器是否配置了 accountPool（false 即只用单凭据）。
- */
-function runHttpPath(
+async function runHttpPath(
   status: number,
   body: string,
   hasPool = true,
-): { kind: string; error: TestLlmError } {
-  const kind = traeErrors.classifyTraeError(status, body)
+): Promise<{ kind: string; error: LlmError }> {
+  const kind = classifyTraeError(status, body)
+  const credential = { access_token: 'tok-http-path', refresh_token: 'rt', expires_at: Date.now() + 3_600_000 }
+  const pool = {
+    getAvailableAccount: async () => null,
+    updateModelRateLimit: async () => {},
+    findAccountIdByCredential: async () => 'acc-http-path',
+  }
+  const adapter = new TraeAdapter({
+    credentialRef: 'TRAE_ACCESS_TOKEN',
+    resolveCredential: async () => credential as unknown as TraeCredential,
+    refresh: async () => {},
+    accountPool: hasPool ? (pool as never) : undefined,
+  } as never)
+  const internal = adapter as unknown as {
+    send: () => Promise<Response>
+    agentV3Eligible: () => boolean
+  }
+  internal.send = async () => new Response(body, { status })
+  internal.agentV3Eligible = () => false
+  const options = {
+    model: 'deepseek-v4.1-flash',
+    messages: [{ role: 'user', content: 'ping' }],
+  } as unknown as GenerateOptions
   try {
-    runExhaustionTail.call(
-      { options: hasPool ? { accountPool: { id: 'fake-pool' } } : {} },
-      body,
-      [],
-      status,
-      kind,
-      { model: 'deepseek-v4.1-flash' },
-      TestLlmError,
-      errorDetail5,
-      httpErrorCode5,
-      traeRotateFailureSuffix,
-      traeErrors.isTrae4011,
-      traeErrors.shouldRotateTraeAccount,
-    )
+    for await (const _chunk of adapter.stream(options)) {
+      // 非 2xx 穷尽路径不应产出任何流块
+    }
   } catch (error) {
-    if (error instanceof TestLlmError) return { kind, error }
+    if (error instanceof LlmError) return { kind, error }
     throw error
   }
   throw new Error('HTTP 穷尽分支没有抛出错误')
@@ -195,6 +111,7 @@ describe('#339 TRAE fallback 通道表', () => {
   it('剔除 solo_agent / builder_v3 并按上游优先级排序', () => {
     expect(resolveChannelList(undefined)).toEqual(EXPECTED_CHANNELS)
     expect(resolveChannelList('')).toEqual(EXPECTED_CHANNELS)
+    expect(TRAE_FALLBACK_CHANNELS_339).toEqual(EXPECTED_CHANNELS)
     expect(resolveChannelList(undefined)).not.toContain('solo_agent')
     expect(resolveChannelList(undefined)).not.toContain('builder_v3')
   })
@@ -221,12 +138,13 @@ describe('#339 单凭据回退前先检查池内是否全部限流', () => {
 
   it('检查排在默认凭据读取之前', () => {
     const registration = sliceBetween(
-      pack,
+      indexTsSource,
       '  const traeAdapter = registerTraeLlm(ctx, {',
       '  const cline = new ClineAuth(',
     )
-    const guard = registration.indexOf('throwIfAllAccountsRateLimited(TRAE, modelId);')
-    const fallback = registration.indexOf('ctx.credentials.resolve(credentialRef16(TRAE.defaultCredentialRef))')
+    const resolveBlock = sliceBetween(registration, 'resolveCredential:', '\n    },')
+    const guard = resolveBlock.indexOf('throwIfAllAccountsRateLimited(TRAE, modelId)')
+    const fallback = resolveBlock.indexOf('ctx.credentials.resolve(credentialRef(TRAE.defaultCredentialRef))')
     expect(guard).toBeGreaterThan(-1)
     expect(fallback).toBeGreaterThan(guard)
   })
@@ -234,9 +152,9 @@ describe('#339 单凭据回退前先检查池内是否全部限流', () => {
 
 describe('#339 isTrae4011 严格只认业务码字段', () => {
   it('JSON 对象只认顶层 code，数字与字符串都命中', () => {
-    expect(traeErrors.isTrae4011('{"code":4011}')).toBe(true)
-    expect(traeErrors.isTrae4011('  {"code":"4011"}  ')).toBe(true)
-    expect(traeErrors.isTrae4011('{"code":4011,"message":"abnormal account limit"}')).toBe(true)
+    expect(isTrae4011('{"code":4011}')).toBe(true)
+    expect(isTrae4011('  {"code":"4011"}  ')).toBe(true)
+    expect(isTrae4011('{"code":4011,"message":"abnormal account limit"}')).toBe(true)
   })
 
   it('JSON 解析成功但业务码不符时绝不回退正则', () => {
@@ -251,77 +169,82 @@ describe('#339 isTrae4011 严格只认业务码字段', () => {
       '"4011"',
       '[4011]',
     ]) {
-      expect(traeErrors.isTrae4011(body), body).toBe(false)
+      expect(isTrae4011(body), body).toBe(false)
     }
   })
 
   it('只有非 JSON 才回退词边界，并排除连字符 ID', () => {
-    expect(traeErrors.isTrae4011('upstream returned 4011 (risk control)')).toBe(true)
-    expect(traeErrors.isTrae4011('code:4011')).toBe(true)
-    expect(traeErrors.isTrae4011('error 4011')).toBe(true)
-    expect(traeErrors.isTrae4011('upstream returned 40110 (risk control)')).toBe(false)
-    expect(traeErrors.isTrae4011('upstream returned 14011 (risk control)')).toBe(false)
-    expect(traeErrors.isTrae4011('req-4011-x')).toBe(false)
-    expect(traeErrors.isTrae4011('')).toBe(false)
-    expect(traeErrors.isTrae4011(undefined)).toBe(false)
+    expect(isTrae4011('upstream returned 4011 (risk control)')).toBe(true)
+    expect(isTrae4011('code:4011')).toBe(true)
+    expect(isTrae4011('error 4011')).toBe(true)
+    expect(isTrae4011('upstream returned 40110 (risk control)')).toBe(false)
+    expect(isTrae4011('upstream returned 14011 (risk control)')).toBe(false)
+    expect(isTrae4011('req-4011-x')).toBe(false)
+    expect(isTrae4011('')).toBe(false)
+    expect(isTrae4011(undefined)).toBe(false)
   })
 })
 
 describe('#339 完整 HTTP 分类与穷尽映射', () => {
-  it('HTTP 401 + code 401 + req-4011-x 不归 soft-rate，最终不是 QUOTA_EXCEEDED', () => {
+  it('HTTP 401 + code 401 + req-4011-x 不归 soft-rate，最终不是 QUOTA_EXCEEDED', async () => {
     const body = '{"code":401,"request_id":"req-4011-x"}'
-    const kind = traeErrors.classifyTraeError(401, body)
-    expect(kind).toBe('session-dead')
-    expect(kind).not.toBe('soft-rate')
-    const result = runHttpPath(401, body)
+    const result = await runHttpPath(401, body)
     expect(result.kind).toBe('session-dead')
+    expect(result.kind).not.toBe('soft-rate')
     expect(result.error.code).toBe('AUTH')
     expect(result.error.code).not.toBe('QUOTA_EXCEEDED')
   })
 
-  it('JSON 里的 40110 / 14011 不归 soft-rate，也不映射 QUOTA_EXCEEDED', () => {
+  it('JSON 里的 40110 / 14011 不归 soft-rate，也不映射 QUOTA_EXCEEDED', async () => {
     for (const body of ['{"code":40110}', '{"code":14011}']) {
-      const kind = traeErrors.classifyTraeError(401, body)
+      const kind = classifyTraeError(401, body)
       expect(kind, body).not.toBe('soft-rate')
-      expect(runHttpPath(401, body).error.code, body).not.toBe('QUOTA_EXCEEDED')
+      const result = await runHttpPath(401, body)
+      expect(result.kind, body).not.toBe('soft-rate')
+      expect(result.error.code, body).not.toBe('QUOTA_EXCEEDED')
     }
   })
 
-  it('HTTP 429 + 4011 数字/字符串归 soft-rate，穷尽后 QUOTA_EXCEEDED', () => {
+  it('HTTP 429 + 4011 数字/字符串归 soft-rate，穷尽后 QUOTA_EXCEEDED', async () => {
     for (const body of [
       '{"code":4011,"message":"abnormal account limit"}',
       '{"code":"4011"}',
     ]) {
-      expect(traeErrors.classifyTraeError(429, body), body).toBe('soft-rate')
-      const result = runHttpPath(429, body)
+      expect(classifyTraeError(429, body), body).toBe('soft-rate')
+      const result = await runHttpPath(429, body)
+      expect(result.kind, body).toBe('soft-rate')
       expect(result.error.code, body).toBe('QUOTA_EXCEEDED')
       expect(result.error.message).toContain('上游 4011 限流/风控，非登录态失效')
       expect(result.error.message).toContain('4011')
     }
   })
 
-  it('单凭据路径（无 accountPool）同样把 4011 映射为 QUOTA_EXCEEDED', () => {
-    const result = runHttpPath(429, '{"code":4011}', false)
+  it('单凭据路径（无 accountPool）同样把 4011 映射为 QUOTA_EXCEEDED', async () => {
+    const result = await runHttpPath(429, '{"code":4011}', false)
     expect(result.kind).toBe('soft-rate')
     expect(result.error.code).toBe('QUOTA_EXCEEDED')
   })
 
-  it('非 JSON 纯文本：4011 命中，40110 与 req-4011-x 不命中', () => {
-    expect(traeErrors.classifyTraeError(502, 'upstream returned 4011 (risk control)')).toBe('soft-rate')
-    expect(runHttpPath(502, 'upstream returned 4011 (risk control)').error.code).toBe('QUOTA_EXCEEDED')
+  it('非 JSON 纯文本：4011 命中，40110 与 req-4011-x 不命中', async () => {
+    expect(classifyTraeError(502, 'upstream returned 4011 (risk control)')).toBe('soft-rate')
+    expect((await runHttpPath(502, 'upstream returned 4011 (risk control)')).error.code).toBe('QUOTA_EXCEEDED')
 
-    expect(traeErrors.classifyTraeError(502, 'upstream returned 40110 (risk control)')).toBe('server')
-    expect(runHttpPath(502, 'upstream returned 40110 (risk control)').error.code).toBe('SERVER')
+    expect(classifyTraeError(502, 'upstream returned 40110 (risk control)')).toBe('server')
+    expect((await runHttpPath(502, 'upstream returned 40110 (risk control)')).error.code).toBe('SERVER')
 
-    expect(traeErrors.isTrae4011('upstream request req-4011-x failed')).toBe(false)
-    expect(runHttpPath(502, 'upstream request req-4011-x failed').error.code).toBe('SERVER')
+    expect(isTrae4011('upstream request req-4011-x failed')).toBe(false)
+    expect((await runHttpPath(502, 'upstream request req-4011-x failed')).error.code).toBe('SERVER')
   })
 
   it('两处判定都改用 isTrae4011，不再保留宽松 includes / 旧正则', () => {
-    expect(traeErrorsSource).toContain('if (isTrae4011(body)) {')
-    expect(traeErrorsSource).not.toContain('body.includes("4011")')
-    expect(traeErrorsSource).not.toContain('"code":4011')
-    expect(exhaustionTail).toContain('if (isTrae4011(lastErrorText)) {')
-    expect(exhaustionTail).not.toContain('/\\b4011\\b/.test(lastErrorText)')
+    const classifyFn = sliceBetween(traeErrorsTsSource, 'export function classifyTraeError', '\nexport function shouldRotateTraeAccount')
+    expect(classifyFn).toContain('isTrae4011(body)')
+    expect(classifyFn).not.toContain('body.includes("4011")')
+    expect(classifyFn).not.toContain('"code":4011')
+    expect(shouldRotateTraeAccount('soft-rate')).toBe(true)
+
+    const exhaustTail = sliceBetween(traeAdapterTsSource, 'if (isTrae4011(lastErrorText)) {', 'async rotateTraeAccount(')
+    expect(exhaustTail).toContain('if (isTrae4011(lastErrorText)) {')
+    expect(exhaustTail).not.toContain('/\\b4011\\b/.test(lastErrorText)')
   })
 })

@@ -27,6 +27,8 @@ export const RESPONSIVE_CSS = `
   padding-bottom:0;
 }
 .app-wide.app[data-w="wide"]{grid-template-columns:var(--rail-w) minmax(0,1fr)}
+/* 池页加载态无 .list：.main 是详情容器的唯一子项时落第 3 列，不挤进 264px 中栏 */
+.app[data-w="wide"] > .dsm-xdpool-body > .main:only-child{grid-column:3}
 /* 把 @media(max-width:1180px) 对侧栏的「图标条」化改回完整侧栏 */
 .app[data-w="wide"] .rail{padding:var(--s3) var(--s2);align-items:stretch;position:static}
 .app[data-w="wide"] .rail-brand{

@@ -44,6 +44,19 @@ export const POOL_MAGPIE_PLUGINS_PATH = '/dsh-xdpool/magpie/plugins'
 export const POOL_MAGPIE_GATEWAY_KEYS_PATH = '/dsh-xdpool/magpie/gateway-keys'
 export const POOL_MAGPIE_ACTION_PATH = '/dsh-xdpool/magpie/action'
 export const POOL_MAGPIE_MIGRATION_PLAN_PATH = '/dsh-xdpool/magpie/migration/plan'
+/**
+ * Bridge v0.3 snapshot/quota thin routes — ALWAYS mounted (both Local and Magpie model lanes).
+ * Connection/pairing/read-only quota viewing is decoupled from switching model lanes.
+ */
+export const POOL_MAGPIE_SNAPSHOT_PATH = '/dsh-xdpool/magpie/snapshot'
+export const POOL_MAGPIE_SNAPSHOT_REFRESH_PATH = '/dsh-xdpool/magpie/snapshot/refresh'
+export const POOL_MAGPIE_CHECKIN_PATH = '/dsh-xdpool/magpie/checkin'
+export const POOL_MAGPIE_DIAGNOSTIC_PATH = '/dsh-xdpool/magpie/diagnostic'
+export const POOL_MAGPIE_HANDSHAKE_RESET_PATH = '/dsh-xdpool/magpie/pair/reset'
+/** One-way local → Magpie migration handoff state machine (P4). */
+export const POOL_MAGPIE_MIGRATION_HANDOFF_PATH = '/dsh-xdpool/magpie/migration/handoff'
+/** Explicit status code when a sibling plugin already owns `/api/channel-pack`. */
+export const CHANNEL_PACK_OWNED_ELSEWHERE_CODE = 'CHANNEL_PACK_OWNED_ELSEWHERE'
 /** Local Magpie Fusion bridge routes (coexists with magpieMode under a separate prefix). */
 export const POOL_MAGPIE_FUSION_STATUS_PATH = '/dsh-xdpool/magpie-fusion/status'
 export const POOL_MAGPIE_FUSION_ACTION_PATH = '/dsh-xdpool/magpie-fusion/action'
@@ -111,6 +124,9 @@ export const POOL_AUTOMATION_SET_PATH = '/dsh-xdpool/automation/set'
 
 /** Is there a newer build of this plugin? */
 export const POOL_UPDATE_CHECK_PATH = '/dsh-xdpool/update'
+
+/** Opt-in, redacted verbose upstream log switch (`.xdpool/verbose.log`). */
+export const POOL_VERBOSE_LOG_PATH = '/dsh-xdpool/verbose-log'
 
 /** Marvis (腾讯应用宝 AI): the stored accounts, and how to forget them. */
 export const POOL_MARVIS_SESSION_PATH = '/dsh-xdpool/marvis/session'
@@ -199,6 +215,9 @@ export const POOL_AUTOCLAW_CN_WALLET_PATH = '/dsh-xdpool/autoclaw-cn/wallet'
 
 /** Install the newest build. The host applies it on the next start. */
 export const POOL_UPDATE_INSTALL_PATH = '/dsh-xdpool/update/install'
+
+/** Read or switch the update channel (`stable` default | `dev`). */
+export const POOL_UPDATE_CHANNEL_PATH = '/dsh-xdpool/update/channel'
 /** Set or clear one account's reserved-credit floor. */
 export const POOL_CREDIT_RESERVE_PATH = '/dsh-xdpool/accounts/credit-reserve'
 /**
@@ -811,6 +830,9 @@ export interface PoolWebChannelsStatus {
   state: 'pending' | 'ready' | 'unavailable'
   /** Human text for a non-ready state; absent when ready. */
   reason?: string
+  /** Machine-readable status code (e.g. `CHANNEL_PACK_OWNED_ELSEWHERE`). */
+  code?: string
+  ownedBySibling?: boolean
   channels: readonly PoolWebChannel[]
 }
 /** One model a chain member may name, from either lane. */
@@ -1373,6 +1395,8 @@ export interface PoolWebCheckinClaim {
   isStreakDay: boolean
 }
 /** One model the pool exposes to DSH, with cost / free tags. */
+import type { PromoBadgeMeta, WorkBuddyPromo } from './wb-promo.ts'
+
 export interface PoolWebModel {
   id: string
   name: string
@@ -1380,6 +1404,13 @@ export interface PoolWebModel {
   multiplier?: number
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[]
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[]
+  promoFeed?: boolean
+  /** Server-side snapshot of promo badge metadata at document assembly time. */
+  promoBadge?: PromoBadgeMeta
+  promoBadges?: readonly PromoBadgeMeta[]
+  effectiveMultiplier?: number
   /** Effective image support after the user's per-model toggle. */
   supportsImages: boolean
   /** Effective context window after the user's budget cap. */
@@ -1467,6 +1498,8 @@ export interface PoolWebAccountAdopt {
   /** 解析出的池内账号 id；解析不出来时缺省。 */
   accountId?: string
   hadTombstone?: boolean
+  /** 30 分钟内第 4 次起重登触发的后端风控提醒（可选，随 JSON 返回）。 */
+  reloginWarning?: string
 }
 /**
  * Body of the prefer route: one account id, or `null` to hand the choice back

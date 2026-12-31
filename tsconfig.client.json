@@ -10,10 +10,11 @@
     "target": "es2024",
     "lib": ["es2024", "dom"],
     "jsx": "react-jsx",
+    "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "noEmit": true,
-    "types": ["node"]
+    "types": []
   },
   "include": ["src/client"]
 }

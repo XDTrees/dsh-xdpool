@@ -165,8 +165,8 @@ describe('the business signature', () => {
 })
 
 describe('the catalogue', () => {
-  it('has the eight slots the subscription grants', () => {
-    expect(MARVIS_MODELS).toHaveLength(8)
+  it('has the seven live slots aligned with upstream 0.2.65', () => {
+    expect(MARVIS_MODELS).toHaveLength(7)
     expect(findMarvisModel(MARVIS_DEFAULT_MODEL)).toBeDefined()
   })
 
@@ -174,8 +174,20 @@ describe('the catalogue', () => {
     // The service routes a slot per account, so the id says nothing about what answered. The
     // display name is the model that was measured behind each slot.
     const main = findMarvisModel('main-auto')
-    expect(main?.name).toBe('deepseek-v4-1-flash-261017')
+    expect(main?.name).toBe('auto')
     expect(main?.name).not.toBe('main-auto')
+    expect(findMarvisModel('deepseek-v4.1-flash-external')?.name).toBe('DeepSeek V4.1 Flash 1017')
+    expect(findMarvisModel('venus-vision-llm')?.name).toBe('qwen3-vision')
+  })
+
+  it('does not keep 400-rejected slots and maps legacy ids to live slots', () => {
+    for (const removed of ['claude-sonnet-4-6', 'claude-opus-4-6', 'gpt-5.4']) {
+      expect(findMarvisModel(removed)).toBeUndefined()
+    }
+    expect(findMarvisModel('deepseek-v4-pro-external')?.id).toBe('deepseek-v4.1-flash-external')
+    expect(findMarvisModel('hy3-preview-agent')?.id).toBe('deepseek-v4-flash-volcengine')
+    expect(findMarvisModel('hy3-preview-agent-real')?.id).toBe('hy4-flash')
+    expect(findMarvisModel('hunyuan-turbos-vision')?.id).toBe('HY-Vision-2.0-instruct')
   })
 
   it('keeps display names pure ASCII', () => {
@@ -189,9 +201,11 @@ describe('the catalogue', () => {
   it('declares a smaller window for the vision model', () => {
     // Claiming a million here would let the host size a compaction against a limit nobody
     // promised.
-    const vision = findMarvisModel('hunyuan-turbos-vision')
+    const vision = findMarvisModel('HY-Vision-2.0-instruct')
     expect(vision?.contextWindow).toBe(32_000)
     expect(vision?.contextWindow).toBeLessThan(1_000_000)
+    expect(findMarvisModel('hunyuan-turbos-vision')?.contextWindow).toBe(32_000)
+    expect(findMarvisModel('venus-vision-llm')?.contextWindow).toBe(32_000)
   })
 })
 

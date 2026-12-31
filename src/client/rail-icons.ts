@@ -12,6 +12,7 @@ const LOGIN_ICON = '<path d="M4 8V5a1 1 0 011-1h14a1 1 0 011 1v3M4 16v3a1 1 0 00
 
 export const RAIL_ICONS = {
   pool: '<path d="M3 7h18M3 12h18M3 17h12"/>',
+  apixd: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   channels: LOGIN_ICON,
   login: LOGIN_ICON,
   aggregate: '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',

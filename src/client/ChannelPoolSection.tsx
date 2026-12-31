@@ -69,7 +69,7 @@ import {
   type ChannelModel,
   type ChannelProviderStatus,
 } from './channel-rpc.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 import { claimTargetsOf, summarizeClaimRun, type ClaimOutcome, type ClaimTarget } from './claim-all.ts'
 import {
   accountCreditGauge,
@@ -897,10 +897,10 @@ async function readMarvisNative(force = false): Promise<MarvisNativeState | unde
 }
 
 /**
- * Marvis 的 system 首行改写设置 —— 卡片上那两个控件。
+ * Marvis 的 system 首行改写设置 —— 卡片上的首行控件。
  *
- * 与 magpie-marvis 的两个开关同义：`blocked` 只在被 4100406 拒绝后兜底重发一次，
- * `always` 每个请求都换首行，`off` 一个字节都不改。
+ * `off`（默认）不改写首行；`always` 每个请求都换首行；`blocked` 为旧配置兼容枚举值，运行时等同 `off`。
+ * 4100406 属于上游网关拒收请求形状，三种模式都不做首行兜底重发。
  */
 type MarvisUskeyModeValue = 'auto' | 'native'
 
@@ -1571,6 +1571,22 @@ const OWN_CHECKIN_CHANNELS: Readonly<Record<string, string>> = {
   /* autoclaw 与 magicrew 共用同一套签到实现 */
   'autoclaw': POOL_MAGICREW_CN_CHECKIN_PATH,
   'autoclaw-intl': POOL_MAGICREW_INTL_CHECKIN_PATH,
+}
+
+/**
+ * 渠道包渠道用 pack 的全局自动签到开关（usage.autoCheckin / auto-checkin.json）；
+ * WorkBuddy lane、doubao、marvis 与插件自有签到路由的渠道不走这套。
+ */
+export function usesPackAutoCheckin(provider: string): boolean {
+  return provider !== ''
+    && laneRegionOf(provider) === undefined
+    && provider !== 'doubao'
+    && provider !== 'marvis'
+    && OWN_CHECKIN_CHANNELS[provider] === undefined
+}
+
+export function autoClaimChipText(enabled: boolean | undefined): string {
+  return `自动签：${enabled === undefined ? '…' : enabled ? '开' : '关'}`
 }
 
 /** One verified lane account to check in; the id is always the plugin pool id. */
@@ -2617,6 +2633,19 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   const [marvisNative, setMarvisNative] = useState<MarvisNativeState | undefined>(undefined)
   const [marvisNativeChecking, setMarvisNativeChecking] = useState(false)
   const [usageBusy, setUsageBusy] = useState(false)
+  /** pack 的全局自动签到开关（读 usage.autoCheckin）；undefined = 尚未读到，绝不抢报「关」。 */
+  const [packAutoClaimEnabled, setPackAutoClaimEnabled] = useState<boolean | undefined>(undefined)
+  const [packAutoClaimBusy, setPackAutoClaimBusy] = useState(false)
+  useEffect(() => {
+    if (!usesPackAutoCheckin(chosen)) return undefined
+    let live = true
+    void callPack('usage.autoCheckin', {}).then(envelope => {
+      if (!live) return
+      const state = autoCheckinFrom(envelope)
+      if (envelope.ok === true && state !== undefined) setPackAutoClaimEnabled(state.enabled)
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [chosen])
   useEffect(() => {
     let live = true
     void (async () => {
@@ -4321,11 +4350,11 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     if (!keepForRegionCards) {
       if (!loading) return <></>
       return (
-        <section className="dsm-xdpool-cpool" aria-label={t?.('channelpool.title') ?? 'Channels'}>
+        <main className="main dsm-xdpool-cpool" aria-label={t?.('channelpool.title') ?? 'Channels'}>
           <p className="note" role="status">
             {t?.('channelpool.loading') ?? 'Reading scan channels…'}
           </p>
-        </section>
+        </main>
       )
     }
   }
@@ -4641,7 +4670,31 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     （pack 声明了 claim，或插件自己有签到路由）。
     原来这里写死 `channel.id === 'buddy'`，是基于「只跑国内版」的旧认知。
   */
-  const showAutomation = canClaim && onAutoClaim !== undefined
+  const packChannelAuto = usesPackAutoCheckin(channel.id)
+  const effectiveAutoClaim = packChannelAuto ? packAutoClaimEnabled : autoClaim
+  const effectiveAutoClaimBusy = packChannelAuto ? packAutoClaimBusy : autoClaimBusy === true
+  const showAutomation = canClaim && (packChannelAuto || onAutoClaim !== undefined)
+  const toggleAutoClaim = async (next: boolean): Promise<void> => {
+    if (!packChannelAuto) {
+      onAutoClaim?.(next)
+      return
+    }
+    if (packAutoClaimBusy) return
+    setPackAutoClaimBusy(true)
+    try {
+      const envelope = await callPack('usage.autoCheckin', { enabled: next })
+      const state = autoCheckinFrom(envelope)
+      if (envelope.ok === true && state !== undefined) {
+        if (mountedRef.current) setPackAutoClaimEnabled(state.enabled)
+      } else if (mountedRef.current) {
+        setNotice(envelope.error?.message ?? '渠道包自动签到开关保存失败')
+      }
+    } catch (cause: unknown) {
+      if (mountedRef.current) setNotice(`渠道包自动签到开关保存失败：${cause instanceof Error ? cause.message : String(cause)}`)
+    } finally {
+      if (mountedRef.current) setPackAutoClaimBusy(false)
+    }
+  }
 
   /*
    * 只有 WorkBuddy 两条 lane 有「按任务运行」的调度器。
@@ -4956,8 +5009,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           ) : null}
 
           {/*
-            Marvis 首行改写：上游按「身份词」过滤 system 首行，被拦时答 4100406。
-            两个开关与 magpie-marvis 一一对应；文本留空就用内置兜底句。
+            Marvis 首行改写：off（默认）不改写；always 每个请求改写；blocked 为兼容旧设置的别名（等同 off）。
+            首行文本仅对「每个请求都改写」生效；4100406 不做首行兜底重发。
           */}
           {isMarvis && marvisFirstLine !== undefined ? (
             <div className="banner">
@@ -4985,7 +5038,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   >
                     <option value="off">{t?.('channelpool.marvisFirstLineOff') ?? '不改写'}</option>
                     <option value="blocked">
-                      {t?.('channelpool.marvisFirstLineBlocked') ?? '被上游拒绝时兜底重发（4100406）'}
+                      {t?.('channelpool.marvisFirstLineBlocked') ?? '兼容旧配置（等同不改写，不重发）'}
                     </option>
                     <option value="always">
                       {t?.('channelpool.marvisFirstLineAlways') ?? '每个请求都改写'}
@@ -5010,7 +5063,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                 </span>
                 <span className="banner-d">
                   {t?.('channelpool.marvisFirstLineHint', { line: marvisFirstLine.effective })
-                    ?? `留空 = 内置兜底句：${marvisFirstLine.effective}`}
+                    ?? `首行文本（仅「每个请求都改写」生效；留空用内置默认句）：${marvisFirstLine.effective}`}
                 </span>
                 {/*
                   uskey 生成方式：auto / native；旧设置里的 local 按 auto 处理。
@@ -5120,14 +5173,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   type="button"
                   role="switch"
                   className="sw"
-                  aria-checked={autoClaim === true}
+                  aria-checked={effectiveAutoClaim === true}
                   aria-label={t?.('channelpool.autoClaim') ?? '积分自动化'}
-                  disabled={autoClaimBusy === true}
-                  onClick={() => { onAutoClaim?.(autoClaim !== true) }}
+                  disabled={effectiveAutoClaimBusy || (packChannelAuto && effectiveAutoClaim === undefined)}
+                  onClick={() => { void toggleAutoClaim(effectiveAutoClaim !== true) }}
                 />
               </div>
               <span className="policy-hint">
-                {t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。'}
+                {packChannelAuto
+                  ? '渠道包全局自动签到（auto-checkin.json），对所有支持签到的渠道包渠道生效；与 WorkBuddy 调度器开关相互独立。'
+                  : (t?.('channelpool.autoClaimHint') ?? '开着就会在后台领每天的积分，不用手动点。')}
               </span>
               {/*
                 按任务运行（#222 的界面部分）。
@@ -5503,8 +5558,13 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
               {`策略：${MODE_LABEL[mode](t)}${modeIsOwn(channel.id) ? '' : '（跟随全局）'}`}
             </span>
             {showAutomation ? (
-              <span className="ic-chip">
-                {`自动签：${autoClaim === true ? '开' : '关'}`}
+              <span
+                className="ic-chip"
+                title={packChannelAuto
+                  ? '渠道包全局自动签到开关（auto-checkin.json / usage.autoCheckin）'
+                  : 'WorkBuddy 调度器自动签到开关（DSH automation）'}
+              >
+                {autoClaimChipText(effectiveAutoClaim)}
               </span>
             ) : null}
             {canClaim && enabledAccounts.length > 0 && claimInfo.tone !== 'none' ? (

@@ -24,18 +24,18 @@ import {
  * 单号签到带 `accountId`，结果（成功点数 / 失败原因）落回这一行。
  */
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+const rpcTs = readFileSync(new URL('../vendor/channel-pack/src/channel-pack-rpc.ts', import.meta.url), 'utf8')
 const section = readFileSync(new URL('../src/client/ChannelPoolSection.tsx', import.meta.url), 'utf8')
 const locales = readFileSync(new URL('../src/client/locales.ts', import.meta.url), 'utf8')
 const roster = readFileSync(new URL('../src/channel-roster.ts', import.meta.url), 'utf8')
 
 /** The TRAE branch of `credits.status`, from its `if` to the branch's closing brace. */
 function traeStatusBranch(): string {
-  const start = pack.indexOf('if (req.provider === TRAE.id) {')
+  const start = rpcTs.indexOf('if (req.provider === TRAE.id) {')
   expect(start).toBeGreaterThan(-1)
-  const end = pack.indexOf('if (req.provider === CLINE.id) {', start)
+  const end = rpcTs.indexOf('if (req.provider === CLINE.id) {', start)
   expect(end).toBeGreaterThan(start)
-  return pack.slice(start, end)
+  return rpcTs.slice(start, end)
 }
 
 describe('A/1 签到状态来自上游真值', () => {
@@ -44,15 +44,15 @@ describe('A/1 签到状态来自上游真值', () => {
     expect(branch).not.toContain('status: null')
     // Reuses the exact function the claim precheck already trusts.
     expect(branch).toContain('fetchTraeCheckinStatus(credential, TRAE, fetch)')
-    expect(branch).toContain('xdpool-local] traeCheckinStatusInCredits')
+    expect(branch).toContain('// [xdpool-migrated: trae-checkin-status-in-credits]')
   })
 
   it('claimAll 支持只领一个账号（单号按钮的入口）', () => {
-    expect(pack).toContain('xdpool-local] claimOneAccount')
-    expect(pack).toContain('const singleId = typeof req.accountId === "string"')
-    expect(pack).toContain('allAccounts.filter((entry) => entry.id === singleId)')
+    expect(rpcTs).toContain('// [xdpool-migrated: codearts-claim-one-account]')
+    expect(rpcTs).toContain("const singleId = typeof req.accountId === 'string'")
+    expect(rpcTs).toContain('allAccounts.filter((entry) => entry.id === singleId)')
     // An id that is not in the provider is a refusal, not an empty success.
-    expect(pack).toContain('账号不存在')
+    expect(rpcTs).toContain('账号不存在')
   })
 })
 

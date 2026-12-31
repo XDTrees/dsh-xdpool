@@ -62,11 +62,12 @@ describe('no native confirm on account removal', () => {
     expect(card).not.toContain('window.confirm(')
   })
 
-  it('armed state is solid danger red with white text', () => {
+  it('armed state uses the dedicated contrast-checked danger fill and ink tokens', () => {
     expect(css).toContain('.app .ic-delete-btn[data-armed="true"]')
     expect(css).toContain('.app .ic-acct-menu-danger[data-armed="true"]')
-    expect(css).toContain('background:var(--danger)')
-    expect(css).toContain('color:#ffffff')
+    expect(css).toContain('background:var(--danger-fill)')
+    expect(css).toContain('color:var(--danger-ink)')
+    expect(css).not.toContain('color:#ffffff;border-radius:6px;font-weight:600;')
     expect(css).toContain('white-space:nowrap')
   })
 })

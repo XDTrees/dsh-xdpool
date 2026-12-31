@@ -1,98 +1,121 @@
 /**
- * The CodeArts 403 report, as executable assertions.
- *
- * A user filed all of this with measurements (`CodeArts-403-bug-report.md`):
- *
- *   1. The host's `attributionHeaders()` stamps a bot User-Agent, and the
- *      snap-access gateway rejects exactly that with 403 TM.00000001. Same
- *      credential, same body, same endpoint — dropping the UA or sending an
- *      IDE-shaped one answers 200.
- *   2. `isAuthError` / `httpErrorCode` mapped 401 **and** 403 to `AUTH`, which the
- *      card renders as "API 密钥无效", so a header problem was reported as a bad
- *      key.
- *   3. The auth branch refreshed the SAME account and continued, so one rejected
- *      credential failed a whole multi-account pool while every other failure
- *      class rotated.
- *   4. The throw discarded the upstream body, leaving `HTTP 403` and nothing else.
- *
- * These are source assertions against the vendored bundle. It is a build artifact
- * of another repository patched in place with `[xdpool-local]` markers, so the
- * risk is not "does the logic work" — it is "does the patch still exist after the
- * next re-vendor", which is exactly when nobody re-runs the live experiment.
+ * CodeArts UA override, 403 non-auth classification, auth-failure account rotation, and error detail — on TS sources.
  */
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { CodeArtsAdapter, isAuthError } from '../vendor/channel-pack/src/llm-adapter.ts'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
+const pack = readFileSync(new URL('../vendor/channel-pack/src/llm-adapter.ts', import.meta.url), 'utf8')
+const srcDir = join(import.meta.dirname, '..', 'vendor', 'channel-pack', 'src')
 
-describe('CodeArts requests carry an IDE-shaped User-Agent', () => {
-  it('overrides the host user-agent header explicitly', () => {
-    expect(pack).toContain('headers.set("user-agent", "CodeArts-Agent/1.0')
+const CA_WIRE_CRED = {
+  access_key_id: 'AK_TEST',
+  secret_access_key: 'SK_TEST',
+  security_token: 'ST_TEST',
+  expires_at: new Date(Date.now() + 3600_000).toISOString(),
+}
+
+async function runCodeArtsWire(opts: {
+  model?: string
+  maxTokens?: number
+  extraOptions?: Record<string, unknown>
+} = {}): Promise<{ headers: Record<string, string>; body: Record<string, unknown>; error: unknown }> {
+  let capturedHeaders: Record<string, string> = {}
+  let capturedBody: Record<string, unknown> = {}
+  const sse = 'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"glm-5.2","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    'data: [DONE]\n\n'
+  const fetchImpl = async (_url: string | URL, init?: RequestInit): Promise<Response> => {
+    const h = new Headers(init?.headers)
+    capturedHeaders = Object.fromEntries(Array.from(h.entries()).map(([k, v]) => [k.toLowerCase(), v]))
+    capturedBody = JSON.parse(String(init?.body ?? '{}'))
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+  const adapter = new CodeArtsAdapter({
+    credentialRef: 'CODEARTS_TEST',
+    resolveCredential: async () => CA_WIRE_CRED,
+    refresh: async () => {},
+    fetchImpl,
+    ...(opts.extraOptions ?? {}),
+  } as never)
+  ;(adapter as unknown as { remoteModels: unknown[] }).remoteModels = []
+  let error: unknown
+  try {
+    const gen = adapter.stream({
+      model: opts.model ?? 'glm-5.2',
+      messages: [{ role: 'user', content: 'hi' }],
+      ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
+    } as unknown as GenerateOptions)
+    for await (const _chunk of gen) { void _chunk }
+  } catch (err) {
+    error = err
+  }
+  return { headers: capturedHeaders, body: capturedBody, error }
+}
+
+describe('CodeArts client user-agent override', () => {
+  it('pins CodeArts-Agent UA on every chat request (not just models)', () => {
+    const at = pack.indexOf('const headers = new Headers(attributionHeaders())')
+    expect(at).toBeGreaterThan(-1)
+    expect(pack.slice(at, at + 300)).toContain("headers.set('user-agent', 'CodeArts-Agent/1.0")
+    expect(pack).toContain('[xdpool-migrated: codearts-ua-override]')
   })
 
-  it('still builds its headers from attributionHeaders first', () => {
-    // The other attribution headers must survive: they identify the host for
-    // support and are not rejected. Only the UA is replaced.
-    expect(pack).toContain('new Headers(attributionHeaders())')
+  it('wire: chat stream sends CodeArts IDE user-agent', async () => {
+    const r = await runCodeArtsWire()
+    expect(r.error).toBeUndefined()
+    expect(r.headers['user-agent']).toBe('CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)')
   })
 })
 
-describe('403 is not treated as an auth failure for CodeArts', () => {
-  it('isAuthError sends every 401 to auth and inspects a 403 body', () => {
-    expect(pack).toContain('403 is not auth for CodeArts')
-    // The unconditional pair is gone from the CodeArts helper.
-    const helper = pack.slice(pack.indexOf('function isAuthError'), pack.indexOf('function isSseQueueErrorCode'))
-    expect(helper).not.toMatch(/status === 401 \|\| status === 403/u)
-    expect(helper).toMatch(/if \(status === 401\) return true;/u)
-    expect(helper).toMatch(/if \(status === 403\) \{/u)
-    // A 403 whose body names the token still counts: APIG.0602 is a real expiry.
-    expect(helper).toContain('APIG.0602')
+describe('403 is not auth for CodeArts', () => {
+  it('only 401 and token-specific 403 count as auth failure', () => {
+    const fnStart = pack.indexOf('export function isAuthError(')
+    expect(fnStart).toBeGreaterThan(-1)
+    const fnEnd = pack.indexOf('\n}\n', fnStart)
+    expect(fnEnd).toBeGreaterThan(fnStart)
+    const body = pack.slice(fnStart, fnEnd)
+    expect(body).toContain('if (status === 401) return true')
+    expect(body).toContain('if (status === 403) {')
+    expect(body).toContain('APIG.0602')
+    expect(body).not.toContain('status === 401 || status === 403')
+    expect(pack).toContain('[xdpool-migrated: codearts-403-not-auth]')
+
+    expect(isAuthError(401, '')).toBe(true)
+    expect(isAuthError(403, 'APIG.0602 invalid token')).toBe(true)
+    expect(isAuthError(403, 'token expired')).toBe(true)
+    expect(isAuthError(403, 'TM.00000001 access denied')).toBe(false)
+    expect(isAuthError(403, 'WAF rejected request')).toBe(false)
   })
 
-  it('leaves the five other adapters alone', () => {
-    // 403 means a credential problem for most vendors. Only CodeArts was measured,
-    // so only CodeArts changed — the count is the guard against a future patch
-    // sweeping all of them on a guess.
-    const remaining = (pack.match(/status === 401 \|\| status === 403/gu) ?? []).length
-    expect(remaining, 'the other adapters were rewritten too').toBeGreaterThanOrEqual(9)
-  })
-})
-
-describe('a rejected credential rotates the account', () => {
-  it('asks the pool for another account before giving up', () => {
-    expect(pack).toContain('auth failure rotates the account')
-    const branch = pack.slice(
-      pack.indexOf('auth failure rotates the account'),
-      pack.indexOf('auth failure rotates the account') + 1600,
-    )
-    expect(branch).toContain('getAvailableAccount')
-    // One shot per account, or the loop could spin on a single-entry pool.
-    expect(branch).toContain('rateLimitTried.has(next.entry.id)')
-    expect(branch).toContain('rateLimitTried.add(next.entry.id)')
-  })
-
-  it('still refreshes when no other account is available', () => {
-    // Rotation is the first attempt, not a replacement: a single-account pool must
-    // keep the refresh-and-retry path it had.
-    const branch = pack.slice(
-      pack.indexOf('auth failure rotates the account'),
-      pack.indexOf('auth failure rotates the account') + 1800,
-    )
-    expect(branch).toContain('await this.options.refresh()')
-    expect(branch).toContain('resolveCredential()')
+  it('other adapters are not collateral damage of the CodeArts rule', () => {
+    const others = readdirSync(srcDir).filter(name => name.endsWith('.ts') && name !== 'llm-adapter.ts')
+      .map(name => readFileSync(join(srcDir, name), 'utf8')).join('\n')
+    expect(others).toContain('status === 401 || status === 403')
   })
 })
 
-describe('the HTTP-status error carries the upstream body', () => {
-  it('includes the parsed detail in the message', () => {
-    expect(pack).toContain('error detail on the HTTP-status throw')
-    expect(pack).toContain('const failureDetail = errorDetail(errorText)')
-    // Truncated: a gateway answering with an HTML error page must not flood it.
-    expect(pack).toContain('.slice(0, 200)')
+describe('CodeArts auth failure rotation and error detail', () => {
+  it('auth failure rotates the account and retries refresh before giving up', () => {
+    const start = pack.indexOf('// [xdpool-migrated: codearts-auth-rotate]')
+    expect(start).toBeGreaterThan(-1)
+    const window = pack.slice(start, start + 1500)
+    expect(window).toContain('getAvailableAccount')
+    expect(window).toContain('rateLimitTried.has(next.entry.id)')
+    expect(window).toContain('rateLimitTried.add(next.entry.id)')
+    expect(window).toContain('await this.options.refresh()')
+    expect(window).toContain('resolveCredential()')
   })
 
-  it('keeps the status code on the error, for the caller to classify', () => {
-    const throwSite = pack.slice(pack.indexOf('const failureDetail = errorDetail'))
-    expect(throwSite.slice(0, 400)).toContain('{ status: response.status }')
+  it('attaches upstream error detail to the HTTP failure message', () => {
+    const at = pack.indexOf('const failureDetail = errorDetail(errorText)')
+    expect(at).toBeGreaterThan(-1)
+    const throwSite = pack.slice(at, at + 400)
+    expect(throwSite).toContain('const failureDetail = errorDetail(errorText)')
+    expect(throwSite).toContain('.slice(0, 200)')
+    expect(throwSite).toContain('{ status: response.status }')
+    expect(pack).toContain('[xdpool-migrated: codearts-error-detail-41]')
   })
 })

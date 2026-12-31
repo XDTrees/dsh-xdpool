@@ -6,8 +6,20 @@
 /tools/aoci/* text eol=lf
 /tools/aoci/bin/*.exe binary
 
-# 渠道包是外部构建产物，字节必须原样保存。
-# 否则 `core.autocrlf=true` 的机器提交时会把文本转成 LF，而本地工作区仍是 CRLF：
-# 本地测试读到的哈希与 PROVENANCE.md 一致、CI 的全新检出却不一致（PR #297 的
-# channel-pack-provenance 失败就是这么来的）。`-text` 表示不做任何换行转换。
-/vendor/channel-pack/** -text
+# 渠道包源码与文档默认按 LF 文本入库与检出（`src/**` 原本即为 LF），
+# 防止 Windows `core.autocrlf=true` 改写源码输入行尾导致跨平台构建不一致。
+# 下方对字节敏感文件显式覆盖回 `-text`（gitattributes 同一属性以后匹配规则为准）。
+/vendor/channel-pack/** text eol=lf
+
+# 字节敏感文件与 `PROVENANCE.md` 四个受管哈希文件保持 `-text`（不做任何换行转换）：
+# - `pack.js`：严格 `check:pack` 字节复现产物；
+# - `*.wasm`：二进制 WASM；
+# - `NOTICE.md`、`LICENSE`：`PROVENANCE.md` 受管哈希文件，其中 `LICENSE` 原始字节为 CRLF，
+#   若按文本归一成 LF 会使 `PROVENANCE.md` 哈希校验失败（旧 PR #297 同类问题）。
+/vendor/channel-pack/pack.js -text
+/vendor/channel-pack/**/*.wasm -text
+/vendor/channel-pack/NOTICE.md -text
+/vendor/channel-pack/LICENSE -text
+
+# `tsdown` 固定输出 LF：统一 `lib/` 为 LF，避免 `release-please` 在 Linux 重建后因 CRLF/LF 假差异开全文件 PR。
+/lib/** text eol=lf

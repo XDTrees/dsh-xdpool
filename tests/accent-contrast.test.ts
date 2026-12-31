@@ -16,7 +16,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { BRIGHT_ACCENT_LUMINANCE, relativeLuminance } from '../src/client/theme.ts'
+import { BRIGHT_ACCENT_LUMINANCE, dangerInkForLuminance, relativeLuminance } from '../src/client/theme.ts'
 import { ACCENT_FG_CSS, HOST_THEME_CSS, LIGHT_THEME_CSS, SWITCH_CSS } from '../src/client/theme-css.ts'
 import { INFO_CENTER_CSS } from '../src/client/info-center-css.ts'
 
@@ -172,6 +172,48 @@ describe('三种主题下的主按钮文字对比度', () => {
     // 修复后：亮度 > 0.6 ⇒ 深色字
     expect(relativeLuminance(255, 255, 255)).toBeGreaterThan(BRIGHT_ACCENT_LUMINANCE)
     expect(contrast(WHITE, DEEP_INK)).toBeGreaterThan(4.5)
+  })
+})
+
+describe('删除上膛态对比度（--danger-fill / --danger-ink）', () => {
+  it('暗色档填充压暗后白字 ≥ 4.5:1，原 --danger 不改写', () => {
+    const rootBody = ruleBody(HOST_THEME_CSS, '.app') ?? ''
+    const fill = valueOf(rootBody, '--danger-fill')
+    expect(fill).toBe('oklch(56% 0.110 25)')
+    expect(valueOf(rootBody, '--danger-ink')).toBe('#ffffff')
+    expect(valueOf(rootBody, '--danger')).toBeUndefined()
+    const fillRgb = oklchToRgb(...(readOklch(fill ?? '') as [number, number, number]))
+    expect(contrast(fillRgb, WHITE)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('护眼绿沿用 #B23A26，白字约 5.96:1', () => {
+    const light = ruleBody(LIGHT_THEME_CSS, '.app[data-theme="light"]') ?? ''
+    expect(valueOf(light, '--danger')).toBe('#B23A26')
+    expect(valueOf(light, '--danger-fill')).toBe('var(--danger)')
+    expect(valueOf(light, '--danger-ink')).toBe('#FFFFFF')
+    expect(contrast([178, 58, 38], WHITE)).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('host 优先宿主 error 前景 token，缺 token 时黑白字在任意亮度下都 ≥ 4.5:1', () => {
+    const host = ruleBody(HOST_THEME_CSS, '.app[data-theme="host"]') ?? ''
+    expect(valueOf(host, '--danger')).toContain('--dsw-alias-state-error-primary')
+    expect(valueOf(host, '--danger-fill')).toBe('var(--danger)')
+    expect(valueOf(host, '--danger-ink')).toBe('var(--dsw-alias-state-error-primary-foreground, #ffffff)')
+    for (let step = 0; step <= 20; step += 1) {
+      const luminance = step / 20
+      const ink = dangerInkForLuminance(luminance)
+      const inkLum = ink === '#ffffff' ? 1 : 0
+      const ratio = (Math.max(luminance, inkLum) + 0.05) / (Math.min(luminance, inkLum) + 0.05)
+      expect(ratio).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('两处上膛态与 hover 都统一使用 fill / ink 变量', () => {
+    expect(INFO_CENTER_CSS).toContain('background:var(--danger-fill);')
+    expect(INFO_CENTER_CSS).toContain('color:var(--danger-ink);')
+    expect(INFO_CENTER_CSS).toContain('background:var(--danger-fill);color:var(--danger-ink);')
+    expect(ruleBody(INFO_CENTER_CSS, '.app .ic-delete-btn[data-armed="true"]:hover')).toContain('background:var(--danger-fill);')
+    expect(ruleBody(INFO_CENTER_CSS, '.app .ic-acct-menu-danger[data-armed="true"]:hover')).toContain('background:var(--danger-fill);')
   })
 })
 

@@ -17,13 +17,14 @@ import { CHANNEL_PACK_RPC_PATH, POOL_CHANNEL_MODELS_PATH, POOL_CHANNELS_PATH, PO
 import type { PoolWebModelProbeResult } from '../status-paths.ts'
 import type { PoolWebChannel, PoolWebChannelModel } from '../status-paths.ts'
 import { freeBadgeKind } from '../badges.ts'
+import type { PromoBadgeMeta, WorkBuddyPromo } from '../wb-promo.ts'
 import { localDateKey } from './pool-health.ts'
 import type {
   ChannelAccount,
   ChannelAccountCreated,
   ChannelLoginPoll,
   ChannelRpcEnvelope,
-} from '../channels.ts'
+} from '../shared/channel-rpc-types.ts'
 
 /**
  * The client ctx's connection RPC bridge, installed once at plugin startup.
@@ -316,6 +317,12 @@ export interface ChannelModel {
    * every row would be noise.
    */
   reasoning?: boolean | undefined
+  /** WorkBuddy promo feed payload for clock-aware badges and discount multipliers. */
+  promos?: readonly WorkBuddyPromo[] | undefined
+  promoFeed?: boolean | undefined
+  promoBadge?: PromoBadgeMeta | undefined
+  promoBadges?: readonly PromoBadgeMeta[] | undefined
+  effectiveMultiplier?: number | undefined
 }
 
 function modelFrom(value: unknown): ChannelModel | undefined {
@@ -335,6 +342,11 @@ function modelFrom(value: unknown): ChannelModel | undefined {
   const tags = (value as { tags?: unknown }).tags
   const dead = (value as { dead?: unknown }).dead
   const reasoning = (value as { reasoning?: unknown }).reasoning
+  const promos = (value as { promos?: unknown }).promos
+  const promoFeed = (value as { promoFeed?: unknown }).promoFeed
+  const promoBadge = (value as { promoBadge?: unknown }).promoBadge
+  const promoBadges = (value as { promoBadges?: unknown }).promoBadges
+  const effectiveMultiplier = (value as { effectiveMultiplier?: unknown }).effectiveMultiplier
   const tagList = Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : undefined
   const isFreeByBadge = freeBadgeKind({
     id,
@@ -371,6 +383,11 @@ function modelFrom(value: unknown): ChannelModel | undefined {
       ? { inputModalities: modalities.filter((item): item is string => typeof item === 'string') }
       : {},
     ...typeof description === 'string' && description !== '' ? { description } : {},
+    ...Array.isArray(promos) ? { promos: promos as readonly WorkBuddyPromo[] } : {},
+    ...typeof promoFeed === 'boolean' ? { promoFeed } : {},
+    ...promoBadge !== null && typeof promoBadge === 'object' ? { promoBadge: promoBadge as PromoBadgeMeta } : {},
+    ...Array.isArray(promoBadges) ? { promoBadges: promoBadges as readonly PromoBadgeMeta[] } : {},
+    ...typeof effectiveMultiplier === 'number' && Number.isFinite(effectiveMultiplier) ? { effectiveMultiplier } : {},
   }
 }
 

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "bridgeVersion": "0.1.0-fixture",
+  "generatedAt": "2026-12-30T08:00:00.000Z",
+  "snapshotId": "e9cba9efabc89ec2c2d5665d3df92dace9c3f11d72bd0a8687bd11ab079609f4",
+  "source": {
+    "mode": "fixture",
+    "fetchedAt": "2026-12-30T08:00:00.000Z",
+    "lastGoodAt": "2026-12-30T08:00:00.000Z",
+    "stale": false
+  },
+  "capabilities": {
+    "supportsCheckin": false,
+    "supportsPerAccountCheckin": false,
+    "supportsRefresh": true
+  },
+  "groups": [
+    {
+      "id": "demo-partial",
+      "title": "示例部分失败渠道",
+      "providerId": "demo-partial",
+      "status": "warn",
+      "metrics": [
+        {
+          "id": "w-0-0-credits",
+          "label": "可读积分窗口",
+          "value": 410,
+          "unit": "credits",
+          "unitLabel": "积分",
+          "bar": {
+            "used": 190,
+            "limit": 600,
+            "remaining": 410,
+            "percent": 68.33333333333333
+          },
+          "expiryKind": "unknown",
+          "expiresAt": null,
+          "badge": {
+            "label": "到期未知",
+            "tone": "default"
+          }
+        },
+        {
+          "id": "w-0-1-tokens",
+          "label": "上游超时窗口",
+          "value": null,
+          "unit": "tokens",
+          "unitLabel": "Token",
+          "bar": {
+            "used": null,
+            "limit": null,
+            "remaining": null,
+            "percent": null
+          }
+        }
+      ],
+      "actions": [
+        {
+          "id": "refresh",
+          "label": "刷新额度",
+          "scope": "group"
+        }
+      ],
+      "accounts": [
+        {
+          "id": "acct-demo-03",
+          "label": "worker-03",
+          "checkinState": "unknown"
+        }
+      ],
+      "errorCode": "UPSTREAM_PARTIAL",
+      "detail": "tokens 上游采集超时，已保留可读窗口"
+    }
+  ]
+}

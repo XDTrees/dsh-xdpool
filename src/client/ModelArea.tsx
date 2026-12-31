@@ -27,7 +27,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 
 import { createPortal } from 'react-dom'
 import type { PoolWebChannelModel } from '../status-paths.ts'
 import { probeChannelModel, type ChannelModel, type ChannelModelProbe } from './channel-rpc.ts'
-import { clampMenuPosition, resolveModelFilter, type ModelFilter } from './model-area-view.ts'
+import { clampMenuPosition, collectPromoBadgeLabels, filterModelAreaModels, promoBadgeHoverTitle, resolveModelFilter, type ModelFilter } from './model-area-view.ts'
+import type { PromoBadgeMeta } from '../wb-promo.ts'
+import { enrichCatalogModelAt } from '../wb-promo.ts'
 import type { Translate } from './ChannelPoolSection.tsx'
 import {
   CONTEXT_BUDGET_DEFAULT,
@@ -45,24 +47,33 @@ type ImageAnswer = 'on' | 'off' | 'default'
 interface ModelView {
   vision: boolean
   mult: string | undefined
+  rateNumber: number | undefined
   free: boolean
   native: number | undefined
   capped: boolean
   budget: number | undefined
+  promoBadges: readonly PromoBadgeMeta[]
 }
 
-function viewOf(model: ChannelModel, facts: ReadonlyMap<string, PoolWebChannelModel>): ModelView {
+function viewOf(model: ChannelModel, facts: ReadonlyMap<string, PoolWebChannelModel>, nowMs = Date.now()): ModelView {
   const fact = facts.get(model.id)
   const modalities = model.inputModalities ?? fact?.inputModalities
-  const mult = multiplierOf(model.name)
+  const enriched = enrichCatalogModelAt(model, nowMs)
+  const rateNumber = enriched.effectiveMultiplier ?? model.effectiveMultiplier ?? model.multiplier
+  const mult = typeof rateNumber === 'number' && Number.isFinite(rateNumber)
+    ? `x${rateNumber.toFixed(2)}`
+    : multiplierOf(model.name)
+  const freeNow = enriched.promoBadges?.some(b => b.free && b.active) === true
   const native = model.nativeContextWindow ?? model.contextWindow ?? fact?.contextWindow
   return {
     vision: modalities?.includes('image') === true || modalities?.includes('images') === true,
     mult,
-    free: model.isFree === true || (mult !== undefined && multiplierTone(mult) === 'free'),
+    rateNumber: typeof rateNumber === 'number' && Number.isFinite(rateNumber) ? rateNumber : undefined,
+    free: model.isFree === true || freeNow || (rateNumber === 0) || (mult !== undefined && multiplierTone(mult) === 'free'),
     native,
     capped: native !== undefined && native > CONTEXT_BUDGET_DEFAULT,
     budget: model.contextBudget ?? native,
+    promoBadges: enriched.promoBadges ?? [],
   }
 }
 
@@ -193,6 +204,15 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const [dialogId, setDialogId] = useState<string | null>(null)
   const [probes, setProbes] = useState<ReadonlyMap<string, ChannelModelProbe>>(new Map())
   const [probing, setProbing] = useState<string | null>(null)
+  /** 促销时段边界重算：每 60s 推进一次时钟快照，卸载时清理定时器。 */
+  const [nowMs, setNowMs] = useState<number>(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => { setNowMs(Date.now()) }, 60_000)
+    return () => { clearInterval(timer) }
+  }, [])
+  const [badgeChoice, setBadgeChoice] = useState<{ provider: string, badge: string | null }>(
+    { provider: providerId, badge: null },
+  )
 
   /*
    * 菜单的两种关闭方式：点别处、按 Esc。挂在 window 上是安全的 —— 打开菜单的
@@ -213,9 +233,9 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
   const enabledCount = models.filter(model => enabledIds.has(model.id)).length
   const filter = resolveModelFilter(choice.provider === providerId ? choice.filter : null, enabledCount)
   const choose = (next: ModelFilter): void => { setChoice({ provider: providerId, filter: next }) }
-  const needle = query.trim().toLowerCase()
-  const matchesQuery = (model: ChannelModel): boolean => {
-    if (needle === '') return true
+  const badgeFilter = badgeChoice.provider === providerId ? badgeChoice.badge : null
+  const badgeLabels = collectPromoBadgeLabels(models, nowMs)
+  const searchTextOf = (model: ChannelModel): string => {
     const fact = facts.get(model.id)
     return [
       model.id,
@@ -223,14 +243,18 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
       model.description ?? '',
       fact?.description ?? '',
       ...(fact?.inputModalities ?? []),
-    ].join(' ').toLowerCase().includes(needle)
+    ].join(' ')
   }
   /*
-   * `matchedAll` 先算一遍再按视角收窄：搜索时如果「仅所选」里没有命中，需要
-   * 知道全部里有没有 —— 有就值得给一个一键切过去的按钮，没有就只该说没有。
+   * `matchedAll` 先算一遍（只按搜索词，不按视角与徽标）再收窄：搜索或徽标筛选时如果
+   * 「仅所选」里没有命中，需要知道全部里有没有 —— 有就值得给一个一键切过去的按钮。
    */
-  const matchedAll = models.filter(matchesQuery)
-  const listed = filter === 'on' ? matchedAll.filter(model => enabledIds.has(model.id)) : matchedAll
+  const matchedAll = models.filter(model => filterModelAreaModels([model], {
+    filter: 'all', enabledIds, badgeFilter: null, query, nowMs, searchTextOf,
+  }).length > 0)
+  const listed = filterModelAreaModels(models, {
+    filter, enabledIds, badgeFilter, query, nowMs, searchTextOf,
+  })
 
   const openMenuAt = (modelId: string, x: number, y: number, aboveY: number): void => {
     /* 上一份位置必须清掉：菜单尺寸按行数不同，沿用它一定会歪。 */
@@ -308,6 +332,10 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
               onClick={() => { choose('all') }}>
               全部
             </button>
+            <button type="button" className="ic-models-tab" aria-pressed={filter === 'free'}
+              onClick={() => { choose('free') }}>
+              免费
+            </button>
             <button type="button" className="ic-models-tab" aria-pressed={filter === 'on'}
               onClick={() => { choose('on') }}>
               {`仅所选 ${String(enabledCount)}`}
@@ -371,15 +399,32 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                 : (t?.('channelpool.reloadModels') ?? '重新获取模型')}
             </button>
           </div>
+          {badgeLabels.length > 0 ? (
+            <div className="ic-model-tools" style={{ flexWrap: 'wrap', rowGap: '6px' }} role="group" aria-label="徽标筛选">
+              <span className="tiny">徽标:</span>
+              <span className="ic-models-tabs">
+                <button type="button" className="ic-models-tab" aria-pressed={badgeFilter === null}
+                  onClick={() => { setBadgeChoice({ provider: providerId, badge: null }) }}>
+                  全部徽标
+                </button>
+                {badgeLabels.map(label => (
+                  <button key={label} type="button" className="ic-models-tab" aria-pressed={badgeFilter === label}
+                    onClick={() => { setBadgeChoice({ provider: providerId, badge: badgeFilter === label ? null : label }) }}>
+                    {label}
+                  </button>
+                ))}
+              </span>
+            </div>
+          ) : null}
           {listed.length === 0 ? (
-            filter === 'on' && needle === '' ? (
+            filter === 'on' && query.trim() === '' && badgeFilter === null ? (
               <p className="hint">
                 <span>这个渠道还没有启用任何模型。</span>
                 <button type="button" className="ic-btn" onClick={() => { choose('all') }}>
                   切到「全部」开始挑选
                 </button>
               </p>
-            ) : filter === 'on' && matchedAll.length > 0 ? (
+            ) : filter === 'on' && matchedAll.length > 0 && badgeFilter === null ? (
               /*
                * 搜索词在「仅所选」里没命中、但全部目录里有：直接把人送过去，
                * 比让他自己意识到「哦我还在筛选视角」快一步。
@@ -391,16 +436,16 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                 </button>
               </p>
             ) : (
-              <p className="hint">{`没有匹配「${query.trim()}」的模型。`}</p>
+              <p className="hint">{`没有匹配「${query.trim() || badgeFilter || ''}」的模型。`}</p>
             )
           ) : (
             /*
-              以当前视角为 key：切换「全部 / 仅所选」时让容器重挂一次，
+              以当前视角与徽标筛选为 key：切换视角时让容器重挂一次，
               淡入动画才会重新播 —— 否则 React 只换子节点，动画不会触发。
             */
-            <div className="ic-model-chips" key={filter}>
+            <div className="ic-model-chips" key={`${filter}:${badgeFilter ?? ''}`}>
               {listed.map(model => {
-                const view = viewOf(model, facts)
+                const view = viewOf(model, facts, nowMs)
                 const on = enabledIds.has(model.id)
                 const answer = answerFor(modelImages, model.id)
                 const visual = effectiveVision(view, answer, props.visionUnknown === true)
@@ -429,6 +474,28 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       {rate === undefined || view.free ? null : (
                         <span className="ic-model-chip-mult">{rate}</span>
                       )}
+                      {view.promoBadges.map((badge, badgeIndex) => {
+                        const safeColor = badge.color !== undefined && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(badge.color)
+                          ? badge.color
+                          : undefined
+                        const offHours = badge.active === false
+                        const badgeText = badge.effectiveMultiplier !== undefined && !badge.free
+                          ? `${badge.label} · x${badge.effectiveMultiplier.toFixed(2)}`
+                          : badge.label
+                        return (
+                          <span
+                            key={`${badge.label}-${String(badgeIndex)}`}
+                            className="ic-model-chip-tag"
+                            title={promoBadgeHoverTitle(badge, view.rateNumber)}
+                            style={{
+                              ...(safeColor !== undefined ? { color: safeColor, borderColor: safeColor } : {}),
+                              ...(offHours ? { borderStyle: 'dashed', opacity: 0.75 } : {}),
+                            }}
+                          >
+                            {badgeText}
+                          </span>
+                        )
+                      })}
                       {capacity === undefined ? null : (
                         <span className="ic-model-chip-tag num">{capacity}</span>
                       )}

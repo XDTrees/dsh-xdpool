@@ -38,7 +38,65 @@ import {
 import type { XdPoolSettingsKey } from './locales.ts'
 import type { PoolTheme } from './theme.ts'
 import { UpdatePanel } from './UpdatePanel.tsx'
+import { POOL_VERBOSE_LOG_PATH } from '../status-paths.ts'
 import { COMMUNITY_QR_QQ, COMMUNITY_QR_WECHAT } from './community-qr.ts'
+
+/** Self-contained row for opt-in redacted verbose upstream logging. */
+function VerboseLogRow(): ReactElement {
+  const [enabled, setEnabled] = useState(false)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      try {
+        const res = await fetch(POOL_VERBOSE_LOG_PATH, { credentials: 'same-origin' })
+        if (!res.ok) return
+        const data = await res.json() as { enabled?: unknown }
+        if (live && typeof data.enabled === 'boolean') setEnabled(data.enabled)
+      } catch { /* offline: stay default-off until host answers */ }
+    })()
+    return () => { live = false }
+  }, [])
+  const toggle = async (next: boolean): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    const previous = enabled
+    setEnabled(next)
+    try {
+      const res = await fetch(POOL_VERBOSE_LOG_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      })
+      if (!res.ok) setEnabled(previous)
+      else {
+        const data = await res.json() as { enabled?: unknown }
+        if (typeof data.enabled === 'boolean') setEnabled(data.enabled)
+      }
+    } catch {
+      setEnabled(previous)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="ic-settings-row">
+      <span className="ic-settings-copy">
+        <span className="ic-settings-k">详细请求日志（verbose，强制脱敏）</span>
+        <span className="ic-settings-d">
+          默认关闭；开启后写入 .xdpool/verbose.log（5 MB 滚动、最多保留 3 份），只记请求形态、状态码、耗时与脱敏错误摘要，不记 token/凭据/对话正文。环境变量 DSH_XDPOOL_VERBOSE=1（或 0）可强制覆盖。
+        </span>
+      </span>
+      <button type="button" role="switch" className="sw"
+        aria-checked={enabled}
+        data-testid="xdpool-verbose-log-toggle"
+        aria-label="详细请求日志 verbose 模式"
+        disabled={busy}
+        onClick={() => { void toggle(!enabled) }} />
+    </div>
+  )
+}
 
 type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => string
 
@@ -439,7 +497,8 @@ export function BackupPanel({
         <section className="sec ic-settings-sec">
           <div className="sec-head">
             <span className="sec-title">外观与入口</span>
-            <span className="sec-n">1</span>
+            {/* 计数对应下方实际渲染的设置行：4 个固定行（侧栏入口/额度指示器/Magpie 融合/verbose）+ 可选主题配色行 */}
+            <span className="sec-n">{theme !== undefined && onTheme !== undefined ? 5 : 4}</span>
           </div>
           <div className="card stack ic-settings-card">
             <div className="ic-settings-row">
@@ -520,6 +579,7 @@ export function BackupPanel({
                 </div>
               </div>
             )}
+            <VerboseLogRow />
           </div>
         </section>
 

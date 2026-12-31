@@ -27,6 +27,7 @@ import { WORKBUDDY_APP_EXECUTABLE_ENV, workbuddyAppExecutableCandidates } from '
 import { createCore } from './index.ts'
 import { ACCOUNTS_FILE_NAME } from './account-store.ts'
 import { adoptSignedInAccount, ignoreAccount, readIgnoredAccounts, unignoreAccount, unpurgeAccount } from './ignored.ts'
+import { noteWorkBuddyReloginWindow } from './workbuddy-auth-policy.ts'
 import { purgeAccountLocally } from './account-purge.ts'
 import { readPreferredId, writePreferredId } from './preferred.ts'
 import { formatRates, formatStatus } from './status.ts'
@@ -479,6 +480,9 @@ async function commandImport(args: string[]): Promise<number> {
   */
   if (credential !== undefined) {
     const adopted = await adoptSignedInAccount(workbuddyAccountId(credential))
+    // CLI 独立进程内的 30 分钟滑动窗口重登告警（后端计数 + 终端提示，不改 UI）。
+    const relogin = noteWorkBuddyReloginWindow(workbuddyAccountId(credential))
+    if (relogin.warning !== undefined) console.error(`Warning: ${relogin.warning}`)
     if (adopted.readmitted) {
       console.log(adopted.hadTombstone
         ? '  Cleared the 「彻底删除」 tombstone for this account; it can rejoin the pool.'

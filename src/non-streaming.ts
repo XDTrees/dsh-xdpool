@@ -200,28 +200,74 @@ export function drainSsePayloads(buffer: Buffer): { payloads: string[]; rest: Bu
     if (span === undefined) break
     const frame = rest.subarray(0, span.contentEnd).toString('utf8')
     rest = rest.subarray(span.frameEnd)
-    for (const line of frame.split(/\r?\n/u)) {
-      const trimmed = line.trim()
-      if (!trimmed.startsWith('data:')) continue
-      payloads.push(trimmed.slice(5).trim())
-    }
+    const event = parseSseEventFields(frame)
+    if (event !== undefined) payloads.push(event.data)
   }
   return { payloads, rest }
 }
 
 /**
- * Where one SSE frame ends inside a buffer.
+ * Parse the field lines of ONE complete SSE event block (separator excluded).
+ *
+ * WHATWG SSE rules: consecutive `data:` fields accumulate and join with `\n`
+ * when the blank line dispatches the event; at most one leading space after `:`
+ * is removed; lines starting with `:` are comments and `id`/`retry` do not
+ * contribute data. An event with no `data:` line at all is not dispatched.
+ */
+export function parseSseEventFields(content: string): { event: string; data: string } | undefined {
+  const dataLines: string[] = []
+  let eventType = ''
+  for (const line of content.split(/\r\n|\r|\n/u)) {
+    if (line === '' || line.startsWith(':')) continue
+    const colon = line.indexOf(':')
+    const field = colon === -1 ? line : line.slice(0, colon)
+    let value = colon === -1 ? '' : line.slice(colon + 1)
+    if (value.startsWith(' ')) value = value.slice(1)
+    if (field === 'data') dataLines.push(value)
+    else if (field === 'event') eventType = value
+  }
+  if (dataLines.length === 0) return undefined
+  return { event: eventType === '' ? 'message' : eventType, data: dataLines.join('\n') }
+}
+
+/**
+ * Where one SSE event ends inside a buffer (`\r\n\r\n`, `\n\n`, `\r\r`, or mixed).
  *
  * Both offsets come back because a frame's CONTENT ends before its SEPARATOR
- * does. This is the same rule `frameSpan` in `shim.ts` applies; it lives here
- * too so the reassembler does not have to reach into the shim's closure.
+ * does. A trailing lone `\r` is held back until the next byte (or `final`) so a
+ * `\r\n` split across two chunks is never mistaken for two line breaks.
  */
-function sseFrameSpan(buf: Buffer): { contentEnd: number; frameEnd: number } | undefined {
-  const bare = buf.indexOf('\n\n')
-  const crlf = buf.indexOf('\r\n\r\n')
-  if (bare === -1 && crlf === -1) return undefined
-  if (crlf !== -1 && (bare === -1 || crlf < bare)) return { contentEnd: crlf, frameEnd: crlf + 4 }
-  return { contentEnd: bare, frameEnd: bare + 2 }
+export function sseFrameSpan(buf: Buffer, final = false): { contentEnd: number; frameEnd: number } | undefined {
+  let lineStart = 0
+  let prevLineEnd = 0
+  let sawLine = false
+  let i = 0
+  while (i < buf.length) {
+    const b = buf[i]
+    if (b !== 0x0a && b !== 0x0d) {
+      i += 1
+      continue
+    }
+    let next: number
+    if (b === 0x0d) {
+      if (i + 1 === buf.length) {
+        if (!final) return undefined
+        next = i + 1
+      } else if (buf[i + 1] === 0x0a) {
+        next = i + 2
+      } else {
+        next = i + 1
+      }
+    } else {
+      next = i + 1
+    }
+    if (i === lineStart) return { contentEnd: sawLine ? prevLineEnd : 0, frameEnd: next }
+    prevLineEnd = i
+    sawLine = true
+    lineStart = next
+    i = next
+  }
+  return undefined
 }
 
 /**

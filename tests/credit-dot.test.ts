@@ -19,6 +19,7 @@ import {
   freeCooldownSnapshotOf,
   isFreeModelId,
 } from '../src/client/free-recovery.ts'
+import { creditModelLabel } from '../src/client/credit-dot-match.ts'
 
 const dot = readFileSync(new URL('../src/client/CreditDot.tsx', import.meta.url), 'utf8')
 const match = readFileSync(new URL('../src/client/credit-dot-match.ts', import.meta.url), 'utf8')
@@ -221,6 +222,16 @@ describe('the credit dot', () => {
     expect(dot).toContain("'dot.model'")
     // The multiplier travels with the model name, as the composer row shows it.
     expect(dot).toContain('` · x${rate(snapshot.multiplier)}`')
+    expect(dot).toContain('creditModelLabel(snapshot.model, snapshot.channel?.id)')
+  })
+
+  it('maps Marvis slot ids to catalogue display names only for the Marvis channel', () => {
+    expect(creditModelLabel('main-auto', 'marvis')).toBe('auto')
+    expect(creditModelLabel('venus-vision-llm', 'marvis')).toBe('qwen3-vision')
+    expect(creditModelLabel('marvis/main-auto', 'channel-pack:marvis')).toBe('auto')
+    expect(creditModelLabel('main-auto', 'buddy')).toBe('main-auto')
+    expect(creditModelLabel('venus-vision-llm', undefined)).toBe('venus-vision-llm')
+    expect(creditModelLabel('unknown-slot', 'marvis')).toBe('unknown-slot')
   })
 })
 

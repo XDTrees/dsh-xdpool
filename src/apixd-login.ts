@@ -1,84 +1,146 @@
 /**
- * One-click apixd.top sign-in: open a window, read the session out, close it.
+ * One-click apixd.top sign-in: clean window to pass CF + sign in, close, then read cookies offline.
  *
- * WHY THE CARD NO LONGER ASKS FOR A COOKIE
- *
- * `apixd` keeps its session in an HttpOnly cookie, so a user told to "copy the
- * Cookie" is being asked to open devtools and read something the page hides on
- * purpose. The rest of the pool already solved this: {@link ./browser-login.ts}
- * starts a throwaway browser window, waits, and reads the jar over the DevTools
- * protocol. This module is only the apixd-specific policy on top of it —
- * which URL to open, when a session counts as real, and how long to wait.
+ * 三段式流程（替代旧版「带调试端口开窗 + 每 1.8s CDP 轮询 Cookie」）
+ *  1. 干净窗口过盾：`launchCleanApixdWindow` 用系统 Chromium + 专用临时 `--user-data-dir`
+ *     打开登录页，无 `--remote-debugging-port` / `--remote-debugging-pipe` / `--enable-automation`
+ *     与 headless，全程不挂 CDP、不注入脚本。用户像普通浏览器一样完成 Cloudflare 校验与登录。
+ *  2. 温和关闭并确认落盘：提示用户「完成登录后关闭该浏览器窗口」并等主进程退出；
+ *     取消 / 超时 / 关闭晚到的孤儿窗口走 `closeCleanApixdWindow`（Windows 先发不带 `/F` 的
+ *     WM_CLOSE 温和关闭，宽限超时才兜底强杀），并等 profile 锁释放。取消/超时绝不写凭据。
+ *  3. 无网离线读票：进程退出后 `readOfflineApixdCookies` 用同一二进制与同一 profile 以
+ *     `--headless=new --remote-debugging-port=0` 只开 `about:blank`，仅通过浏览器级 CDP 调
+ *     `Storage.getCookies` 与 `Browser.getVersion` 读取并筛选 `apixd.top` Cookie，不请求 APIXD；
+ *     读完后才由 Host 用既有 `readBootstrap` 校验会员与单账号归属，确认无误再写 `apixd.json`。
  *
  * WHAT IS NEVER DONE HERE
- *
- *  - No cookie is logged, echoed, or put in an error message. The only thing
- *    that leaves this module is a state token plus a fixed sentence.
- *  - No storage boundary changes: the value goes to `apixd.json` through
- *    `saveApixdSession()`, exactly like a pasted one did.
- *  - The vendor's sign-in page is the user's own page in the user's own
- *    throwaway profile. Nothing is typed on their behalf.
+ *  - Cookie / `cf_clearance` / token 的值绝不写进日志、状态消息或报错（`verboseEvent` 只记阶段、
+ *    Cookie 名称白名单与数量）。
+ *  - 任何失败（取消、超时、无浏览器、离线读票失败、校验失败、绑定他人账号）都不覆盖已有会话。
+ *  - 手动粘贴 Cookie 兜底入口始终在账号卡「无法自动获取？手动粘贴 Cookie」折叠区可用。
  *
  * @module dsh-xdpool/apixd-login
  */
-import { APIXD_SITE, type ApixdLoginState, type ApixdLoginStatus } from './apixd.ts'
+import { APIXD_SITE, type ApixdBootstrap, type ApixdLoginState, type ApixdLoginStatus } from './apixd.ts'
 import { readBootstrap, reconcileKeyOwnership } from './apixd-portal.ts'
 import { readApixdSettingsSync, saveApixdSession } from './apixd-store.ts'
-import { closeLoginBrowser, launchLoginBrowser, readBrowserCookies, type BrowserSession } from './browser-login.ts'
+import {
+  closeCleanApixdWindow,
+  launchCleanApixdWindow,
+  readOfflineApixdCookies,
+  type CleanLoginWindow,
+  type OfflineCookieRead,
+} from './apixd-clean-browser.ts'
+import { verboseEvent } from './verbose-log.ts'
 
 /** Land on the key console after signing in: that is the next thing the card needs. */
 const LOGIN_URL = `${APIXD_SITE}/sign-in?next=${encodeURIComponent('/console/keys')}`
 
-/** How often the browser's jar is read. The user is mid-login; under 2s feels instant. */
-const POLL_MS = 1_800
-
-/** Give up after five minutes: long enough for an SMS code, short enough to not leak a window. */
+/** Give up after five minutes: long enough for CF + an SMS code, short enough to not leak a window. */
 const DEADLINE_MS = 5 * 60_000
 
-/** Re-ask `/bootstrap` about an UNCHANGED jar at most this often. */
-const RECHECK_MS = 10_000
+/** How often the background run checks whether the user closed the window / cancelled. */
+const TICK_MS = 150
+
+/** Give the OS a moment after process exit before opening headless on the same profile. */
+const EXIT_SETTLE_MS = 400
+
+/** Dependency seams for offline tests; production callers use `startApixdLogin()` with no args. */
+export interface ApixdLoginDeps {
+  launch: (url: string) => CleanLoginWindow | Promise<CleanLoginWindow>
+  close: (win: CleanLoginWindow, options: { cleanupProfile: boolean }) => Promise<unknown>
+  readOffline: (win: CleanLoginWindow) => Promise<OfflineCookieRead>
+  bootstrap: (session?: string) => Promise<ApixdBootstrap>
+  saveSession: (cookie: string, memberId: number) => Promise<void>
+  reconcile: () => Promise<unknown>
+  readSettings: () => { memberId: number }
+  deadlineMs: number
+  tickMs: number
+  settleMs: number
+  sleep: (ms: number) => Promise<void>
+  verbose: (stage: string, detail?: string) => void
+}
 
 interface LoginRun {
   status: ApixdLoginStatus
-  session?: BrowserSession | undefined
+  window: CleanLoginWindow | undefined
+  closedClean: boolean
+  offlineInFlight: boolean
   cancelled: boolean
-  closed: boolean
+  abort: AbortController
+  deps: ApixdLoginDeps
 }
 
 let run: LoginRun | undefined
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms))
+function defaultVerbose(stage: string, detail?: string): void {
+  verboseEvent({
+    event: `apixd_login_${stage}`.slice(0, 48),
+    channel: 'apixd',
+    reason: stage.slice(0, 60),
+    ...(detail === undefined ? {} : { detail: detail.slice(0, 160) }),
+  })
 }
 
-function shortMessage(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error)
-  return text.slice(0, 160)
-}
-
-/** Close a window without letting a failure here mask why the run ended. */
-async function closeQuietly(session: BrowserSession): Promise<void> {
-  try {
-    await closeLoginBrowser(session)
-  } catch {
-    // The profile sweep collects whatever this could not remove.
+function resolveDeps(partial?: Partial<ApixdLoginDeps>): ApixdLoginDeps {
+  return {
+    launch: url => launchCleanApixdWindow(url),
+    close: (win, options) => closeCleanApixdWindow(win, options),
+    readOffline: win => readOfflineApixdCookies(win),
+    bootstrap: session => readBootstrap(session),
+    saveSession: (cookie, memberId) => saveApixdSession(cookie, memberId),
+    reconcile: () => reconcileKeyOwnership(),
+    readSettings: () => readApixdSettingsSync(),
+    deadlineMs: DEADLINE_MS,
+    tickMs: TICK_MS,
+    settleMs: EXIT_SETTLE_MS,
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    verbose: defaultVerbose,
+    ...partial,
   }
 }
 
+/** Strip anything shaped like `name=value` and control characters before putting text in status. */
+export function sanitizeLoginStatusMessage(text: string): string {
+  return text
+    .slice(0, 160)
+    .replace(/[\u0000-\u001f\u007f]/gu, ' ')
+    .replace(/[^\s=;\p{Script=Han}，。！？、]{2,64}=[^\s=;\p{Script=Han}，。！？、]{4,}/gu, '[redacted-cookie]')
+    .replace(/\s+/gu, ' ')
+    .trim()
+}
+
+/** Cookie 名称白名单摘要：只取合法 cookie 名字符集，绝不带值。 */
+function cookieSummary(cookies: readonly { name: string }[]): string {
+  const names = [...new Set(cookies.map(cookie => cookie.name).filter(name => /^[A-Za-z0-9_.-]{1,40}$/.test(name)))]
+  const shown = names.slice(0, 8).join(',')
+  return `cookieCount=${String(cookies.length)}${shown === '' ? '' : ` names=${shown}`}${names.length > 8 ? '...' : ''}`
+}
+
 /**
- * The only way a run ends: publish the state, then make sure the window is gone.
- *
- * A CANCELLED or SUPERSEDED run publishes nothing. `cancelApixdLogin()` has
- * already written `closed`, and a newer run owns `run.status`; letting a late
- * `finish()` write here is how a cancelled login reported success one second
- * later, or how an orphaned drive() repainted a run nobody was polling.
+ * Close at most once per window (idempotent). `cleanupProfile=true` removes the throwaway
+ * profile dir AFTER the browser exits — never while a browser is using it, and never the user's profile.
  */
-function finish(current: LoginRun, state: ApixdLoginState, message: string): void {
-  const session = current.session
-  current.session = undefined
-  if (session !== undefined) void closeQuietly(session)
+async function closeWindowOnce(current: LoginRun, cleanupProfile: boolean): Promise<void> {
+  const win = current.window
+  if (win === undefined || current.closedClean) return
+  current.closedClean = true
+  try {
+    await current.deps.close(win, { cleanupProfile })
+  } catch {
+    // Cleanup failure never masks the outcome and never touches saved credentials.
+  }
+}
+
+function publish(current: LoginRun, state: ApixdLoginState, message: string): void {
   if (run !== current || current.cancelled) return
   current.status = { state, message, startedAt: current.status.startedAt }
+}
+
+async function finish(current: LoginRun, state: ApixdLoginState, message: string): Promise<void> {
+  if (run !== current || current.cancelled) return
+  await closeWindowOnce(current, true)
+  publish(current, state, message)
 }
 
 /** The status the card polls. `idle` when no window has been opened this run. */
@@ -87,18 +149,19 @@ export function readApixdLoginStatus(): ApixdLoginStatus {
 }
 
 /**
- * Open the window and drive the capture in the background.
- *
- * Returns as soon as the window is requested, because the browser takes a
- * second to appear and the card wants to start polling immediately. Calling it
- * twice does not open a second window: an in-flight run is returned as-is.
+ * Open the clean window and drive the three-stage capture in the background.
+ * Calling it twice while a run is active does not open a second window.
  */
-export async function startApixdLogin(): Promise<ApixdLoginStatus> {
+export async function startApixdLogin(overrides?: Partial<ApixdLoginDeps>): Promise<ApixdLoginStatus> {
   if (run !== undefined && (run.status.state === 'launching' || run.status.state === 'waiting')) return run.status
   const current: LoginRun = {
-    status: { state: 'launching', message: '正在打开登录窗口…', startedAt: Date.now() },
+    status: { state: 'launching', message: '正在打开干净的普通登录窗口…', startedAt: Date.now() },
+    window: undefined,
     cancelled: false,
-    closed: false,
+    closedClean: false,
+    offlineInFlight: false,
+    abort: new AbortController(),
+    deps: resolveDeps(overrides),
   }
   run = current
   void drive(current)
@@ -106,108 +169,144 @@ export async function startApixdLogin(): Promise<ApixdLoginStatus> {
 }
 
 async function drive(current: LoginRun): Promise<void> {
-  let session: BrowserSession
+  const { deps } = current
+  let win: CleanLoginWindow
   try {
-    session = await launchLoginBrowser(LOGIN_URL, 'apixd')
+    win = await deps.launch(LOGIN_URL)
   } catch (error: unknown) {
-    // A cancel that landed while the browser was starting wins over the launch
-    // failure: publishing "error" here would contradict the "已取消登录" the
-    // card is already showing.
     if (current.cancelled || run !== current) return
-    finish(current, 'error', shortMessage(error))
+    deps.verbose('launch_failed')
+    await finish(current, 'error', `${sanitizeLoginStatusMessage(error instanceof Error ? error.message : String(error)) || '浏览器启动失败'}（可在下方手动粘贴 Cookie）`)
     return
   }
+  current.window = win
   /**
-   * THE ORPHAN WINDOW
-   *
-   * `launchLoginBrowser()` is not instant — it spawns a browser and waits for
-   * its DevTools port, which takes a second or more. A cancel during that wait
-   * finds `current.session` still undefined, so `cancelApixdLogin()` has nothing
-   * to close; the old code then stored the session, hit `if (current.cancelled)
-   * return` on the first loop pass, and left a visible browser window behind
-   * with nobody watching it. A run superseded by a second "start" leaked the
-   * same way. Both are closed here before anything else happens.
+   * THE ORPHAN WINDOW (kept from the B3 fix): a cancel or supersede that landed
+   * while the browser was starting wins; the late window is gently closed and
+   * never read from or allowed to overwrite saved credentials.
    */
-  if (current.cancelled || run !== current) {
-    await closeQuietly(session)
+  if (current.cancelled || run !== current || current.abort.signal.aborted) {
+    await closeWindowOnce(current, true)
     return
   }
-  // The user closing the window is a normal ending, not an error: the child is
-  // detached, so its exit event is the only signal we get.
-  session.child.on('exit', () => { current.closed = true })
-  current.session = session
   current.status = {
     state: 'waiting',
-    message: '窗口已打开。在窗口里登录 apixd.top，成功后会自动写入本机并关窗。',
+    message: '登录窗口已打开（无调试参数的普通浏览器）。完成 Cloudflare 校验与登录后，请直接关闭该浏览器窗口；关闭后会自动离线读取 Cookie 并写入本机。',
     startedAt: current.status.startedAt,
   }
+  deps.verbose('clean_launch', 'stage1 clean browser launched without debug flags')
 
-  const deadline = Date.now() + DEADLINE_MS
-  let triedHeader = ''
-  let triedAt = 0
-  while (Date.now() < deadline) {
-    if (current.cancelled) {
-      // The cancel already closed the window; this loop only has to stop.
-      current.session = undefined
+  // 阶段 2：等用户自己关窗（主进程退出）；取消与超时走温和关闭。
+  const deadline = Date.now() + deps.deadlineMs
+  while (!win.isExited()) {
+    if (current.cancelled || run !== current || current.abort.signal.aborted) {
+      await closeWindowOnce(current, true)
       return
     }
-    if (current.closed) {
-      finish(current, 'closed', '登录窗口已关闭，未检测到 apixd 会话')
+    if (Date.now() >= deadline) {
+      deps.verbose('timeout', 'stage2 window deadline elapsed before close')
+      await finish(current, 'timeout', '等待超时，已温和关闭登录窗口，原有凭据未改动。可重试，或在下方手动粘贴 Cookie')
       return
     }
-    try {
-      const cookies = await readBrowserCookies(session, APIXD_SITE)
-      const header = cookies
-        .filter(cookie => cookie.name !== '' && cookie.value !== '')
-        .map(cookie => `${cookie.name}=${cookie.value}`)
-        .join('; ')
-      // The jar changes the instant the sign-in completes, so a new header is
-      // validated immediately; an unchanged one is only re-checked every 10s.
-      // That keeps a five-minute wait to ~60 upstream reads instead of ~170.
-      if (header !== '' && (header !== triedHeader || Date.now() - triedAt > RECHECK_MS)) {
-        triedHeader = header
-        triedAt = Date.now()
-        const bootstrap = await readBootstrap(header)
-        if (bootstrap.memberId > 0) {
-          /*
-           * SINGLE ACCOUNT, ENFORCED AT THE DOOR.
-           *
-           * A window can be used to sign in as somebody else. Capturing that
-           * session on top of an existing binding would silently turn this lane
-           * into the multi-account pool it deliberately is not — and the two
-           * accounts' keys would then compete for the same local slot. So the
-           * capture is refused with the one action that makes it legal, and the
-           * window is closed like any other ending.
-           */
-          const bound = readApixdSettingsSync().memberId
-          if (bound > 0 && bound !== bootstrap.memberId) {
-            finish(current, 'error', '这个窗口登录的是另一个 apixd 账号。本插件只支持单账号：请先在账号卡里「退出本地会话」，再重新登录并绑定。')
-            return
-          }
-          await saveApixdSession(header, bootstrap.memberId)
-          // Keys left over from a previous account are dropped now, before any
-          // request can reach the vendor with them.
-          await reconcileKeyOwnership()
-          finish(current, 'ok', '已自动获取 apixd 会话并写入本机')
-          return
-        }
-      }
-    } catch {
-      // Between navigations, or the vendor's page was briefly unreachable.
-      // Neither means "wrong password", so the loop simply tries again.
-    }
-    await sleep(POLL_MS)
+    await deps.sleep(Math.min(deps.tickMs, Math.max(20, deadline - Date.now())))
   }
-  finish(current, 'timeout', '等待超时。可以重试，或在下方手动粘贴 Cookie')
+
+  deps.verbose('window_exit', 'stage2 main browser process exited; waiting for profile flush/locks')
+  // 通过 closeClean 在「不动临时 profile 文件」的前提下确认退出与文件锁释放。
+  if (!current.closedClean) {
+    try {
+      await deps.close(win, { cleanupProfile: false })
+    } catch {
+      // Lock release is best-effort; stage 3 also checks profile locks with a timeout.
+    }
+  }
+  if (deps.settleMs > 0) await deps.sleep(deps.settleMs)
+  if (current.cancelled || run !== current || current.abort.signal.aborted) {
+    await closeWindowOnce(current, true)
+    return
+  }
+
+  // 阶段 3：无头 `about:blank` 离线读 Cookie —— 此阶段本身绝不请求 APIXD。
+  current.status = {
+    state: 'waiting',
+    message: '窗口已关闭，正在用同一 profile 以无头模式离线读取本地 Cookie（不访问 apixd 页面）…',
+    startedAt: current.status.startedAt,
+  }
+  deps.verbose('offline_read_start', 'stage3 headless about:blank offline cookie read starting')
+
+  let offline: OfflineCookieRead
+  current.offlineInFlight = true
+  try {
+    offline = await deps.readOffline(win)
+  } catch (error: unknown) {
+    deps.verbose('offline_read_failed')
+    await closeWindowOnce(current, true)
+    if (current.cancelled || run !== current) return
+    const detail = sanitizeLoginStatusMessage(error instanceof Error ? error.message : String(error))
+    const reason = detail !== '' ? detail : '离线读取本地 Cookie 失败'
+    await finish(current, 'error', reason.includes('手动粘贴') ? reason : `${reason}；原有凭据未改动，可在下方手动粘贴 Cookie`)
+    return
+  } finally {
+    current.offlineInFlight = false
+  }
+  await closeWindowOnce(current, true) // Cookie 已在内存，立即清理磁盘上的临时 profile
+  deps.verbose('offline_read_ok', cookieSummary(offline.cookies))
+  if (current.cancelled || run !== current) return
+
+  if (offline.cookieHeader.trim() === '' || offline.cookies.length === 0) {
+    await finish(current, 'closed', '窗口已关闭，本地未读取到 apixd.top 会话 Cookie，原有凭据未改动。可重试，或在下方手动粘贴 Cookie')
+    return
+  }
+
+  // Host 侧一次性验证会员与单账号归属（与手动粘贴 Cookie 的门槛一致），通过前绝不覆盖旧会话。
+  const header = offline.cookieHeader
+  let bootstrap: ApixdBootstrap
+  try {
+    bootstrap = await deps.bootstrap(header)
+  } catch {
+    deps.verbose('validate_failed', 'bootstrap request failed after offline read')
+    await finish(current, 'error', `已离线读取到 ${String(offline.cookies.length)} 个 apixd.top Cookie，但后端会话校验请求失败（网络异常或网关风控），原有凭据未改动。可重试，或在下方手动粘贴 Cookie`)
+    return
+  }
+  if (current.cancelled || run !== current) return
+  if (bootstrap.memberId <= 0) {
+    await finish(current, 'error', '已离线读取到 Cookie，但 apixd 未返回有效会员信息（会话可能未生效），原有凭据未改动。可重试，或在下方手动粘贴 Cookie')
+    return
+  }
+
+  const bound = deps.readSettings().memberId
+  if (bound > 0 && bound !== bootstrap.memberId) {
+    await finish(current, 'error', '这个窗口登录的是另一个 apixd 账号。本插件只支持单账号：请先在账号卡里「退出本地会话」，再重新登录并绑定。')
+    return
+  }
+
+  try {
+    await deps.saveSession(header, bootstrap.memberId)
+  } catch {
+    await finish(current, 'error', '会话保存到本地文件失败，原有凭据未改动。可重试，或在下方手动粘贴 Cookie')
+    return
+  }
+  try { await deps.reconcile() } catch { /* keys cache reconcile never un-saves a stored session */ }
+  deps.verbose('saved', `member saved; ${cookieSummary(offline.cookies)}`)
+  await finish(current, 'ok', '已通过干净窗口登录并离线读取 apixd Cookie，自动写入本机')
 }
 
-/** Close the window early. Idempotent, and safe when nothing is running. */
+/** Close the window early (gently, never discarding existing stored credentials). Idempotent. */
 export async function cancelApixdLogin(): Promise<ApixdLoginStatus> {
   if (run === undefined) return readApixdLoginStatus()
-  run.cancelled = true
-  const session = run.session
-  run.session = undefined
-  if (session !== undefined) await closeQuietly(session)
-  run.status = { state: 'closed', message: '已取消登录', startedAt: run.status.startedAt }
-  return run.status
+  const current = run
+  current.cancelled = true
+  current.abort.abort()
+  current.status = { state: 'closed', message: '已取消登录', startedAt: current.status.startedAt }
+  if (current.window !== undefined && !current.offlineInFlight) await closeWindowOnce(current, true)
+  return current.status
+}
+
+/** Test-only reset so module-level run state never leaks between test cases. */
+export function resetApixdLoginForTests(): void {
+  if (run !== undefined) {
+    run.cancelled = true
+    run.abort.abort()
+  }
+  run = undefined
 }

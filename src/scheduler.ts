@@ -24,6 +24,7 @@
 
 import type { CredentialDeadReason, WorkBuddyAccount, WorkBuddyAccountPool, WorkBuddyCredential } from './accounts'
 import { credentialDeadReasonOf } from './accounts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import { randomUUID } from 'node:crypto'
 import { isAlreadyCheckin, isCheckinUnavailable, isNoCompensation, regionOf } from './upstream'
 import type { WorkBuddyRegion, WorkBuddyTask, WorkBuddyUpstreamClient } from './upstream'
@@ -34,6 +35,8 @@ import {
 } from './task-events.ts'
 import type { MarketExpert, TaskEventChain } from './task-events.ts'
 import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-paths.ts'
+import { isWorkBuddyRiskCircuitOpen } from './workbuddy-risk-circuit.ts'
+import { verboseEvent } from './verbose-log.ts'
 
 /** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
 export const AUTOMATION_ACCOUNT_DELAY_MS = 800
@@ -1353,8 +1356,8 @@ export class WorkBuddyScheduler {
                * 死标记 —— 账号并未失效，等待渠道包续期后由 scan 导入新凭据。
                */
               if (fresh.kind === 'externally-managed') {
-                detail.push('签到跳过：账号由渠道包负责续期，当前访问令牌已过期，等待外部续期后重试')
-                this.logger.info?.(`automation checkin ${account.label}: credential is externally managed and expired; skipped`)
+                detail.push('签到跳过：账号续期归外部来源负责（渠道包/桌面/导入），当前访问令牌已过期或临期，等待外部续期/更新后重试')
+                this.logger.info?.(`automation checkin ${account.label}: credential renewal is externally managed (pack/desktop/import) and expired; skipped`)
                 break
               }
               if (fresh.kind !== 'ok') {
@@ -1555,6 +1558,7 @@ export class WorkBuddyScheduler {
     const now = Date.now()
     return this.pool.list().filter(account => {
       if (this.pool.isDisabled(account.id)) return false
+      if (isHandoffFrozenAccount(account.id)) return false
       return eligible(account, now, job)
     })
   }
@@ -1658,6 +1662,26 @@ export class WorkBuddyScheduler {
    * that join a conversation (skill, expert) open a real one first, which is why
    * this is async.
    */
+  /**
+   * `openConversation` sends a real `/v2/chat/completions` prompt. During a CN
+   * 401/12153 risk circuit window, skip every background conversation opener
+   * without failing the surrounding job (non-chat checkin/claim chains still run,
+   * and `automation.enabled` continues to govern the pass as before).
+   */
+  private lastCircuitVerboseAt = 0
+
+  private backgroundChatAllowed(): boolean {
+    const allowed = !isWorkBuddyRiskCircuitOpen('cn', this.now().getTime())
+    if (!allowed) {
+      const nowMs = this.now().getTime()
+      if (nowMs - this.lastCircuitVerboseAt >= 10_000) {
+        this.lastCircuitVerboseAt = nowMs
+        verboseEvent({ event: 'scheduler_skip', channel: 'cn', reason: 'risk_circuit_open' })
+      }
+    }
+    return allowed
+  }
+
   private async chainsFor(task: WorkBuddyTask, credential: WorkBuddyCredential): Promise<readonly TaskEventChain[]> {
     switch (task.taskCode) {
       case 'Buddy_App':
@@ -1682,6 +1706,10 @@ export class WorkBuddyScheduler {
       case 'Library_read':
         return [libraryReadChain()]
       case 'skill_1': {
+        if (!this.backgroundChatAllowed()) {
+          this.logger.info?.('automation events skill_1: CN chat risk circuit open, skipping background openConversation')
+          return []
+        }
         const chat = await this.client.openConversation(credential)
         if (chat === undefined) throw new Error('skill_1: no server conversation')
         return [skillChain(chat.conversationId, chat.requestId)]
@@ -1786,6 +1814,8 @@ export class WorkBuddyScheduler {
     credential: WorkBuddyCredential,
     task: WorkBuddyTask,
   ): Promise<readonly TaskEventChain[]> {
+    // Covers both the deeplink expert opener below and the shared call from chainsFor.
+    if (!this.backgroundChatAllowed()) return []
     // Two ways to learn the expert id, in order of certainty.
     //
     // 1. The task's own deeplink. Best, because it cannot be wrong: the id came
@@ -1843,7 +1873,7 @@ export class WorkBuddyScheduler {
     const out: TaskEventChain[] = []
     for (const expert of experts) {
       if (out.length >= needed) break
-      if (this.stopped) break
+      if (this.stopped || !this.backgroundChatAllowed()) break
       try {
         await this.client.reportDesktopEvents(credential, expertSummonEvents(expert))
         if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
@@ -1875,6 +1905,7 @@ export class WorkBuddyScheduler {
    * the lighthouse criterion looks for.
    */
   private async lighthouseChains(credential: WorkBuddyCredential): Promise<readonly TaskEventChain[]> {
+    if (!this.backgroundChatAllowed()) return []
     let expert = LIGHTHOUSE_EXPERT
     // Prefer the marketplace's own record when it lists this expert, so the
     // version and title come from the server rather than this constant.

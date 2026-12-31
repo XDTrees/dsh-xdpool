@@ -1,25 +1,32 @@
 /**
- * Unified XDPool Quota Center component.
+ * Unified XDPool Quota Center component (single layout, no parallel Bridge panel).
  *
- * Renders the EXACT same data, expiry-first sorting, manual check-in actions,
- * and Magpie Usage Statistics Center in two responsive layouts:
- *   - `variant="popover"`: compact scrollable small window from the bottom dock
- *   - `variant="fullscreen"`: spacious multi-column large screen in the main panel
+ * Preserves the original QuotaCenter layout, visual hierarchy, hero summary, view/unit
+ * switchers, `qc-*` classes, `--qc-*` / `--dsw-alias-*` theme tokens, number formatting
+ * and Magpie Usage Statistics Center, while consuming Bridge v1 directly from
+ * `center.bridge` (single `BridgeSnapshotStore` source, zero component-level polling).
  */
-import { useMemo, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from 'react'
 import {
   channelGlyph,
-  classifyExpiry,
   computeUsageMetrics,
-  sortPackagesByExpiry,
-  summarizeChannels,
-  supportsMagpieCheckin,
-  type ChannelQuotaSummary,
   type ResourceUnitKind,
 } from './quota-aggregate.ts'
 import { displaySensitive } from './privacy-mask.ts'
 import { switchRunMode, type ModeSettingsScope } from './mode-switch.ts'
-import type { CheckinStatus, QuotaUsagePeriod, useQuotaCenter } from './useQuotaCenter.ts'
+import type { QuotaUsagePeriod, useQuotaCenter } from './useQuotaCenter.ts'
+import {
+  GOLDEN_FIXTURE_OPTIONS,
+  isBridgePairingRejected,
+  selectBridgePairingView,
+  type BridgePanelModel,
+} from './bridge-snapshot-store.ts'
+import type {
+  ActionVM,
+  CheckinState,
+  GroupVM,
+  MetricVM,
+} from '../shared/quota-contract/index.ts'
 
 export type QuotaCenterModel = ReturnType<typeof useQuotaCenter>
 
@@ -32,6 +39,8 @@ export interface QuotaCenterProps {
   settingsScope?: ModeSettingsScope | undefined
   onModeSwitched?: () => void
   onClose?: () => void
+  /** Optional download hook for redacted diagnostic JSON (defaults to browser Blob download). */
+  onDownloadBridgeExport?: (filename: string, text: string) => void
   /** Optional filter/section focus in fullscreen mode */
   section?: 'all' | 'quotas' | 'usage'
 }
@@ -68,18 +77,245 @@ function pctTone(pct: number | null | undefined): 'ok' | 'warn' | 'danger' {
   return 'ok'
 }
 
+export function metricUnitKind(unit: MetricVM['unit']): ResourceUnitKind {
+  if (unit === 'credits') return 'credits'
+  if (unit === 'tokens') return 'tokens'
+  if (unit === 'requests') return 'requests'
+  return 'other'
+}
+
+/** Original QuotaCenter number formatting (`fmtTokens` compact for tokens, thousand-separated `fmtNum` otherwise). */
+export function formatMetricAmount(value: number | null | undefined, unit: MetricVM['unit']): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '未知'
+  return unit === 'tokens' ? fmtTokens(value) : fmtNum(value)
+}
+
+export function metricUnitLabel(metric: MetricVM): string {
+  if (metric.unitLabel !== undefined && metric.unitLabel !== '') return metric.unitLabel
+  if (metric.unit === 'credits') return '积分'
+  if (metric.unit === 'tokens') return 'Token'
+  if (metric.unit === 'requests') return '请求次数'
+  if (metric.unit === 'currency') return '货币'
+  return '其他'
+}
+
+function checkinStateText(state: CheckinState | null | undefined): string {
+  if (state === 'signed') return '已签到'
+  if (state === 'unsigned') return '未签到'
+  return '签到状态未知'
+}
+
+function checkinStateColor(state: CheckinState | null | undefined): string {
+  if (state === 'signed') return 'var(--qc-ok)'
+  if (state === 'unsigned') return 'var(--qc-warn)'
+  return 'var(--qc-dim)'
+}
+
+export function groupStatusText(status: GroupVM['status']): string {
+  if (status === 'ok') return '正常'
+  if (status === 'warn') return '部分异常'
+  if (status === 'error') return '错误'
+  return '未知'
+}
+
+function badgeStyle(tone: string): CSSProperties {
+  if (tone === 'good') return { color: 'var(--qc-ok)', background: 'var(--qc-ok-bg)', borderColor: 'rgba(52,211,153,0.3)' }
+  if (tone === 'warn') return { color: 'var(--qc-warn)', background: 'var(--qc-warn-bg)', borderColor: 'rgba(245,158,11,0.3)' }
+  if (tone === 'bad') return { color: 'var(--qc-bad)', background: 'var(--qc-bad-bg)', borderColor: 'rgba(248,113,113,0.3)' }
+  return { color: 'var(--qc-muted)', background: 'var(--qc-s2)', borderColor: 'var(--qc-bd)' }
+}
+
+function barFillColor(percent: number): string {
+  if (percent <= 15) return 'var(--qc-bad)'
+  if (percent <= 35) return 'var(--qc-warn)'
+  return 'var(--qc-ok)'
+}
+
+export interface MetricTagView {
+  key: string
+  label: string
+  kind: 'expiry' | 'badge'
+  tone: 'default' | 'good' | 'warn' | 'bad'
+  urgency: string
+  expiryKind: string | null
+}
+
+function urgencyForBadgeTone(tone: 'default' | 'good' | 'warn' | 'bad'): string {
+  if (tone === 'good') return 'permanent'
+  if (tone === 'warn') return 'soon'
+  if (tone === 'bad') return 'today'
+  return 'normal'
+}
+
+function expiryFallbackTag(metric: MetricVM): MetricTagView | null {
+  if (metric.expiryKind === 'permanent') {
+    return { key: 'expiry', label: '永久有效', kind: 'expiry', tone: 'good', urgency: 'permanent', expiryKind: 'permanent' }
+  }
+  if (metric.expiryKind === 'expiring') {
+    return { key: 'expiry', label: '临期', kind: 'expiry', tone: 'warn', urgency: 'soon', expiryKind: 'expiring' }
+  }
+  if (metric.expiryKind === 'unknown') {
+    return { key: 'expiry', label: '到期未知', kind: 'expiry', tone: 'default', urgency: 'normal', expiryKind: 'unknown' }
+  }
+  return null
+}
+
+function tagsOverlapExpiry(kind: string | undefined, label: string): boolean {
+  if (kind === 'expiring') return label.includes('临期')
+  if (kind === 'permanent') return label.includes('永久') || label.includes('长期')
+  if (kind === 'unknown') return label.includes('未知')
+  return false
+}
+
+/**
+ * Deduplicate tags on the SAME metric:
+ *  - `expiryKind` + overlapping `badge` (e.g. `临期` + `临期到期` / `临期` + `临期`) collapse into ONE tag;
+ *  - `estimated` never adds a second `估算` tag when `badge` already says `估算`.
+ */
+export function dedupeMetricTags(metric: MetricVM): MetricTagView[] {
+  const expiry = expiryFallbackTag(metric)
+  const rawBadge = metric.badge ?? null
+  const badge: MetricTagView | null = rawBadge !== null
+    ? {
+        key: 'badge',
+        label: rawBadge.label === '临期到期' ? '临期' : rawBadge.label,
+        kind: 'badge',
+        tone: rawBadge.tone,
+        urgency: urgencyForBadgeTone(rawBadge.tone),
+        expiryKind: metric.expiryKind ?? null,
+      }
+    : null
+
+  const out: MetricTagView[] = []
+  if (expiry !== null && badge !== null) {
+    if (tagsOverlapExpiry(metric.expiryKind, badge.label) || expiry.label === badge.label) {
+      // Keep badge tone but concise label; emit ONLY this one tag for expiry.
+      out.push({ ...badge, label: badge.label === '临期到期' ? '临期' : badge.label })
+    } else {
+      out.push(expiry, badge)
+    }
+  } else if (badge !== null) {
+    out.push(badge)
+  } else if (expiry !== null) {
+    out.push(expiry)
+  }
+
+  const estimatedCovered = out.some((t) => t.label.includes('估算'))
+  if (metric.estimated === true && !estimatedCovered) {
+    out.push({ key: 'estimated', label: '估算', kind: 'badge', tone: 'warn', urgency: 'soon', expiryKind: null })
+  }
+  return out
+}
+
+/** Valid `bar.limit` (> 0 finite): ONLY these metrics may draw a progress bar. */
+export function metricBarPercent(metric: MetricVM): { percent: number; percentText: string } | null {
+  const bar = metric.bar
+  if (bar === null || bar.limit === null || !Number.isFinite(bar.limit) || bar.limit <= 0) return null
+  let pct: number | null = null
+  if (bar.percent !== null && Number.isFinite(bar.percent)) pct = bar.percent
+  else if (bar.remaining !== null && Number.isFinite(bar.remaining)) pct = (bar.remaining / bar.limit) * 100
+  else if (metric.value !== null && Number.isFinite(metric.value)) pct = (metric.value / bar.limit) * 100
+  if (pct === null) return null
+  const clamped = Math.min(100, Math.max(0, pct))
+  return { percent: clamped, percentText: `${Math.round(clamped)}%` }
+}
+
+export interface UnitMetricSummary {
+  kind: ResourceUnitKind
+  count: number
+  knownCount: number
+  unknownCount: number
+  remaining: number | null
+  /** Percent only over metrics that have BOTH a known value and a positive limit. */
+  percent: number | null
+  expiringSoon: number
+  permanent: number
+  unknownExpiry: number
+  includesEstimate: boolean
+  latestExpiresAt: string | null
+}
+
+export function summarizeUnitMetrics(metrics: readonly MetricVM[], kind: ResourceUnitKind): UnitMetricSummary {
+  const list = metrics.filter((m) => metricUnitKind(m.unit) === kind)
+  const otherKeys = new Set(list.map((m) => m.unitLabel ?? m.unit))
+  // Never sum mixed custom/currency units together under "other".
+  const canSumOther = kind !== 'other' || otherKeys.size <= 1
+  let remaining = 0
+  let knownCount = 0
+  let expiringSoon = 0
+  let permanent = 0
+  let unknownExpiry = 0
+  let limitSum = 0
+  let limitedRemaining = 0
+  for (const m of list) {
+    const v = m.value
+    const validV = typeof v === 'number' && Number.isFinite(v)
+    if (validV) {
+      remaining += v
+      knownCount += 1
+      if (m.expiryKind === 'expiring') expiringSoon += v
+      else if (m.expiryKind === 'permanent') permanent += v
+      else if (m.expiryKind === 'unknown') unknownExpiry += v
+      const limit = m.bar?.limit ?? null
+      if (limit !== null && Number.isFinite(limit) && limit > 0) {
+        limitSum += limit
+        limitedRemaining += v
+      }
+    }
+  }
+  const limit = canSumOther ? limitSum : 0
+  return {
+    kind,
+    count: list.length,
+    knownCount: canSumOther ? knownCount : 0,
+    unknownCount: canSumOther ? list.length - knownCount : list.length,
+    remaining: canSumOther && knownCount > 0 ? remaining : null,
+    percent: limit > 0 ? (limitedRemaining / limit) * 100 : null,
+    expiringSoon: canSumOther ? expiringSoon : 0,
+    permanent: canSumOther ? permanent : 0,
+    unknownExpiry: canSumOther ? unknownExpiry : 0,
+    includesEstimate: list.some((m) => m.estimated === true || m.badge?.label.includes('估算') === true),
+    latestExpiresAt: list.find((m) => m.expiresAt !== undefined && m.expiresAt !== null)?.expiresAt ?? null,
+  }
+}
+
+function metricExpirySortRank(metric: MetricVM): number {
+  if (metric.expiryKind === 'expiring') return 0
+  if (metric.expiryKind === 'permanent') return 2
+  return 1
+}
+
+function runBridgeAction(bridge: BridgePanelModel, actionId: string): void {
+  if (actionId === 'refresh') {
+    void bridge.actions.refresh(true)
+    return
+  }
+  if (actionId === 'checkin' || actionId.startsWith('checkin')) {
+    void bridge.actions.checkin()
+    return
+  }
+  void bridge.actions.refresh(false)
+}
+
 export function QuotaCenter({
   variant,
   center,
   privacyRevealed,
   onTogglePrivacy,
   bridgeUrl,
+  onDownloadBridgeExport,
   settingsScope,
   onModeSwitched,
   onClose,
   section = 'all',
 }: QuotaCenterProps): ReactElement {
   const isPop = variant === 'popover'
+  const bridge = center.bridge
+  const bState = bridge.state
+  const vm = bridge.vm
+  const effective = center.snapshot
+  const dimmed = bridge.dimmed
+
   const [viewMode, setViewMode] = useState<'expiry' | 'channels'>('expiry')
   const [unitView, setUnitView] = useState<ResourceUnitKind>('credits')
   const [query, setQuery] = useState('')
@@ -87,91 +323,129 @@ export function QuotaCenter({
   const [expandedChannels, setExpandedChannels] = useState<Set<string>>(() =>
     new Set(center.dockChannel ? [center.dockChannel.provider] : []),
   )
-  const [expandedAccounts, setExpandedAccounts] = useState<Set<string>>(() => new Set())
+  const [expansionTouched, setExpansionTouched] = useState(false)
   const [usageExpanded, setUsageExpanded] = useState(!isPop)
   const [confirmLocal, setConfirmLocal] = useState(false)
   const [switchingMode, setSwitchingMode] = useState(false)
   const [modeErr, setModeErr] = useState<string | undefined>(undefined)
 
-  const filteredChannels = useMemo(() => {
+  const pairingView = selectBridgePairingView(bState)
+  const paired = pairingView.paired
+  const [settingsOpen, setSettingsOpen] = useState(() => bState.status !== null && !paired)
+  const [controlUrlInput, setControlUrlInput] = useState<string>(
+    bState.status?.controlUrl ?? bState.status?.magpieMode?.controlUrl ?? 'http://127.0.0.1:3477',
+  )
+  const settingsInitializedRef = useRef(false)
+  useEffect(() => {
+    if (settingsInitializedRef.current) return
+    const status = bState.status
+    if (status === null) return
+    settingsInitializedRef.current = true
+    const statusPaired = status.paired === true || status.magpieMode?.paired === true
+    setSettingsOpen(!statusPaired)
+    const nextUrl = status.controlUrl ?? status.magpieMode?.controlUrl
+    if (typeof nextUrl === 'string' && nextUrl.trim() !== '') setControlUrlInput(nextUrl)
+  }, [bState.status])
+
+  // P2 #11: 存在未来 cooldownUntil 时挂单次 setTimeout 到期触发一次重渲染，并在 cleanup 中 clearTimeout。
+  const nowForCooldown = Date.now()
+  const nextCooldownMs = [bState.checkinCooldownUntil, bState.cooldownUntil].reduce<number | null>((min, iso) => {
+    if (iso === null) return min
+    const ms = Date.parse(iso)
+    if (!Number.isFinite(ms) || ms <= nowForCooldown) return min
+    return min === null ? ms : Math.min(min, ms)
+  }, null)
+  const [, setCooldownTick] = useState(0)
+  useEffect(() => {
+    if (nextCooldownMs === null) return undefined
+    const delay = Math.max(0, nextCooldownMs - Date.now()) + 25
+    const timer = setTimeout(() => { setCooldownTick((tick) => tick + 1) }, delay)
+    return () => { clearTimeout(timer) }
+  }, [nextCooldownMs])
+
+  const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const allGroups: GroupVM[] = vm?.groups ?? []
+  const groupKey = (g: GroupVM): string => g.providerId ?? g.id
+
+  const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return center.channels.filter((ch) => {
-      if (providerFilter !== 'all' && ch.provider !== providerFilter) return false
+    return allGroups.filter((g) => {
+      const key = groupKey(g)
+      if (providerFilter !== 'all' && key !== providerFilter) return false
       if (q === '') return true
-      if (`${ch.name} ${ch.provider}`.toLowerCase().includes(q)) return true
-      return ch.accounts.some((acc) =>
-        `${acc.label} ${acc.user ?? ''} ${acc.plan ?? ''}`.toLowerCase().includes(q)
-        || acc.packages.some((p) => p.name.toLowerCase().includes(q)),
-      )
+      if (`${g.title} ${g.providerId ?? ''} ${key}`.toLowerCase().includes(q)) return true
+      if (g.metrics.some((m) => m.label.toLowerCase().includes(q))) return true
+      return g.accounts.some((acc) => acc.label.toLowerCase().includes(q))
     })
-  }, [center.channels, query, providerFilter])
+  }, [allGroups, query, providerFilter])
 
-  const queues = center.expiringQueues
-
-  // Which unit dimensions actually exist in this pool's data. Token resources are
-  // always offered as their own tab when present, even if none is expiring soon.
   const unitPresence = useMemo(() => {
     const present: Record<ResourceUnitKind, boolean> = { credits: false, tokens: false, requests: false, other: false }
-    for (const ch of center.channels) {
-      if (ch.credits !== null) present.credits = true
-      if (ch.tokens !== null) present.tokens = true
-      if (ch.requests !== null) present.requests = true
-      if (ch.others.length > 0) present.other = true
+    for (const g of allGroups) {
+      for (const m of g.metrics) present[metricUnitKind(m.unit)] = true
     }
     return present
-  }, [center.channels])
+  }, [allGroups])
+
+  const allMetrics = useMemo(() => allGroups.flatMap((g) => g.metrics), [allGroups])
+  const unitCounts = useMemo(() => ({
+    credits: allMetrics.filter((m) => metricUnitKind(m.unit) === 'credits').length,
+    tokens: allMetrics.filter((m) => metricUnitKind(m.unit) === 'tokens').length,
+    requests: allMetrics.filter((m) => metricUnitKind(m.unit) === 'requests').length,
+    other: allMetrics.filter((m) => metricUnitKind(m.unit) === 'other').length,
+  }), [allMetrics])
 
   const unitTabs = useMemo(() => ([
-    { kind: 'credits' as const, label: '积分', count: queues.credits.length },
-    { kind: 'tokens' as const, label: 'Token', count: queues.tokens.length },
-    { kind: 'requests' as const, label: '请求次数', count: queues.requests.length },
-    { kind: 'other' as const, label: '其他单位', count: queues.others.length },
-  ]).filter((tab) => tab.kind === 'credits' || unitPresence[tab.kind]), [queues, unitPresence])
+    { kind: 'credits' as const, label: '积分', count: unitCounts.credits },
+    { kind: 'tokens' as const, label: 'Token', count: unitCounts.tokens },
+    { kind: 'requests' as const, label: '请求次数', count: unitCounts.requests },
+    { kind: 'other' as const, label: '其他单位', count: unitCounts.other },
+  ]).filter((tab) => tab.kind === 'credits' || unitPresence[tab.kind]), [unitCounts, unitPresence])
   const selectedUnitLabel = unitTabs.find((tab) => tab.kind === unitView)?.label ?? '额度'
-  const channelsWithSelectedUnit = useMemo(() => center.channels.filter((ch) => {
-    switch (unitView) {
-      case 'credits': return ch.credits !== null
-      case 'tokens': return ch.tokens !== null
-      case 'requests': return ch.requests !== null
-      case 'other': return ch.others.length > 0
-    }
-  }).length, [center.channels, unitView])
+  const selectedUnitSummary = useMemo(() => summarizeUnitMetrics(allMetrics, unitView), [allMetrics, unitView])
 
-  const queuesByUnit: Record<ResourceUnitKind, typeof queues.credits> = {
-    credits: queues.credits,
-    tokens: queues.tokens,
-    requests: queues.requests,
-    other: queues.others,
-  }
-  const activeExpiryItems = queuesByUnit[unitView]
-
-  const filteredUnitSummary = useMemo(() => summarizeChannels(filteredChannels), [filteredChannels])
-
+  // Flat expiry-first entries (unit isolated by unitView; NEVER mixes credits/tokens/requests).
   const filteredExpiry = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return activeExpiryItems.filter((item) => {
-      if (providerFilter !== 'all' && item.provider !== providerFilter) return false
-      if (q === '') return true
-      return `${item.channelName} ${item.provider} ${item.accountLabel} ${item.packageName}`.toLowerCase().includes(q)
-    })
-  }, [activeExpiryItems, query, providerFilter])
+    const rows = filteredGroups.flatMap((g) =>
+      g.metrics
+        .filter((m) => metricUnitKind(m.unit) === unitView)
+        .filter((m) => q === '' || `${g.title} ${m.label} ${groupKey(g)}`.toLowerCase().includes(q))
+        .map((m) => ({ group: g, metric: m })),
+    )
+    return rows
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => {
+        const ra = metricExpirySortRank(a.item.metric)
+        const rb = metricExpirySortRank(b.item.metric)
+        if (ra !== rb) return ra - rb
+        if (ra === 0) {
+          const ta = Date.parse(a.item.metric.expiresAt ?? '') || Number.MAX_SAFE_INTEGER
+          const tb = Date.parse(b.item.metric.expiresAt ?? '') || Number.MAX_SAFE_INTEGER
+          if (ta !== tb) return ta - tb
+        }
+        return a.index - b.index
+      })
+      .map((x) => x.item)
+  }, [filteredGroups, unitView, query])
 
-  const toggleChannel = (provider: string) => {
+  const visibleExpiry = isPop ? filteredExpiry.slice(0, 12) : filteredExpiry
+
+  const toggleChannel = (key: string) => {
+    setExpansionTouched(true)
     setExpandedChannels((prev) => {
-      const next = new Set(prev)
-      if (next.has(provider)) next.delete(provider)
-      else next.add(provider)
-      return next
-    })
-  }
-
-  const toggleAccount = (key: string) => {
-    setExpandedAccounts((prev) => {
       const next = new Set(prev)
       if (next.has(key)) next.delete(key)
       else next.add(key)
       return next
     })
+  }
+
+  const isGroupExpanded = (g: GroupVM, index: number): boolean => {
+    const key = groupKey(g)
+    if (!expansionTouched && expandedChannels.size === 0) return index === 0
+    return expandedChannels.has(key)
   }
 
   const handleConfirmSwitchLocal = async () => {
@@ -185,7 +459,6 @@ export function QuotaCenter({
         setModeErr(res.error ?? '切换到 Local 模式失败，已保留 Magpie 模式。')
         return
       }
-      // R3f：运行时已切换；偏好没存上时沿用同一消息区提示。
       if (res.warning !== undefined) setModeErr(res.warning)
       setConfirmLocal(false)
       onModeSwitched?.()
@@ -194,7 +467,25 @@ export function QuotaCenter({
     }
   }
 
-  const heroChannel: ChannelQuotaSummary | undefined = center.dockChannel ?? center.channels[0]
+  // Hero channel/group (same visual placement; unit-separated v1 summary).
+  const heroGroup: GroupVM | undefined = allGroups.find(
+    (g) => groupKey(g) === center.dockChannel?.provider || g.id === center.dockChannel?.provider,
+  ) ?? allGroups[0]
+  const heroCredits = useMemo(() => summarizeUnitMetrics(heroGroup?.metrics ?? [], 'credits'), [heroGroup])
+  const heroTokens = useMemo(() => summarizeUnitMetrics(heroGroup?.metrics ?? [], 'tokens'), [heroGroup])
+  const heroRequests = useMemo(() => summarizeUnitMetrics(heroGroup?.metrics ?? [], 'requests'), [heroGroup])
+  const heroOtherGroups = useMemo(() => {
+    const map = new Map<string, MetricVM[]>()
+    for (const m of heroGroup?.metrics ?? []) {
+      if (metricUnitKind(m.unit) !== 'other') continue
+      const k = metricUnitLabel(m)
+      const arr = map.get(k) ?? []
+      arr.push(m)
+      map.set(k, arr)
+    }
+    return [...map.entries()]
+  }, [heroGroup])
+
   const activeUsage = center.activeUsage
   const metrics = useMemo(() => computeUsageMetrics(activeUsage), [activeUsage])
   const todayTokens = center.todayUsage
@@ -220,7 +511,6 @@ export function QuotaCenter({
 
   const series = useMemo(() => {
     const raw = activeUsage?.series ?? []
-    // Keep non-empty trailing range tidy in compact popover
     if (isPop && raw.length > 14) return raw.slice(-14)
     return raw
   }, [activeUsage, isPop])
@@ -234,35 +524,30 @@ export function QuotaCenter({
     return max
   }, [series])
 
-  const renderCheckinControl = (provider: string): ReactElement => {
-    if (!supportsMagpieCheckin(provider)) {
-      return <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>不支持签到</span>
+  const supportsGlobalCheckin = effective?.capabilities.supportsCheckin === true
+
+  const renderGlobalCheckinControl = (): ReactElement => {
+    if (!supportsGlobalCheckin) {
+      return <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }} data-testid="qc-checkin-unsupported">不支持签到</span>
     }
-    const status: CheckinStatus | undefined = center.checkinByProvider[provider.trim().toLowerCase()]
-    if (status?.state === 'running') {
+    if (bState.checkingIn) {
       return <span style={{ fontSize: 11, color: 'var(--qc-accent)' }}>签到执行中…</span>
     }
-    if (status?.state === 'done') {
-      return (
-        <span style={{ fontSize: 11, color: 'var(--qc-ok)' }} title={status.message}>
-          已签到 {fmtClock(status.at)}
-        </span>
-      )
-    }
+    const cooldownUntil = bState.checkinCooldownUntil ?? null
+    const cooling = cooldownUntil !== null && Number.isFinite(Date.parse(cooldownUntil)) && Date.parse(cooldownUntil) > Date.now()
+    const disabled = bState.checkingIn || cooling || bState.fixture !== null
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-        {status?.state === 'error' && (
-          <span style={{ fontSize: 10.5, color: 'var(--qc-bad)' }} title={status.message}>
-            失败
-          </span>
-        )}
         <button
           type="button"
           className="qc-btn"
+          data-testid="bridge-global-checkin-btn"
           style={{ padding: '2px 7px', fontSize: 10.5 }}
+          disabled={disabled}
+          title={cooldownUntil !== null ? `冷却截止 ${cooldownUntil}` : 'WorkBuddy 全局日签（签到后不立即强拉实时额度）'}
           onClick={(e) => {
             e.stopPropagation()
-            void center.runCheckin(provider)
+            void bridge.actions.checkin()
           }}
         >
           手动签到
@@ -270,6 +555,129 @@ export function QuotaCenter({
       </span>
     )
   }
+
+  const renderActionRow = (actions: ActionVM[]) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }} data-testid="qc-group-actions">
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-start' }}>
+        {actions.map((action) => {
+          const isCheckin = action.id === 'checkin' || action.id.startsWith('checkin')
+          const busyDisabled = (action.id === 'refresh' && (bState.refreshing || bState.fixture !== null))
+            || (isCheckin && bState.checkingIn)
+          const isDisabled = action.disabled || busyDisabled
+          return (
+            <div
+              key={action.id}
+              data-testid="qc-bridge-action"
+              data-action-id={action.id}
+              style={{ display: 'flex', flexDirection: 'column', gap: 2, maxWidth: '100%' }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="qc-action-btn"
+                  data-action-id={action.id}
+                  disabled={isDisabled}
+                  title={action.disabledReason ?? (action.cooldownUntil !== null ? `冷却截止 ${action.cooldownUntil}` : undefined)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    runBridgeAction(bridge, action.id)
+                  }}
+                >
+                  {action.label}
+                </button>
+                {action.checkinState !== null && (
+                  <span
+                    className="qc-unit-tag"
+                    data-testid="qc-action-checkin-state"
+                    data-state={action.checkinState}
+                    style={{ color: checkinStateColor(action.checkinState) }}
+                  >
+                    {checkinStateText(action.checkinState)}
+                  </span>
+                )}
+              </div>
+              {action.disabledReason !== null && (
+                <span data-testid="qc-action-disabled-reason" style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>
+                  {action.disabledReason}
+                </span>
+              )}
+              {action.cooldownUntil !== null && (
+                <span data-testid="qc-action-cooldown" title={action.cooldownUntil} style={{ fontSize: 10.5, color: 'var(--qc-warn)' }}>
+                  冷却截止：{fmtIsoShort(action.cooldownUntil)}
+                </span>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+
+  const renderTags = (metric: MetricVM) => {
+    const tags = dedupeMetricTags(metric)
+    if (tags.length === 0) return null
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        {tags.map((tag) => (
+          <span
+            key={tag.key}
+            className="qc-exp-tag"
+            data-urgency={tag.urgency}
+            data-tone={tag.tone}
+            data-testid={tag.kind === 'expiry' ? 'qc-metric-expiry' : 'qc-metric-badge'}
+            data-expiry-kind={tag.expiryKind}
+            style={badgeStyle(tag.tone)}
+          >
+            {tag.label}
+          </span>
+        ))}
+      </span>
+    )
+  }
+
+  const handleExport = async () => {
+    const res = await bridge.actions.exportDiagnostic()
+    if (!res.ok) {
+      setExportNote({ ok: false, text: `导出失败（${res.code}）：${res.message}` })
+      return
+    }
+    const text = JSON.stringify(res.payload, null, 2)
+    if (onDownloadBridgeExport !== undefined) {
+      onDownloadBridgeExport(res.filename, text)
+      setExportNote({ ok: true, text: `已生成脱敏诊断文件：${res.filename}` })
+      return
+    }
+    try {
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = res.filename
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => { URL.revokeObjectURL(url) }, 1000)
+      setExportNote({ ok: true, text: `已导出脱敏诊断 JSON：${res.filename}` })
+    } catch (error) {
+      setExportNote({ ok: false, text: `浏览器下载失败：${error instanceof Error ? error.message : String(error)}` })
+    }
+  }
+
+  const hasPartial = bState.warningCode === 'UPSTREAM_PARTIAL'
+    || (vm !== null && vm.groups.some((g) => g.errorCode === 'UPSTREAM_PARTIAL'))
+  // 无快照时不再叠一层大红框：错误/认证拒绝原因并入下面的紧凑空态卡。
+  const mergeBridgeErrorIntoEmpty = vm === null && bState.fixture === null
+  const showPairingCard = bState.fixture === null
+    && (bState.bridgeActive || bState.status !== null || bState.errorCode !== null)
+    && (!paired || bState.pairing.pending)
+  const manageUrl = bState.status?.manageUrl ?? bState.status?.controlUrl ?? bridgeUrl
+  const footerBridgeUrl = manageUrl !== undefined && manageUrl !== '' ? manageUrl : undefined
+
+  // Groups that carry check-in actions or account check-in states -> compact strip in expiry view.
+  const actionSummaryGroups = filteredGroups.filter((g) =>
+    g.actions.some((a) => a.id !== 'refresh') || g.accounts.length > 0,
+  )
 
   const showQuotas = section === 'all' || section === 'quotas'
   const showUsage = section === 'all' || section === 'usage'
@@ -316,494 +724,927 @@ export function QuotaCenter({
         </div>
       )}
 
-      {center.error !== undefined && (
-        <div className="qc-hero" style={{ borderColor: 'var(--qc-bad)', fontSize: 11.5, color: 'var(--qc-bad)' }}>
-          {center.error}
+      {/* Bridge status banners (never inside dimmed area, never duplicate each other) */}
+      {bState.fixtureError !== null && (
+        <div
+          className="qc-hero"
+          role="alert"
+          data-testid="bridge-fixture-error"
+          data-code={bState.fixtureError.code}
+          style={{ borderColor: 'var(--qc-bad)', background: 'var(--qc-bad-bg)' }}
+        >
+          <strong style={{ color: 'var(--qc-bad)' }}>{bState.fixtureError.code}：离线回放数据格式不兼容</strong>
+          <span style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+            {bState.fixtureError.message}（要求 schemaVersion = 1，已拒绝非法版本并保留上一份读数）
+          </span>
+          <ul style={{ margin: '2px 0 0', paddingLeft: 18, fontSize: 11, color: 'var(--qc-bad)' }}>
+            {bState.fixtureError.issues.slice(0, 6).map((issue, idx) => (
+              <li key={`${issue.path}-${idx}`} data-testid="bridge-fixture-issue">
+                {issue.path}：{issue.message}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
-      {/* 1. Hero Channel Overview */}
-      {showQuotas && heroChannel !== undefined && (
-        <div className="qc-hero" data-testid="qc-hero-channel">
-          <div className="qc-hero-top">
-            <div className="qc-hero-name">
-              {(() => {
-                const g = channelGlyph(heroChannel.provider, heroChannel.name)
-                return <span className="qc-glyph" style={{ background: g.tone }}>{g.glyph}</span>
-              })()}
-              <span>{heroChannel.name}</span>
-              <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--qc-dim)' }}>
-                {center.dockBasis === 'recent' && heroChannel.provider === center.dockChannel?.provider
-                  ? '最近使用渠道'
-                  : '渠道概览'} · {heroChannel.accountCount} 个账号
-              </span>
-            </div>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              {renderCheckinControl(heroChannel.provider)}
-              <button
-                type="button"
-                className="qc-btn"
-                disabled={center.loadingQuotas}
-                onClick={() => { void center.refreshAll(true) }}
-              >
-                {center.loadingQuotas ? '刷新中…' : '刷新额度'}
-              </button>
-            </div>
+      {vm?.banner != null ? (
+        <div
+          className="qc-hero"
+          role="status"
+          data-testid="bridge-stale-banner"
+          data-kind={vm.banner.kind}
+          data-tone={vm.banner.tone}
+          style={{
+            borderColor: vm.banner.tone === 'bad' ? 'var(--qc-bad)' : 'var(--qc-warn)',
+            background: vm.banner.tone === 'bad' ? 'var(--qc-bad-bg)' : 'var(--qc-warn-bg)',
+          }}
+        >
+          <strong style={{ color: vm.banner.tone === 'bad' ? 'var(--qc-bad)' : 'var(--qc-warn)' }}>
+            {vm.banner.text}
+          </strong>
+          <span style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+            上次成功更新时间（lastGoodAt）：{vm.banner.lastGoodAt ?? vm.lastGoodAt ?? '未知'}
+          </span>
+        </div>
+      ) : (bState.errorCode !== null && bState.fixture === null && bState.errorCode !== 'UPSTREAM_PARTIAL' && !mergeBridgeErrorIntoEmpty) && (
+        <div
+          className="qc-hero"
+          role="alert"
+          data-testid="bridge-error-banner"
+          data-code={bState.errorCode}
+          style={{
+            borderColor: bState.errorCode === 'RATE_LIMITED' ? 'var(--qc-warn)' : 'var(--qc-bad)',
+            background: bState.errorCode === 'RATE_LIMITED' ? 'var(--qc-warn-bg)' : 'var(--qc-bad-bg)',
+          }}
+        >
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="qc-exp-tag" style={badgeStyle(bState.errorCode === 'RATE_LIMITED' ? 'warn' : 'bad')}>
+              {bState.errorCode}
+            </span>
+            <strong style={{ fontSize: 12 }}>{bState.errorMessage ?? 'Bridge 请求未成功'}</strong>
           </div>
-
-          {heroChannel.credits !== null ? (
-            <>
-              <div className="qc-hero-figure">
-                <span className="qc-hero-rem">{fmtNum(heroChannel.credits.remaining)}</span>
-                <span className="qc-hero-tot">/ {fmtNum(heroChannel.credits.total)} 积分</span>
-                {heroChannel.credits.remainingPercent !== null && (
-                  <span className="qc-hero-pct" data-tone={pctTone(heroChannel.credits.remainingPercent)}>
-                    剩余 {Math.round(heroChannel.credits.remainingPercent)}%
-                  </span>
-                )}
-              </div>
-              <div className="qc-hero-meta">
-                <span className={heroChannel.credits.expiringSoon > 0 ? 'is-warn' : undefined}>
-                  临期积分：{fmtNum(heroChannel.credits.expiringSoon)}
-                </span>
-                <span>永久积分：{fmtNum(heroChannel.credits.permanent)}</span>
-                {heroChannel.credits.unknownExpiry > 0 && (
-                  <span>到期未知：{fmtNum(heroChannel.credits.unknownExpiry)}</span>
-                )}
-                <span>刷新于 {fmtIsoShort(heroChannel.latestReadAt)}</span>
-              </div>
-              {heroChannel.tokens !== null && (
-                <div className="qc-hero-unit" data-testid="qc-hero-tokens">
-                  Token 资源：剩余 <strong>{fmtTokens(heroChannel.tokens.remaining)}</strong>
-                  {' / 共 '}{fmtTokens(heroChannel.tokens.total)}
-                  {heroChannel.tokens.includesEstimate ? ' · 含估算' : ''}
-                  {' · 独立计量，不参与积分汇总'}
-                </div>
-              )}
-              {heroChannel.requests !== null && (
-                <div className="qc-hero-unit">
-                  请求次数：剩余 <strong>{fmtNum(heroChannel.requests.remaining)}</strong>
-                  {' / 共 '}{fmtNum(heroChannel.requests.total)}
-                  {' · 独立计量，不参与积分汇总'}
-                </div>
-              )}
-              {heroChannel.others.map((entry) => (
-                <div key={entry.unit.id} className="qc-hero-unit">
-                  {entry.unit.label}：剩余 <strong>{fmtNum(entry.remaining)}</strong>
-                  {' / 共 '}{fmtNum(entry.total)}
-                  {' · 独立计量，不参与积分汇总'}
-                </div>
-              ))}
-            </>
-          ) : heroChannel.tokens !== null ? (
-            <>
-              <div className="qc-hero-figure">
-                <span className="qc-hero-rem">{fmtTokens(heroChannel.tokens.remaining)}</span>
-                <span className="qc-hero-tot">/ {fmtTokens(heroChannel.tokens.total)} tok</span>
-                {heroChannel.tokens.remainingPercent !== null && (
-                  <span className="qc-hero-pct" data-tone={pctTone(heroChannel.tokens.remainingPercent)}>
-                    剩余 {Math.round(heroChannel.tokens.remainingPercent)}%
-                  </span>
-                )}
-              </div>
-              <div className="qc-hero-meta">
-                {heroChannel.tokens.includesEstimate && <span>含估算 Token 资源，独立计量</span>}
-                <span>刷新于 {fmtIsoShort(heroChannel.latestReadAt)}</span>
-              </div>
-            </>
-          ) : (
-            <div className="qc-hero-meta">暂无可量化额度读数</div>
+          {effective !== null && (
+            <div style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
+              已保留上一份额度数值（不清零为 0）；上次成功更新于 {effective.source.lastGoodAt ?? '未知'}。
+            </div>
           )}
         </div>
       )}
 
-      {/* 2. Quotas View Switcher & Filters */}
-      {showQuotas && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="qc-section-head">
-            <div className="qc-seg" role="tablist" aria-label="额度视图模式">
-              <button
-                type="button"
-                className="qc-seg-btn"
-                data-active={viewMode === 'expiry' ? 'true' : 'false'}
-                onClick={() => { setViewMode('expiry') }}
+      {hasPartial && (
+        <div
+          className="qc-hero"
+          role="status"
+          data-testid="bridge-partial-banner"
+          data-code="UPSTREAM_PARTIAL"
+          style={{ borderColor: 'var(--qc-warn)', background: 'var(--qc-warn-bg)', fontSize: 11.5, color: 'var(--qc-warn)', padding: '8px 12px' }}
+        >
+          UPSTREAM_PARTIAL：部分上游读数未取回，缺失指标显示「未知」（不伪造 0），其余读数照常展示；详见对应分组说明。
+        </div>
+      )}
+
+      {/* Settings fold: loopback warning, pairing, reset handshake, redacted export, local JSON replay */}
+      <div
+        className="qc-hero"
+        style={{ padding: '10px 12px', gap: settingsOpen ? 10 : 0, border: '1px solid var(--qc-bd-sub)', borderRadius: 12 }}
+        data-testid="qc-bridge-settings"
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="qc-btn"
+            data-testid="qc-bridge-settings-toggle"
+            aria-expanded={settingsOpen}
+            onClick={() => { settingsInitializedRef.current = true; setSettingsOpen((v) => !v) }}
+          >
+            {settingsOpen ? '▾' : '▸'} 连接与设置（回环安全 · 配对 · 脱敏导出 / 本地回放）
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span
+              className="qc-unit-tag"
+              data-testid="qc-bridge-conn-tag"
+              data-tone={pairingView.tone}
+              style={{ borderRadius: 999, border: '1px solid var(--qc-bd-sub)', padding: '2px 10px', color: pairingView.tone === 'ok' ? 'var(--qc-ok)' : pairingView.tone === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)' }}
+            >
+              {pairingView.label}
+            </span>
+          </div>
+        </div>
+
+        {settingsOpen && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, borderTop: '1px solid var(--qc-bd-sub)', paddingTop: 10, minWidth: 0 }}>
+            {/* Loopback notice + diagnostic export card */}
+            <div
+              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
+            >
+              <div
+                data-testid="bridge-loopback-warning"
+                style={{ fontSize: 11.5, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 3 }}
               >
-                临期优先 ({filteredExpiry.length})
-              </button>
-              <button
-                type="button"
-                className="qc-seg-btn"
-                data-active={viewMode === 'channels' ? 'true' : 'false'}
-                onClick={() => { setViewMode('channels') }}
-              >
-                渠道明细 ({filteredChannels.length})
-              </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <strong style={{ color: 'var(--qc-accent)' }}>仅限本地回环</strong>
+                  <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>Bridge v{effective?.bridgeVersion ?? '0.3'} · schemaVersion 1</span>
+                </div>
+                <div>
+                  {bState.status?.warning
+                    ?? '仅连接本机 127.0.0.1 / ::1 上的 XDPool Bridge；额度查看与配对独立于模型 lane 切换，非回环地址直接拒绝。'}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-export-diag-btn"
+                  onClick={() => { void handleExport() }}
+                >
+                  导出脱敏 JSON
+                </button>
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-reset-handshake-btn"
+                  disabled={bState.resetting}
+                  title="调用 Bridge /pair/reset（scope=self）撤销当前 DSH 客户端握手；本地保留旧数值并标记非实时"
+                  onClick={() => { void bridge.actions.resetHandshake() }}
+                >
+                  {bState.resetting ? '重置中…' : '重置握手'}
+                </button>
+              </div>
+
+              {exportNote !== null && (
+                <div style={{ fontSize: 11, color: exportNote.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }} data-testid="bridge-export-note">
+                  {exportNote.text}
+                </div>
+              )}
             </div>
 
-            {!isPop && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <input
-                  type="search"
-                  className="mp-input"
-                  aria-label="搜索渠道、账号或资源包"
-                  placeholder="搜索渠道、账号或资源包…"
-                  value={query}
-                  onChange={(e) => { setQuery(e.target.value) }}
-                  style={{ minWidth: 180, padding: '4px 9px' }}
-                />
+            {/* Local fixture replay card */}
+            <div
+              style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
+              data-testid="bridge-fixture-toolbar"
+            >
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--qc-ink)' }}>本地 JSON 回放</span>
+              <div style={{ width: '100%', maxWidth: 280, minWidth: 160, flex: '0 1 280px' }}>
                 <select
-                  className="mp-select"
-                  aria-label="按渠道筛选"
-                  value={providerFilter}
-                  onChange={(e) => { setProviderFilter(e.target.value) }}
-                  style={{ padding: '4px 8px' }}
+                  aria-label="选择回放夹具"
+                  data-testid="bridge-fixture-select"
+                  className="select"
+                  style={{ width: '100%', borderColor: 'var(--line-2, var(--qc-bd-sub))', background: 'var(--surface, var(--qc-s2))', color: 'var(--text, var(--qc-ink))' }}
+                  value={bState.fixture?.key ?? ''}
+                  onChange={(event) => {
+                    const next = event.target.value
+                    if (next === '') void bridge.actions.clearFixture()
+                    else bridge.actions.loadGoldenFixture(next)
+                  }}
                 >
-                  <option value="all">全部渠道 ({center.channels.length})</option>
-                  {center.channels.map((ch) => (
-                    <option key={ch.provider} value={ch.provider}>{ch.name} ({ch.accountCount})</option>
+                  <option value="">关闭回放（Bridge 快照）</option>
+                  {GOLDEN_FIXTURE_OPTIONS.map((item) => (
+                    <option key={item.key} value={item.key}>{item.label}</option>
                   ))}
                 </select>
-                {viewMode === 'channels' && (
-                  <>
-                    <button
-                      type="button"
-                      className="qc-btn"
-                      onClick={() => { setExpandedChannels(new Set(filteredChannels.map((c) => c.provider))) }}
-                    >
-                      展开全部
-                    </button>
-                    <button
-                      type="button"
-                      className="qc-btn"
-                      onClick={() => { setExpandedChannels(new Set()); setExpandedAccounts(new Set()) }}
-                    >
-                      全部折叠
-                    </button>
-                  </>
+              </div>
+              <label className="qc-btn" style={{ cursor: 'pointer', margin: 0 }}>
+                导入本地 JSON
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  data-testid="bridge-fixture-file"
+                  style={{ display: 'none' }}
+                  onChange={(event) => {
+                    const input = event.currentTarget
+                    const file = input.files?.[0]
+                    if (file === undefined) return
+                    void file.text().then((text) => {
+                      bridge.actions.loadFixtureText(text, file.name)
+                    })
+                    input.value = ''
+                  }}
+                />
+              </label>
+              {bState.fixture !== null && (
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-fixture-exit-btn"
+                  onClick={() => { void bridge.actions.clearFixture() }}
+                >
+                  退出回放
+                </button>
+              )}
+            </div>
+
+            {showPairingCard && (
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '10px 12px', border: '1px solid var(--qc-bd-sub)', borderRadius: 10, background: 'var(--qc-s1)', minWidth: 0 }}
+                data-testid="bridge-pairing-card"
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 12.5 }}>连接本机 XDPool Bridge</strong>
+                  <span
+                    className="qc-unit-tag"
+                    data-testid="bridge-handshake-state"
+                    style={{ borderRadius: 999, border: '1px solid var(--qc-bd-sub)', padding: '2px 10px' }}
+                  >
+                    {bState.pairing.pending ? '等待批准' : pairingView.paired ? '已配对' : pairingView.label}
+                  </span>
+                </div>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5, color: 'var(--qc-muted)', width: '100%', maxWidth: 360 }}>
+                  Bridge 控制地址（仅允许 http://127.0.0.1、localhost 或 [::1]）
+                  <input
+                    type="text"
+                    className="input"
+                    data-testid="bridge-control-url-input"
+                    value={controlUrlInput}
+                    placeholder="http://127.0.0.1:3477"
+                    onChange={(event) => { settingsInitializedRef.current = true; setControlUrlInput(event.target.value) }}
+                    style={{ width: '100%', borderColor: 'var(--line-2, var(--qc-bd-sub))', background: 'var(--surface, var(--qc-s3))', color: 'var(--text, var(--qc-ink))' }}
+                  />
+                </label>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="qc-btn qc-btn-primary"
+                    data-testid="bridge-pair-start-btn"
+                    disabled={bState.pairingBusy}
+                    onClick={() => { void bridge.actions.startPairing(controlUrlInput || undefined) }}
+                  >
+                    {bState.pairingBusy ? '发起中…' : '发起配对'}
+                  </button>
+                  <button
+                    type="button"
+                    className="qc-btn"
+                    data-testid="bridge-pair-check-btn"
+                    disabled={!bState.pairing.pending || bState.pairing.checking}
+                    onClick={() => { void bridge.actions.pollPairing() }}
+                  >
+                    {bState.pairing.checking ? '检查中…' : '检查配对状态'}
+                  </button>
+                  {manageUrl !== undefined && manageUrl !== '' && (
+                    <a href={manageUrl} target="_blank" rel="noopener noreferrer" style={{ fontSize: 11.5, color: 'var(--qc-accent)' }}>
+                      打开本机 Bridge 管理页 ↗
+                    </a>
+                  )}
+                </div>
+                {bState.pairing.code !== undefined && (
+                  <div style={{ fontSize: 12, background: 'var(--qc-s3)', borderRadius: 8, padding: '8px 10px' }} data-testid="bridge-pair-code-box">
+                    <div>配对验证码：<strong data-testid="bridge-pair-code" style={{ fontSize: 16, color: 'var(--qc-accent)', letterSpacing: 2 }}>{bState.pairing.code}</strong></div>
+                    <div style={{ fontSize: 11, color: 'var(--qc-muted)', marginTop: 4 }}>
+                      请求编号 requestId：<code>{bState.pairing.requestId ?? '—'}</code>
+                      {bState.pairing.expiresAt !== undefined ? ` · 过期时间：${fmtIsoShort(bState.pairing.expiresAt)}` : ''}
+                    </div>
+                  </div>
+                )}
+                {bState.pairing.message !== undefined && (
+                  <div style={{ fontSize: 11, color: 'var(--qc-muted)' }} data-testid="bridge-pair-message">{bState.pairing.message}</div>
                 )}
               </div>
             )}
           </div>
+        )}
+      </div>
 
-          {viewMode === 'expiry' && (
-            <div className="qc-unit-bar" data-testid="qc-unit-bar">
-              <div className="qc-seg qc-unit-tabs" role="tablist" aria-label="额度单位">
-                {unitTabs.map((tab) => (
-                  <button
-                    key={tab.kind}
-                    type="button"
-                    className="qc-seg-btn"
-                    data-active={unitView === tab.kind ? 'true' : 'false'}
-                    onClick={() => { setUnitView(tab.kind) }}
-                    data-testid={`qc-unit-tab-${tab.kind}`}
-                  >
-                    {tab.label} ({tab.count})
-                  </button>
-                ))}
+      {bState.notice !== null && (
+        <div style={{ fontSize: 11, color: 'var(--qc-accent)' }} data-testid="bridge-notice">{bState.notice}</div>
+      )}
+
+      {/* Dimmed quota metric area: stale/offline/AUTH_INVALID greyed out; values NEVER zeroed */}
+      {showQuotas && (
+      <div
+        data-testid="qc-quota-area"
+        data-dimmed={String(dimmed)}
+        data-stale={String(vm?.stale ?? false)}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          opacity: dimmed ? 0.56 : 1,
+          filter: dimmed ? 'grayscale(0.45)' : 'none',
+          transition: 'opacity 0.16s ease, filter 0.16s ease',
+        }}
+      >
+        {/* 1. Hero Channel Overview (original QuotaCenter hero markup & hierarchy) */}
+        {heroGroup !== undefined && (
+          <div className="qc-hero" data-testid="qc-hero-channel">
+            <div className="qc-hero-top">
+              <div className="qc-hero-name">
+                {(() => {
+                  const cg = channelGlyph(heroGroup.providerId ?? heroGroup.id, heroGroup.title)
+                  return <span className="qc-glyph" style={{ background: cg.tone }}>{cg.glyph}</span>
+                })()}
+                <span>{heroGroup.title}</span>
+                <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--qc-muted)' }}>
+                  {allGroups.length > 1 ? `Bridge 概览 · 当前分组（共 ${allGroups.length} 组）` : '渠道概览'}
+                </span>
               </div>
-              <div className="qc-unit-summary" data-testid="qc-unit-summary">
-                {providerFilter === 'all' ? (
-                  <>
-                    按渠道分别统计，不跨渠道相加
-                    {' · '}{channelsWithSelectedUnit} 个渠道含「{selectedUnitLabel}」额度
-                    {channelsWithSelectedUnit > 0 && ' · 主界面按渠道筛选可查看单个渠道合计'}
-                  </>
-                ) : unitView === 'credits' ? (
-                  filteredUnitSummary.credits !== null ? (
-                    <>
-                      积分：剩余 <strong>{fmtNum(filteredUnitSummary.credits.remaining)}</strong>
-                      {' / 共 '}{fmtNum(filteredUnitSummary.credits.total)}
-                       {' · 临期 '}{fmtNum(filteredUnitSummary.credits.expiringSoon)}
-                       {' · 永久 '}{fmtNum(filteredUnitSummary.credits.permanent)}
-                      {' · 仅积分，Token/次数等不计入'}
-                    </>
-                  ) : (
-                    <>积分：当前筛选渠道暂无可量化积分读数</>
-                  )
-                ) : unitView === 'tokens' ? (
-                  filteredUnitSummary.tokens !== null ? (
-                    <>
-                      Token：剩余 <strong>{fmtTokens(filteredUnitSummary.tokens.remaining)}</strong>
-                      {' / 共 '}{fmtTokens(filteredUnitSummary.tokens.total)}
-                      {' · '}{filteredUnitSummary.tokens.includesEstimate ? '含估算' : '非估算'}
-                      {' · 独立计量，不参与积分汇总'}
-                    </>
-                  ) : (
-                    <>Token：当前筛选渠道暂无 Token 资源</>
-                  )
-                ) : unitView === 'requests' ? (
-                  filteredUnitSummary.requests !== null ? (
-                    <>
-                      请求次数：剩余 <strong>{fmtNum(filteredUnitSummary.requests.remaining)}</strong>
-                      {' / 共 '}{fmtNum(filteredUnitSummary.requests.total)}
-                      {' · 独立计量，不参与积分汇总'}
-                    </>
-                  ) : (
-                    <>请求次数：当前筛选渠道暂无请求次数额度</>
-                  )
-                ) : filteredUnitSummary.others.length > 0 ? (
-                  <>
-                    {filteredUnitSummary.others.map((entry, index) => (
-                      <span key={entry.unit.id}>
-                        {index > 0 ? ' · ' : ''}
-                        {entry.unit.label}：剩余 {fmtNum(entry.remaining)} / 共 {fmtNum(entry.total)}
-                      </span>
-                    ))}
-                    <span>{' · 各单位独立计量，不跨单位汇总'}</span>
-                  </>
-                ) : (
-                  <>其他单位：当前筛选渠道暂无自定义额度</>
-                )}
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {renderGlobalCheckinControl()}
+                <button
+                  type="button"
+                  className="qc-btn"
+                  data-testid="bridge-refresh-btn"
+                  disabled={bState.refreshing || bState.fixture !== null}
+                  title={bState.fixture !== null ? '本地回放中，退出回放后可刷新 Bridge 实时快照' : '手动触发服务端受冷却保护的实时刷新'}
+                  onClick={() => { void center.refreshAll(true) }}
+                >
+                  {bState.refreshing ? '刷新中…' : '刷新额度'}
+                </button>
               </div>
             </div>
-          )}
 
-          {center.quotas === undefined && center.loadingQuotas ? (
-            <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>正在读取渠道与账号额度…</div>
-          ) : viewMode === 'expiry' ? (
-            filteredExpiry.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>暂无{selectedUnitLabel}临期条目。</div>
-            ) : (
-              <div className="qc-exp-list" data-testid="qc-expiry-list">
-                {(isPop ? filteredExpiry.slice(0, 12) : filteredExpiry).map((item) => {
-                  const g = channelGlyph(item.provider, item.channelName)
-                  const safeAcct = displaySensitive(item.accountLabel, privacyRevealed)
-                  const unitName = item.unitLabel
-                  const unitSuffix = item.unitKind === 'tokens' ? ' Token' : ` ${unitName}`
-                  const fmtAmount = (n: number): string => item.unitKind === 'tokens' ? fmtTokens(n) : fmtNum(n)
-                  const accountTotalLabel = item.unitKind === 'credits'
-                    ? '账号总积分'
-                    : item.unitKind === 'tokens'
-                      ? '账号总 Token'
-                      : item.unitKind === 'requests'
-                        ? '账号总请求次数'
-                        : `账号 ${unitName} 额度`
+            {heroCredits.knownCount > 0 ? (
+              <>
+                <div className="qc-hero-figure">
+                  <span className="qc-hero-rem">{fmtNum(heroCredits.remaining)}</span>
+                  <span className="qc-hero-tot">{heroCredits.percent !== null ? ' 积分' : ' 积分（已知剩余合计）'}</span>
+                  {heroCredits.percent !== null && (
+                    <span className="qc-hero-pct" data-tone={pctTone(heroCredits.percent)}>
+                      剩余 {Math.round(heroCredits.percent)}%
+                    </span>
+                  )}
+                </div>
+                <div className="qc-hero-meta">
+                  {heroCredits.expiringSoon > 0 && (
+                    <span className="is-warn">临期积分：{fmtNum(heroCredits.expiringSoon)}</span>
+                  )}
+                  {heroCredits.permanent > 0 && <span>永久积分：{fmtNum(heroCredits.permanent)}</span>}
+                  {heroCredits.unknownExpiry > 0 && <span>到期未知：{fmtNum(heroCredits.unknownExpiry)}</span>}
+                  {heroCredits.unknownCount > 0 && <span>未计入未知指标：{heroCredits.unknownCount} 项</span>}
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+                {heroTokens.count > 0 && (
+                  <div className="qc-hero-unit" data-testid="qc-hero-tokens">
+                    Token 资源：剩余 <strong>{formatMetricAmount(heroTokens.remaining, 'tokens')}</strong>
+                    {heroTokens.percent !== null && ' · 按已知上限计'} · 独立计量，不参与积分汇总
+                    {heroTokens.includesEstimate ? ' · 含估算' : ''}
+                  </div>
+                )}
+                {heroRequests.count > 0 && (
+                  <div className="qc-hero-unit">
+                    请求次数：剩余 <strong>{formatMetricAmount(heroRequests.remaining, 'requests')}</strong>
+                    {' · 独立计量，不参与积分汇总'}
+                  </div>
+                )}
+                {heroOtherGroups.map(([label, list]) => {
+                  const s = summarizeUnitMetrics(list, 'other')
                   return (
-                    <div key={item.id} className="qc-exp-row">
-                      <div className="qc-exp-left">
-                        <div className="qc-exp-ch">
-                          <span className="qc-glyph qc-glyph-sm" style={{ background: g.tone }}>{g.glyph}</span>
-                          <strong>{item.channelName}</strong>
-                        </div>
-                        <div className="qc-exp-main">
-                          <span>{safeAcct} · {item.packageName}</span>
-                          <span className="qc-unit-tag" data-unit={item.unitKind}>{unitName}</span>
-                          {item.estimated && (
-                            <span className="qc-unit-tag" data-estimated="true" title="估算额度，不参与积分汇总">估算</span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--qc-dim)' }}>
-                          {item.accountUnitTotal !== null
-                            ? `${accountTotalLabel}：${fmtAmount(item.accountUnitTotal)}${item.unitKind === 'tokens' && item.estimated ? '（估算）' : ''}`
-                            : `单位：${unitName}`}
-                        </div>
-                      </div>
-                      <div className="qc-exp-right">
-                        <span style={{ fontSize: 12.5 }}>
-                          剩余 <strong>
-                            {item.remainingAmount !== null
-                              ? <>{fmtAmount(item.remainingAmount)}{unitSuffix}</>
-                              : '未知'}
-                          </strong>
-                          {item.totalAmount !== null
-                            ? <> / 共 {fmtAmount(item.totalAmount)}{unitSuffix}</>
-                            : ''}
-                        </span>
-                        <span className="qc-exp-tag" data-urgency={item.expiry.urgency}>
-                          {item.expiry.label}
-                        </span>
+                    <div key={label} className="qc-hero-unit">
+                      {label}：剩余 <strong>{formatMetricAmount(s.remaining, 'other')}</strong>
+                      {' · 独立计量，不参与积分汇总'}
+                    </div>
+                  )
+                })}
+              </>
+            ) : heroTokens.knownCount > 0 ? (
+              <>
+                <div className="qc-hero-figure">
+                  <span className="qc-hero-rem">{formatMetricAmount(heroTokens.remaining, 'tokens')}</span>
+                  <span className="qc-hero-tot">tok</span>
+                  {heroTokens.percent !== null && (
+                    <span className="qc-hero-pct" data-tone={pctTone(heroTokens.percent)}>
+                      剩余 {Math.round(heroTokens.percent)}%
+                    </span>
+                  )}
+                </div>
+                <div className="qc-hero-meta">
+                  {heroTokens.includesEstimate && <span>含估算 Token 资源，独立计量</span>}
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+              </>
+            ) : heroRequests.knownCount > 0 ? (
+              <>
+                <div className="qc-hero-figure" data-testid="qc-hero-requests">
+                  <span className="qc-hero-rem">{formatMetricAmount(heroRequests.remaining, 'requests')}</span>
+                  <span className="qc-hero-tot">{heroRequests.percent !== null ? ' 次' : ' 次（已知剩余合计）'}</span>
+                  {heroRequests.percent !== null && (
+                    <span className="qc-hero-pct" data-tone={pctTone(heroRequests.percent)}>
+                      剩余 {Math.round(heroRequests.percent)}%
+                    </span>
+                  )}
+                </div>
+                <div className="qc-hero-meta">
+                  <span>请求次数独立计量，不参与积分汇总</span>
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+              </>
+            ) : heroOtherGroups.some(([, list]) => summarizeUnitMetrics(list, 'other').knownCount > 0) ? (
+              <>
+                {heroOtherGroups.map(([label, list]) => {
+                  const s = summarizeUnitMetrics(list, 'other')
+                  if (s.knownCount <= 0) return null
+                  return (
+                    <div key={label}>
+                      <div className="qc-hero-figure" data-testid="qc-hero-other">
+                        <span className="qc-hero-rem">{formatMetricAmount(s.remaining, 'other')}</span>
+                        <span className="qc-hero-tot"> {label}{s.percent !== null ? '' : '（已知剩余合计）'}</span>
+                        {s.percent !== null && (
+                          <span className="qc-hero-pct" data-tone={pctTone(s.percent)}>
+                            剩余 {Math.round(s.percent)}%
+                          </span>
+                        )}
                       </div>
                     </div>
                   )
                 })}
-                {isPop && filteredExpiry.length > 12 && (
-                  <div style={{ padding: '7px 13px', fontSize: 11, color: 'var(--qc-dim)', textAlign: 'center' }}>
-                    已显示最临期 12 / {filteredExpiry.length} 项 · 切换「渠道明细」或打开主界面查看全部
+                <div className="qc-hero-meta">
+                  <span>其他单位独立计量，不参与积分汇总</span>
+                  <span>刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}</span>
+                </div>
+              </>
+            ) : (
+              <div className="qc-hero-meta" data-testid="qc-hero-unknown">
+                当前分组暂无可量化读数（未知指标均显示「未知」，不以 0 填充） · 刷新于 {fmtIsoShort(effective?.source.fetchedAt ?? effective?.generatedAt)}
+              </div>
+            )}
+          </div>
+        )}
+
+        {showQuotas && vm !== null && heroGroup === undefined && (
+          <div className="qc-hero" data-testid="qc-hero-empty">
+            <span style={{ fontSize: 12, color: 'var(--qc-muted)' }}>快照中暂无额度分组；可在上方设置中切换回放或检查 Bridge 数据源。</span>
+          </div>
+        )}
+
+        {showQuotas && vm === null && (
+          <div className="qc-hero" data-testid="qc-bridge-empty-state" style={{ padding: '8px 10px', gap: 5, borderRadius: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 12 }}>
+                {pairingView.paired ? '暂无 Bridge 额度快照' : pairingView.label}
+              </strong>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {bState.fixture === null && !pairingView.paired && !settingsOpen && (
+                  <button
+                    type="button"
+                    className="qc-btn"
+                    data-testid="bridge-empty-open-pairing-btn"
+                    onClick={() => { settingsInitializedRef.current = true; setSettingsOpen(true) }}
+                  >
+                    去配对
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="qc-btn qc-btn-primary"
+                  data-testid="bridge-empty-refresh-btn"
+                  disabled={bState.refreshing || bState.loading || (!pairingView.paired && bState.fixture === null)}
+                  title={!pairingView.paired && bState.fixture === null ? '请先完成 Bridge 配对后再刷新额度' : '读取本机 Bridge 快照'}
+                  onClick={() => { void bridge.actions.refresh(true) }}
+                >
+                  {bState.refreshing || bState.loading ? '刷新中…' : '刷新额度'}
+                </button>
+              </div>
+            </div>
+            <span style={{ fontSize: 11, color: 'var(--qc-muted)' }}>
+              {bState.loading
+                ? '正在读取本机 Bridge 快照…'
+                : bState.fixture !== null
+                  ? '回放快照暂无分组读数；可在「连接与设置」切换回放或读取实时 Bridge。'
+                  : pairingView.paired
+                    ? '点击「刷新额度」读取本机 Bridge 快照；也可在「连接与设置」回放本地夹具。'
+                    : pairingView.label === 'Bridge 未连接'
+                      ? '本机 Bridge 未连接；请在上方「连接与设置」检查回环地址，或回放本地夹具。'
+                      : '请先在上方「连接与设置」完成配对，配对后再点击「刷新额度」。'}
+            </span>
+            {mergeBridgeErrorIntoEmpty && bState.errorCode !== null && bState.errorCode !== 'UPSTREAM_PARTIAL' && (
+              <span
+                data-testid="bridge-empty-error"
+                data-code={bState.errorCode}
+                style={{ fontSize: 11, color: isBridgePairingRejected(bState.errorCode, bState.errorStatus) ? 'var(--qc-warn)' : 'var(--qc-bad)' }}
+              >
+                {isBridgePairingRejected(bState.errorCode, bState.errorStatus)
+                  ? 'Bridge 未接受当前配对凭据（需重新配对），请在「连接与设置」发起配对。'
+                  : (bState.errorMessage ?? bState.errorCode)}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* 2. Quotas View Switcher & Filters (original layout) */}
+        {showQuotas && vm !== null && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="qc-section-head">
+              <div className="qc-seg" role="tablist" aria-label="额度视图模式">
+                <button
+                  type="button"
+                  className="qc-seg-btn"
+                  data-active={viewMode === 'expiry' ? 'true' : 'false'}
+                  onClick={() => { setViewMode('expiry') }}
+                >
+                  临期优先 ({filteredExpiry.length})
+                </button>
+                <button
+                  type="button"
+                  className="qc-seg-btn"
+                  data-active={viewMode === 'channels' ? 'true' : 'false'}
+                  onClick={() => { setViewMode('channels') }}
+                >
+                  渠道明细 ({filteredGroups.length})
+                </button>
+              </div>
+
+              {!isPop && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    type="search"
+                    className="mp-input"
+                    placeholder="搜索账号 / 分组 / 指标"
+                    value={query}
+                    onChange={(e) => { setQuery(e.target.value) }}
+                    style={{ width: 160 }}
+                  />
+                  <select
+                    className="mp-select"
+                    value={providerFilter}
+                    onChange={(e) => { setProviderFilter(e.target.value) }}
+                  >
+                    <option value="all">全部渠道 ({allGroups.length})</option>
+                    {allGroups.map((g) => (
+                      <option key={groupKey(g)} value={groupKey(g)}>{g.title}</option>
+                    ))}
+                  </select>
+                  {viewMode === 'channels' && (
+                    <>
+                      <button
+                        type="button"
+                        className="qc-btn"
+                        data-testid="qc-expand-all-btn"
+                        onClick={() => {
+                          setExpansionTouched(true)
+                          setExpandedChannels(new Set(filteredGroups.map((g) => groupKey(g))))
+                        }}
+                      >
+                        展开全部
+                      </button>
+                      <button
+                        type="button"
+                        className="qc-btn"
+                        onClick={() => {
+                          setExpansionTouched(true)
+                          setExpandedChannels(new Set())
+                        }}
+                      >
+                        全部折叠
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Per-unit bar & summary (strict unit separation, original classes) */}
+            {viewMode === 'expiry' && (
+              <div className="qc-unit-bar" data-testid="qc-unit-bar">
+                <div className="qc-unit-tabs" role="tablist" aria-label="计量单位">
+                  {unitTabs.map((tab) => (
+                    <button
+                      key={tab.kind}
+                      type="button"
+                      className="qc-unit-tab"
+                      data-active={unitView === tab.kind ? 'true' : 'false'}
+                      data-testid={`qc-unit-tab-${tab.kind}`}
+                      onClick={() => { setUnitView(tab.kind) }}
+                    >
+                      {tab.label} ({tab.count})
+                    </button>
+                  ))}
+                </div>
+                <div className="qc-unit-summary" data-testid="qc-unit-summary">
+                  {selectedUnitSummary.count === 0 ? (
+                    <span>当前「{selectedUnitLabel}」下暂无指标</span>
+                  ) : (
+                    <span>
+                      {selectedUnitLabel}：剩余 <strong>{formatMetricAmount(selectedUnitSummary.remaining, unitView === 'other' ? 'other' : unitView)}</strong>
+                      {selectedUnitSummary.percent !== null && `（${Math.round(selectedUnitSummary.percent)}%）`}
+                      {selectedUnitSummary.unknownCount > 0 && ` · 未知 ${selectedUnitSummary.unknownCount} 项未计入合计`}
+                      {unitView !== 'credits' && ' · 独立计量，不参与积分汇总'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3A. Expiry-first flat list using original .qc-exp-list / .qc-exp-row */}
+            {viewMode === 'expiry' && (
+              <div className="qc-exp-list" data-testid="qc-expiry-list">
+                {visibleExpiry.length === 0 ? (
+                  <div style={{ padding: '14px 13px', fontSize: 11.5, color: 'var(--qc-muted)' }} data-testid="qc-expiry-empty">
+                    该单位维度下暂无匹配指标
+                  </div>
+                ) : visibleExpiry.map(({ group, metric }) => {
+                  const limit = metric.bar?.limit ?? null
+                  const hasLimit = limit !== null && Number.isFinite(limit) && limit > 0
+                  const barInfo = metricBarPercent(metric)
+                  return (
+                    <div
+                      key={`${group.id}:${metric.id}`}
+                      className="qc-exp-row"
+                      data-testid="qc-metric-row"
+                      data-metric-id={metric.id}
+                      data-group-id={group.id}
+                      data-unit={metric.unit}
+                    >
+                      <div className="qc-exp-left">
+                        <div className="qc-exp-ch">
+                          {(() => {
+                            const cg = channelGlyph(group.providerId ?? group.id, group.title)
+                            return <span className="qc-glyph qc-glyph-sm" style={{ background: cg.tone }}>{cg.glyph}</span>
+                          })()}
+                          <span>{group.title}</span>
+                        </div>
+                        <div className="qc-exp-main" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{metric.label}</span>
+                          <span className="qc-unit-tag" data-unit={metric.unit}>{metricUnitLabel(metric)}</span>
+                        </div>
+                        {(hasLimit || (metric.expiresAt !== undefined && metric.expiresAt !== null && metric.expiresAt !== '')) && (
+                          <div style={{ fontSize: 11, color: 'var(--qc-muted)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            {hasLimit && <span>上限 {formatMetricAmount(limit, metric.unit)}</span>}
+                            {metric.expiresAt !== undefined && metric.expiresAt !== null && metric.expiresAt !== '' && (
+                              <span>到期 {fmtIsoShort(metric.expiresAt)}</span>
+                            )}
+                          </div>
+                        )}
+                        {barInfo !== null && (
+                          <div data-testid="qc-metric-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3 }}>
+                            <div
+                              role="progressbar"
+                              aria-label={`${metric.label} 剩余比例`}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={Math.round(barInfo.percent)}
+                              style={{ width: 160, maxWidth: '100%', height: 5, borderRadius: 999, background: 'var(--qc-s3)', overflow: 'hidden' }}
+                            >
+                              <div
+                                style={{
+                                  width: `${barInfo.percent}%`,
+                                  height: '100%',
+                                  borderRadius: 999,
+                                  background: barFillColor(barInfo.percent),
+                                }}
+                              />
+                            </div>
+                            <span style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>{barInfo.percentText}</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="qc-exp-right" style={{ flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+                        <div style={{ fontSize: 11.5 }}>
+                          剩余 <strong data-testid="qc-metric-value" style={{ fontSize: 14, color: metric.value === null ? 'var(--qc-dim)' : 'var(--qc-ink)' }}>{formatMetricAmount(metric.value, metric.unit)}</strong>
+                        </div>
+                        {renderTags(metric)}
+                      </div>
+                    </div>
+                  )
+                })}
+                {isPop && filteredExpiry.length > visibleExpiry.length && (
+                  <div style={{ padding: '8px 13px', fontSize: 10.5, color: 'var(--qc-muted)', textAlign: 'center' }}>
+                    仅显示前 {visibleExpiry.length} 项，共 {filteredExpiry.length} 项 · 完整列表请打开额度中心大窗口
                   </div>
                 )}
               </div>
-            )
-          ) : (
-            filteredChannels.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--qc-muted)' }}>当前筛选条件下没有匹配的渠道。</div>
-            ) : (
+            )}
+
+            {/* 3B. Channel / group detail tree using original .qc-ch-list / .qc-ch / .qc-pkg-list */}
+            {viewMode === 'channels' && (
               <div className="qc-ch-list" data-testid="qc-channel-tree">
-                {filteredChannels.map((ch) => {
-                  const open = expandedChannels.has(ch.provider)
-                  const g = channelGlyph(ch.provider, ch.name)
-                  const c = ch.credits
-                  const tk = ch.tokens
-                  const pct = c?.remainingPercent ?? tk?.remainingPercent ?? null
+                {filteredGroups.length === 0 ? (
+                  <div className="qc-hero" style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>无匹配渠道分组</div>
+                ) : filteredGroups.map((group, index) => {
+                  const key = groupKey(group)
+                  const isOpen = isGroupExpanded(group, index)
+                  const cg = channelGlyph(group.providerId ?? group.id, group.title)
+                  const gCredits = summarizeUnitMetrics(group.metrics, 'credits')
+                  const gTokens = summarizeUnitMetrics(group.metrics, 'tokens')
+                  const gRequests = summarizeUnitMetrics(group.metrics, 'requests')
                   return (
-                    <div key={ch.provider} className="qc-ch">
+                    <div
+                      key={key}
+                      className="qc-ch"
+                      data-testid="qc-bridge-group"
+                      data-group-id={group.id}
+                      data-status={group.status}
+                    >
                       <div
                         className="qc-ch-head"
                         role="button"
                         tabIndex={0}
-                        onClick={() => { toggleChannel(ch.provider) }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleChannel(ch.provider) } }}
+                        aria-expanded={isOpen}
+                        data-testid="qc-bridge-group-head"
+                        onClick={() => { toggleChannel(key) }}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') toggleChannel(key) }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span style={{ opacity: 0.65, width: 12 }}>{open ? '▾' : '▸'}</span>
-                          <span className="qc-glyph qc-glyph-sm" style={{ background: g.tone }}>{g.glyph}</span>
-                          <strong style={{ fontSize: 13 }}>{ch.name}</strong>
-                          <span style={{ fontSize: 11, color: 'var(--qc-dim)' }}>{ch.accountCount} 账号</span>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ color: 'var(--qc-dim)', fontSize: 11 }}>{isOpen ? '▾' : '▸'}</span>
+                          <span className="qc-glyph" style={{ background: cg.tone }}>{cg.glyph}</span>
+                          <strong style={{ fontSize: 13 }}>{group.title}</strong>
+                          {group.status !== 'ok' && (
+                            <span className="qc-exp-tag" data-urgency={group.status === 'error' ? 'today' : 'soon'} style={badgeStyle(group.status === 'error' ? 'bad' : 'warn')}>
+                              {groupStatusText(group.status)}
+                            </span>
+                          )}
+                          {group.accounts.length > 0 && (
+                            <span style={{ fontSize: 11, color: 'var(--qc-muted)' }}>{group.accounts.length} 账号</span>
+                          )}
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, fontSize: 12, minWidth: 0 }}>
-                          {c !== null && (
-                            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                              <span>
-                                积分 剩 <strong>{fmtNum(c.remaining)}</strong> / {fmtNum(c.total)}
-                              </span>
-                              {pct !== null && (
-                                <span style={{ fontWeight: 600, color: pctTone(pct) === 'ok' ? 'var(--qc-ok)' : pctTone(pct) === 'warn' ? 'var(--qc-warn)' : 'var(--qc-bad)' }}>
-                                  {Math.round(pct)}%
-                                </span>
-                              )}
-                              {c.expiringSoon > 0 && (
-                                <span style={{ fontSize: 11, color: 'var(--qc-warn)' }}>临期 {fmtNum(c.expiringSoon)}</span>
-                              )}
-                            </div>
-                          )}
-                          {tk !== null && (
-                            <div style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
-                              Token 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtTokens(tk.remaining)}</strong> / {fmtTokens(tk.total)}
-                              {tk.includesEstimate ? '（含估算）' : ''}
-                              {' · 独立'}
-                            </div>
-                          )}
-                          {ch.requests !== null && (
-                            <div style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
-                              请求次数 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(ch.requests.remaining)}</strong> / {fmtNum(ch.requests.total)}
-                            </div>
-                          )}
-                          {ch.others.map((entry) => (
-                            <div key={entry.unit.id} style={{ fontSize: 11.5, color: 'var(--qc-muted)' }}>
-                              {entry.unit.label} 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(entry.remaining)}</strong> / {fmtNum(entry.total)}
-                            </div>
-                          ))}
-                          {c === null && tk === null && ch.requests === null && ch.others.length === 0 && (
-                            <span style={{ color: 'var(--qc-dim)' }}>无额度读数</span>
-                          )}
+                        <div style={{ fontSize: 11.5, color: 'var(--qc-muted)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                          {gCredits.count > 0 && <span>积分 剩 {formatMetricAmount(gCredits.remaining, 'credits')}</span>}
+                          {gTokens.count > 0 && <span>Token 剩 {formatMetricAmount(gTokens.remaining, 'tokens')}</span>}
+                          {gRequests.count > 0 && <span>次数 剩 {formatMetricAmount(gRequests.remaining, 'requests')}</span>}
                         </div>
                       </div>
 
-                      {open && (
+                      {isOpen && (
                         <div className="qc-ch-body">
-                          {ch.accounts.map((acc) => {
-                            const accOpen = expandedAccounts.has(acc.key)
-                            const sortedPkgs = sortPackagesByExpiry(acc.packages)
-                            const safeLabel = displaySensitive(acc.label, privacyRevealed)
-                            const ac = acc.credits
-                            const at = acc.tokens
-                            return (
-                              <div key={acc.key} className="qc-acct">
+                          {/* Account-level summary (unit-separated account totals, no repeated per-account global checkin buttons) */}
+                          {(gCredits.knownCount > 0 || gTokens.knownCount > 0) && (
+                            <div style={{ padding: '7px 14px 0', fontSize: 11, color: 'var(--qc-muted)' }}>
+                              {gCredits.knownCount > 0 && <span style={{ marginRight: 12 }}>账号总积分（已知合计）：{fmtNum(gCredits.remaining)}</span>}
+                              {gTokens.knownCount > 0 && <span>账号总 Token（已知合计）：{formatMetricAmount(gTokens.remaining, 'tokens')}</span>}
+                            </div>
+                          )}
+
+                          {/* Group UPSTREAM_PARTIAL detail shown once inside the group (errorCode visible) */}
+                          {(group.errorCode !== null || group.detail !== null) && (
+                            <div
+                              style={{
+                                margin: '8px 14px 0',
+                                padding: '6px 9px',
+                                borderRadius: 7,
+                                fontSize: 11,
+                                color: group.errorCode === 'UPSTREAM_PARTIAL' || group.status === 'warn' ? 'var(--qc-warn)' : 'var(--qc-muted)',
+                                background: 'var(--qc-s2)',
+                              }}
+                              data-testid="qc-group-detail"
+                              data-error-code={group.errorCode}
+                            >
+                              {group.errorCode !== null && group.errorCode !== 'UPSTREAM_PARTIAL' && <strong>{group.errorCode} · </strong>}
+                              {group.detail ?? (group.errorCode === 'UPSTREAM_PARTIAL' ? '部分上游数据读取失败，缺失指标已标为未知' : groupStatusText(group.status))}
+                            </div>
+                          )}
+
+                          {/* Metrics inside group (no metric-value bar duplication, bar only when limit valid) */}
+                          <div className="qc-pkg-list" style={{ marginTop: 8 }}>
+                            {group.metrics.length === 0 ? (
+                              <div style={{ fontSize: 11, color: 'var(--qc-dim)', padding: '4px 0' }}>该分组暂无可展示指标</div>
+                            ) : group.metrics.map((metric) => {
+                              const limit = metric.bar?.limit ?? null
+                              const hasLimit = limit !== null && Number.isFinite(limit) && limit > 0
+                              const barInfo = metricBarPercent(metric)
+                              return (
                                 <div
-                                  className="qc-acct-head"
-                                  role="button"
-                                  tabIndex={0}
-                                  onClick={() => { toggleAccount(acc.key) }}
-                                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleAccount(acc.key) } }}
+                                  key={metric.id}
+                                  className="qc-pkg-row"
+                                  data-testid="qc-metric-row"
+                                  data-metric-id={metric.id}
+                                  data-group-id={group.id}
+                                  data-unit={metric.unit}
                                 >
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap', fontSize: 12 }}>
-                                    <span style={{ opacity: 0.6, width: 10 }}>{sortedPkgs.length > 0 ? (accOpen ? '▾' : '▸') : '·'}</span>
-                                    <span
-                                      style={{
-                                        width: 6,
-                                        height: 6,
-                                        borderRadius: '50%',
-                                        background: acc.enabled ? 'var(--qc-ok)' : 'var(--qc-bad)',
-                                        flex: 'none',
-                                      }}
-                                      title={acc.enabled ? '已启用' : '已停用'}
-                                    />
-                                    <strong>{safeLabel}</strong>
-                                    {acc.plan && <span style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>{acc.plan}</span>}
-                                    {renderCheckinControl(ch.provider)}
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0 }}>
+                                    <span>{metric.label}</span>
+                                    <span className="qc-unit-tag" data-unit={metric.unit}>{metricUnitLabel(metric)}</span>
                                   </div>
-                                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 11.5, flexWrap: 'wrap' }}>
-                                    {ac !== null && (
-                                      <span>
-                                        积分 剩 <strong>{fmtNum(ac.remaining)}</strong> / {fmtNum(ac.total)}
-                                        {ac.remainingPercent !== null ? ` (${Math.round(ac.remainingPercent)}%)` : ''}
-                                      </span>
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                    <span>
+                                      剩余 <strong data-testid="qc-metric-value" style={{ color: metric.value === null ? 'var(--qc-dim)' : 'var(--qc-ink)' }}>{formatMetricAmount(metric.value, metric.unit)}</strong>
+                                      {hasLimit && ` / 上限 ${formatMetricAmount(limit, metric.unit)}`}
+                                    </span>
+                                    {metric.expiresAt !== undefined && metric.expiresAt !== null && metric.expiresAt !== '' && (
+                                      <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>到期 {fmtIsoShort(metric.expiresAt)}</span>
                                     )}
-                                    {ac !== null && ac.expiringSoon > 0 && <span style={{ color: 'var(--qc-warn)' }}>临期 {fmtNum(ac.expiringSoon)}</span>}
-                                    {ac !== null && ac.permanent > 0 && <span style={{ color: 'var(--qc-dim)' }}>永久 {fmtNum(ac.permanent)}</span>}
-                                    {at !== null && (
-                                      <span>
-                                        Token 剩 <strong>{fmtTokens(at.remaining)}</strong> / {fmtTokens(at.total)}
-                                        {at.includesEstimate ? '（估算）' : ''}
-                                      </span>
-                                    )}
-                                    {acc.requests !== null && (
-                                      <span>次数 剩 <strong>{fmtNum(acc.requests.remaining)}</strong> / {fmtNum(acc.requests.total)}</span>
-                                    )}
-                                    {acc.others.map((entry) => (
-                                      <span key={entry.unit.id}>
-                                        {entry.unit.label} 剩 <strong>{fmtNum(entry.remaining)}</strong> / {fmtNum(entry.total)}
-                                      </span>
-                                    ))}
-                                    {ac === null && at === null && acc.requests === null && acc.others.length === 0 && acc.balance && (
-                                      <span>{acc.balance}</span>
-                                    )}
-                                    {acc.readAt && <span style={{ fontSize: 10.5, color: 'var(--qc-dim)' }}>{fmtIsoShort(acc.readAt)}</span>}
                                   </div>
-                                </div>
-
-                                {acc.error && (
-                                  <div style={{ padding: '0 14px 6px 36px', fontSize: 11, color: 'var(--qc-bad)' }}>
-                                    异常：{acc.error}
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
+                                    {renderTags(metric)}
                                   </div>
-                                )}
-
-                                {accOpen && sortedPkgs.length > 0 && (
-                                  <div className="qc-pkg-list">
-                                    {sortedPkgs.map((pkg, idx) => {
-                                      const exp = classifyExpiry(pkg.expiresAt, pkg.permanentAmount, pkg.unknownExpiryAmount)
-                                      const isTok = pkg.unitKind === 'tokens'
-                                      const pkgUnitSuffix = isTok ? '' : ` ${pkg.unitLabel}`
-                                      return (
-                                        <div key={`${pkg.name}-${idx}`} className="qc-pkg-row">
-                                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={pkg.name}>
-                                            {pkg.name}
-                                            {pkg.unitKind !== 'credits' && (
-                                              <span className="qc-unit-tag" data-unit={pkg.unitKind}>{pkg.unitLabel}</span>
-                                            )}
-                                            {pkg.estimated && (
-                                              <span className="qc-unit-tag" data-estimated="true">估算</span>
-                                            )}
-                                          </span>
-                                          <span style={{ color: 'var(--qc-muted)', whiteSpace: 'nowrap' }}>
-                                            {pkg.totalAmount !== null && pkg.remainingAmount !== null
-                                              ? (isTok
-                                                ? <>已用 {fmtTokens(pkg.usedAmount)} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtTokens(pkg.remainingAmount)}</strong> Token</>
-                                                : <>已用 {fmtNum(pkg.usedAmount)}{pkgUnitSuffix} · 剩 <strong style={{ color: 'var(--qc-ink)' }}>{fmtNum(pkg.remainingAmount)}</strong>{pkgUnitSuffix}</>)
-                                              : pkg.display}
-                                          </span>
-                                          <span className="qc-exp-tag" data-urgency={exp.urgency}>
-                                            {exp.label}
-                                          </span>
+                                  {barInfo !== null && (
+                                    <div style={{ gridColumn: '1 / -1' }} data-testid="qc-metric-bar">
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                        <div
+                                          role="progressbar"
+                                          aria-label={`${metric.label} 剩余比例`}
+                                          aria-valuemin={0}
+                                          aria-valuemax={100}
+                                          aria-valuenow={Math.round(barInfo.percent)}
+                                          style={{ flex: 1, height: 5, borderRadius: 999, background: 'var(--qc-s1)', overflow: 'hidden' }}
+                                        >
+                                          <div
+                                            style={{
+                                              width: `${barInfo.percent}%`,
+                                              height: '100%',
+                                              borderRadius: 999,
+                                              background: barFillColor(barInfo.percent),
+                                            }}
+                                          />
                                         </div>
-                                      )
-                                    })}
+                                        <span style={{ fontSize: 10.5, color: 'var(--qc-muted)' }}>{barInfo.percentText}</span>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+
+                          {/* Accounts: privacy-masked label + checkinState tri-state */}
+                          {group.accounts.length > 0 && (
+                            <div data-testid="qc-group-accounts" style={{ padding: '4px 0 6px' }}>
+                              {group.accounts.map((acc) => (
+                                <div
+                                  key={acc.id}
+                                  className="qc-acct-head"
+                                  data-testid="qc-bridge-account"
+                                  data-checkin-state={acc.checkinState}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{displaySensitive(acc.label, privacyRevealed)}</span>
                                   </div>
-                                )}
-                              </div>
-                            )
-                          })}
+                                  <span
+                                    className="qc-unit-tag"
+                                    data-checkin-state={acc.checkinState}
+                                    style={{ color: checkinStateColor(acc.checkinState) }}
+                                  >
+                                    {checkinStateText(acc.checkinState)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Group actions (disabledReason / cooldownUntil / checkinState) */}
+                          {group.actions.length > 0 && (
+                            <div style={{ padding: '6px 14px 10px 34px' }}>
+                              {renderActionRow(group.actions)}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
                   )
                 })}
               </div>
-            )
+            )}
+
+            {/* Expiry view companion strip: check-in tri-state accounts & non-refresh actions (compact, not big cards) */}
+            {viewMode === 'expiry' && actionSummaryGroups.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-testid="qc-action-summary-section">
+                {actionSummaryGroups.map((group) => {
+                  const checkinActions = group.actions.filter((a) => a.id !== 'refresh')
+                  const hasAccounts = group.accounts.length > 0
+                  if (checkinActions.length === 0 && !hasAccounts) return null
+                  return (
+                    <div key={group.id} className="qc-hero" style={{ padding: '9px 12px', gap: 6 }} data-testid="qc-group-checkin-block" data-group-id={group.id}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 600 }}>{group.title} · 签到与分组状态</span>
+                        {group.detail !== null && group.errorCode === 'UPSTREAM_PARTIAL' && (
+                          <span data-testid="qc-group-inline-partial" style={{ fontSize: 10.5, color: 'var(--qc-warn)' }}>
+                            {group.errorCode}：{group.detail}
+                          </span>
+                        )}
+                      </div>
+                      {group.accounts.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', fontSize: 11.5 }} data-testid="qc-group-accounts-inline">
+                          {group.accounts.map((acc) => (
+                            <span key={acc.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }} data-testid="qc-bridge-account" data-checkin-state={acc.checkinState}>
+                              <span style={{ color: 'var(--qc-muted)' }}>{displaySensitive(acc.label, privacyRevealed)}</span>
+                              <span className="qc-unit-tag" data-checkin-state={acc.checkinState} style={{ color: checkinStateColor(acc.checkinState) }}>
+                                {checkinStateText(acc.checkinState)}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {checkinActions.length > 0 && renderActionRow(checkinActions)}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            </div>
           )}
         </div>
-      )}
+        )}
 
-      {/* 3. Unified Magpie Usage Statistics Center */}
+        {/* Global check-in cooldown / result line (outside dimmed `qc-quota-area`, never greyed out on stale/offline) */}
+        {(bState.checkinCooldownUntil !== null || bState.checkinNotice !== null || bState.lastCheckinResult !== null) && (
+          <div style={{ fontSize: 11, color: 'var(--qc-muted)', display: 'flex', flexDirection: 'column', gap: 2 }} data-testid="bridge-checkin-footer">
+            {bState.checkinCooldownUntil !== null && (
+              <div style={{ color: 'var(--qc-warn)' }} data-testid="bridge-checkin-cooldown">
+                下次可签到时间（cooldownUntil）：{bState.checkinCooldownUntil}
+              </div>
+            )}
+            {bState.checkinNotice !== null && <div>{bState.checkinNotice}</div>}
+            {bState.lastCheckinResult !== null && (
+              <div
+                data-testid="bridge-checkin-result"
+                data-ok={String(bState.lastCheckinResult.ok)}
+                style={{ color: bState.lastCheckinResult.ok ? 'var(--qc-ok)' : 'var(--qc-bad)' }}
+              >
+                {bState.lastCheckinResult.text}
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* 3. Unified Magpie Usage Statistics Center (original block kept verbatim) */}
       {showUsage && (
         <div className="qc-usage-box" data-testid="qc-usage-center">
           <div className="qc-section-head">
@@ -997,7 +1838,7 @@ export function QuotaCenter({
             className="qc-btn qc-btn-icon"
             title="实时刷新"
             aria-label="实时刷新"
-            disabled={center.loadingQuotas}
+            disabled={center.loadingQuotas || bState.fixture !== null}
             onClick={() => { void center.refreshAll(true) }}
           >
             ↻
@@ -1021,13 +1862,13 @@ export function QuotaCenter({
 
       <div className="qc-pop-foot">
         <span>更新于 {fmtClock(center.lastUpdatedAt)}</span>
-        {bridgeUrl !== undefined ? (
+        {footerBridgeUrl !== undefined ? (
           <a
             className="dsm-xdpool-dotpanel-link"
-            href={bridgeUrl}
+            href={footerBridgeUrl}
             target="_blank"
             rel="noopener noreferrer"
-            title={`打开本机 XDPool Bridge (${bridgeUrl})`}
+            title={`打开本机 XDPool Bridge (${footerBridgeUrl})`}
           >
             XDPool Bridge ↗
           </a>

@@ -12,6 +12,7 @@ import { BADGE_TAG_PREFIX, sortFreeFirst } from './badges.ts'
 import { resolveImageCapability } from './model-visibility.ts'
 import type { WorkBuddyUpstreamModel } from './upstream.ts'
 import type { PoolWebCatalogSource } from './status-paths.ts'
+import type { WorkBuddyPromo } from './wb-promo.ts'
 
 /** One model the provider exposes. */
 export interface WorkBuddyModelInfo {
@@ -27,6 +28,10 @@ export interface WorkBuddyModelInfo {
   supportsImages: boolean
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[]
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[]
+  /** True when `promos` is the authoritative promo feed (legacy `badge:` tags ignored). */
+  promoFeed?: boolean
 }
 
 /**
@@ -511,6 +516,8 @@ export function toModelInfo(model: WorkBuddyUpstreamModel): WorkBuddyModelInfo {
     // `tags` used to be dropped here as well, so even a gateway that DID send
     // `free` would have had it stripped before the card ever saw it.
     ...model.tags === undefined || model.tags.length === 0 ? {} : { tags: model.tags },
+    ...model.promos === undefined ? {} : { promos: model.promos },
+    ...model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed },
   }
 }
 

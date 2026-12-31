@@ -19,13 +19,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
-import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
-import { isGatewayRejectionError, regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
+import { regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
+import { enrichCatalogModelAt, type WorkBuddyPromo } from './wb-promo.ts'
 import { PACK_REGION_CHANNELS } from './pack-accounts.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
@@ -38,6 +38,7 @@ import { PROVIDER_NOTES_ZH } from './provider-notes-zh.ts'
 import { listProviderStates, providerApiKeys, providerEnabled, type AggregateStore } from './store.ts'
 import { modelChoicesFor } from './aggregate.ts'
 import { isFreeLane } from './free-catalog.ts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import {
   isDistributionStrategy,
   POOL_ACCOUNT_ADOPT_PATH,
@@ -103,8 +104,11 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
-import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
-import { updateToLatest } from './update-install.ts'
+import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_UPDATE_CHANNEL_PATH, POOL_VERBOSE_LOG_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
+import { checkLocalUpdate, updateToLatest } from './update-install.ts'
+import { resetUpdateCache, parseUpdateChannel } from './update-check.ts'
+import { getUpdateChannel, setUpdateChannel } from './update-store.ts'
+import { isVerboseLoggingEnabled, setVerboseLogging, VERBOSE_MAX_BYTES, verboseLogPath } from './verbose-log.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
@@ -1038,17 +1042,31 @@ function toWebModel(
     supportsImages: boolean
     tags?: readonly string[]
     supportedEfforts?: readonly string[]
+    promos?: readonly WorkBuddyPromo[]
+    promoFeed?: boolean
   },
   selection: PoolWebModelSelection,
 ): PoolWebModel {
   const enabled = selection.enabledModelIds
   const budget = selection.contextBudgets?.[model.id]
   const capped = budget !== undefined && budget > 0 && budget < model.nativeContextWindow
+  const enriched = enrichCatalogModelAt({
+    id: model.id,
+    ...(model.multiplier === undefined ? {} : { multiplier: model.multiplier }),
+    ...(model.tags === undefined ? {} : { tags: model.tags }),
+    ...(model.promos === undefined ? {} : { promos: model.promos }),
+    ...(model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed }),
+  })
   return {
     id: model.id,
     name: model.name,
     ...model.multiplier === undefined ? {} : { multiplier: model.multiplier },
-    ...model.tags === undefined ? {} : { tags: model.tags },
+    ...enriched.tags === undefined ? {} : { tags: enriched.tags },
+    ...model.promos === undefined ? {} : { promos: model.promos },
+    ...model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed },
+    ...enriched.promoBadge === undefined ? {} : { promoBadge: enriched.promoBadge },
+    ...enriched.promoBadges === undefined ? {} : { promoBadges: enriched.promoBadges },
+    ...enriched.effectiveMultiplier === undefined ? {} : { effectiveMultiplier: enriched.effectiveMultiplier },
     ...model.supportedEfforts === undefined || model.supportedEfforts.length === 0
       ? {}
       : { supportedEfforts: model.supportedEfforts },
@@ -1341,6 +1359,7 @@ async function probeAccountRows(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
   isCurrent: () => boolean,
+  force = false,
 ): Promise<{ probes: Map<string, AccountProbes>; probed: number; failed: boolean }> {
   const accounts = deps.pool.list(region)
   const probes = new Map<string, AccountProbes>()
@@ -1389,9 +1408,8 @@ async function probeAccountRows(
     probed += 1
 
     const result: AccountProbes = {}
-    let deadNow = false
     try {
-      const credits = await deps.client.fetchCredits(credential)
+      const credits = await deps.client.fetchCredits(credential, undefined, { force })
       // Feed the pool too: the reserve check reads the last known balance, and
       // the card refresh is the most frequent place we learn it. A superseded
       // probe must not write this — see `beginProbe`.
@@ -1408,22 +1426,13 @@ async function probeAccountRows(
         ...credits.nearestExpiryMs === undefined ? {} : { nearestExpiryMs: credits.nearestExpiryMs },
       } })
     } catch (error: unknown) {
-      // The gateway answering HTML 401/403 is not a transient hiccup: it is the
-      // same proof of a stale sign-in that a revoked refresh token is. Mark the
-      // account dead here so the mark survives past the next refresh (which
-      // never sees this error when the token has not expired yet), the row goes
-      // red instead of printing a paragraph, and later refreshes skip the
-      // account entirely instead of earning the same 401 again.
-      if (isGatewayRejectionError(error)) {
-        if (isCurrent()) deps.pool.penalizeCredentialDead(account.id)
-        deadNow = true
-      }
       /*
-       * 分类与时间戳单独落一行。
-       *
-       * `creditsError` 是给人看的长文案，界面真正要分支的是「这次失败属于
-       * 哪一类」：网关 401 HTML（只能重新登录）和业务 401/429（等等再试）
-       * 需要的动作不同。只记标签与时间，不含正文、令牌或账号 id。
+       * Gateway HTML 401/403 (`gateway_401_html` / `apisix_html_401`) is a gateway
+       * auth interception, NOT proof of a dead sign-in (same rule as the chat
+       * lane's `isBare401Failure` protection). Keep it on this round's status
+       * (`creditsError` + `creditsErrorKind`) so the UI can show the query failure,
+       * but NEVER call `penalizeCredentialDead`, never mark the account dead,
+       * and never write `revokedRefreshSha256`.
        */
       Object.assign(result, {
         creditsError: safeMessage(error),
@@ -1432,10 +1441,10 @@ async function probeAccountRows(
       })
       failed = true
     }
-    // A dead sign-in cannot check in either, and probing it is another
-    // guaranteed 401 — so the second probe is skipped, not just folded. A
-    // superseded probe stops here as well: its answer would be discarded.
-    if (!deadNow && isCurrent()) {
+    // A superseded probe stops here as well: its answer would be discarded.
+    // Gateway 401 HTML on `quota_probe` no longer skips check-in (`deadNow` removed):
+    // each probe is deduped at the client layer and non-punitive on failure.
+    if (isCurrent()) {
       try {
         const checkin = await deps.client.fetchCheckinStatus(credential)
         Object.assign(result, { checkin: {
@@ -1510,7 +1519,7 @@ export async function poolWebStatus(
   const flights = options.force === true ? forceFlight : normalFlight
   const existing = flights.get(region)
   if (existing !== undefined) return await existing
-  const run = runProbe(deps, region, signature)
+  const run = runProbe(deps, region, signature, options.force === true)
   flights.set(region, run)
   try {
     return await run
@@ -1528,10 +1537,11 @@ async function runProbe(
   deps: PoolStatusRouteOptions,
   region: PoolRegion,
   signature: string,
+  force = false,
 ): Promise<PoolWebStatus> {
   const started = Date.now()
   const isCurrent = beginProbe(region)
-  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent)
+  const { probes, probed, failed: probeFailed } = await probeAccountRows(deps, region, isCurrent, force)
   /*
    * "Nothing was probed" is not a success either.
    *
@@ -1679,6 +1689,8 @@ function assemblePoolWebStatus(
       ...model.multiplier === undefined ? {} : { multiplier: model.multiplier },
       ...model.tags === undefined ? {} : { tags: model.tags },
       ...model.supportedEfforts === undefined ? {} : { supportedEfforts: model.supportedEfforts },
+      ...model.promos === undefined ? {} : { promos: model.promos },
+      ...model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed },
       supportsImages: model.supportsImages,
     }, selection)),
     selection,
@@ -1952,6 +1964,9 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const matches = candidates.filter(item => item.id === accountId)
           if (matches.length === 0) return json(res, 404, { error: 'unknown account' })
           if (matches.length > 1) return json(res, 409, { error: 'ambiguous account: more than one lane account matches this id' })
+          if (isHandoffFrozenAccount(accountId)) {
+            return json(res, 409, { code: 'handoff-frozen', error: '该账号已迁往 Magpie 托管并冻结，本地签到已停用（未登出上游会话）' })
+          }
           const account = matches[0]!
           /**
            * A benched sign-in must not be probed again by a button press.
@@ -1990,7 +2005,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (outcome.kind === 'externally-managed') {
             return json(res, 409, {
               code: 'externally-managed',
-              error: '这个账号由渠道包负责续期，当前访问令牌已过期，正在等待渠道包续期；请稍后重试',
+              error: '这个账号的续期归外部来源负责（渠道包/桌面端/导入来源，本池不主动花 refresh token），当前访问令牌已过期或临期；请等待外部续期或重新登录/导入后重试',
             })
           }
           if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })
@@ -2269,6 +2284,9 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (accountId === '') return json(res, 400, { error: 'accountId is required' })
           if (!deps.pool.list().some(account => account.id === accountId)) {
             return json(res, 404, { error: 'unknown account' })
+          }
+          if (isHandoffFrozenAccount(accountId)) {
+            return json(res, 409, { code: 'handoff-frozen', error: '该账号已迁往 Magpie 托管并冻结，本地刷新已停用' })
           }
           const refreshed = await deps.pool.refreshAccount(accountId, { force: true })
           // `undefined` is "another process is renewing it right now" — neither a
@@ -2837,7 +2855,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           return json(res, 403, { error: 'origin-not-trusted' })
         }
         try {
-          return json(res, 200, await checkForUpdate({ force: req.method === 'POST' }))
+          return json(res, 200, await checkLocalUpdate({ force: req.method === 'POST' }))
         } catch (error: unknown) {
           return json(res, 200, {
             current: 'unknown',
@@ -2865,11 +2883,38 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           return json(res, 403, { error: 'origin-not-trusted' })
         }
         try {
-          return json(res, 200, await updateToLatest())
+          const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}))
+          return json(res, 200, await updateToLatest({ forceReinstall: body['reinstall'] === true }))
         } catch (error: unknown) {
           // updateToLatest 自己的失败都已经是中文；这里只兜底它没预料到的异常，同样给中文，
           // 并说明数据没动 —— 抛出发生在改 package.json 之前（它是最后一步）。
           return json(res, 200, { ok: false, restartRequired: false, error: `更新失败（${safeMessage(error)}），插件和数据都没有改动` })
+        }
+      },
+    })
+
+    const disposeUpdateChannel = register({
+      kind: 'exact',
+      path: POOL_UPDATE_CHANNEL_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            if (body['channel'] !== 'stable' && body['channel'] !== 'dev') {
+              return json(res, 400, { error: "channel must be 'stable' or 'dev'" })
+            }
+            setUpdateChannel(parseUpdateChannel(body['channel']))
+            resetUpdateCache()
+          }
+          return json(res, 200, { channel: getUpdateChannel() })
+        } catch (error: unknown) {
+          return json(res, 500, { error: safeMessage(error) })
         }
       },
     })
@@ -2905,10 +2950,41 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
 
+    const disposeVerboseLog = register({
+      kind: 'exact',
+      path: POOL_VERBOSE_LOG_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            if (typeof body['enabled'] !== 'boolean') {
+              return json(res, 400, { error: 'enabled must be a boolean' })
+            }
+            setVerboseLogging(body['enabled'])
+          }
+          return json(res, 200, {
+            enabled: isVerboseLoggingEnabled(),
+            path: verboseLogPath(),
+            maxBytes: VERBOSE_MAX_BYTES,
+          })
+        } catch (error: unknown) {
+          return json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+
     return () => {
       disposeRouteTrace()
       disposeGroupsSave()
       disposeGroups()
+      disposeVerboseLog()
+      disposeUpdateChannel()
       disposeLoginPreferences()
       disposeInstall()
       disposeUpdate()

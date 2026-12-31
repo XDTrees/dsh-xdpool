@@ -11,7 +11,7 @@
  *
  * @module dsh-xdpool/client/pool-rail
  */
-import type { ChannelAccount } from '../channels.ts'
+import type { ChannelAccount } from '../shared/channel-rpc-types.ts'
 import type { ChannelBalance } from './channel-rpc.ts'
 import type { RailEntry } from './AccountPoolShell.tsx'
 import { expiringCredits } from './expiring-credits.ts'

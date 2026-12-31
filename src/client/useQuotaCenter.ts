@@ -1,12 +1,19 @@
 /**
- * Shared state & actions hook for the unified XDPool Quota Center.
+ * Shared state & actions hook for the unified XDPool Quota Center (P3).
  *
- * Used identically by BOTH the bottom-dock small window (`MagpieAwareCreditDot`)
- * and the main-panel large screen (`MagpieAwareCard`) so both views always
- * render the exact same data, expiry sorting, check-in status, and Magpie usage
- * breakdowns.
+ * All Bridge reads/actions now delegate to the single process-wide
+ * `BridgeSnapshotStore` (`useBridgeSnapshotStore`):
+ *   - NO per-component `setInterval` polling (no 30s quota / 15s status timers);
+ *   - default load once on open + explicit user refresh; hidden tabs never auto-fetch;
+ *   - check-in calls Bridge global check-in and NEVER pulls live quotas afterwards;
+ *   - transport/auth failures keep the previous snapshot numbers (marked stale).
+ *
+ * Legacy fields (`channels`, `expiringQueues`, `dockChannel`, ...) remain derived
+ * with strict per-unit separation so dock hover previews and non-bridge fallback
+ * keep working without duplicating fetches.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+
+import { useCallback, useMemo, useState } from 'react'
 import {
   buildChannelHierarchy,
   buildExpiringQueues,
@@ -17,12 +24,16 @@ import {
 } from './quota-aggregate.ts'
 import type { MagpieUsage } from '../backend/protocol.ts'
 import {
-  POOL_MAGPIE_ACCOUNTS_PATH,
-  POOL_MAGPIE_ACTION_PATH,
-  POOL_MAGPIE_GROUPS_PATH,
-  POOL_MAGPIE_QUOTAS_PATH,
-  POOL_MAGPIE_USAGE_PATH,
-} from '../status-paths.ts'
+  selectDimmed,
+  selectEffectiveSnapshot,
+  useBridgeSnapshotStore,
+  type BridgePanelModel,
+  type BridgeSnapshotStore,
+  type BridgeSnapshotStoreState,
+} from './bridge-snapshot-store.ts'
+import { toQuotaCenterVM, type BridgeQuotaSnapshot, type QuotaCenterVM } from '../shared/quota-contract/index.ts'
+
+export type { BridgePanelActions, BridgePanelModel } from './bridge-snapshot-store.ts'
 
 export type QuotaUsagePeriod = 'today' | '7d' | '30d'
 
@@ -42,176 +53,162 @@ export interface QuotaGroupSummary {
 }
 
 export interface UseQuotaCenterOptions {
-  enabled: boolean
+  enabled?: boolean
+  /** Legacy option retained for call-site compatibility; ignored so polling cannot reappear per component. */
   pollIntervalMs?: number
   loadGroups?: boolean
+  /** Optional isolated store (defaults to shared singleton; used by offline unit tests). */
+  store?: BridgeSnapshotStore
+}
+
+/**
+ * Project a v1 snapshot into legacy `RawQuotaEntry[]` ONLY for unit-separated hover totals.
+ * Never mixes units: each metric window keeps its own `unit` (`credits`/`tokens`/`requests`).
+ */
+export function projectSnapshotToLegacyQuotas(snapshot: BridgeQuotaSnapshot | null): RawQuotaEntry[] {
+  if (snapshot === null) return []
+  const readAt = snapshot.source.fetchedAt ?? snapshot.generatedAt
+  return snapshot.groups.map((group) => ({
+    provider: group.providerId ?? group.id,
+    name: group.title,
+    kind: 'bridge-v1',
+    readAt,
+    windows: group.metrics.map((m) => {
+      const limit = m.bar?.limit ?? null
+      const remaining = m.value
+      const hasLimit = limit !== null && Number.isFinite(limit) && limit > 0
+      const absoluteRemainingOnly = !hasLimit && typeof remaining === 'number' && Number.isFinite(remaining) && remaining >= 0
+      return {
+        name: m.label,
+        used: null,
+        // `resolveAmounts` interprets `amount` as absolute used within `limit`;
+        // without a limit, `remaining` carries the absolute remaining amount directly.
+        ...(hasLimit && remaining !== null ? { amount: Math.max(0, limit - remaining) } : {}),
+        remaining: absoluteRemainingOnly ? remaining : null,
+        limit,
+        unit: m.unit,
+        resetsAt: m.expiresAt ?? null,
+        display: m.value === null ? '未知' : String(m.value),
+        ...(m.estimated !== undefined ? { estimated: m.estimated } : {}),
+      }
+    }),
+  }))
+}
+
+function projectCheckinByProvider(state: BridgeSnapshotStoreState): Record<string, CheckinStatus> {
+  if (state.checkingIn) return { '*global': { state: 'running' } }
+  if (state.lastCheckinResult === null) return {}
+  return {
+    '*global': {
+      state: state.lastCheckinResult.ok ? 'done' : 'error',
+      at: Date.parse(state.lastCheckinResult.at),
+      message: state.lastCheckinResult.text,
+    },
+  }
 }
 
 export function useQuotaCenter({
-  enabled,
-  pollIntervalMs = 30_000,
-  loadGroups = false,
-}: UseQuotaCenterOptions) {
-  const [quotas, setQuotas] = useState<RawQuotaEntry[] | undefined>(undefined)
-  const [accounts, setAccounts] = useState<RawAccountEntry[] | undefined>(undefined)
-  const [groups, setGroups] = useState<QuotaGroupSummary[] | undefined>(undefined)
+  enabled: _enabled = true,
+  pollIntervalMs: _pollIntervalMs,
+  loadGroups: _loadGroups = false,
+  store,
+}: UseQuotaCenterOptions = {}) {
+  const { state, store: targetStore } = useBridgeSnapshotStore(store)
   const [usagePeriod, setUsagePeriod] = useState<QuotaUsagePeriod>('today')
-  const [usageMap, setUsageMap] = useState<Partial<Record<QuotaUsagePeriod, MagpieUsage>>>({})
-  const [loadingQuotas, setLoadingQuotas] = useState(false)
-  const [loadingUsage, setLoadingUsage] = useState(false)
-  const [error, setError] = useState<string | undefined>(undefined)
-  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | undefined>(undefined)
-  const [checkinByProvider, setCheckinByProvider] = useState<Record<string, CheckinStatus>>({})
+  const [usageMap] = useState<Partial<Record<QuotaUsagePeriod, MagpieUsage>>>({})
 
-  const fetchQuotasAndAccounts = useCallback(async (live = false) => {
-    if (!enabled) return
-    setLoadingQuotas(true)
-    setError(undefined)
-    try {
-      const [accRes, qRes] = await Promise.all([
-        fetch(POOL_MAGPIE_ACCOUNTS_PATH, { cache: 'no-store' }),
-        fetch(live ? POOL_MAGPIE_QUOTAS_PATH : `${POOL_MAGPIE_QUOTAS_PATH}?kept=1`, { cache: 'no-store' }),
-      ])
-      if (accRes.ok) {
-        const body = await accRes.json() as { ok?: boolean; accounts?: RawAccountEntry[] }
-        if (body.ok && Array.isArray(body.accounts)) setAccounts(body.accounts)
-      }
-      if (qRes.ok) {
-        const body = await qRes.json() as { ok?: boolean; quotas?: RawQuotaEntry[] }
-        if (body.ok && Array.isArray(body.quotas)) {
-          setQuotas(body.quotas)
-          setLastUpdatedAt(Date.now())
-        }
-      } else {
-        const err = await qRes.json().catch(() => ({})) as { error?: { message?: string } }
-        setError(err.error?.message ?? `读取额度失败 (HTTP ${qRes.status})`)
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setLoadingQuotas(false)
-    }
-  }, [enabled])
+  const effectiveSnapshot = useMemo(() => selectEffectiveSnapshot(state), [state])
+  const vm: QuotaCenterVM | null = useMemo(
+    () => (effectiveSnapshot !== null ? toQuotaCenterVM(effectiveSnapshot) : null),
+    [effectiveSnapshot],
+  )
+  const dimmed = selectDimmed(state, vm)
 
-  const fetchUsage = useCallback(async (period: QuotaUsagePeriod) => {
-    if (!enabled) return
-    setLoadingUsage(true)
-    try {
-      const res = await fetch(`${POOL_MAGPIE_USAGE_PATH}?period=${encodeURIComponent(period)}`, { cache: 'no-store' })
-      if (!res.ok) return
-      const body = await res.json() as { ok?: boolean; usage?: MagpieUsage }
-      if (body.ok && body.usage !== undefined) {
-        setUsageMap((prev) => ({ ...prev, [period]: body.usage }))
-      }
-    } catch {
-      // Keep last known usage snapshot
-    } finally {
-      setLoadingUsage(false)
-    }
-  }, [enabled])
+  const bridgeActions = useMemo(() => ({
+    refresh: (live = false) => targetStore.refresh({ live, origin: 'user' }),
+    checkin: () => targetStore.checkin(),
+    resetHandshake: () => targetStore.resetHandshake(),
+    startPairing: (controlUrl?: string) => targetStore.startPairing(controlUrl),
+    pollPairing: (requestId?: string) => targetStore.pollPairing(requestId),
+    loadGoldenFixture: (key: string) => targetStore.loadGoldenFixture(key),
+    loadFixtureText: (text: string, label?: string) => targetStore.loadFixture(text, label),
+    clearFixture: () => targetStore.clearFixture(),
+    exportDiagnostic: () => targetStore.exportDiagnostic(),
+  }), [targetStore])
 
-  const fetchGroups = useCallback(async () => {
-    if (!enabled || !loadGroups) return
-    try {
-      const res = await fetch(POOL_MAGPIE_GROUPS_PATH, { cache: 'no-store' })
-      if (!res.ok) return
-      const body = await res.json() as { ok?: boolean; groups?: QuotaGroupSummary[] }
-      if (body.ok && Array.isArray(body.groups)) setGroups(body.groups)
-    } catch {}
-  }, [enabled, loadGroups])
+  const bridge: BridgePanelModel = useMemo(() => ({
+    state,
+    vm,
+    dimmed,
+    actions: bridgeActions,
+  }), [state, vm, dimmed, bridgeActions])
 
-  const refreshAll = useCallback(async (liveQuotas = false) => {
-    if (!enabled) return
-    await Promise.all([
-      fetchQuotasAndAccounts(liveQuotas),
-      fetchUsage('today'),
-      fetchUsage('7d'),
-      ...(usagePeriod === '30d' ? [fetchUsage('30d')] : []),
-      ...(loadGroups ? [fetchGroups()] : []),
-    ])
-  }, [enabled, fetchQuotasAndAccounts, fetchUsage, usagePeriod, loadGroups, fetchGroups])
-
-  useEffect(() => {
-    if (!enabled) return
-    void fetchQuotasAndAccounts(false)
-    void fetchUsage('today')
-    void fetchUsage('7d')
-    if (loadGroups) void fetchGroups()
-    if (pollIntervalMs <= 0) return
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      void fetchQuotasAndAccounts(false)
-      void fetchUsage(usagePeriod)
-    }, pollIntervalMs)
-    return () => { window.clearInterval(timer) }
-  }, [enabled, pollIntervalMs, fetchQuotasAndAccounts, fetchUsage, fetchGroups, loadGroups, usagePeriod])
-
-  useEffect(() => {
-    if (!enabled) return
-    if (usageMap[usagePeriod] === undefined) {
-      void fetchUsage(usagePeriod)
-    }
-  }, [enabled, usagePeriod, usageMap, fetchUsage])
-
-  const runCheckin = useCallback(async (provider: string) => {
-    const key = provider.trim().toLowerCase()
-    if (checkinByProvider[key]?.state === 'running') return
-    setCheckinByProvider((prev) => ({ ...prev, [key]: { state: 'running' } }))
-    try {
-      const res = await fetch(POOL_MAGPIE_ACTION_PATH, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: 'accounts.checkin' }),
-      })
-      const body = await res.json().catch(() => ({})) as {
-        ok?: boolean
-        result?: { output?: string }
-        error?: { message?: string }
-      }
-      if (!res.ok || body.ok !== true) {
-        throw new Error(body.error?.message ?? `签到失败 (HTTP ${res.status})`)
-      }
-      setCheckinByProvider((prev) => ({
-        ...prev,
-        [key]: { state: 'done', at: Date.now(), message: body.result?.output || '签到完成' },
-      }))
-      await fetchQuotasAndAccounts(true)
-    } catch (err) {
-      setCheckinByProvider((prev) => ({
-        ...prev,
-        [key]: { state: 'error', at: Date.now(), message: err instanceof Error ? err.message : String(err) },
-      }))
-    }
-  }, [checkinByProvider, fetchQuotasAndAccounts])
+  // Legacy projections for dock hover / back-compat consumers (derived, zero extra network calls).
+  const quotas = useMemo(() => projectSnapshotToLegacyQuotas(effectiveSnapshot), [effectiveSnapshot])
+  const accounts = useMemo<RawAccountEntry[]>(() => {
+    if (effectiveSnapshot === null) return []
+    return effectiveSnapshot.groups.flatMap((group) => (group.accounts ?? []).map((acc) => ({
+      provider: group.providerId ?? group.id,
+      id: acc.id,
+      label: acc.label,
+      kind: 'bridge-v1',
+      enabled: true,
+    })))
+  }, [effectiveSnapshot])
 
   const channels = useMemo(() => buildChannelHierarchy({
-    quotas: quotas ?? [],
-    accounts: accounts ?? [],
+    quotas,
+    accounts,
     expiringDays: DEFAULT_EXPIRING_DAYS,
   }), [quotas, accounts])
-
-  // One queue per unit dimension: credits never sort against tokens, requests or
-  // vendor custom units. `expiringQueue` stays the credits queue for back-compat.
   const expiringQueues = useMemo(() => buildExpiringQueues(channels), [channels])
   const dockSelection = useMemo(() => pickDockChannel(channels), [channels])
+  const checkinByProvider = useMemo(() => projectCheckinByProvider(state), [state])
 
-  return {
+  const refreshAll = useCallback(async (liveQuotas = false) => {
+    await bridgeActions.refresh(liveQuotas)
+  }, [bridgeActions])
+
+  const fetchQuotasAndAccounts = useCallback(async (live = false) => {
+    await bridgeActions.refresh(live)
+  }, [bridgeActions])
+
+  const fetchUsage = useCallback(async (_period: QuotaUsagePeriod) => {
+    // Bridge v0.3 does not expose a multi-period usage route; keep last-known usage untouched.
+  }, [])
+
+  const runCheckin = useCallback(async (_provider: string) => {
+    // Global WorkBuddy check-in on Bridge; store never triggers follow-up live quotas fetch.
+    await bridgeActions.checkin()
+  }, [bridgeActions])
+
+  const loadingQuotas = state.loading || state.refreshing
+  const error = state.errorMessage ?? undefined
+  const lastUpdatedAt = state.lastAttemptAt !== null ? Date.parse(state.lastAttemptAt) : undefined
+  const activeUsage = usageMap[usagePeriod]
+  const todayUsage = usageMap.today
+  const weekUsage = usageMap['7d']
+  const expiringQueue = expiringQueues.credits
+
+  // P0 #1: stable object identity across unrelated re-renders so consumers' effects
+  // depending on `center` (or `center.refreshAll`) never self-trigger a request storm.
+  return useMemo(() => ({
     quotas,
     accounts,
     channels,
     expiringQueues,
-    expiringQueue: expiringQueues.credits,
+    expiringQueue,
     dockChannel: dockSelection.channel,
     dockBasis: dockSelection.basis,
-    groups,
+    groups: undefined as QuotaGroupSummary[] | undefined,
     usagePeriod,
     setUsagePeriod,
     usageMap,
-    activeUsage: usageMap[usagePeriod],
-    todayUsage: usageMap.today,
-    weekUsage: usageMap['7d'],
+    activeUsage,
+    todayUsage,
+    weekUsage,
     loadingQuotas,
-    loadingUsage,
+    loadingUsage: false,
     error,
     lastUpdatedAt,
     checkinByProvider,
@@ -219,5 +216,17 @@ export function useQuotaCenter({
     fetchQuotasAndAccounts,
     fetchUsage,
     runCheckin,
-  }
+    /** Effective Bridge v1 snapshot (fixture override -> client-stale marked live snapshot). */
+    snapshot: effectiveSnapshot,
+    /** Bridge v1 model (state, vm, dimmed, actions) rendered inside QuotaCenter's own layout. */
+    bridge,
+    snapshotStore: targetStore,
+  }), [
+    quotas, accounts, channels, expiringQueues, expiringQueue,
+    dockSelection.channel, dockSelection.basis,
+    usagePeriod, setUsagePeriod, usageMap, activeUsage, todayUsage, weekUsage,
+    loadingQuotas, error, lastUpdatedAt, checkinByProvider,
+    refreshAll, fetchQuotasAndAccounts, fetchUsage, runCheckin,
+    effectiveSnapshot, bridge, targetStore,
+  ])
 }

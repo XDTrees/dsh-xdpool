@@ -1,34 +1,27 @@
 /**
- * Magpie 状态探测（issue #295 剩余 404）。
+ * Magpie 状态探测（P2 解耦后更新）。
  *
- * `/dsh-xdpool/magpie/status` 只由 `applyMagpieMode` 在 Magpie 模式挂载；
- * 本地模式下浏览器直接请求它必然得到 404。`GET /dsh-xdpool/mode` 则始终注册，
- * 返回当前真实运行模式。因此先问模式，只有 `magpie` 才请求 Magpie 状态接口。
- *
- * 网络异常（fetch reject）原样抛出，由调用方沿用各自的离线/回退 UI；
- * 模式不是 magpie、响应非 2xx 或 JSON 非法时返回 null（等价于“无需 Magpie 指示器”）。
+ * `/dsh-xdpool/magpie/status` 现在由根作用域的 `bridge-core-controller.ts` 常驻挂载，
+ * 在 Local 与 Magpie 模型 lane 下都返回 200（桥状态 + 配对状态 + 只读快照摘要）。
+ * 因此浏览器在本地模式也可直接探测桥状态与发起配对，不再先查 mode 门控导致本地拿不到状态。
  */
-import { POOL_MAGPIE_STATUS_PATH, POOL_MODE_PATH } from '../status-paths.ts'
+import { POOL_MAGPIE_STATUS_PATH } from '../status-paths.ts'
 
 export interface MagpieStatusEnvelope {
   ok?: boolean
+  mode?: unknown
+  paired?: boolean
+  bridgeOnline?: boolean
+  code?: string
+  warning?: string
   magpieMode?: unknown
+  [key: string]: unknown
 }
 
 export async function probeMagpieStatus(
   forceRefresh = false,
   fetcher: typeof fetch = fetch,
 ): Promise<MagpieStatusEnvelope | null> {
-  const modeResponse = await fetcher(POOL_MODE_PATH, { cache: 'no-store' })
-  if (!modeResponse.ok) return null
-  let modeBody: { mode?: unknown }
-  try {
-    modeBody = await modeResponse.json() as { mode?: unknown }
-  } catch {
-    return null
-  }
-  if (modeBody?.mode !== 'magpie') return null
-
   const url = forceRefresh ? `${POOL_MAGPIE_STATUS_PATH}?refresh=1` : POOL_MAGPIE_STATUS_PATH
   const response = await fetcher(url, { cache: 'no-store' })
   if (!response.ok) return null

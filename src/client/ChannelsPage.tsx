@@ -56,10 +56,11 @@ import {
   POOL_DOUBAO_SESSION_PATH,
   POOL_LOGIN_PREFERENCES_PATH,
   ROUTE_OWNED_ELSEWHERE,
+  CHANNEL_PACK_OWNED_ELSEWHERE_CODE,
   type PoolWebChannel,
   type PoolWebChannelsStatus,
 } from '../status-paths.ts'
-import type { ChannelAccount, ChannelRpcEnvelope } from '../channels.ts'
+import type { ChannelAccount, ChannelRpcEnvelope } from '../shared/channel-rpc-types.ts'
 import { accountsFrom, callPack, createdFrom, fetchChannels, pollFrom, providerStatusesFrom } from './channel-rpc.ts'
 import { channelRecency, orderChannelsByRecency, readChannelAddedAt, rememberChannelAddedAt } from './channel-order.ts'
 import { laneRegionOf } from './lane-helpers.ts'
@@ -1180,7 +1181,7 @@ export function ChannelsPage({ t, embeddedChannel, onExit, onSignedIn }: Channel
     )
   }, [magpieChannels, query])
 
-  const ownedElsewhere = status?.reason === ROUTE_OWNED_ELSEWHERE
+  const ownedElsewhere = status?.reason === ROUTE_OWNED_ELSEWHERE || status?.code === CHANNEL_PACK_OWNED_ELSEWHERE_CODE
   const activeChannel = embeddedChannel ?? (active === undefined ? undefined : channels.find(c => c.id === active))
   const activeUi = activeChannel === undefined ? IDLE : (ui[activeChannel.id] ?? IDLE)
 

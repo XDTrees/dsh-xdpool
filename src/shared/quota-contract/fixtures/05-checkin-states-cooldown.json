@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "bridgeVersion": "0.1.0-fixture",
+  "generatedAt": "2026-12-30T08:00:00.000Z",
+  "snapshotId": "d2ef8d0bf44f9e8c5bb1933dabbdccde4a0e9c9c34dc382262906092e469dc73",
+  "source": {
+    "mode": "fixture",
+    "fetchedAt": "2026-12-30T08:00:00.000Z",
+    "lastGoodAt": "2026-12-30T08:00:00.000Z",
+    "stale": false
+  },
+  "capabilities": {
+    "supportsCheckin": true,
+    "supportsPerAccountCheckin": true,
+    "supportsRefresh": true
+  },
+  "groups": [
+    {
+      "id": "demo-checkin",
+      "title": "示例签到渠道",
+      "providerId": "workbuddy",
+      "status": "ok",
+      "metrics": [
+        {
+          "id": "ci-credit",
+          "label": "可签到积分",
+          "value": 520,
+          "unit": "credits",
+          "unitLabel": "积分"
+        }
+      ],
+      "accounts": [
+        {
+          "id": "demo-acct-a",
+          "label": "demo-a***@example.invalid",
+          "checkinState": "signed"
+        },
+        {
+          "id": "demo-acct-b",
+          "label": "demo-b***@example.invalid",
+          "checkinState": "unsigned"
+        },
+        {
+          "id": "demo-acct-c",
+          "label": "未回传签到态账号",
+          "checkinState": "unknown"
+        }
+      ],
+      "actions": [
+        {
+          "id": "refresh",
+          "label": "刷新额度",
+          "scope": "group",
+          "disabled": false,
+          "cooldownUntil": null
+        },
+        {
+          "id": "checkin-signed",
+          "label": "账号 A 已签到",
+          "scope": "account",
+          "disabled": true,
+          "disabledReason": "今日已签到",
+          "checkinState": "signed"
+        },
+        {
+          "id": "checkin-unsigned",
+          "label": "账号 B 签到冷却",
+          "scope": "account",
+          "disabled": true,
+          "disabledReason": "冷却中，请稍后再试",
+          "cooldownUntil": "2026-12-30T08:02:00.000Z",
+          "checkinState": "unsigned"
+        },
+        {
+          "id": "checkin-unknown",
+          "label": "账号 C 签到态未知",
+          "scope": "account",
+          "disabled": false,
+          "checkinState": "unknown"
+        }
+      ]
+    }
+  ]
+}

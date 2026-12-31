@@ -144,6 +144,7 @@ describe('deferred（另一个进程正在续期）不再被讲成「请重新�
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], persistent: true, client })
     await pool.scan()
     const id = pool.list()[0]!.id
+    pool.list()[0]!.credential.owner = 'plugin'
 
     /* 另一「进程」把租约拿走：本进程只等 60ms，然后必须得到 deferred 而不是失效。 */
     const outcome = await withRefreshLease(accountStorePath(), async () => {
@@ -168,6 +169,7 @@ describe('deferred（另一个进程正在续期）不再被讲成「请重新�
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], persistent: true, client })
     await pool.scan()
     const id = pool.list()[0]!.id
+    pool.list()[0]!.credential.owner = 'plugin'
     const deps = { pool, catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() }, client }
     const { handler, res } = await checkinRoute(deps)
 

@@ -51,6 +51,7 @@ import {
 import { buildGroupCatalog } from './group-catalog.ts'
 import { APIXD_PROVIDER_ID } from './apixd.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
+import { parseSseEventFields, sseFrameSpan } from './non-streaming.ts'
 /** Registry `format` → the wire vocabulary this module speaks. */
 export type AggregateWire = 'chat' | 'responses' | 'messages'
 const WIRE_BY_FORMAT: Readonly<Record<ProviderFormat, AggregateWire>> = Object.freeze({
@@ -1104,7 +1105,13 @@ export async function forwardAggregateStreamed(
   body: unknown,
   options: {
     signal?: AbortSignal
-    onData: (payload: string) => void
+    /**
+     * Complete non-`[DONE]` SSE `data:` payload. When the upstream frame carried
+     * a non-default `event:` name (such as `event: error`), `eventName` carries
+     * it so the caller can preserve the event semantics instead of treating
+     * the frame as an ordinary `message` chunk.
+     */
+    onData: (payload: string, eventName?: string) => void
     timeoutMs?: number
     /**
      * Where to file this call, when the caller keeps a ledger.
@@ -1137,18 +1144,21 @@ export async function forwardAggregateStreamed(
    * Wrapped rather than instrumented at each `onData` call site: this function has
    * four of them, and one missed would silently under-report the turn's tokens.
    */
-  const emit = (payload: string): void => {
+  const emit = (payload: string, eventName?: string): void => {
     tracker.markFirstByte()
     // `observe` takes a PARSED frame. A payload that does not parse is not this
     // function's business — it still goes to the caller untouched, and the
     // tracker simply learns nothing from it — so the failure is swallowed rather
     // than turned into a transport error for the sake of a usage figure.
-    try {
-      tracker.observe(JSON.parse(payload) as unknown)
-    } catch {
-      // Not JSON (or not a frame we understand): nothing to fold in.
+    if (eventName !== 'error') {
+      try {
+        tracker.observe(JSON.parse(payload) as unknown)
+      } catch {
+        // Not JSON (or not a frame we understand): nothing to fold in.
+      }
     }
-    options.onData(payload)
+    if (eventName === undefined) options.onData(payload)
+    else options.onData(payload, eventName)
   }
   /**
    * Measures this physical attempt for the ledger.
@@ -1213,9 +1223,13 @@ export async function forwardAggregateStreamed(
     const head = await readSseHead(response.body, controller.signal, timeoutMs)
     if (head.shape === 'empty') throw new AggregateError('server', 'the provider returned no body', response.status)
     if (head.shape === 'sse') {
-      // Raw payloads, straight through: the wire's own decoder reads them, so
-      // nothing is rewritten between the provider and the host.
-      for (const payload of head.payloads) emit(payload)
+      // Complete, event-boundary-parsed frames: each `data:` payload is whole,
+      // multi-line `data:` fields are merged, and `event:` names (e.g. `error`)
+      // travel alongside their payload instead of being stripped.
+      for (const ev of head.events) {
+        if (ev.event === 'message') emit(ev.data)
+        else emit(ev.data, ev.event)
+      }
       delivered = true
       return { status: response.status }
     }
@@ -1316,9 +1330,14 @@ const SNIFF_BYTES = 4096
  * from the bytes, never from a Content-Type header, and one implementation of
  * that rule cannot drift from another.
  */
+/** One dispatched SSE event: `event` is `'message'` when the upstream sent no `event:` field. */
+export interface SseEvent {
+  event: string
+  data: string
+}
 export type SniffedHead =
   | { shape: 'empty'; text: string; done: boolean; decoder: TextDecoder; reader: ReadableStreamDefaultReader<Uint8Array> }
-  | { shape: 'sse'; payloads: string[]; text: string; done: boolean; decoder: TextDecoder; reader: ReadableStreamDefaultReader<Uint8Array> }
+  | { shape: 'sse'; payloads: string[]; events: SseEvent[]; sawDone: boolean; pendingTail: string; text: string; done: boolean; decoder: TextDecoder; reader: ReadableStreamDefaultReader<Uint8Array> }
   | { shape: 'json'; text: string; done: boolean; decoder: TextDecoder; reader: ReadableStreamDefaultReader<Uint8Array> }
 /**
  * Read the head, decide the shape, and — for SSE — collect every frame.
@@ -1348,28 +1367,85 @@ export async function readSseHead(
     text = decoder.decode(first.value, { stream: true })
     const shape = sniffBodyShape(text)
     if (shape === 'sse') {
-      // The head already carries whole frames; drain the remainder into the
-      // same collector so frame order is preserved across the boundary.
-      const payloads = extractSsePayloads(text)
-      // Only the head's UNTERMINATED line may be replayed into the collector.
-      // Re-seeding the collector with the whole head would push the head's own
-      // payloads a second time the moment the loop appends anything, which
-      // duplicates the first frame of every streamed answer.
-      const cut = text.lastIndexOf('\n')
-      let pending = cut === -1 ? text : text.slice(cut + 1)
+      // Incremental SSE event collector. Only events closed by a complete
+      // blank-line boundary (`\n\n`, `\r\n\r\n`, `\r\r`) are dispatched; an
+      // unterminated line or half event stays in `pending` and is NEVER
+      // emitted early — so a frame cut inside its JSON cannot be sent half
+      // first and whole again later.
+      let unconsumed = ''
+      let dataLines: string[] = []
+      let eventType = ''
+      const events: SseEvent[] = []
+      let sawDone = false
+      const dispatchEvent = (): void => {
+        const lines = dataLines
+        const name = eventType === '' ? 'message' : eventType
+        dataLines = []
+        eventType = ''
+        if (lines.length === 0) return
+        const data = lines.join('\n')
+        // `[DONE]` is the OpenAI terminator, not a payload; forwarding it would
+        // hand the decoder a frame it cannot parse. Track it separately so
+        // callers know whether the stream reached its normal terminator.
+        if (data.trim() === '[DONE]') {
+          sawDone = true
+          return
+        }
+        events.push({ event: name, data })
+      }
+      const feed = (input: string, final: boolean): void => {
+        unconsumed += input
+        const len = unconsumed.length
+        let pos = 0
+        while (pos < len) {
+          let eol = pos
+          while (eol < len && unconsumed.charCodeAt(eol) !== 10 && unconsumed.charCodeAt(eol) !== 13) eol += 1
+          if (eol === len) break // unterminated line: stays in `unconsumed`
+          let next = eol + 1
+          if (unconsumed.charCodeAt(eol) === 13) {
+            if (eol + 1 === len) {
+              if (!final) break // trailing `\r` might still pair with a `\n` in the next chunk
+              next = eol + 1
+            } else if (unconsumed.charCodeAt(eol + 1) === 10) {
+              next = eol + 2
+            }
+          }
+          const line = unconsumed.slice(pos, eol)
+          pos = next
+          if (line === '') {
+            dispatchEvent()
+            continue
+          }
+          if (line.startsWith(':')) continue // comment heartbeat
+          const colon = line.indexOf(':')
+          const field = colon === -1 ? line : line.slice(0, colon)
+          let value = colon === -1 ? '' : line.slice(colon + 1)
+          if (value.startsWith(' ')) value = value.slice(1)
+          if (field === 'data') dataLines.push(value)
+          else if (field === 'event') eventType = value
+        }
+        unconsumed = unconsumed.slice(pos)
+      }
+      feed(text, false)
       for (;;) {
         const chunk = await reader.read()
-        if (chunk.done || chunk.value === undefined) break
-        pending += decoder.decode(chunk.value, { stream: true })
-        const end = pending.lastIndexOf('\n')
-        if (end === -1) continue
-        const settled = pending.slice(0, end)
-        pending = pending.slice(end + 1)
-        payloads.push(...extractSsePayloads(settled))
+        if (chunk.done) break
+        if (chunk.value !== undefined) feed(decoder.decode(chunk.value, { stream: true }), false)
       }
-      pending += decoder.decode()
-      payloads.push(...extractSsePayloads(pending))
-      return { shape: 'sse', payloads, text, done: true, decoder, reader }
+      feed(decoder.decode(), true)
+      // Anything left in `dataLines` or `unconsumed` was never closed by a blank
+      // line — leave it undispatched rather than flushing a partial payload.
+      return {
+        shape: 'sse',
+        payloads: events.map(ev => ev.data),
+        events,
+        sawDone,
+        pendingTail: unconsumed,
+        text,
+        done: true,
+        decoder,
+        reader,
+      }
     }
     head = { shape: 'json', text, done: first.done, decoder, reader }
     if (first.done) return { ...head, text: text + decoder.decode(), done: true }
@@ -1390,20 +1466,28 @@ export function sniffBodyShape(text: string): 'empty' | 'sse' | 'json' {
   if (head === '') return 'empty'
   return /^(?:data|event|id|retry|:\s)/u.test(head) || head.startsWith(':') ? 'sse' : 'json'
 }
-/** Every non-comment `data:` payload in an SSE chunk, in order. */
-function extractSsePayloads(chunk: string): string[] {
-  const out: string[] = []
-  for (const rawLine of chunk.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd()
-    if (!line.startsWith('data:')) continue
-    const payload = line.slice(5).trimStart()
-    // `[DONE]` is the OpenAI terminator, not a payload; forwarding it would
-    // hand the decoder a frame it cannot parse.
-    if (payload === '[DONE]') continue
-    if (payload === '') continue
-    out.push(payload)
+/**
+ * Complete SSE events inside `chunk` (by blank-line boundary), keeping `event`
+ * names such as `error` and merging multi-line `data:` fields with `\n`.
+ * Incomplete trailing frames and `[DONE]` sentinels are not returned as data.
+ */
+export function extractSseEvents(chunk: string): SseEvent[] {
+  const out: SseEvent[] = []
+  let rest = Buffer.from(chunk, 'utf8')
+  for (;;) {
+    const span = sseFrameSpan(rest, true)
+    if (span === undefined) break
+    const content = rest.subarray(0, span.contentEnd).toString('utf8')
+    rest = rest.subarray(span.frameEnd)
+    const ev = parseSseEventFields(content)
+    if (ev !== undefined && ev.data.trim() !== '[DONE]') out.push(ev)
   }
   return out
+}
+
+/** Every non-comment, non-`[DONE]` `data:` payload in complete SSE frames of `chunk`, in order. */
+export function extractSsePayloads(chunk: string): string[] {
+  return extractSseEvents(chunk).map(ev => ev.data)
 }
 /**
  * The frames one JSON answer turns into, in the vocabulary of the row's wire.

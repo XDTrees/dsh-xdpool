@@ -17,6 +17,74 @@ export declare function safeFetch(input: string | URL | Request, init?: RequestI
  */
 export declare function installSafeFetch(): boolean;
 //#endregion
+//#region src/wb-promo.d.ts
+/**
+ * WorkBuddy catalog promotion / tier badges and time-window resolution.
+ *
+ * Pure, DOM-free and zero `node:*` imports so both the host (`upstream.ts`,
+ * `adapter.ts`) and the browser card (`ModelArea.tsx`) share one implementation.
+ * All window evaluation takes an explicit `nowMs` so a 60s clock tick can
+ * recompute badges without re-fetching the catalog.
+ *
+ * @module dsh-xdpool/wb-promo
+ */
+type PromoSource = 'promotion' | 'tier';
+interface WorkBuddyPromoBadge {
+  label: string;
+  labelEn?: string;
+  shortLabel?: string;
+  shortLabelEn?: string;
+  color?: string;
+  display?: 'activeOnly';
+}
+interface WorkBuddyPromoHover {
+  textZh?: string;
+  textEn?: string;
+}
+interface WorkBuddyPromoDailyWindow {
+  start: string;
+  end: string;
+}
+interface WorkBuddyPromoSchedule {
+  timezone?: string;
+  validFrom?: number;
+  validUntil?: number;
+  daily?: readonly WorkBuddyPromoDailyWindow[];
+  dailyUnusable?: true;
+}
+interface WorkBuddyPromoDiscount {
+  multiplier?: number;
+  displayMode?: 'replace' | 'strikethrough';
+}
+interface WorkBuddyPromo {
+  id: string;
+  source: PromoSource;
+  modelIds: readonly string[];
+  badge: WorkBuddyPromoBadge;
+  hover?: WorkBuddyPromoHover;
+  schedule?: WorkBuddyPromoSchedule;
+  discount?: WorkBuddyPromoDiscount;
+  priority: number;
+}
+type PromoTone = 'neutral' | 'info' | 'success' | 'warning';
+/** Public badge metadata carried on catalog/status/RPC model rows. */
+interface PromoBadgeMeta {
+  label: string;
+  labelEn?: string;
+  color?: string;
+  kind: 'promo' | 'tier' | 'legacy';
+  tone: PromoTone;
+  free: boolean;
+  active: boolean;
+  discountNow: boolean;
+  effectiveMultiplier?: number;
+  baseMultiplier?: number;
+  promoMultiplier?: number;
+  endLabel?: string;
+  hoursText?: string;
+  hoverText?: string;
+}
+//#endregion
 //#region src/task-events.d.ts
 /**
  * The event chains that light up the client-scored daily tasks.
@@ -219,7 +287,7 @@ type UpstreamErrorKind = 'hard_credit' | 'soft_rate' | 'session_dead' |
  * wants the other accounts in the pool and, if all of them are flagged, a word with the
  * vendor.
  */
-'risk_blocked' | 'not_found' | 'server' | 'client';
+'risk_blocked' | 'not_found' | 'server' | 'channel_reject' | 'client';
 /** Token-refresh answer; fields the upstream omits stay absent. */
 interface WorkBuddyRefreshOutcome {
   accessToken: string;
@@ -248,6 +316,10 @@ interface WorkBuddyUpstreamModel {
   descriptionZh?: string;
   descriptionEn?: string;
   supportsToolCall?: boolean;
+  /** Time-window promotions / tier badges attached from a promo feed (`/v3/config`). */
+  promos?: readonly WorkBuddyPromo[];
+  /** True when this row came from a promo-capable feed (`/v3/config`) rather than `/v2` or legacy tags. */
+  promoFeed?: boolean;
   /**
    * Promo tags the upstream attaches to a model.
    *
@@ -416,6 +488,12 @@ type ChatStreamResult = {
    * gateway in front of it may answer a bare 429 with the header alone.
    */
   retryAfterMs?: number;
+  /** True when a 401 carries an explicit `invalid_token` challenge/body. */
+  invalidToken?: boolean;
+  /** True for a 401 without explicit `invalid_token` (incl. APISIX/OpenResty HTML 401) and without explicit token-expired/12153 signal. */
+  bare401?: boolean;
+  /** Business code read from the response envelope field when present. */
+  businessCode?: number;
 };
 interface UpstreamClientOptions {
   /** Injectable fetch, primarily for tests. */
@@ -592,7 +670,19 @@ export declare class WorkBuddyUpstreamClient {
     warn?(...args: unknown[]): void;
     info?(...args: unknown[]): void;
   } | undefined;
+  /** In-flight `quota_probe` requests shared by concurrent callers on the same account+token. */
+  private readonly creditInFlight;
+  /** Short-TTL settled `quota_probe` results so fan-out callers do not stampede one account. */
+  private readonly creditRecent;
   constructor(options?: UpstreamClientOptions);
+  /**
+   * Run one REAL outbound probe request with an optional verbose trace around it.
+   * When verbose is OFF it is a bare pass-through to `this.fetchImpl` (no clone,
+   * no extra body read, no file I/O). When ON it returns the untouched original
+   * `Response` and never changes thrown error types or retry behaviour; it reads
+   * a `clone()` only to extract the business code and a scrubbed error snippet.
+   */
+  private fetchProbeLogged;
   /**
    * Normalize an OpenAI chat-completions body for the WorkBuddy upstream:
    * force `stream: true` (the upstream rejects non-streaming), convert the
@@ -683,7 +773,14 @@ export declare class WorkBuddyUpstreamClient {
    * successful non-streaming call loses nothing.
    */
   private inspectSuccessfulAnswer;
-  /** POST the token-refresh endpoint; the caller merges the outcome. */
+  /**
+   * POST the token-refresh endpoint; the caller merges the outcome.
+   *
+   * 结果防重放分类（吸收 workbuddy2api-hub #277）：
+   * - 建连/DNS/TLS 发送前失败 → `RefreshNotSentError`（可由池按 1s/2s 最多重试 3 次）；
+   * - 发送后断连/超时/重定向(3xx)/5xx/残缺回包 → `RefreshUncertainError`（池持久化 RT 摘要，禁止自动重放）；
+   * - 业务拒绝与网关 HTML 401/403 → `refreshFailureClass: 'business'`（交给池退避或肯定式吊销措辞判定）。
+   */
   refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome>;
   /**
    * Fetch the model catalog, keeping the `cli` agent's models only.
@@ -711,6 +808,10 @@ export declare class WorkBuddyUpstreamClient {
    * list is missing half its entries for the rest of the session".
    */
   private fetchModelsOnce;
+  private fetchCatalogData;
+  /** Enterprise custom catalog (`/console/enterprises/<id>/config/models`); failures never block main roster. */
+  private fetchEnterpriseCustom;
+  private parseCatalogModels;
   /**
    * Read-only credits query, aggregated by package. Does not consume credits.
    *
@@ -721,7 +822,20 @@ export declare class WorkBuddyUpstreamClient {
    * combining these (see the pricing probe in the shim), and the timeout stays
    * in force so a signal-less caller keeps the old behaviour exactly.
    */
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<WorkBuddyCredits>;
+  /**
+   * Quota probe with in-flight sharing and a short settled-result window.
+   *
+   * Concurrent callers probing the same account + access token always share the
+   * single in-flight request (even `force: true` joins an in-flight request).
+   * Settled results are reused briefly (10s success / 3s failure) unless the
+   * caller asks `force: true` (card `refresh=1` keeps a single direct read).
+   * Callers passing an explicit `signal` bypass shared caching so cancellation
+   * never crosses callers.
+   */
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: {
+    force?: boolean;
+  }): Promise<WorkBuddyCredits>;
+  private fetchCreditsOnce;
   /**
    * One page of the per-request billing meter.
    *
@@ -1021,6 +1135,15 @@ export declare class WorkBuddyUpstreamClient {
   }>;
 }
 //#endregion
+//#region src/workbuddy-auth-policy.d.ts
+interface RefreshBackoffState {
+  reasonKey: string;
+  sameCount: number;
+  totalCount: number;
+  nextAttemptAtMs: number;
+  paused: boolean;
+}
+//#endregion
 //#region src/accounts.d.ts
 /** Minimal upstream surface the pool needs to refresh a token (no circular import). */
 interface TokenRefresher {
@@ -1041,7 +1164,9 @@ interface TokenRefresher {
  * — keeps working untouched; a client without it simply warms nothing.
  */
 interface CreditReader {
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<{
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: {
+    force?: boolean;
+  }): Promise<{
     total: number;
     /** Absent (or undefined) when no one-off pack has a deadline. */
     nearestExpiryMs?: number | undefined;
@@ -1121,6 +1246,13 @@ interface WorkBuddyCredential {
   domain: string;
   /** Where this credential came from, for diagnostics. */
   sourcePath: string;
+  /**
+   * 凭据续期归属：`'plugin'` 表示本池独立扫码/OAuth 创建、允许按 5 天余量主动续期；
+   * 桌面 `.info` 或导入 JSON 未显式标 `plugin` 时默认只读。
+   */
+  owner?: 'plugin' | 'desktop' | 'import';
+  /** AT 寿命（秒），来自 `expiresIn` / `expiresInSec`，用于 `exp - expiresIn` 反演时间基准。 */
+  expiresInSec?: number;
 }
 /**
  * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
@@ -1180,6 +1312,22 @@ interface WorkBuddyAccount {
    * `0`/undefined means "not known to be dead".
    */
   credentialDeadUntilMs?: number;
+  /**
+   * SHA-256 of the CURRENT refresh token whose refresh outcome was uncertain
+   * (post-send timeout/disconnect/5xx/redirect/incomplete reply). Blocks automatic
+   * replay across restarts until a different RT arrives.
+   */
+  uncertainRefreshDigest?: string;
+  /** 进程内刷新退避链状态（重启自然清零；重登/新凭据/业务成功也会清零）。 */
+  refreshBackoff?: RefreshBackoffState | undefined;
+  /** 本进程内最近一次续期成功的时间与所得 AT（用于“续完即 401”退避链识别）。 */
+  lastRenewedInSession?: {
+    atMs: number;
+    accessToken: string;
+  };
+  /** 30 分钟窗口内重登计数与风控提醒（仅后端计数与日志，不大改 UI）。 */
+  reloginRiskCount?: number;
+  reloginRiskNotice?: string;
 }
 /**
  * Platform-default directories holding the desktop app's auth files.
@@ -1281,6 +1429,12 @@ interface AccountPoolOptions {
    * tests opt in explicitly.
    */
   persistent?: boolean;
+  /** Clock override for tests (backoff/margin/stagger decisions only; locks keep real time). */
+  now?: () => number;
+  /** Retry delays after `RefreshNotSent` (max 3 retries); default [1000, 2000, 2000]. */
+  refreshRetryDelaysMs?: readonly number[];
+  /** Random source in [0,1) for 3–5 minute proactive renewal spacing (tests can pin it). */
+  proactiveSpacingRandom?: () => number;
 }
 /**
  * What a caller that needs a usable credential right now actually got.
@@ -1327,6 +1481,11 @@ export declare class WorkBuddyAccountPool {
   private readonly client;
   private readonly refreshMarginMs;
   private readonly expiryReadingTtlMs;
+  private readonly now;
+  private readonly refreshRetryDelaysMs;
+  private readonly proactiveSpacingRandom;
+  /** 下一次允许后台主动续期的时间槽（账号间 3–5 分钟随机错峰，进程内）。 */
+  private proactiveNextSlotMs;
   private accounts;
   /**
    * Ignored accounts, kept as full rows so their `accounts.json` record survives
@@ -1701,6 +1860,15 @@ export declare class WorkBuddyAccountPool {
   /** All accounts, cooldown state included. */
   list(region?: WorkBuddyRegion): readonly WorkBuddyAccount[];
   /**
+   * Eligible catalog-seed candidates for a region, in pool discovery order.
+   *
+   * Skips accounts that are switched off, Magpie-frozen, cooling down, marked
+   * credential-dead, refresh-revoked (including `revokedRefreshSha256` match on
+   * the current RT), or carrying an already-expired access token. Seed callers
+   * iterate this list so one failing account never blocks catalog failover.
+   */
+  catalogSeedCandidates(region: WorkBuddyRegion, now?: number): WorkBuddyAccount[];
+  /**
    * Accounts currently eligible to serve a request.
    *
    * With a `modelId`, an account is eligible when it is not account-wide cooled
@@ -2054,6 +2222,27 @@ export declare class WorkBuddyAccountPool {
   penalizeCredentialDead(accountId: string): void;
   /** Put an account back in rotation after its sign-in was proven good again. */
   clearCredentialDead(accountId: string): void;
+  /** 403 / 11140 风控隔离：独立 12h 冷却，不花 RT、不落 credentialDead/吊销标记、不当普通 401 连试。 */
+  penalizeRiskBlocked(accountId: string, durationMs?: number): void;
+  /** 后端重登计数：30 分钟内第 4 次起重登给出风控提醒（不写 UI，随卡片 adopt 响应带出 + warn 日志）。 */
+  noteAccountRelogin(accountId: string): {
+    count: number;
+    warning?: string;
+  };
+  /** 该号当前是否原本健康（未冷却、未死标、RT 未吊销）：用于池级熔断只统计原本健康账号。 */
+  isAccountCredentialHealthy(accountId: string): boolean;
+  /**
+   * 唯一写入持久吊销标记（`revokedRefreshSha256`）的方法。
+   * 只在肯定式吊销措辞确认后由刷新路径调用；保留 token 字段本身供重登覆盖，不清空 RT。
+   */
+  markRefreshTokenInvalid(accountId: string): void;
+  /**
+   * 续完 AT 立刻吃到 401（肯定式 `invalid_token`）时调用：走与刷新失败相同的 1/2/4/8/16 分钟退避链。
+   * 返回 true 表示已记入退避（调用方随后调 refreshAccount 会被退避门 fail-closed 拦住，不会重复花 RT）。
+   */
+  notePostRenewalRefusal(accountId: string): boolean;
+  /** 供 shim 在池级熔断打开时给出准确暂停文案的剩余毫秒数。 */
+  poolBreakerRemainingMs(region?: 'cn' | 'global'): number;
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
   deadCredentials(): readonly WorkBuddyAccount[];
   /**
@@ -2125,33 +2314,33 @@ export declare class WorkBuddyAccountPool {
    * returned as-is; whoever owns the sign-in refreshes it.
    */
   credentialOutcome(id: string): Promise<CredentialOutcome>;
+  /**
+   * 自身续期余量判定（不改宿主 refreshLead，默认 5 分钟仍由 this.refreshMarginMs 承担）：
+   * `min(5 天, life * 25%)` 加下限 `2 * refreshLead` 并以半寿命封顶。
+   * 时间基准严格按 `lastRefreshAtMs → JWT iat → exp - expiresIn`（绝不读 mtime / createdAt）。
+   */
+  needsRefresh(credential: WorkBuddyCredential, now?: number): boolean;
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private ensureFresh;
   private refreshOutcome;
   /**
    * Spend one refresh token, serialized against every other process doing the same.
-   *
-   * The in-process single-flight above covers concurrent requests; this covers
-   * the OTHER refreshers on the machine — most of all the channel pack's own
-   * 30-minute `refreshAll`, which holds the same credentials for accounts it
-   * signed in. Rotating twice is not a slow path, it is a destructive one.
-   *
-   * Inside the lease the store is read again: if another process already spent
-   * this token and saved the answer, that answer is adopted and no request goes
-   * out. A lease that cannot be taken is `deferred` — nothing was spent and
-   * nothing is known, so the caller must not read it as a renewal, and must not
-   * try again on its own.
+   * 租约内先重读 store 与源文件最新凭据（发现更新则采用并弃刷），拿不到锁 fail-closed 返回 deferred。
    */
   private refreshUnderLease;
-  /**
-   * Take another process's rotation instead of spending the one we hold.
-   *
-   * Two things count as "already handled": the store row carries a credential
-   * issued later than ours (adopt it), or it records the very token we hold as
-   * revoked (adopt the verdict, so the caller stops asking).
-   */
+  /** 磁盘/store 凭证是否比内存当前凭证更新（比较 AT/RT 差异 + 签发基准或 expiresAt，绝不读 mtime/createdAt）。 */
+  private isNewerCredentialCandidate;
+  private adoptLocalCredential;
+  /** 只读重读源文件（不回写原文件），若发现更新凭据则采用。 */
+  private adoptNewerFromSourceFile;
+  /** 重读本地持久化存储（及源文件）最新凭据：有更新则换入内存并返回 true（不花 RT、不写源文件）。 */
+  private adoptNewerFromSources;
+  /** bare 401 专用公开入口：仅重读本地持久化存储/源文件换新 AT，不花 RT、不标死。 */
+  adoptNewerStoredCredential(accountId: string): Promise<boolean>;
+  private hasUncertainCurrentRefreshToken;
+  private adoptStoredUncertainFlag;
   private adoptStoredRotation;
-  /** The upstream round trip itself, plus the two durable outcomes it can have. */
+  /** The upstream round trip itself, plus durable verdict / uncertain / backoff outcomes. */
   private spendRefresh;
   /**
    * Retry the store write for a rotation that already happened upstream.
@@ -2515,6 +2704,9 @@ interface PoolWebChannelsStatus {
   state: 'pending' | 'ready' | 'unavailable';
   /** Human text for a non-ready state; absent when ready. */
   reason?: string;
+  /** Machine-readable status code (e.g. `CHANNEL_PACK_OWNED_ELSEWHERE`). */
+  code?: string;
+  ownedBySibling?: boolean;
   channels: readonly PoolWebChannel[];
 }
 /** One model a chain member may name, from either lane. */
@@ -2946,7 +3138,6 @@ interface PoolWebCheckinClaim {
   streakDays: number;
   isStreakDay: boolean;
 }
-/** One model the pool exposes to DSH, with cost / free tags. */
 interface PoolWebModel {
   id: string;
   name: string;
@@ -2954,6 +3145,13 @@ interface PoolWebModel {
   multiplier?: number;
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[];
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[];
+  promoFeed?: boolean;
+  /** Server-side snapshot of promo badge metadata at document assembly time. */
+  promoBadge?: PromoBadgeMeta;
+  promoBadges?: readonly PromoBadgeMeta[];
+  effectiveMultiplier?: number;
   /** Effective image support after the user's per-model toggle. */
   supportsImages: boolean;
   /** Effective context window after the user's budget cap. */
@@ -3019,6 +3217,8 @@ interface PoolWebAccountAdopt {
   /** 解析出的池内账号 id；解析不出来时缺省。 */
   accountId?: string;
   hadTombstone?: boolean;
+  /** 30 分钟内第 4 次起重登触发的后端风控提醒（可选，随 JSON 返回）。 */
+  reloginWarning?: string;
 }
 /**
  * One account the user has thrown out of the pool.
@@ -3366,6 +3566,10 @@ interface WorkBuddyModelInfo {
   supportsImages: boolean;
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[];
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[];
+  /** True when `promos` is the authoritative promo feed (legacy `badge:` tags ignored). */
+  promoFeed?: boolean;
 }
 /**
  * Static fallback used before the first live catalog fetch, and whenever the
@@ -5400,6 +5604,14 @@ export declare class WorkBuddyScheduler {
    * that join a conversation (skill, expert) open a real one first, which is why
    * this is async.
    */
+  /**
+   * `openConversation` sends a real `/v2/chat/completions` prompt. During a CN
+   * 401/12153 risk circuit window, skip every background conversation opener
+   * without failing the surrounding job (non-chat checkin/claim chains still run,
+   * and `automation.enabled` continues to govern the pass as before).
+   */
+  private lastCircuitVerboseAt;
+  private backgroundChatAllowed;
   private chainsFor;
   /**
    * Summon-and-use one expert NAMED BY THE TASK.
@@ -6146,8 +6358,8 @@ export interface Config {
   /**
    * Marvis 的 system 首行改写策略。
    *
-   * 上游按「身份词」过滤 system 首行，被拦时答 `4100406 非法请求`。`blocked`（默认）只在被拦
-   * 之后换兜底句重发一次；`always` 每个请求都改；`off` 一个字节都不动。
+   * `off`（默认）不改写首行也不兜底重发；`always` 每个请求改写首行；`blocked` 仅作旧配置的
+   * 兼容枚举值保留，运行时等同 `off`。`4100406` 是上游网关对请求形状的拒绝，不做首行重发。
    */
   marvisFirstLineMode?: 'off' | 'blocked' | 'always';
   /**

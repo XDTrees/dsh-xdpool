@@ -214,8 +214,7 @@ describe('UI Polish v2, ChannelsPage Hooks safety, and TRAE zombie dedup', () =>
     expect(afterEarlyReturn).not.toMatch(/\buse(State|Effect|Callback|Memo|Ref)\s*\(/u)
   })
 
-  it('vendor/channel-pack/pack.js includes identity-based TRAE zombie dedup', () => {
-    const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
-    expect(pack).toContain('ownedIdentitiesByProvider')
-  })
-})
+  it('channel pack TS source (account-pool.ts) includes identity-based TRAE zombie dedup', () => {
+    const poolTs = readFileSync(new URL('../vendor/channel-pack/src/account-pool.ts', import.meta.url), 'utf8')
+    expect(poolTs).toContain('ownedIdentitiesByProvider')
+  })})

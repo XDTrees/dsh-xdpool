@@ -1,4 +1,12 @@
 /**
+ * LEGACY — Magpie Fusion 本地 8787 桥（旧 2.x/3.0 并行融合入口，非 Magpie Bridge v0.3 契约）。
+ *
+ * 边界说明（P2 标记，逻辑与既有测试保持不变）：
+ * - 本模块服务 `/dsh-xdpool/magpie-fusion/*` 旧融合路由，与新版「只读额度快照 + 一次性配对 +
+ *   单向迁出」契约（Bridge v0.3 + 包 A `BridgeQuotaSnapshot` v1）完全独立。
+ * - 新代码不得通过本模块调用 `provider.model.test`、`accounts refresh`、`gateway-key` 或旧融合市场动作。
+ * - 包的 C 新额度中心与配对不依赖本模块；保留仅供既有 Fusion 页面与旧回归测试兼容。
+ *
  * Local Magpie Fusion Bridge.
  *
  * Bridges a locally installed Magpie CLI / Gateway into XD Pool's Local mode under

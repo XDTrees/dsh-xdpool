@@ -54,6 +54,7 @@
 | POST | `/groups/save` | 只接受 `{groups:[...]}`（不接受裸数组）。保存前整表校验：循环或自引用、引用不存在的组、嵌套超过一层、引用已停用或隐藏的组均 400 且不覆盖原表；`groups: []` 为清空全部组 | 返回保存后的路由组文档 | web-status.ts（`POOL_GROUPS_SAVE_PATH`）、group-routing.ts `validateGroupSubmission` |
 | POST | `/session/pin?sessionId=` | `{accountId:string}` 固定，`{accountId:null}` 取消 | `{ok,sessionId,accountId}`；只信本机来源，`sessionId` 必填 | session-route-handler.ts |
 | POST | `/login-preferences` | `{autoOpen:boolean}`，其他类型 400 | `{autoOpen}` | web-status.ts（`POOL_LOGIN_PREFERENCES_PATH`） |
+| GET/POST | `/verbose-log` | POST `{enabled:boolean}`（必填布尔，否则 400） | `{enabled,path,maxBytes}`：默认关闭的强制脱敏上游详细日志开关，写入 `<DSH_HOME>/.xdpool/verbose.log`（5 MiB 滚动到 `.2`，含 `.1`/`.2` 共 3 份文件、最多约 15 MiB；env `DSH_XDPOOL_VERBOSE` 可覆盖），记录上游 chat（含流结束事件）、Marvis 出站与改写计数、WorkBuddy 积分/目录/签到/token 刷新探测，以及请求形态/白名单头/耗时/状态与 512 字脱敏错误摘要，不记 token、凭据、完整 UID 或对话正文 | web-status.ts（`POOL_VERBOSE_LOG_PATH`）、verbose-log.ts |
 
 ## 3. 签到与自动化
 
@@ -63,8 +64,9 @@
 | POST | `/automation/run` | `{job:'all'|'checkin'|'report'|'tasks'|'streak'|'travel'|'compensation', force?:boolean}` | `{ok:true,job,started:boolean}`；**启动后台任务不等待结果**，卡片轮询 status | web-status.ts:1368-1390 |
 | POST | `/automation/set` | `{enabled:boolean, hours?:{checkin?,report?,tasks?,streak?,travel?,compensation?}}`，小时为 0–23 整数数组，每项最多 24 个 | `{ok:true,enabled,automation}`；写入后核对调度器是否真的采用，未采用返回 500 | web-status.ts:1644-1666 |
 | POST | `/mode` | `{mode:'local'|'magpie'}` | `{ok,mode,prevMode?}`；切到 Magpie 前先在线预检与配对检查；**等目标目录就绪才返回成功**，未就绪或挂载失败回滚到原模式；切换进行中返回 `busy`，离线/未配对返回 `magpie_offline` / `not_paired`，双失败返回 `switch_failed` 或 `recover_failed` | backend/mode-controller.ts |
-| GET/POST | `/update` | POST 强制跳过缓存 | `UpdateStatus`：`current,latest?,newer,publishedAt?,notes?,notesTitle?,error?,checkedAt`；异常也返回 200 + error | web-status.ts:1747-1768 |
-| POST | `/update/install` | **body 完全忽略** | `InstallResult`：`ok,version?,restartRequired,steps?:[download,verify,backup,write,sync],backupPath?`。下载 tgz → 校验 → 备份 → 写 package.json → **pnpm 同步 lockfile/node_modules**；失败回滚 | web-status.ts:1777-1793、update-install.ts:202-362 |
+| GET/POST | `/update` | POST 强制跳过缓存；按已持久化通道（默认 `stable`）解析 | `UpdateStatus`：`current,latest?,newer,publishedAt?,notes?,notesTitle?,error?,checkedAt`，以及 `channel`、`currentSha?`、`remoteSha?`、`targetSpec?`、`updateAvailable?`；`stable` 查 npm 官方 `latest`，`dev` 查 GitHub `commits/dev.atom`（不调 api.github.com）+ 该 SHA 的 `package.json`；异常返回 200 + error | web-status.ts、update-check.ts、update-install.ts |
+| GET/POST | `/update/channel` | POST `{channel:'stable'|'dev'}`（其他值 400） | `{channel}`：读写 `<DSH_HOME>/.xdpool/update-preferences.json`（默认 `stable`），切换后清空检查缓存 | web-status.ts（`POOL_UPDATE_CHANNEL_PATH`）、update-store.ts |
+| POST | `/update/install` | 可选 `{reinstall?:boolean}`（只读布尔，版本/URL 一律由服务端按当前通道重新解析，绝不接收调用方给的版本号或下载地址） | `InstallResult`：`ok,version?,sha?,channel?,restartRequired,alreadyUpToDate?,steps?:[download,verify,backup,write,sync],backupPath?`。下载到唯一临时目录（`.part` + 大小上限）→ gzip 完整解压 + tar 结构 + `package.json` 版本一致 + 预构建 `lib/index.js`/`lib/client.js` 校验 → 备份数据 → 原子写 `package.json`（`dev` pin `github:XDTrees/dsh-xdpool#<40位sha>`，`stable` 写官方版本号）→ 带超时/进程树终止与 pnpm 11 参数的 `pnpm install --no-frozen-lockfile`（不跑本机 build）→ 核对 `node_modules` 实际落地版本与 `lib/`。失败同时回滚 `package.json` 与 `pnpm-lock.yaml`；本地 `link:`/`file:` 开发 spec 拒绝覆盖 | web-status.ts、update-install.ts、update-store.ts |
 
 ## 4. 聚合 / 探测 / 链路
 
@@ -143,6 +145,6 @@ Doubao 额外有两条例外：
 
 1. `POOL_ACCIO_OAUTH_LOGIN_PATH`（`status-paths.ts:94`）**常量存在但未注册**，实际访问 404；`accio-oauth.ts` 的 start/finish 已实现，HTTP 入口是预留。
 2. `/model/test` 计费；`/aggregate/test` 只耗速率限额。
-3. `/update/install` 忽略 body，版本由服务端 `checkForUpdate` 决定；`restartRequired:true` 表示要重启 DSH 才生效。
+3. `/update/install` 只从 body 读取布尔 `reinstall`（强制重装/修复），目标版本与下载 URL 全部由服务端按当前通道解析；`dev` 用提交 SHA 判定更新而非仅比 semver，切回 `stable` 会从 GitHub 源重装官方 npm 正式版；`restartRequired:true` 表示需要重启 DSH 宿主加载新 `lib/`。
 4. `ctx.effect` 管理路由生命周期，reload 时自动 dispose（channel-usage-route.ts:69-71 注释：重复注册会让两个 handler 回答第一个请求、第二个死掉）。
 5. 客户端还有一条 pack RPC 通道：`POST /api/channel-pack`（`status-paths.ts:367`），由 vendored pack 注册；客户端用 `channel-rpc.ts:callPack` 通过宿主 `ctx.connection.rpc.call` 调用（方法白名单 `status-paths.ts:394-441`），裸 fetch 会被宿主 401。

@@ -1,212 +1,115 @@
 /**
- * TRAE CN 的 Agent V3 回退链路回归。
+ * TRAE CN 的 Agent V3 回退链路回归（B3 起直测 TS 源码）。
  *
- * `pack.js` 是另一个仓库的构建产物，本仓库以 `[xdpool-local]` 原地补丁维护
- * （`tools/patch-pack-trae-v3.mjs`）。这里同样把 bundle 里**真实的**实现切出来
- * 执行，而不是只对文本做存在性检查：
- *
- *   1. 封包：AES-256-GCM + `X-Request-Pin` / `X-Requested-At`（AAD）往返，篡改即失败；
- *   2. 准入：CN + `enterprise_id` 但无企业 host 走 V3；企业 console host / 非 CN 跳过；
- *      最后一轮用户消息带图片跳过，早前轮次图片替换为占位符；
- *   3. 模型名：`foo-max` 剥离 `-max`，目录里的 `qwen4-max` 保留原名；
- *   4. 工具：`mcp_tool_name` map、分片 `tool_call` 聚合、`run_mcp` 拆包剥离 `client_`；
- *      `available_tool_list` 补足 16 槽；回包只放行宿主声明过的工具名（占位名、
- *      Trae 内部工具、未声明的 `run_mcp` / 裸工具名一律拦截，Task 只在宿主声明了
- *      唯一 `subagent` 且参数兼容时才映射）；
- *   5. SSE：`thought` 正文与 `reasoning_content` 分离、正常 `turn_completion`、
- *      缺 `turn_completion` / 空输出报错；
- *   6. 状态机（真实的 `stream()` + 真实的 `agentV3Turn` / `agentV3Events`，只有
- *      `fetch` 与 chat 的 `send` 是假的）：chat 全 4011 → task 200 且不进冷却、
- *      1 小时内直走 V3；task 请求级拒绝 → 保留粘性、原错误抛出、不冷却；task
- *      账号级 4011 → 清粘性并回到既有轮换。
- *   7. 2026-12-26 准入：`X-Helios` / `X-Medusa` 必须同时非空（否则 HTTP 403
- *      `access_rejected [U002]`），且这类拒绝不写冷却、不刷新 token；
- *      **顺序**是 chat 被拒后先试一次 agent task，task 也拒绝 / 回退不可用才收口 ——
- *      chat 与 task 是两条各自校验请求头与工具槽的路径，前者 403 不代表后者也 403。
- *   8. 2026-12-27：`access_rejected` 允许**换号重试一次** —— 同一报文既可能是端点侧
- *      请求形状不符，也可能是账号侧被判死（响应上无法区分）。只换一次、仍不写冷却，
- *      备号也拒才抛出并带上各账号原因；另外只在模型**声明过**的档位集合内发
- *      `reasoning_effort`（实测 `deepseek-v4.1-flash-1214` 声明的是 `light` / `high` /
- *      `extra_high`，没有 `low`）。
- *
- * 全部使用假凭据（`device_id` / `machine_id` 都是明显的测试值），不联网、不读写
- * 用户数据。
+ * 测试口径：不再从 shipped `pack.js` 切代码段用 `new Function` 执行，改为直接 import
+ * `vendor/channel-pack/src/` 下的真实 TS 模块：
+ *   - 纯函数（封包、准入、压平、工具白名单/schema 过滤、脱敏、错误分类、粘性表）直接
+ *     调用 `trae-agent-v3.ts` 与 `trae-errors.ts` 的导出；
+ *   - 状态机用例直接运行真实 `TraeAdapter.stream()`、`agentV3Turn`、`agentV3Events`，
+ *     只替换传输层（`fetchImpl` / `send`）与池选号桩（`accountPool`）；
+ *   - 模块级粘性表/失败摘要在每个用例后通过 `resetTraeAgentV3StateForTests()` 清理，
+ *     不用共享 Map 交叉污染用例。
+ *   - `tests/trae-rotation-271.test.ts` 亦已改为直测 TS 源码。
+ * 全部使用假凭据（`device_id` / `machine_id` 都是明显的测试值），不联网、不读写用户数据。
  */
 import { describe, expect, it, afterEach, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
+import { MIGRATED_MARKERS } from '../scripts/lib/channel-pack-gate.mjs'
+import { join } from 'node:path'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 
-import { fileURLToPath } from 'node:url'
+import {
+  TRAE_AGENT_V3_OLD_IMAGE,
+  TRAE_AGENT_V3_RAW_RULES_MAX_CHARS,
+  resetTraeAgentV3StateForTests,
+  traeAgentV3Available,
+  traeAgentV3BodySummary,
+  traeAgentV3CallBlocked,
+  traeAgentV3Device,
+  traeAgentV3Enterprise,
+  traeAgentV3Error,
+  traeAgentV3FailureDigest,
+  traeAgentV3Flatten,
+  traeAgentV3Headers,
+  traeAgentV3Held,
+  traeAgentV3Hold,
+  traeAgentV3MergeArgs,
+  traeAgentV3RefusedRequest,
+  traeAgentV3Release,
+  traeAgentV3RememberFailure,
+  traeAgentV3Scrub,
+  traeAgentV3Seal,
+  traeAgentV3StickyKey,
+  traeAgentV3TaskFor,
+  traeAgentV3Tools,
+  traeAgentV3Unseal,
+  traeAgentV3UnwrapCall,
+  traeAgentV3ValueFits,
+  traeAgentV3WhyOf,
+} from '../vendor/channel-pack/src/trae-agent-v3.ts'
+import {
+  classifyTraeError,
+  isTrae4011,
+  isTraeAccessRejected,
+  recordsTraeRateLimit,
+  shouldRotateTraeAccount,
+  traeRetryAfterMs,
+} from '../vendor/channel-pack/src/trae-errors.ts'
+import {
+  TraeAdapter,
+  serializeTraeMessages as realSerializeTraeMessages,
+} from '../vendor/channel-pack/src/trae-adapter.ts'
+import { traeModalityOverride } from '../vendor/channel-pack/src/trae.ts'
+import { TRAE } from '../vendor/channel-pack/src/trae-product.ts'
 
-const packPath = new URL('../vendor/channel-pack/pack.js', import.meta.url)
-const scriptPath = fileURLToPath(new URL('../tools/patch-pack-trae-v3.mjs', import.meta.url))
-/** pack.js 同时含 CRLF 与 LF；切片与断言统一在 LF 视图上做。 */
-const pack = readFileSync(packPath, 'utf8').replaceAll('\r\n', '\n')
 
-function sliceBetween(text: string, start: string, end: string): string {
-  const at = text.indexOf(start)
-  if (at < 0) throw new Error(`pack.js: missing start marker ${start}`)
-  if (text.indexOf(start, at + start.length) !== -1) throw new Error(`pack.js: start marker is not unique: ${start}`)
-  const endAt = text.indexOf(end, at + start.length)
-  if (endAt < 0) throw new Error(`pack.js: missing end marker ${end}`)
-  return text.slice(at, endAt)
-}
-
-/** 错误分类 + 换号预算 / 诊断 + HTTP 映射（同一作用域里互相调用真实实现）。 */
-const sharedSource = [
-  sliceBetween(pack, 'var SESSION_DEAD_MARKERS = [', 'function isTraeTerminalError(kind) {'),
-  sliceBetween(pack, 'var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;', 'var TRAE_MACHINE_ID_ROTATE_EVERY'),
-  sliceBetween(pack, 'function errorDetail5(body) {', 'function traeStreamErrorMessage'),
-].join('\n')
-
-const v3ModuleSource = sliceBetween(
-  pack,
-  '// [xdpool-local] traeAgentV3 — see tools/patch-pack-trae-v3.mjs',
-  'var TRAE_RATE_LIMIT_FALLBACK_MS = 36e5;',
-)
-
-const v3MethodsSource = sliceBetween(pack, '  agentV3Eligible(credential, options) {', '  async send(credential, body, options) {')
-
-/**
- * 切一个方法：`header` 在同一 bundle 里可能有多个同名方法（各家适配器的
- * `stream`），所以先用方法体里**唯一**的 `inside` 定位，再向前找它的 header。
- */
-function sliceMethod(header: string, inside: string, end: string): string {
-  const insideAt = pack.indexOf(inside)
-  if (insideAt < 0) throw new Error(`pack.js: missing inside marker ${inside}`)
-  if (pack.indexOf(inside, insideAt + inside.length) !== -1) throw new Error(`pack.js: inside marker is not unique: ${inside}`)
-  const at = pack.lastIndexOf(header, insideAt)
-  if (at < 0) throw new Error(`pack.js: no ${header} before the inside marker`)
-  const endAt = pack.indexOf(end, insideAt)
-  if (endAt < 0) throw new Error(`pack.js: missing end marker ${end}`)
-  return pack.slice(at, endAt)
-}
-
-const streamSource = sliceMethod(
-  '  async *stream(options) {',
-  '    await this.ensureRemoteModels();\n    let credential = await this.options.resolveCredential(options.model);',
-  '  async rotateTraeAccount(options, tried, currentAccountId, markRateLimit) {',
-)
-
-class TestLlmError extends Error {
-  readonly code: string
-  readonly extra: unknown
+type TestLlmError = LlmError & {
   agentV3Why?: unknown
   agentV3RequestRefused?: boolean
   agentV3Emitted?: boolean
   upstreamCode?: number
-
-  constructor(message: string, code: string, extra?: unknown) {
-    super(message)
-    this.name = 'TestLlmError'
-    this.code = code
-    this.extra = extra
-  }
 }
+// 值别名指向真实 `LlmError`：被测 TS 模块抛出的真实 `LlmError` 均满足 `instanceof TestLlmError`。
+const TestLlmError = LlmError
 
-const identity = <T>(value: T): T => value
-
-const resolveEmptyResponseReason = new Function(
-  'EMPTY_RESPONSE_CODE',
-  `${sliceBetween(pack, 'function resolveEmptyResponseReason(reason, blockCount) {', 'function createBlankReasoningSuppressor() {')}
-   return resolveEmptyResponseReason;`,
-)('EMPTY_RESPONSE') as (reason: Record<string, unknown>, blockCount: number) => Record<string, unknown>
-
-/** V3 模块用到的宿主依赖；与适配器工厂共用同一份。 */
-function makeEnv() {
-  return {
-    createHash3: createHash,
-    randomBytesTrae: randomBytes,
-    randomIntTrae: randomInt,
-    createCipherivTrae: createCipheriv,
-    createDecipherivTrae: createDecipheriv,
-    LlmError8: TestLlmError,
-    ToolCallId5: (id: string) => id,
-    errorMessage5: (error: unknown) => (error instanceof Error ? error.message : String(error)),
-    normalizeHarnessMessages: identity,
-    resolveEmptyResponseReason,
-    clampTraeMaxTokens: (value: unknown) => value,
-    TRAE_AGENT_HOST: 'https://trae-api-cn.mchost.guru',
-    collectImages4: () => undefined,
-    serializeTraeMessages: (messages: unknown) => messages,
-    isTraeExpired: () => false,
-    transformToSOLOBody: (body: Record<string, unknown>) => ({ ...body, function: 'solo_work_lite' }),
-  }
-}
-
-/** 纯 V3 模块：封包、准入、压平、工具、错误分流、粘性表。 */
 function v3Module() {
-  const env = makeEnv()
-  return new Function(
-    'env',
-    `const { createHash3, randomBytesTrae, randomIntTrae, createCipherivTrae, createDecipherivTrae, LlmError8, normalizeHarnessMessages } = env;
-     ${sharedSource}
-     ${v3ModuleSource}
-     return {
-       traeAgentV3Seal, traeAgentV3Unseal, traeAgentV3Enterprise, traeAgentV3Device, traeAgentV3Flatten,
-       traeAgentV3Tools, traeAgentV3MergeArgs, traeAgentV3UnwrapCall, traeAgentV3RefusedRequest,
-       traeAgentV3StickyKey, traeAgentV3Held, traeAgentV3Hold, traeAgentV3Release, traeAgentV3WhyOf,
-       traeAgentV3Headers, traeAgentV3Available, traeAgentV3CallBlocked,
-       traeAgentV3FailureDigest, classifyTraeError, isTrae4011, isTraeAccessRejected,
-       shouldRotateTraeAccount, recordsTraeRateLimit, traeRetryAfterMs,
-       traeAgentV3Scrub, traeAgentV3BodySummary, traeAgentV3RememberFailure, traeAgentV3Error,
-       traeAgentV3ValueFits,
-     };`,
-  )(env) as {
-    traeAgentV3Seal: (plain: string) => { body: string, pin: string, at: string }
-    traeAgentV3Unseal: (body: string, pin: string, at: string) => string
-    traeAgentV3Enterprise: (credential: Record<string, unknown>) => boolean
-    traeAgentV3Device: (credential: Record<string, unknown>) => { deviceId: string, machineId: string }
-    traeAgentV3Flatten: (messages: unknown[]) => { prompt: string, system: string } | null
-    traeAgentV3Tools: (tools: unknown[], toolChoice?: unknown) => { list: Array<Record<string, unknown>>, names: Record<string, string[]>, declared: string[], available: string[] }
-    traeAgentV3MergeArgs: (pieces: unknown[]) => Record<string, unknown>
-    traeAgentV3UnwrapCall: (name: string, args: Record<string, unknown>, declared: Set<string>, schemas?: Map<string, unknown>) => { name: string, args: Record<string, unknown> }
-    traeAgentV3Headers: (credential: Record<string, unknown>, product: Record<string, unknown>, device: { deviceId: string, machineId: string }, sealed: { body: string, pin: string, at: string }) => Record<string, string>
-    traeAgentV3Available: (names: string[]) => string[]
-    traeAgentV3CallBlocked: (name: string, declared: Set<string>) => boolean
-    traeAgentV3FailureDigest: () => Record<string, unknown> | null
-    classifyTraeError: (status: number, body: string) => string
-    isTrae4011: (raw: unknown) => boolean
-    isTraeAccessRejected: (status: number, body: string) => boolean
-    shouldRotateTraeAccount: (kind: string) => boolean
-    recordsTraeRateLimit: (kind: string) => boolean
-    traeRetryAfterMs: (headers: { get: (name: string) => string | null }) => number | undefined
-    traeAgentV3RefusedRequest: (why: { status: number, code: unknown, message: string }) => boolean
-    traeAgentV3StickyKey: (credential: Record<string, unknown>, accountId: string) => string
-    traeAgentV3Held: (key: string) => boolean
-    traeAgentV3Hold: (key: string) => void
-    traeAgentV3Release: (key: string) => void
-    traeAgentV3WhyOf: (status: number, text: string) => { status: number, code: unknown, message: string }
-    traeAgentV3Scrub: (value: unknown) => string
-    traeAgentV3BodySummary: (text: unknown) => string
-    traeAgentV3RememberFailure: (status: number, text: string, task?: unknown, headers?: Record<string, string>) => void
-    traeAgentV3Error: (why: { status: number, code: unknown, message: string }) => TestLlmError
-    traeAgentV3ValueFits: (schema: unknown, value: unknown) => boolean
+  return {
+    traeAgentV3Seal, traeAgentV3Unseal, traeAgentV3Enterprise, traeAgentV3Device, traeAgentV3Flatten,
+    traeAgentV3Tools, traeAgentV3MergeArgs, traeAgentV3UnwrapCall, traeAgentV3RefusedRequest,
+    traeAgentV3StickyKey, traeAgentV3Held, traeAgentV3Hold, traeAgentV3Release, traeAgentV3WhyOf,
+    traeAgentV3Headers, traeAgentV3Available, traeAgentV3CallBlocked,
+    traeAgentV3FailureDigest, classifyTraeError, isTrae4011, isTraeAccessRejected,
+    shouldRotateTraeAccount, recordsTraeRateLimit, traeRetryAfterMs,
+    traeAgentV3Scrub, traeAgentV3BodySummary, traeAgentV3RememberFailure, traeAgentV3Error,
+    traeAgentV3ValueFits,
   }
 }
 
-/** 真实适配器：`stream`、V3 方法与 V3 模块都是 bundle 里的实现。 */
-function adapterClass() {
-  const env = makeEnv()
-  return new Function(
-    'env',
-    `const { createHash3, randomBytesTrae, randomIntTrae, createCipherivTrae, createDecipherivTrae, LlmError8, ToolCallId5, errorMessage5, clampTraeMaxTokens, normalizeHarnessMessages, resolveEmptyResponseReason, TRAE_AGENT_HOST, collectImages4, serializeTraeMessages, isTraeExpired, transformToSOLOBody } = env;
-     ${sharedSource}
-     ${v3ModuleSource}
-     return class {
-       constructor(host) { Object.assign(this, host); }
-       ${v3MethodsSource}
-       ${streamSource}
-       agentV3FailureDigest() { return traeAgentV3FailureDigest(); }
-     };`,
-  )(env) as new (host: Record<string, unknown>) => {
-    stream: (options: Record<string, unknown>) => AsyncGenerator<Record<string, unknown>>
-    agentV3Model: (model: string) => string
-    agentV3Eligible: (credential: Record<string, unknown>, options: Record<string, unknown>) => boolean
-    agentV3Task: (credential: Record<string, unknown>, options: Record<string, unknown>) => Record<string, unknown> | null
-    agentV3FailureDigest: () => Record<string, unknown> | null
+/**
+ * 以真实 `TraeAdapter` 实例为底座构造测试宿主：`Object.assign` 覆盖 host 上显式给出的
+ * 字段与桩方法（`send` / `consumeSse` / `fetchImpl` / `ensureRemoteModels` 等），
+ * 未覆盖的方法（`stream` / `agentV3Eligible` / `agentV3Turn` / `agentV3Events` /
+ * `agentV3Task` / `agentV3Model`）全部走 `TraeAdapter.prototype` 的真实 TS 实现。
+ */
+function makeTraeAdapterFromHost(host: Record<string, unknown>): TraeAdapter {
+  const hostOptions = (host.options !== null && typeof host.options === 'object')
+    ? host.options as Record<string, unknown>
+    : {}
+  const adapter = new TraeAdapter({
+    product: (host.product ?? TRAE) as never,
+    credentialRef: 'TRAE_ACCESS_TOKEN',
+    resolveCredential: async () => undefined,
+    refresh: async () => {},
+    ...hostOptions,
+  } as never)
+  return Object.assign(adapter as unknown as Record<string, unknown>, host) as unknown as TraeAdapter
+}
+
+function adapterClass(): new (host: Record<string, unknown>) => TraeAdapter & Record<string, any> {
+  const HarnessCtor = function (this: unknown, host: Record<string, unknown>) {
+    return makeTraeAdapterFromHost(host)
   }
+  return HarnessCtor as unknown as new (host: Record<string, unknown>) => TraeAdapter & Record<string, any>
 }
 
 const fakeCredential = (overrides: Record<string, unknown> = {}) => ({
@@ -244,6 +147,12 @@ async function drain(iterator: AsyncGenerator<Record<string, unknown>>): Promise
 
 afterEach(() => {
   vi.useRealTimers()
+  resetTraeAgentV3StateForTests()
+  delete process.env.DSH_TRAE_AGENT_V3
+  delete process.env.DSH_TRAE_TEXT_ONLY
+  delete process.env.DSH_TRAE_VISION_MODELS
+  delete process.env.DSH_XDPOOL_TRAE_VISION_ON
+  delete process.env.DSH_XDPOOL_TRAE_VISION_OFF
 })
 
 /** 真实 `agentV3Events` 跑一段 SSE；tools 就是宿主声明的工具清单。 */
@@ -360,6 +269,106 @@ describe('Agent V3 准入与设备号', () => {
       { role: 'user', content: [{ type: 'text', text: 'hi' }] },
     ])
     expect(flat).toEqual({ prompt: 'User: hi', system: '你是助手' })
+  })
+})
+
+describe('B1：超长 system 前移至主提示（阈值切换）', () => {
+  const userText = '3 加 5 等于几？'
+  const userPrompt = `User: ${userText}`
+
+  function taskFor(system: string, tools: unknown[] = []): Record<string, any> {
+    const task = traeAgentV3TaskFor(
+      { remoteMeta: new Map(), fallbackIndex: new Map() },
+      fakeCredential() as never,
+      {
+        model: 'deepseek-v4.1-flash-1214',
+        messages: [
+          { role: 'system', content: [{ type: 'text', text: system }] },
+          { role: 'user', content: [{ type: 'text', text: userText }] },
+        ],
+        tools,
+      } as never,
+    )
+    expect(task).not.toBeNull()
+    return task as Record<string, any>
+  }
+
+  function variablesOf(task: Record<string, any>): Record<string, any> {
+    return JSON.parse(String(task.render_context.variables)) as Record<string, any>
+  }
+
+  function queryContentOf(query: unknown): string {
+    const parsed = JSON.parse(String(query)) as Array<{ type: string, data: { content: string } }>
+    expect(parsed[0]?.type).toBe('text')
+    return parsed[0]!.data.content
+  }
+
+  it('未超阈值（含 57.8k 常规 ptc 与 64,000 边界）维持 raw_rules[0] + custom_agent_prompt', () => {
+    for (const system of ['你是助手', 'P'.repeat(57_800), 'B'.repeat(TRAE_AGENT_V3_RAW_RULES_MAX_CHARS)]) {
+      const task = taskFor(system)
+      expect(task.raw_rules).toEqual([{ file_path: 'SYSTEM_INSTRUCTIONS.md', content: system, rule_type: 'always_apply' }])
+      expect(variablesOf(task).custom_agent_prompt).toBe(system)
+      expect(variablesOf(task).raw_input).toBe(userPrompt)
+      expect(variablesOf(task).input).toBe(userPrompt)
+      expect(task.user_input.messages[0].text_content).toBe(userPrompt)
+      expect(queryContentOf(task.query)).toBe(userPrompt)
+      expect(queryContentOf(task.user_input.query)).toBe(userPrompt)
+    }
+  })
+
+  it.each([70_000, 97_000])('超阈值 %i：system 完整前置，raw_rules/custom_agent_prompt 清空，且不重复膨胀到 4 个字段', (size) => {
+    const head = 'B1_SYSTEM_HEAD '
+    const tail = ' B1_SYSTEM_TAIL_MARKER'
+    const system = `${head}${'x'.repeat(size - head.length - tail.length)}${tail}`
+    expect(system.length).toBe(size)
+    const task = taskFor(system)
+    const promoted = `${system}\n\n${userPrompt}`
+    const vars = variablesOf(task)
+    const serialized = JSON.stringify(task)
+
+    expect(task.raw_rules).toEqual([])
+    expect(vars.custom_agent_prompt).toBeNull()
+    // 0.2.114 的 variablesOf 接收组合后的 prompt，raw_input/input 是上游实际取用的主提示。
+    expect(vars.raw_input).toBe(promoted)
+    expect(vars.input).toBe(promoted)
+    expect(vars.raw_input.startsWith(system)).toBe(true)
+    expect(vars.raw_input.endsWith(userPrompt)).toBe(true)
+    // query/text_content 维持原始用户提示，不重复塞入超长 system。
+    expect(task.user_input.messages[0].text_content).toBe(userPrompt)
+    expect(queryContentOf(task.query)).toBe(userPrompt)
+    expect(queryContentOf(task.user_input.query)).toBe(userPrompt)
+    // 仅 raw_input/input 两处承载完整 promoted 文本，不得再落入 raw_rules/custom_agent_prompt/query/text_content。
+    expect(serialized.split('B1_SYSTEM_TAIL_MARKER').length - 1).toBe(2)
+    expect(serialized.length).toBeLessThan(system.length * 4)
+  })
+
+  it('阈值边界 64,001 即切换，且与 B2 拦截 / standard 唯一 subagent 别名映射共存', () => {
+    const justOver = 'B'.repeat(TRAE_AGENT_V3_RAW_RULES_MAX_CHARS + 1)
+    expect(taskFor(justOver).raw_rules).toEqual([])
+    expect(variablesOf(taskFor(justOver)).custom_agent_prompt).toBeNull()
+
+    const subagentSchema = {
+      type: 'object',
+      required: ['prompt'],
+      properties: { prompt: { type: 'string' } },
+    }
+    const system = `B1_TOOL_MARKER ${'z'.repeat(70_000)}`
+    const task = taskFor(system, [
+      { name: 'run_code', description: 'run', parameters: { type: 'object', properties: {} } },
+      { name: 'subagent', description: 'sub', parameters: subagentSchema },
+    ])
+    expect(task.raw_rules).toEqual([])
+    expect(task.mcp_tool_name).toEqual({ client: ['run_code', 'subagent'] })
+    expect((task.available_tool_list as string[]).slice(0, 2)).toEqual(['client_run_code', 'client_subagent'])
+    // 未声明唯一 subagent 时 B2 仍拦截原生 Agent；声明后 standard 的 Agent/Task→subagent 映射仍可用。
+    expect(traeAgentV3CallBlocked('Agent', ['run_code'])).toBe(true)
+    expect(traeAgentV3CallBlocked('Agent', ['run_code', 'subagent'])).toBe(false)
+    expect(traeAgentV3UnwrapCall(
+      'Agent',
+      { query: '1+1', subagent_type: '通用' },
+      ['run_code', 'subagent'],
+      new Map([['subagent', subagentSchema]]),
+    )).toEqual({ name: 'subagent', args: { prompt: '1+1' } })
   })
 })
 
@@ -528,6 +537,9 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
   }
 
   function makeAdapter(scenario: Scenario) {
+    // 每个新宿主对应独立的模块粘性表（等价于旧 harness 每次 `new Function` 新建 Map）；
+    // 同一宿主上的后续多轮请求继续共享该粘性，验证「1h 直走 V3」等真实粘性断言。
+    resetTraeAgentV3StateForTests()
     const Adapter = adapterClass()
     const fetched: Array<{ url: string, headers: Record<string, string>, body: string }> = []
     const sent: number[] = []
@@ -854,7 +866,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
 
     const { error } = await drain(streamOf(host))
     expect(error?.code).toBe('INVALID_REQUEST')
-    expect((error?.extra as { status?: number }).status).toBe(422)
+    expect((error?.failure as { status?: number }).status).toBe(422)
     expect(error?.message).toContain('access_rejected')
     expect(error?.message).toContain('agent task 端点')
     expect(sent).toHaveLength(1)
@@ -879,7 +891,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
 
       const { error } = await drain(streamOf(host))
       expect(error?.code).toBe('INVALID_REQUEST')
-      expect((error?.extra as { status?: number }).status).toBe(422)
+      expect((error?.failure as { status?: number }).status).toBe(422)
       expect(error?.message).toContain('access_rejected')
       expect(error?.message).toContain('30 秒')
       expect((error as unknown as { retryAfterMs?: number }).retryAfterMs).toBe(30_000)
@@ -967,7 +979,7 @@ describe('Agent V3 状态机（真实 stream + 真实 agentV3Turn）', () => {
 
       const { error } = await drain(streamOf(host))
       expect(error?.code).toBe('INVALID_REQUEST')
-      expect((error?.extra as { status?: number }).status).toBe(422)
+      expect((error?.failure as { status?: number }).status).toBe(422)
       expect(error?.message).toContain('可能是账号侧')
       expect(error?.message).toContain('已换号重试一次')
       expect(error?.message).toContain('（已尝试 1 个账号：acc-1')
@@ -1077,7 +1089,6 @@ describe('回包侧工具白名单', () => {
       '__trae_client_tool_slot_3',
       'ToolSearch',
       'DeferExecuteTool',
-      'Agent',
       'SendMessage',
       'new_context',
     ]) {
@@ -1128,6 +1139,29 @@ describe('回包侧工具白名单', () => {
     }
   })
 
+  it('ptc 只有 run_code 却误调原生 Agent/Task 时不再静默空完成，返回清晰可见的 INVALID_REQUEST 诊断', async () => {
+    const ptcTools = [{
+      name: 'run_code',
+      parameters: {
+        type: 'object',
+        required: ['code', 'description'],
+        properties: { code: { type: 'string' }, description: { type: 'string' } },
+      },
+    }]
+    for (const alias of ['Agent', 'agent', 'Task', 'task']) {
+      const { chunks, error } = await drain(agentEvents(toolTurn([
+        ['tool_call', { toolcall_id: 'c1', tool_name: alias, arguments: '{"prompt":"x"}' }],
+      ]), ptcTools))
+      expect(toolBlocks(chunks), alias).toHaveLength(0)
+      expect(JSON.stringify(chunks), alias).not.toContain(alias)
+      expect(error?.code, alias).toBe('INVALID_REQUEST')
+      expect(error?.message, alias).toContain('没有顶层 subagent')
+      expect(error?.message, alias).toContain(alias)
+      expect(error?.message, alias).toContain('run_code')
+      expect(error?.message, alias).toContain('tools.subagent')
+    }
+  })
+
   it('未声明的裸工具名一律拦截，已声明的照常转发', async () => {
     const blocked = await drain(agentEvents(toolTurn([
       ['tool_call', { toolcall_id: 'c1', tool_name: 'shell', arguments: '{}' }],
@@ -1173,11 +1207,10 @@ describe('Task → subagent 受控映射', () => {
     }
   })
 
-  it('参数不符合 schema（类型 / 未知字段 / 缺 required / 无 properties）时不放行', async () => {
+  it('参数不符合 schema（类型 / 缺 required / 无 properties）时不放行', async () => {
     const cases: Array<{ label: string, args: string, tools?: unknown[] }> = [
       { label: 'prompt 类型不符', args: '{"prompt":123}' },
       { label: 'prompt 是 null', args: '{"prompt":null}' },
-      { label: '未知字段', args: '{"prompt":"x","unknown_key":1}' },
       { label: '缺 required', args: '{"description":"没有 prompt"}' },
       { label: 'properties 缺失却带参数', args: '{"prompt":"x"}', tools: [{ name: 'subagent', parameters: { type: 'object' } }] },
     ]
@@ -1440,13 +1473,16 @@ describe('Task → subagent 受控映射', () => {
     expect(toolBlocks(allowed.chunks).map(block => block.name)).toEqual(['subagent'])
   })
 
-  it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名', async () => {
+  it('宿主没有 subagent 时 Task / task 都被拦截，绝不 emit 未知工具名，并返回可见诊断', async () => {
     for (const name of ['Task', 'task']) {
-      const { chunks } = await drain(agentEvents(toolTurn([
+      const { chunks, error } = await drain(agentEvents(toolTurn([
         ['tool_call', { toolcall_id: 't1', tool_name: name, arguments: '{"prompt":"x"}' }],
       ]), [{ name: 'get_time' }]))
       expect(toolBlocks(chunks), name).toHaveLength(0)
       expect(JSON.stringify(chunks), name).not.toContain(name)
+      expect(error?.code, name).toBe('INVALID_REQUEST')
+      expect(error?.message, name).toContain('没有顶层 subagent')
+      expect(error?.message, name).toContain(name)
     }
   })
 
@@ -1454,12 +1490,201 @@ describe('Task → subagent 受控映射', () => {
     const cases: Array<{ label: string, tools: unknown[], args: string }> = [
       { label: '两个 subagent', tools: [subagent, { name: 'Subagent' }], args: '{"prompt":"x"}' },
       { label: '缺 required', tools: [subagent], args: '{"description":"没有 prompt"}' },
-      { label: '未知字段', tools: [subagent], args: '{"prompt":"x","unknown_key":1}' },
       { label: '参数不是对象', tools: [subagent], args: '"just a string"' },
     ]
     for (const entry of cases) {
-      const { chunks } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
+      const { chunks, error } = await drain(agentEvents(taskTurn(entry.args), entry.tools))
       expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+      if (entry.label === '两个 subagent') {
+        expect(error?.code).toBe('INVALID_REQUEST')
+        expect(error?.message).toContain('没有顶层 subagent')
+      } else {
+        expect(error, entry.label).toBeUndefined()
+      }
+    }
+  })
+
+  it('别名路径只剥离未声明多余键，已声明键与嵌套对象仍按 schema 严格校验', async () => {
+    const ok = await drain(agentEvents(taskTurn('{"prompt":"x","unknown_key":1,"subagent_type":"通用"}'), [subagent]))
+    expect(toolBlocks(ok.chunks)).toHaveLength(1)
+    expect(toolBlocks(ok.chunks)[0]!.name).toBe('subagent')
+    expect(JSON.parse(toolBlocks(ok.chunks)[0]!.arguments)).toEqual({ prompt: 'x' })
+  })
+})
+
+describe('Agent / agent → subagent 条件映射与 0.2.89 参数宽容裁剪', () => {
+  const subagent = {
+    name: 'subagent',
+    parameters: {
+      type: 'object',
+      required: ['prompt'],
+      properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+      additionalProperties: false,
+    },
+  }
+  const subagentBothRequired = {
+    name: 'subagent',
+    parameters: {
+      type: 'object',
+      required: ['prompt', 'description'],
+      properties: { prompt: { type: 'string' }, description: { type: 'string' } },
+    },
+  }
+  const declared = ['subagent', 'get_time']
+  const schemas = new Map<string, unknown>([['subagent', subagent.parameters]])
+  const bothSchemas = new Map<string, unknown>([['subagent', subagentBothRequired.parameters]])
+
+  const namedTurn = (name: string, args: string, extra: Record<string, unknown> = {}) => toolTurn([
+    ['tool_call', { toolcall_id: 'ta1', tool_name: name, arguments: args, ...extra }],
+  ])
+  const finishReason = (chunks: Array<Record<string, unknown>>) =>
+    chunks.find(chunk => chunk.type === 'finish')?.reason
+  const schemaMapOf = (tools: Array<Record<string, unknown>>) => new Map(
+    tools.filter(tool => tool.parameters !== undefined).map(tool => [String(tool.name), tool.parameters]),
+  )
+
+  it('Agent / agent + TRAE 多余键解包为 subagent，参数只剩声明子集且 finish 为 tool-calls（不再静默成 stop）', async () => {
+    const input = { description: '验证加法', prompt: '计算 1+1', subagent_type: '通用', response_language: '中文' }
+    const expected = { description: '验证加法', prompt: '计算 1+1' }
+    for (const name of ['Agent', 'agent']) {
+      expect(traeAgentV3CallBlocked(name, declared)).toBe(false)
+      expect(traeAgentV3UnwrapCall(name, input, declared, schemas)).toEqual({ name: 'subagent', args: expected })
+
+      const { chunks, error } = await drain(agentEvents(namedTurn(name, JSON.stringify(input)), [subagent]))
+      expect(error, name).toBeUndefined()
+      const blocks = toolBlocks(chunks)
+      expect(blocks, name).toHaveLength(1)
+      expect(blocks[0]!.name).toBe('subagent')
+      expect(JSON.parse(blocks[0]!.arguments)).toEqual(expected)
+      expect(Object.keys(JSON.parse(blocks[0]!.arguments) as Record<string, unknown>).sort()).toEqual(['description', 'prompt'])
+      expect(finishReason(chunks), name).toEqual({ kind: 'tool-calls' })
+    }
+  })
+
+  it('Task + { description, query, subagent_type } 映射为 subagent 且 query 转为 prompt', async () => {
+    const input = { description: '计算题', query: '1+1', subagent_type: '通用' }
+    const expected = { description: '计算题', prompt: '1+1' }
+    expect(traeAgentV3UnwrapCall('Task', input, declared, schemas)).toEqual({ name: 'subagent', args: expected })
+
+    const { chunks, error } = await drain(agentEvents(namedTurn('Task', JSON.stringify(input)), [subagent]))
+    expect(error).toBeUndefined()
+    const blocks = toolBlocks(chunks)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]!.name).toBe('subagent')
+    expect(JSON.parse(blocks[0]!.arguments)).toEqual(expected)
+    expect(finishReason(chunks)).toEqual({ kind: 'tool-calls' })
+  })
+
+  it('无唯一 subagent（未声明 / 重名冲突 / 只声明 Agent）时 Agent 与 agent 仍被拦截', async () => {
+    const hostVariants: Array<Record<string, unknown>[]> = [
+      [{ name: 'get_time', parameters: { type: 'object', required: [], properties: {} } }],
+      [subagent, { name: 'Subagent', parameters: subagent.parameters }],
+      [{ name: 'Agent', parameters: { type: 'object', required: [], properties: {} } }],
+    ]
+    for (const tools of hostVariants) {
+      const names = tools.map(tool => String(tool.name))
+      const toolSchemas = schemaMapOf(tools)
+      for (const alias of ['Agent', 'agent']) {
+        expect(traeAgentV3CallBlocked(alias, names), JSON.stringify(names)).toBe(true)
+        expect(traeAgentV3UnwrapCall(alias, { prompt: 'x' }, names, toolSchemas)).toEqual({ name: '', args: {} })
+
+        const { chunks, error } = await drain(agentEvents(namedTurn(alias, '{"prompt":"x"}'), tools))
+        expect(toolBlocks(chunks)).toHaveLength(0)
+        expect(error?.code).toBe('INVALID_REQUEST')
+        expect(error?.message).toContain('没有顶层 subagent')
+        expect(error?.message).toContain(alias)
+      }
+    }
+  })
+
+  it('带非空 parent_agent_run_id 或 require_local_execution === false 的 Agent 仍被忽略（对照组正常放行）', async () => {
+    const args = JSON.stringify({ description: '子任务', prompt: '查一下' })
+
+    const byParent = await drain(agentEvents(namedTurn('Agent', args, { parent_agent_run_id: 'run-parent-1' }), [subagent]))
+    expect(toolBlocks(byParent.chunks)).toHaveLength(0)
+    expect(finishReason(byParent.chunks)).toEqual({ kind: 'stop' })
+
+    const byLocalFlag = await drain(agentEvents(namedTurn('Agent', args, { require_local_execution: false }), [subagent]))
+    expect(toolBlocks(byLocalFlag.chunks)).toHaveLength(0)
+
+    // parent_agent_run_id 为空字符串不算非空子代理内层事件，正常映射。
+    const emptyParent = await drain(agentEvents(namedTurn('Agent', args, { parent_agent_run_id: '' }), [subagent]))
+    expect(toolBlocks(emptyParent.chunks).map(block => block.name)).toEqual(['subagent'])
+
+    // 无过滤字段的同参数对照组正常 emit。
+    const control = await drain(agentEvents(namedTurn('Agent', args), [subagent]))
+    expect(toolBlocks(control.chunks).map(block => block.name)).toEqual(['subagent'])
+  })
+
+  it('缺必填 prompt / query、query 非字符串或已声明键类型/枚举错误时仍 fail-closed 拦截', async () => {
+    const enumSchema = {
+      name: 'subagent',
+      parameters: {
+        type: 'object',
+        required: ['prompt', 'mode'],
+        properties: { prompt: { type: 'string' }, mode: { type: 'string', enum: ['fast', 'deep'] } },
+      },
+    }
+    const cases: Array<{ label: string, args: unknown, tools: unknown[], schemasMap: unknown }> = [
+      { label: '缺 prompt 且无 query', args: { description: '只有描述' }, tools: [subagent], schemasMap: schemas },
+      { label: 'prompt 为 null', args: { prompt: null }, tools: [subagent], schemasMap: schemas },
+      { label: 'prompt 为数字', args: { prompt: 42 }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 非字符串', args: { query: 123 }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 为 null', args: { query: null }, tools: [subagent], schemasMap: schemas },
+      { label: '显式错误 prompt 不被 query 覆盖', args: { prompt: null, query: '兜底文本' }, tools: [subagent], schemasMap: schemas },
+      { label: 'query 映射后仍缺其它必填 description', args: { query: '1+1', subagent_type: '通用' }, tools: [subagentBothRequired], schemasMap: bothSchemas },
+      { label: 'enum 非法值不放宽', args: { prompt: 'x', mode: 'turbo', subagent_type: '通用' }, tools: [enumSchema], schemasMap: schemaMapOf([enumSchema]) },
+    ]
+    for (const entry of cases) {
+      for (const alias of ['Agent', 'Task']) {
+        const unwrapped = traeAgentV3UnwrapCall(alias, entry.args, declared, entry.schemasMap)
+        expect(unwrapped, `${entry.label}/${alias}`).toEqual({ name: '', args: {} })
+      }
+      const { chunks } = await drain(agentEvents(namedTurn('Agent', JSON.stringify(entry.args)), entry.tools))
+      expect(toolBlocks(chunks), entry.label).toHaveLength(0)
+    }
+  })
+
+  it('query 仅在缺 prompt 时映射（已有合法 prompt 不被覆盖），裁剪仅限 subagent 别名路径', () => {
+    // 已有合法 prompt 时保留 prompt，未声明的 query 作为多余键剥离。
+    expect(traeAgentV3UnwrapCall('Agent', { prompt: '保留原值', query: '不要覆盖' }, declared, schemas)).toEqual({
+      name: 'subagent',
+      args: { prompt: '保留原值' },
+    })
+
+    // 宿主 schema 同时声明 query 与 prompt 时不做改名，query 按已声明键原样透传。
+    const withQuery = {
+      subagent: { type: 'object', required: ['query'], properties: { query: { type: 'string' }, prompt: { type: 'string' } } },
+    }
+    expect(traeAgentV3UnwrapCall('Agent', { query: '原始 query', subagent_type: '通用' }, ['subagent'], withQuery)).toEqual({
+      name: 'subagent',
+      args: { query: '原始 query' },
+    })
+
+    // 直接以宿主工具名 subagent 调用属于 direct 路径：不做宽容裁剪、不改动原参数。
+    const directArgs = { description: 'd', prompt: 'p', subagent_type: '通用' }
+    expect(traeAgentV3UnwrapCall('subagent', directArgs, declared, schemas)).toEqual({
+      name: 'subagent',
+      args: directArgs,
+    })
+
+    // run_mcp 内部工具名不走 Task / Agent 别名解包。
+    expect(traeAgentV3UnwrapCall('run_mcp', { tool_name: 'Agent', server_name: 'client', args: { prompt: 'p' } }, declared, schemas)).toEqual({
+      name: '',
+      args: {},
+    })
+  })
+
+  it('SendMessage / TodoWrite / ToolSearch / DeferExecuteTool 在声明 subagent 后仍被拦截', async () => {
+    const whitelist = ['subagent', 'get_time']
+    for (const name of ['SendMessage', 'TodoWrite', 'ToolSearch', 'DeferExecuteTool', 'new_context']) {
+      expect(traeAgentV3CallBlocked(name, whitelist), name).toBe(true)
+      expect(traeAgentV3UnwrapCall(name, { description: 'd', prompt: 'p' }, whitelist, schemas), name).toEqual({ name: '', args: {} })
+    }
+
+    for (const name of ['SendMessage', 'TodoWrite']) {
+      const { chunks } = await drain(agentEvents(namedTurn(name, '{"description":"d","prompt":"p"}'), [subagent]))
+      expect(toolBlocks(chunks), name).toHaveLength(0)
     }
   })
 })
@@ -1580,18 +1805,27 @@ describe('Agent V3 排查开关', () => {
   })
 })
 
-describe('补丁脚本幂等性', () => {
-  it('重复执行不报错且 pack.js 字节不变', () => {
-    const before = readFileSync(packPath)
-    const first = execFileSync(process.execPath, [scriptPath], { encoding: 'utf8' })
-    const middle = readFileSync(packPath)
-    const second = execFileSync(process.execPath, [scriptPath], { encoding: 'utf8' })
-    const after = readFileSync(packPath)
-    expect(first).toContain('already applied')
-    expect(second).toContain('already applied')
-    expect(second).toContain('already patched')
-    expect(middle.equals(before)).toBe(true)
-    expect(after.equals(before)).toBe(true)
+describe('Agent V3 迁移源码 tag 与门禁注册表一致（替代已退役脚本检查）', () => {
+  it('MIGRATED_MARKERS 注册的 trae-agent-v3* 条目全部在 TS 源码中有对应迁移 tag 且计数达标', () => {
+    const entries = MIGRATED_MARKERS.filter(e => e.id.startsWith('trae-agent-v3'))
+    expect(entries.map(e => e.id)).toEqual(
+      expect.arrayContaining(['trae-agent-v3-seal', 'trae-agent-v3-sticky', 'trae-agent-v3-schema', 'trae-agent-v3-turn']),
+    )
+    expect(entries.length).toBeGreaterThanOrEqual(4)
+
+    const srcDir = join(import.meta.dirname, '..', 'vendor', 'channel-pack', 'src')
+    const allSrc = readdirSync(srcDir)
+      .filter(name => name.endsWith('.ts'))
+      .map(name => readFileSync(join(srcDir, name), 'utf8'))
+      .join('\n')
+
+    for (const e of entries) {
+      expect(e.minCount, e.id).toBeGreaterThanOrEqual(1)
+      expect(e.minSourceTags, e.id).toBeGreaterThanOrEqual(1)
+      const tag = `// [xdpool-migrated: ${e.id}]`
+      const tagCount = allSrc.split(tag).length - 1
+      expect(tagCount, e.id + ' source tags').toBeGreaterThanOrEqual(e.minSourceTags)
+    }
   })
 })
 
@@ -1684,45 +1918,21 @@ describe('TRAE 档位防御性校验（只发声明过的 reasoning_effort）', 
  *  3. `serializeTraeMessages` 只保留最后一条人类 user 消息的图，更早轮次换占位文本。
  */
 describe('TRAE 图片能力纠偏（覆盖表 + 历史图剥离）', () => {
-  const { traeModalityOverride } = new Function(
-    `${sliceBetween(pack, 'var TRAE_TEXT_ONLY_MODELS = [', 'function traeMaxModeFields(')}
-     return { traeModalityOverride };`,
-  )() as { traeModalityOverride: (model: string) => 'on' | 'off' | undefined }
-
-  /** `inputModalitiesFor` 是类方法：按 `traeTextOnlyModel` 定位 Trae 的那一份再切方法体。 */
-  const inputModalitiesFor = (() => {
-    const anchor = '  inputModalitiesFor(model) {\n    // [xdpool-local] 2026-12-28：手动开关优先'
-    const at = pack.indexOf(anchor)
-    if (at < 0) throw new Error('pack.js: Trae 的 inputModalitiesFor 覆盖分支不见了')
-    const end = pack.indexOf('\n  }\n', at)
-    if (end < 0) throw new Error('pack.js: inputModalitiesFor 没有收尾')
-    const body = pack.slice(at + '  inputModalitiesFor(model) {'.length, end)
-    return new Function('traeModalityOverride', `return function (model) {${body}\n};`)(traeModalityOverride) as (
-      model: string,
-    ) => string[]
-  })()
-
-  const oldImageText = /var TRAE_AGENT_V3_OLD_IMAGE = "([^"]*)";/u.exec(pack)?.[1]
-  if (oldImageText === undefined) throw new Error('pack.js: TRAE_AGENT_V3_OLD_IMAGE 不见了')
-
-  const serializeTraeMessages = new Function(
-    'normalizeHarnessMessages',
-    'resolveToolPairing',
-    'stripCourseLeakFromHistoryContent',
-    'normalizeToolArguments',
-    'TRAE_AGENT_V3_OLD_IMAGE',
-    `${sliceBetween(pack, 'function contentToText6(content) {', 'function errorDetail5(body) {')}
-     return serializeTraeMessages;`,
-  )(
-    (messages: unknown) => messages,
-    () => ({ keepCallIds: new Set<string>(), keepResultIds: new Set<string>() }),
-    (_role: string, content: unknown) => content,
-    (raw: string) => raw,
-    oldImageText,
-  ) as (
+  // 直接调用 TS 模块 `trae.ts` 的 `traeModalityOverride`、`trae-agent-v3.ts` 的
+  // `TRAE_AGENT_V3_OLD_IMAGE` 常量、`TraeAdapter.prototype.inputModalitiesFor`
+  // 与 `trae-adapter.ts` 的真实 `serializeTraeMessages`。
+  const inputModalitiesFor = function (this: unknown, model: string): string[] {
+    const proto = TraeAdapter.prototype as unknown as {
+      inputModalitiesFor(this: unknown, m: string): readonly string[]
+    }
+    return [...proto.inputModalitiesFor.call(this, model)]
+  }
+  const oldImageText = TRAE_AGENT_V3_OLD_IMAGE
+  const serializeTraeMessages = (
     messages: unknown[],
     imageUrls?: Map<string, string>,
-  ) => Array<{ role: string, content: unknown }>
+  ): Array<{ role: string, content: unknown }> =>
+    realSerializeTraeMessages(messages as never, imageUrls, undefined) as Array<{ role: string, content: unknown }>
 
   const imageBlock = { type: 'image', attachment: { attachmentId: 'img-1' } }
   const imageUrls = () => new Map([['img-1', 'data:image/png;base64,AAAA']])

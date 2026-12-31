@@ -1,26 +1,24 @@
 /**
- * #317 R2：真实 host producer → 环境变量 → vendored pack consumer。
+ * #317 R2：真实 host producer → 环境变量 → vendored pack consumer（B2 直测 TS 口径）。
  *
- * 这里不替换 pack 的排序实现：从 pack.js 取出真实的 getAvailableAccount 方法体，
- * 在带 stub 凭据的进程内执行；策略写入则调用 host 的 publishChannelUsage /
- * writeChannelUsage / channel-usage 路由。只使用临时 DSH_HOME 与合成凭据。
+ * 不替换 pack 的排序实现：直接调用 `vendor/channel-pack/src/account-pool.ts` 的真实
+ * `AccountPool.prototype.getAvailableAccount`（绑定在带真实 `readAccounts` 缓存的 TS 实例上），
+ * 策略写入仍调用 host 的 `publishChannelUsage` / `writeChannelUsage` / channel-usage 路由。
+ * 只使用内存 Map 凭据与临时目录，不触真实 `~/.dsh`。
  */
-import { readFileSync, mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { publishChannelUsage, writeChannelUsage } from '../src/channel-usage.ts'
 import { registerChannelUsageRoute } from '../src/channel-usage-route.ts'
-
-const pack = readFileSync(new URL('../vendor/channel-pack/pack.js', import.meta.url), 'utf8')
-const helperStart = pack.indexOf('// [xdpool-local] issue #277:')
-const helperEnd = pack.indexOf('var AccountPool = class', helperStart)
-if (helperStart < 0 || helperEnd < 0) throw new Error('missing #277 helper block')
-const helperBlock = pack.slice(helperStart, helperEnd)
-const methodStart = pack.indexOf('  async getAvailableAccount(provider, modelId, excludeAccountIds) {')
-const methodEnd = pack.indexOf('\n  /**', methodStart + 10)
-if (methodStart < 0 || methodEnd < 0) throw new Error('missing getAvailableAccount method')
-const methodBlock = pack.slice(methodStart, methodEnd)
+import {
+  AccountPool,
+  orderXdpoolCandidates,
+  resetXdpoolChannelUsageState,
+  xdpoolCandidateExpiry,
+  xdpoolChannelUsageStrategy,
+} from '../vendor/channel-pack/src/account-pool.ts'
 
 interface TestAccount {
   id: string
@@ -33,42 +31,20 @@ interface TestAccount {
   expiresAt?: number
 }
 
-interface FakePool {
-  accounts: TestAccount[]
-  readAccounts(): TestAccount[]
-  ctx: {
-    credentials: { resolve(ref: string): Promise<{ value: string } | undefined> }
-    logger: { warn(message?: unknown): void }
-  }
-}
+type PickResult = { entry: TestAccount; credential: Record<string, unknown> } | null
 
-interface Consumer {
-  getAvailableAccount(
-    this: FakePool,
+const consumer = {
+  getAvailableAccount: AccountPool.prototype.getAvailableAccount as unknown as (
+    this: unknown,
     provider: string,
     modelId: string,
     excludeAccountIds?: ReadonlySet<string>,
-  ): Promise<{ entry: TestAccount; credential: Record<string, unknown> } | null>
-  orderXdpoolCandidates<T extends { id: string }>(provider: string, candidates: T[], poolOrder?: readonly string[]): T[]
-  xdpoolChannelUsageStrategy(provider: string): string
-  xdpoolCandidateExpiry(entry: unknown): number
-  resetXdpoolChannelUsageState(): void
-}
-
-const consumer = new Function(
-  `const credentialRef = (ref) => ref;
-${helperBlock}
-const holder = {
-${methodBlock}
-};
-return {
-  getAvailableAccount: holder.getAvailableAccount,
+  ) => Promise<PickResult>,
   orderXdpoolCandidates,
   xdpoolChannelUsageStrategy,
   xdpoolCandidateExpiry,
   resetXdpoolChannelUsageState,
-};`,
-)() as Consumer
+}
 
 const previousHome = process.env['DSH_HOME']
 const originalOverrideEnv = process.env['DSH_XDPOOL_CHANNEL_USAGE']
@@ -94,38 +70,38 @@ afterAll(() => {
   else process.env['DSH_XDPOOL_CHANNEL_USAGE_POOL'] = originalPoolEnv
 })
 
-function makeHarness(provider = 'trae'): {
-  accounts: TestAccount[]
-  account(id: string): TestAccount
-  pick(exclude?: ReadonlySet<string>): Promise<string | null>
-  pool: FakePool
-} {
+function makeHarness(provider = 'trae') {
   const accounts: TestAccount[] = ['a', 'b', 'c'].map(id => ({
     id,
     provider,
     enabled: true,
-    credentialRef: `cred-${provider}-${id}`,
+    credentialRef: `${provider.toUpperCase()}_CRED_${id.toUpperCase()}`,
     nickname: id,
     createdAt: 1,
     refreshable: true,
   }))
   const credentials = new Map(accounts.map(account => [
     account.credentialRef,
-    JSON.stringify({ access_token: `synthetic-token-${account.id}` }),
+    JSON.stringify({ access_token: `synthetic-token-${account.id}`, uid: `uid-${account.id}` }),
   ]))
-  const pool: FakePool = {
+  // 真实 TS AccountPool 原型实例：`loaded: true` + 预置 `orphanCache: []` 使 readAccounts 直接返回 `this.cache`
+  // 并保持同一引用（测试中途改 `account('a').enabled = false` 立即可见），不触发任何磁盘读写。
+  const pool = Object.assign(Object.create(AccountPool.prototype), {
     accounts,
-    readAccounts() { return accounts },
+    cache: accounts,
+    loaded: true,
+    orphanCache: [],
     ctx: {
       credentials: {
-        async resolve(ref: string): Promise<{ value: string } | undefined> {
-          const value = credentials.get(ref)
+        async resolve(ref: unknown): Promise<{ value: string } | undefined> {
+          const value = credentials.get(String(ref))
           return value === undefined ? undefined : { value }
         },
       },
       logger: { warn() {} },
     },
-  }
+  }) as AccountPool & { accounts: TestAccount[] }
+
   return {
     accounts,
     account(id: string): TestAccount {
@@ -177,7 +153,7 @@ async function postRoute(route: CapturedRoute, body: Record<string, unknown>): P
   return { status, body: JSON.parse(text) as Record<string, unknown> }
 }
 
-describe('#317 R2 池默认/覆盖经真实 host env 到 pack 消费者', () => {
+describe('#317 R2 池默认/覆盖经真实 host env 到 pack 消费者（直测 TS）', () => {
   it('没有 override 时 pack 继承池默认 round-robin', async () => {
     publishChannelUsage('round-robin')
     expect(process.env['DSH_XDPOOL_CHANNEL_USAGE']).toBeUndefined()
@@ -234,7 +210,7 @@ describe('#317 R2 池默认/覆盖经真实 host env 到 pack 消费者', () => 
   })
 })
 
-describe('#317 R2 真实 getAvailableAccount 的游标与策略语义', () => {
+describe('#317 R2 真实 TS getAvailableAccount 的游标与策略语义', () => {
   it('round-robin：重试排除刚刚用过的 a 后取 b，再下一次取 c（不是 c→b）', async () => {
     publishChannelUsage('round-robin')
     const harness = makeHarness('trae')

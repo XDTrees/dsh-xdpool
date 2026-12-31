@@ -282,7 +282,13 @@ function parseTimestamp(iso: string | null | undefined): number | null {
 
 function resolveAmounts(w: RawQuotaWindow): { total: number | null; used: number | null; remaining: number | null } {
   const total = typeof w.limit === 'number' && Number.isFinite(w.limit) && w.limit > 0 ? w.limit : null
-  if (total === null) return { total: null, used: null, remaining: null }
+  if (total === null) {
+    // Without a positive limit, `remaining` is an absolute remaining amount (not a percentage).
+    const absoluteRemaining = typeof w.remaining === 'number' && Number.isFinite(w.remaining) && w.remaining >= 0
+      ? w.remaining
+      : null
+    return { total: null, used: null, remaining: absoluteRemaining }
+  }
   let used: number | null = null
   if (typeof w.amount === 'number' && Number.isFinite(w.amount) && w.amount >= 0) {
     used = Math.min(total, w.amount)
@@ -468,14 +474,17 @@ export function buildChannelHierarchy(options: {
       let hasAny = false
       for (const w of authoritativeCreditWindows) {
         const node = buildPackageNode(w, classifyResourceUnit(w), 'summary', q.readAt ?? null, nowMs, horizonMs)
-        if (node.totalAmount !== null && node.usedAmount !== null && node.remainingAmount !== null) {
+        if (node.remainingAmount !== null) {
           hasAny = true
-          cTotal += node.totalAmount
-          cUsed += node.usedAmount
           cRem += node.remainingAmount
           cExp += node.expiringSoonAmount
           cPerm += node.permanentAmount
           cUnk += node.unknownExpiryAmount
+        }
+        if (node.totalAmount !== null && node.usedAmount !== null) {
+          hasAny = true
+          cTotal += node.totalAmount
+          cUsed += node.usedAmount
         }
       }
       if (hasAny) {
@@ -499,11 +508,14 @@ export function buildChannelHierarchy(options: {
       let includesEstimate = false
       for (const { w, unit } of tokenEntries) {
         const { total, used, remaining } = resolveAmounts(w)
-        if (total !== null && used !== null && remaining !== null) {
+        if (remaining !== null) {
+          hasAny = true
+          tRem += remaining
+        }
+        if (total !== null && used !== null) {
           hasAny = true
           tTotal += total
           tUsed += used
-          tRem += remaining
         }
         if (unit.estimated) includesEstimate = true
       }
@@ -519,11 +531,14 @@ export function buildChannelHierarchy(options: {
       let hasAny = false
       for (const { w } of requestEntries) {
         const { total, used, remaining } = resolveAmounts(w)
-        if (total !== null && used !== null && remaining !== null) {
+        if (remaining !== null) {
+          hasAny = true
+          qRem += remaining
+        }
+        if (total !== null && used !== null) {
           hasAny = true
           qTotal += total
           qUsed += used
-          qRem += remaining
         }
       }
       if (hasAny) requests = makeUnitTotals(qTotal, qUsed, qRem)
@@ -535,11 +550,14 @@ export function buildChannelHierarchy(options: {
       const group = otherGroups.get(unit.id)
         ?? { unit, total: 0, used: 0, remaining: 0, hasAny: false }
       const { total, used, remaining } = resolveAmounts(w)
-      if (total !== null && used !== null && remaining !== null) {
+      if (remaining !== null) {
+        group.hasAny = true
+        group.remaining += remaining
+      }
+      if (total !== null && used !== null) {
         group.hasAny = true
         group.total += total
         group.used += used
-        group.remaining += remaining
       }
       otherGroups.set(unit.id, group)
     }

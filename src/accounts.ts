@@ -16,6 +16,7 @@ import { readFile, readdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { regionOf, type WorkBuddyRegion } from './upstream.ts'
+import { isHandoffFrozenAccount } from './backend/handoff-freeze.ts'
 import {
   accountStorePath,
   isStateFile,
@@ -36,6 +37,28 @@ import {
   atRestKeyFor,
   type WorkBuddyEncryptedField,
 } from './at-rest.ts'
+import {
+  credentialIssuedAtMs,
+  credentialOwnerOf,
+  isPositiveRevocationError,
+  isReadOnlyCredentialOwner,
+  isRefreshNotSentError,
+  isRefreshUncertainError,
+  needsProactiveRefresh,
+  nextRefreshBackoff,
+  noteWorkBuddyReloginWindow,
+  PROACTIVE_SPACING_MAX_MS,
+  PROACTIVE_SPACING_MIN_MS,
+  refreshFailureReasonKey,
+  REFRESH_NOT_SENT_RETRY_DELAYS_MS,
+  type RefreshBackoffState,
+  WORKBUDDY_RISK_BLOCK_COOLDOWN_MS,
+} from './workbuddy-auth-policy.ts'
+import {
+  isWorkBuddyPoolBreakerOpen,
+  recordWorkBuddyPoolRevocation,
+  workBuddyPoolBreakerRemainingMs,
+} from './workbuddy-risk-circuit.ts'
 
 /** Minimal upstream surface the pool needs to refresh a token (no circular import). */
 export interface TokenRefresher {
@@ -57,7 +80,7 @@ export interface TokenRefresher {
  * — keeps working untouched; a client without it simply warms nothing.
  */
 export interface CreditReader {
-  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal): Promise<{
+  fetchCredits(credential: WorkBuddyCredential, signal?: AbortSignal, options?: { force?: boolean }): Promise<{
     total: number
     /** Absent (or undefined) when no one-off pack has a deadline. */
     nearestExpiryMs?: number | undefined
@@ -86,6 +109,8 @@ export interface ExpiryReading {
 
 /** Live auth file name the WorkBuddy desktop app writes. */
 export const WORKBUDDY_LIVE_FILENAME = 'workbuddy-desktop.info'
+/** Alternate live auth file name written by the WorkBuddy AI desktop build. */
+export const WORKBUDDY_AI_LIVE_FILENAME = 'workbuddy-desktop-ai.info'
 
 /** Snapshot files left behind by previous logins share this prefix. */
 
@@ -143,6 +168,13 @@ export interface WorkBuddyCredential {
   domain: string
   /** Where this credential came from, for diagnostics. */
   sourcePath: string
+  /**
+   * 凭据续期归属：`'plugin'` 表示本池独立扫码/OAuth 创建、允许按 5 天余量主动续期；
+   * 桌面 `.info` 或导入 JSON 未显式标 `plugin` 时默认只读。
+   */
+  owner?: 'plugin' | 'desktop' | 'import'
+  /** AT 寿命（秒），来自 `expiresIn` / `expiresInSec`，用于 `exp - expiresIn` 反演时间基准。 */
+  expiresInSec?: number
 }
 
 /**
@@ -204,6 +236,19 @@ export interface WorkBuddyAccount {
    * `0`/undefined means "not known to be dead".
    */
   credentialDeadUntilMs?: number
+  /**
+   * SHA-256 of the CURRENT refresh token whose refresh outcome was uncertain
+   * (post-send timeout/disconnect/5xx/redirect/incomplete reply). Blocks automatic
+   * replay across restarts until a different RT arrives.
+   */
+  uncertainRefreshDigest?: string
+  /** 进程内刷新退避链状态（重启自然清零；重登/新凭据/业务成功也会清零）。 */
+  refreshBackoff?: RefreshBackoffState | undefined
+  /** 本进程内最近一次续期成功的时间与所得 AT（用于“续完即 401”退避链识别）。 */
+  lastRenewedInSession?: { atMs: number; accessToken: string }
+  /** 30 分钟窗口内重登计数与风控提醒（仅后端计数与日志，不大改 UI）。 */
+  reloginRiskCount?: number
+  reloginRiskNotice?: string
 }
 
 /** Freeze the operation when it happens, before waiting for the store lock. */
@@ -226,20 +271,27 @@ export function defaultDesktopAuthDirs(
   home: string = homedir(),
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
+  const dotAuth = join(home, '.workbuddy', 'auth')
   if (platform === 'darwin') {
-    return [join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    return [dotAuth, join(home, 'Library', 'Application Support', 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
   }
   if (platform === 'win32') {
     const local = nonEmptyEnv(env['LOCALAPPDATA']) ?? join(home, 'AppData', 'Local')
     const roaming = nonEmptyEnv(env['APPDATA']) ?? join(home, 'AppData', 'Roaming')
     return [
+      dotAuth,
       join(local, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
       join(roaming, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
     ]
   }
   if (platform === 'linux') {
     const config = nonEmptyEnv(env['XDG_CONFIG_HOME']) ?? join(home, '.config')
-    return [join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth')]
+    const data = nonEmptyEnv(env['XDG_DATA_HOME']) ?? join(home, '.local', 'share')
+    return [
+      dotAuth,
+      join(config, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+      join(data, 'CodeBuddyExtension', 'Data', 'Public', 'auth'),
+    ]
   }
   return []
 }
@@ -384,11 +436,19 @@ export function parseWorkBuddyAuth(
   const uin = optionalString(identity['uin'])
   const uid = optionalString(identity['uid'])
   const enterpriseId = optionalString(identity['enterpriseId'])
+  const rawOwner = auth['owner'] ?? document['owner']
+  const owner = rawOwner === 'plugin' || rawOwner === 'desktop' || rawOwner === 'import' ? rawOwner : undefined
+  const rawExpiresIn = auth['expiresIn'] ?? auth['expiresInSec']
+  const expiresInSec = typeof rawExpiresIn === 'number' && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0
+    ? rawExpiresIn
+    : undefined
 
   return {
     accessToken,
     refreshToken: decryptableString(auth['refreshToken'], decrypt).value,
     expiresAtMs: typeof auth['expiresAt'] === 'number' ? expiryToMs(auth['expiresAt']) : 0,
+    ...owner === undefined ? {} : { owner },
+    ...expiresInSec === undefined ? {} : { expiresInSec },
     ...refreshExpiresAtMs === undefined ? {} : { refreshExpiresAtMs },
     ...lastRefreshAtMs === undefined ? {} : { lastRefreshAtMs },
     ...nickname === undefined ? {} : { nickname },
@@ -412,7 +472,8 @@ export function parseWorkBuddyAuth(
 function isLiveAuthFile(path: string): boolean {
   // 必须真的 stat：只认文件名会让一个被删掉的桌面端登录态继续霸占 compareFreshness
   // 的 rank 2，把更晚扫到的渠道凭据压住（issue #240）。
-  return basename(path) === WORKBUDDY_LIVE_FILENAME && existsSync(path)
+  const name = basename(path)
+  return (name === WORKBUDDY_LIVE_FILENAME || name === WORKBUDDY_AI_LIVE_FILENAME) && existsSync(path)
 }
 
 /**
@@ -1042,6 +1103,12 @@ export interface AccountPoolOptions {
    * tests opt in explicitly.
    */
   persistent?: boolean
+  /** Clock override for tests (backoff/margin/stagger decisions only; locks keep real time). */
+  now?: () => number
+  /** Retry delays after `RefreshNotSent` (max 3 retries); default [1000, 2000, 2000]. */
+  refreshRetryDelaysMs?: readonly number[]
+  /** Random source in [0,1) for 3–5 minute proactive renewal spacing (tests can pin it). */
+  proactiveSpacingRandom?: () => number
 }
 
 /**
@@ -1108,54 +1175,18 @@ export const EXPIRY_READING_TTL_MS = 3_600_000
 const EXPIRY_WARM_RETRY_MS = 60_000
 
 /**
- * Evidence that a REFRESH failure says NOTHING about the credential.
- *
- * A DNS blip, a timeout, a 429 or a 5xx must never mark an account dead: the
- * verdict recorded for those is durable (see `revokedRefreshSha256`), so a
- * hiccup would park a healthy account until the user signed in again.
- */
-const TRANSIENT_FAILURE_PATTERN = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket hang up|aborted|timeout|\bHTTP (?:429|5\d\d)\b/iu
-
-/**
  * Does a REFRESH failure prove the refresh token itself is gone?
  *
- * Deliberately narrow, and deliberately NOT built on `classifyUpstreamError`:
- * that classification is the CHAT-side reading (recoverable `session_dead` means
- * "refresh, then try another account"), and a durable verdict must not be a
- * restatement of it. It mirrors `signInGone()` in
- * `opencode-workbuddy-auth@0.2.81` (`:4507-4517`), the only place the reference
- * implementation records a sign-in as unrenewable:
+ * 按用户规格对齐「肯定式吊销措辞」判死（不按 Magpie `signInGone` 的裸 `invalid_grant`）：
+ * - `refresh token revoked` / `Session has been revoked`；
+ * - `revoked` 伴随 `12153` 或 `401`；
+ * - 真实上游会话失效报文 `offline user session not found`（12153 / 401 语境）。
  *
- *   - business code `12153` ("refresh token failed"), or
- *   - a body saying `invalid_grant`, or
- *   - HTTP 401 AND a body saying `refresh token revoked`.
- *
- * `invalid_token` is EXCLUDED on purpose. In 0.2.81 it is the ACCESS-token
- * signal — APISIX answers a refused token with `401` +
- * `WWW-Authenticate: error="invalid_token"` on chat and billing (plugin line 4491-4498),
- * measured on `www.workbuddy.ai` — and it is never how the refresh endpoint
- * reports a dead refresh token. Treating it as terminal would permanently park
- * an account whose access token had merely expired, which one refresh fixes.
- * A bare 401/403, a 5xx, a 429, a timeout and the network's own errors are not
- * verdicts either.
+ * 裸 `invalid_grant`、无吊销措辞的 `12153`、裸 401、`invalid_token`、5xx、429、网络/超时错误一律不算吊销。
  */
 function isRefreshTokenRevoked(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  if (TRANSIENT_FAILURE_PATTERN.test(message)) return false
-  const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
-  const businessCode = typeof record['businessCode'] === 'number' ? record['businessCode'] : undefined
-  const httpStatus = typeof record['httpStatus'] === 'number' ? record['httpStatus'] : undefined
-  // The business code is tested structurally first: `12153` is a field, and the
-  // formatted message carries only `msg`, which the gateway does not have to
-  // repeat the number in.
-  if (businessCode === 12153) return true
-  if (/invalid_grant/iu.test(message)) return true
-  if (httpStatus === 401 && /refresh token revoked/iu.test(message)) return true
-  // Fallbacks for errors that never went through `envelopeError` (a bare 401
-  // from a proxy, an error rebuilt from a log line).
-  if (/(?:^|\D)12153(?!\d)/u.test(message)) return true
-  const status = /\(http (\d{3})\)/u.exec(message)
-  return status?.[1] === '401' && /refresh token revoked/iu.test(message)
+  if (isRefreshUncertainError(error)) return false
+  return isPositiveRevocationError(error)
 }
 
 /**
@@ -1196,6 +1227,14 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
     && digest === refreshTokenDigest(entry.credential.refreshToken)
     ? digest
     : undefined
+  const uncertainDigest = typeof entry.uncertainRefreshDigest === 'string' && entry.uncertainRefreshDigest !== ''
+    ? entry.uncertainRefreshDigest
+    : undefined
+  const uncertainRefreshDigest = uncertainDigest !== undefined
+    && entry.credential.refreshToken !== ''
+    && uncertainDigest === refreshTokenDigest(entry.credential.refreshToken)
+    ? uncertainDigest
+    : undefined
   return {
     id: entry.id,
     label: entry.label,
@@ -1204,6 +1243,7 @@ function accountFromStored(entry: StoredAccount, now: number = Date.now()): Work
     modelCooldowns,
     ...(credentialDeadUntilMs > 0 ? { credentialDeadUntilMs } : {}),
     ...(revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256 }),
+    ...(uncertainRefreshDigest === undefined ? {} : { uncertainRefreshDigest }),
     rateLimitHits: 0,
   }
 }
@@ -1282,6 +1322,11 @@ export class WorkBuddyAccountPool {
   private readonly client: (TokenRefresher & Partial<CreditReader>) | undefined
   private readonly refreshMarginMs: number
   private readonly expiryReadingTtlMs: number
+  private readonly now: () => number
+  private readonly refreshRetryDelaysMs: readonly number[]
+  private readonly proactiveSpacingRandom: () => number
+  /** 下一次允许后台主动续期的时间槽（账号间 3–5 分钟随机错峰，进程内）。 */
+  private proactiveNextSlotMs = 0
   private accounts: WorkBuddyAccount[] = []
   /**
    * Ignored accounts, kept as full rows so their `accounts.json` record survives
@@ -1524,6 +1569,9 @@ export class WorkBuddyAccountPool {
     this.client = options.client
     this.refreshMarginMs = options.refreshMarginMs ?? 5 * 60 * 1000
     this.expiryReadingTtlMs = options.expiryReadingTtlMs ?? EXPIRY_READING_TTL_MS
+    this.now = options.now ?? (() => Date.now())
+    this.refreshRetryDelaysMs = options.refreshRetryDelaysMs ?? REFRESH_NOT_SENT_RETRY_DELAYS_MS
+    this.proactiveSpacingRandom = options.proactiveSpacingRandom ?? Math.random
     // Priority is the default: users pool their own accounts to spend one
     // before touching the next, not to split every request evenly.
     this.distribution = options.distribution ?? 'priority'
@@ -1715,6 +1763,7 @@ export class WorkBuddyAccountPool {
         delete cleared.modelCooldowns
         delete cleared.credentialDeadUntilMs
         delete cleared.revokedRefreshSha256
+        delete cleared.uncertainRefreshDigest
         return cleared
       }
       if (current.id !== change.id) return current
@@ -1985,13 +2034,25 @@ export class WorkBuddyAccountPool {
           const latest = accountFromStored(entry)
           if (anchor !== undefined && disk !== anchor && memory !== disk) {
             if (memory !== anchor) throw new Error(`Account store conflict for ${entry.id}; both versions preserved, no write performed`)
-            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
+            byId.set(entry.id, {
+              ...latest,
+              rateLimitHits: existing.rateLimitHits,
+              ...(existing.refreshBackoff === undefined ? {} : { refreshBackoff: existing.refreshBackoff }),
+            })
           } else if (anchor === undefined && isFresher(entry.credential, existing.credential, liveCredentials)) {
-            byId.set(entry.id, { ...latest, rateLimitHits: existing.rateLimitHits })
+            byId.set(entry.id, {
+              ...latest,
+              rateLimitHits: existing.rateLimitHits,
+              ...(existing.refreshBackoff === undefined ? {} : { refreshBackoff: existing.refreshBackoff }),
+            })
           } else {
             existing.cooldownUntilMs = latest.cooldownUntilMs
             existing.modelCooldowns = latest.modelCooldowns
-            if (memory === disk) existing.credentialDeadUntilMs = latest.credentialDeadUntilMs ?? 0
+            if (memory === disk) {
+              existing.credentialDeadUntilMs = latest.credentialDeadUntilMs ?? 0
+              if (latest.uncertainRefreshDigest === undefined) delete existing.uncertainRefreshDigest
+              else existing.uncertainRefreshDigest = latest.uncertainRefreshDigest
+            }
           }
           continue
         }
@@ -2062,7 +2123,12 @@ export class WorkBuddyAccountPool {
         }
         // A different refresh token makes any recorded revocation verdict stale;
         // leaving it would keep the freshly signed-in account parked.
-        if (signedInAgain) delete replaced.revokedRefreshSha256
+        if (signedInAgain) {
+          delete replaced.revokedRefreshSha256
+          delete replaced.uncertainRefreshDigest
+          delete replaced.refreshBackoff
+          delete replaced.lastRenewedInSession
+        }
         byId.set(id, replaced)
       }
     }
@@ -2153,7 +2219,9 @@ export class WorkBuddyAccountPool {
     this.expiryWarmInflight.add(account.id)
     this.expiryWarmAttemptAt.set(account.id, Date.now())
     try {
-      const credits = await client.fetchCredits(account.credential)
+      // Pool expiry warmer owns its own TTL: bypass short client-side settled cache
+      // (still shares an already in-flight request at the client layer).
+      const credits = await client.fetchCredits(account.credential, undefined, { force: true })
       // Deadline only: the balance is the reserve's business and this read was
       // not asked for by the user (S7).
       this.noteExpiryOnly(account.id, credits.nearestExpiryMs)
@@ -2230,6 +2298,27 @@ export class WorkBuddyAccountPool {
   }
 
   /**
+   * Eligible catalog-seed candidates for a region, in pool discovery order.
+   *
+   * Skips accounts that are switched off, Magpie-frozen, cooling down, marked
+   * credential-dead, refresh-revoked (including `revokedRefreshSha256` match on
+   * the current RT), or carrying an already-expired access token. Seed callers
+   * iterate this list so one failing account never blocks catalog failover.
+   */
+  catalogSeedCandidates(region: WorkBuddyRegion, now: number = Date.now()): WorkBuddyAccount[] {
+    return this.accounts.filter(account => {
+      if (regionOf(account.credential.domain) !== region) return false
+      if (this.disabledIds.has(account.id)) return false
+      if (isHandoffFrozenAccount(account.id)) return false
+      if (account.cooldownUntilMs > now) return false
+      if ((account.credentialDeadUntilMs ?? 0) > now || refreshRevoked(account)) return false
+      const expiresAtMs = account.credential.expiresAtMs
+      if (typeof expiresAtMs === 'number' && expiresAtMs > 0 && expiresAtMs <= now) return false
+      return true
+    })
+  }
+
+  /**
    * Accounts currently eligible to serve a request.
    *
    * With a `modelId`, an account is eligible when it is not account-wide cooled
@@ -2243,6 +2332,8 @@ export class WorkBuddyAccountPool {
       // Switched off on the card: never serves a request, but still listed so
       // the card can switch it back on.
       if (this.disabledIds.has(account.id)) return false
+      // Handed off to Magpie hosting: frozen locally for refresh/check-in/routing.
+      if (isHandoffFrozenAccount(account.id)) return false
       // Reserved credits: stop picking an account once its last known balance
       // reached the floor the user set for it. An account with no reading stays
       // in play (see creditBalances), so an unprobed pool is not stranded.
@@ -2364,6 +2455,7 @@ export class WorkBuddyAccountPool {
       // balance reached the floor the user reserved. Those must not be spent, so
       // they are absent from every band.
       if (this.disabledIds.has(account.id)) continue
+      if (isHandoffFrozenAccount(account.id)) continue
       const reserve = this.creditReserves.get(account.id)
       if (!reserveExempt?.has(account.id) && reserve !== undefined && reserve > 0) {
         const balance = this.creditBalances.get(account.id)
@@ -2713,17 +2805,26 @@ export class WorkBuddyAccountPool {
    * `conversationKey` is only consulted under `sticky`; other modes ignore it.
    */
   async acquire(modelId?: string, region?: WorkBuddyRegion, conversationKey?: string, reserveExempt?: ReadonlySet<string>): Promise<WorkBuddyAccount | undefined> {
+    // 池级短窗熔断只暂停 WB CN 池内派发，不影响手动管理或其他渠道/区域。
+    if (region === 'cn' && isWorkBuddyPoolBreakerOpen('cn', this.now())) return undefined
     if (this.accounts.length === 0) await this.scan()
     // One attempt per account: a token refresh can PROVE a credential revoked
     // (see ensureFresh), which marks that account dead and removes it from the
     // next `available()` call. Looping here means a request still lands on a
     // healthy account in that turn instead of failing over a dead one.
     const maxTries = this.accounts.length + 1
+    // 本次 acquire 内 ensureFresh 未通过的账号（如只读外部凭据过期/临期但未被判死）不再反复选中，让后续健康账号能被拿到。
+    const unfreshThisCall = new Set<string>()
     for (let attempt = 0; attempt < maxTries; attempt += 1) {
       let bands = this.rankedPool(Date.now(), modelId, region, reserveExempt)
       if (bands.ready.length === 0 && bands.limited.length === 0 && bands.resting.length === 0 && attempt === 0) {
         await this.scan()
         bands = this.rankedPool(Date.now(), modelId, region, reserveExempt)
+      }
+      if (unfreshThisCall.size > 0) {
+        const ready = bands.ready.filter(account => !unfreshThisCall.has(account.id))
+        if (ready.length === 0) return undefined
+        bands = { ...bands, ready }
       }
       /**
        * Fall through the bands, in order — but the fall-through is a STAGE, not a
@@ -2764,12 +2865,18 @@ export class WorkBuddyAccountPool {
       // ("try this first", not "only ever use this one").
       if (this.preferredAccountId !== undefined) {
         const preferred = bands.ready.find(account => account.id === this.preferredAccountId)
-        if (preferred !== undefined && await this.ensureFresh(preferred)) return preferred
+        if (preferred !== undefined) {
+          if (await this.ensureFresh(preferred)) return preferred
+          unfreshThisCall.add(preferred.id)
+        }
       }
 
       if (this.distribution === 'sticky') {
         const bound = this.affinityAccount(bands.ready, conversationKey)
-        if (bound !== undefined && await this.ensureFresh(bound)) return bound
+        if (bound !== undefined) {
+          if (await this.ensureFresh(bound)) return bound
+          unfreshThisCall.add(bound.id)
+        }
       }
 
       /**
@@ -2797,6 +2904,7 @@ export class WorkBuddyAccountPool {
         : undefined
       if (probe !== undefined && this.isStageEligible(probe, bands)) {
         if (await this.ensureFresh(probe)) return probe
+        unfreshThisCall.add(probe.id)
       }
 
       // Try each band as its own pool, in order.
@@ -2820,7 +2928,10 @@ export class WorkBuddyAccountPool {
         // still rotate before the request succeeds.
         if (account === undefined) continue
         const healthy = await this.ensureFresh(account)
-        if (!healthy) continue
+        if (!healthy) {
+          unfreshThisCall.add(account.id)
+          continue
+        }
         if (this.distribution === 'sticky' && conversationKey !== undefined && conversationKey !== '') {
           this.bindAffinity(conversationKey, account.id)
         }
@@ -2895,8 +3006,11 @@ export class WorkBuddyAccountPool {
    * not count as used for the account that was merely tried.
    */
   noteServed(accountId: string): void {
-    if (!this.accounts.some(account => account.id === accountId)) return
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return
     this.lastUsedAt.set(accountId, Date.now())
+    // 任意一次业务/查询成功立即清零刷新退避与“暂停自动续刷/需重登”标记。
+    account.refreshBackoff = undefined
   }
 
   /**
@@ -3137,9 +3251,90 @@ export class WorkBuddyAccountPool {
   /** Put an account back in rotation after its sign-in was proven good again. */
   clearCredentialDead(accountId: string): void {
     const account = this.accounts.find(item => item.id === accountId)
-    if (account === undefined || !account.credentialDeadUntilMs) return
+    if (account === undefined) return
+    account.refreshBackoff = undefined
+    if (!account.credentialDeadUntilMs) return
     account.credentialDeadUntilMs = 0
     this.persistCooldowns({ kind: 'credential', id: accountId, credential: account.credential, until: 0 })
+  }
+
+  /** 403 / 11140 风控隔离：独立 12h 冷却，不花 RT、不落 credentialDead/吊销标记、不当普通 401 连试。 */
+  penalizeRiskBlocked(accountId: string, durationMs: number = WORKBUDDY_RISK_BLOCK_COOLDOWN_MS): void {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return
+    const until = this.now() + durationMs
+    account.cooldownUntilMs = Math.max(account.cooldownUntilMs, until)
+    this.persistCooldowns({ kind: 'penalty', id: accountId, until })
+    const spanLabel = durationMs % 3_600_000 === 0 ? `${String(durationMs / 3_600_000)}h` : `${String(Math.round(durationMs / 60_000))} minute(s)`
+    this.logger?.warn(
+      `dsh-xdpool: ${account.label} hit WorkBuddy risk control (403/11140); isolating this account for `
+        + `${spanLabel} until ${new Date(until).toISOString()} `
+        + '(not treated as token expiry and no refresh token was spent).',
+    )
+  }
+
+  /** 后端重登计数：30 分钟内第 4 次起重登给出风控提醒（不写 UI，随卡片 adopt 响应带出 + warn 日志）。 */
+  noteAccountRelogin(accountId: string): { count: number; warning?: string } {
+    const outcome = noteWorkBuddyReloginWindow(accountId, this.now())
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account !== undefined) {
+      account.reloginRiskCount = outcome.count
+      if (outcome.warning !== undefined) account.reloginRiskNotice = outcome.warning
+    }
+    if (outcome.warning !== undefined) {
+      this.logger?.warn?.(`dsh-xdpool: [workbuddy relogin risk] account ${accountId.slice(0, 12)}… — ${outcome.warning}`)
+    }
+    return outcome
+  }
+
+  /** 该号当前是否原本健康（未冷却、未死标、RT 未吊销）：用于池级熔断只统计原本健康账号。 */
+  isAccountCredentialHealthy(accountId: string): boolean {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return false
+    const now = this.now()
+    return account.cooldownUntilMs <= now
+      && (account.credentialDeadUntilMs ?? 0) <= now
+      && !refreshRevoked(account)
+  }
+
+  /**
+   * 唯一写入持久吊销标记（`revokedRefreshSha256`）的方法。
+   * 只在肯定式吊销措辞确认后由刷新路径调用；保留 token 字段本身供重登覆盖，不清空 RT。
+   */
+  markRefreshTokenInvalid(accountId: string): void {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined || account.credential.refreshToken === '') return
+    account.revokedRefreshSha256 = refreshTokenDigest(account.credential.refreshToken)
+  }
+
+  /**
+   * 续完 AT 立刻吃到 401（肯定式 `invalid_token`）时调用：走与刷新失败相同的 1/2/4/8/16 分钟退避链。
+   * 返回 true 表示已记入退避（调用方随后调 refreshAccount 会被退避门 fail-closed 拦住，不会重复花 RT）。
+   */
+  notePostRenewalRefusal(accountId: string): boolean {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return false
+    const justRenewed = account.lastRenewedInSession !== undefined
+      && account.lastRenewedInSession.accessToken === account.credential.accessToken
+    const recentRefreshAt = account.credential.lastRefreshAtMs
+    const refreshedWithinTenMinutes = recentRefreshAt !== undefined
+      && this.now() - recentRefreshAt >= 0
+      && this.now() - recentRefreshAt < 10 * 60_000
+    if (!justRenewed && !refreshedWithinTenMinutes) return false
+    account.refreshBackoff = nextRefreshBackoff(account.refreshBackoff, 'post_renewal_401', this.now())
+    const backoff = account.refreshBackoff
+    this.logger?.warn?.(
+      backoff.paused
+        ? `dsh-xdpool: ${account.label} freshly renewed access token was refused 401 repeatedly; pausing automatic refresh (tokens kept)`
+        : `dsh-xdpool: ${account.label} freshly renewed access token was refused 401; backing off refresh `
+          + `for ${String(Math.round((backoff.nextAttemptAtMs - this.now()) / 1000))}s (same ${String(backoff.sameCount)}, total ${String(backoff.totalCount)})`,
+    )
+    return true
+  }
+
+  /** 供 shim 在池级熔断打开时给出准确暂停文案的剩余毫秒数。 */
+  poolBreakerRemainingMs(region: 'cn' | 'global' = 'cn'): number {
+    return region === 'cn' ? workBuddyPoolBreakerRemainingMs('cn', this.now()) : 0
   }
 
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
@@ -3275,10 +3470,23 @@ export class WorkBuddyAccountPool {
        * (`expiresAtMs <= 0`) is still probed: nothing proves it is stale.
        */
       const credential = account.credential
-      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= Date.now() + this.refreshMarginMs) {
+      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= this.now() + this.refreshMarginMs) {
         return { kind: 'externally-managed' }
       }
       return { kind: 'ok', credential: account.credential }
+    }
+    // 桌面端 / 来源不可信导入 JSON：自动路径默认只读（复用 externally-managed 语义），
+    // 只重读本地最新凭据，绝不主动花 RT、不落死标记。
+    if (isReadOnlyCredentialOwner(account.credential)) {
+      const current = account.credential
+      if (current.expiresAtMs <= 0 || current.expiresAtMs <= this.now() + this.refreshMarginMs) {
+        await this.adoptNewerFromSources(account)
+      }
+      const credential = account.credential
+      if (credential.expiresAtMs > 0 && credential.expiresAtMs <= this.now() + this.refreshMarginMs) {
+        return { kind: 'externally-managed' }
+      }
+      return { kind: 'ok', credential }
     }
     const outcome = await this.refreshOutcome(account)
     if (outcome === 'ok' || outcome === 'unpersisted') {
@@ -3288,38 +3496,60 @@ export class WorkBuddyAccountPool {
     return { kind: 'unavailable' }
   }
 
+  /**
+   * 自身续期余量判定（不改宿主 refreshLead，默认 5 分钟仍由 this.refreshMarginMs 承担）：
+   * `min(5 天, life * 25%)` 加下限 `2 * refreshLead` 并以半寿命封顶。
+   * 时间基准严格按 `lastRefreshAtMs → JWT iat → exp - expiresIn`（绝不读 mtime / createdAt）。
+   */
+  needsRefresh(credential: WorkBuddyCredential, now: number = this.now()): boolean {
+    return needsProactiveRefresh(credential, this.refreshMarginMs, now)
+  }
+
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private async ensureFresh(account: WorkBuddyAccount, force = false): Promise<boolean> {
+    if (!force && isReadOnlyCredentialOwner(account.credential)) {
+      if (account.credential.expiresAtMs <= 0 || account.credential.expiresAtMs <= this.now() + this.refreshMarginMs) {
+        await this.adoptNewerFromSources(account)
+      }
+      return account.credential.expiresAtMs <= 0 || account.credential.expiresAtMs > this.now() + this.refreshMarginMs
+    }
     return await this.refreshOutcome(account, force) === 'ok'
   }
 
   private async refreshOutcome(account: WorkBuddyAccount, force = false): Promise<RefreshOutcome> {
-    /**
-     * A rotation that never reached the store owns the next attempt.
-     *
-     * Refreshing again here would spend a token while the previous one is still
-     * unrecorded; only the write is outstanding, so retry that. A pending entry
-     * whose `next` is no longer what memory holds describes a credential nothing
-     * uses any more (a fresh sign-in replaced it) and is simply dropped.
-     */
+    // Handed-off accounts are frozen locally: skip credential refresh (treated as deferred,
+    // never as credential death and never revoked upstream).
+    if (isHandoffFrozenAccount(account.id)) return 'deferred'
+    // 非 force 路径下桌面/导入只读凭据绝不花 RT：只在临期/过期时重读本地来源，其余直接沿用有效 AT。
+    if (!force && isReadOnlyCredentialOwner(account.credential)) {
+      if (account.credential.expiresAtMs <= 0 || account.credential.expiresAtMs <= this.now() + this.refreshMarginMs) {
+        await this.adoptNewerFromSources(account)
+      }
+      return account.credential.expiresAtMs <= 0 || account.credential.expiresAtMs > this.now() + this.refreshMarginMs
+        ? 'ok'
+        : 'revoked'
+    }
     const pending = this.pendingPersistence.get(account.id)
     if (pending !== undefined) {
       if (account.credential === pending.next) return await this.flushPendingPersistence(account, pending)
       this.pendingPersistence.delete(account.id)
     }
     if (this.client === undefined) return 'ok'
+    // 结果未知的旧 RT：即使 force 也禁止重放（防二次旋转吊销），旧 AT 未过期就继续沿用。
+    if (this.hasUncertainCurrentRefreshToken(account)) {
+      this.logger?.info?.(
+        `dsh-xdpool: ${account.label} refresh outcome is uncertain for the current refresh token; `
+          + 'not replaying it automatically and keeping existing token until a newer credential arrives',
+      )
+      return 'ok'
+    }
     const credential = account.credential
-    const expiring = credential.expiresAtMs <= 0 || credential.expiresAtMs <= Date.now() + this.refreshMarginMs
-    if (!expiring && !force) return 'ok'
-    /**
-     * A revoked refresh token is never spent again — not after a restart, not
-     * after the 30-minute dead mark lapses.
-     *
-     * Replaying one is what the upstream reads as a stolen session: the plugin
-     * this path is modelled on records a whole sign-in chain revoked that way
-     * (`plugins#2156`, 12153 on five accounts at once). The mark is a digest of
-     * the token, so a new sign-in clears it by carrying a different one.
-     */
+    if (!force) {
+      const due = isChannelPackSource(credential.sourcePath)
+        ? credential.expiresAtMs <= 0 || credential.expiresAtMs <= this.now() + this.refreshMarginMs
+        : this.needsRefresh(credential, this.now())
+      if (!due) return 'ok'
+    }
     if (refreshRevoked(account)) {
       this.penalizeCredentialDead(account.id)
       this.logger?.warn?.(
@@ -3327,6 +3557,14 @@ export class WorkBuddyAccountPool {
           + 'sign in again to replace it',
       )
       return 'revoked'
+    }
+    // 后台主动续期（非 force 且 AT 尚未过期）错峰 3–5 分钟随机化、防扎堆：
+    // 尚未到下一个错峰时间槽时直接沿用仍然有效的旧 AT，不阻塞前台请求。
+    if (!force && credential.expiresAtMs > this.now()) {
+      if (this.proactiveNextSlotMs > this.now()) return 'ok'
+      const spread = PROACTIVE_SPACING_MIN_MS
+        + Math.floor(this.proactiveSpacingRandom() * (PROACTIVE_SPACING_MAX_MS - PROACTIVE_SPACING_MIN_MS))
+      this.proactiveNextSlotMs = this.now() + Math.max(PROACTIVE_SPACING_MIN_MS, spread)
     }
     const existing = this.refreshInflight.get(account.id)
     if (existing !== undefined) return await existing
@@ -3341,25 +3579,21 @@ export class WorkBuddyAccountPool {
 
   /**
    * Spend one refresh token, serialized against every other process doing the same.
-   *
-   * The in-process single-flight above covers concurrent requests; this covers
-   * the OTHER refreshers on the machine — most of all the channel pack's own
-   * 30-minute `refreshAll`, which holds the same credentials for accounts it
-   * signed in. Rotating twice is not a slow path, it is a destructive one.
-   *
-   * Inside the lease the store is read again: if another process already spent
-   * this token and saved the answer, that answer is adopted and no request goes
-   * out. A lease that cannot be taken is `deferred` — nothing was spent and
-   * nothing is known, so the caller must not read it as a renewal, and must not
-   * try again on its own.
+   * 租约内先重读 store 与源文件最新凭据（发现更新则采用并弃刷），拿不到锁 fail-closed 返回 deferred。
    */
   private async refreshUnderLease(account: WorkBuddyAccount): Promise<RefreshOutcome> {
-    if (!this.persistent || account.credential.refreshToken === '') return await this.spendRefresh(account)
+    if (!this.persistent || account.credential.refreshToken === '') {
+      if (account.credential.refreshToken !== '' && await this.adoptNewerFromSources(account)) return 'ok'
+      return await this.spendRefresh(account)
+    }
     try {
       return await withRefreshLease(this.storePath, async () => {
         const stored = await loadStoredAccounts(this.storePath, message => { this.logger?.warn?.(message) })
         if (this.adoptStoredRotation(account, stored)) return 'ok'
+        this.adoptStoredUncertainFlag(account, stored)
         if (refreshRevoked(account)) return 'revoked'
+        // 重读磁盘 store + 源文件（含 RT 未变但 AT/iat 已更新的外部续期）：发现更新直接换值并放弃本次刷新。
+        if (await this.adoptNewerFromSources(account)) return 'ok'
         return await this.spendRefresh(account)
       })
     } catch (error: unknown) {
@@ -3372,92 +3606,197 @@ export class WorkBuddyAccountPool {
     }
   }
 
-  /**
-   * Take another process's rotation instead of spending the one we hold.
-   *
-   * Two things count as "already handled": the store row carries a credential
-   * issued later than ours (adopt it), or it records the very token we hold as
-   * revoked (adopt the verdict, so the caller stops asking).
-   */
+  /** 磁盘/store 凭证是否比内存当前凭证更新（比较 AT/RT 差异 + 签发基准或 expiresAt，绝不读 mtime/createdAt）。 */
+  private isNewerCredentialCandidate(candidate: WorkBuddyCredential, current: WorkBuddyCredential): boolean {
+    if (candidate.refreshToken === '') return false
+    if (candidate.accessToken === current.accessToken && candidate.refreshToken === current.refreshToken) return false
+    const candIssued = credentialIssuedAtMs(candidate)
+    const curIssued = credentialIssuedAtMs(current)
+    if (candIssued !== undefined && curIssued !== undefined && candIssued !== curIssued) return candIssued > curIssued
+    if (candidate.refreshToken !== current.refreshToken && issuedLater(candidate, current)) return true
+    if (candidate.accessToken !== current.accessToken && issuedLater(candidate, current)) return true
+    return false
+  }
+
+  private adoptLocalCredential(account: WorkBuddyAccount, candidate: WorkBuddyCredential): void {
+    const rtChanged = candidate.refreshToken !== account.credential.refreshToken
+    account.credential = candidate
+    // 外部更新的 AT 已被采用，旧的结果未知标记不再对应本地现状（RT 换了更一并清）。
+    delete account.uncertainRefreshDigest
+    if (rtChanged) delete account.revokedRefreshSha256
+    account.refreshBackoff = undefined
+    delete account.lastRenewedInSession
+  }
+
+  /** 只读重读源文件（不回写原文件），若发现更新凭据则采用。 */
+  private async adoptNewerFromSourceFile(account: WorkBuddyAccount): Promise<boolean> {
+    const sourcePath = account.credential.sourcePath
+    if (sourcePath === '' || sourcePath.startsWith('channel-pack:')) return false
+    let candidate = await readCredential(sourcePath)
+    const base = basename(sourcePath)
+    if (base.startsWith('workbuddy-desktop') && base !== 'workbuddy-desktop.info') {
+      const live = await readCredential(join(dirname(sourcePath), 'workbuddy-desktop.info'))
+      if (live !== undefined && (candidate === undefined || this.isNewerCredentialCandidate(live, candidate))) {
+        candidate = live
+      }
+    }
+    if (candidate === undefined || !this.isNewerCredentialCandidate(candidate, account.credential)) return false
+    this.adoptLocalCredential(account, candidate)
+    this.logger?.info?.(`dsh-xdpool: ${account.label} adopted a newer credential from its local source file; skipping refresh`)
+    return true
+  }
+
+  /** 重读本地持久化存储（及源文件）最新凭据：有更新则换入内存并返回 true（不花 RT、不写源文件）。 */
+  private async adoptNewerFromSources(account: WorkBuddyAccount): Promise<boolean> {
+    const beforeAt = account.credential.accessToken
+    const candidates: WorkBuddyCredential[] = []
+    try {
+      const stored = await loadStoredAccounts(this.storePath, message => { this.logger?.warn?.(message) })
+      const row = stored.find(entry => entry.id === account.id)
+      // 带自身 RT 吊销摘要的 store 行不是可采用的「更新好凭据」，交由租约/落盘裁决流程处理。
+      const rowDigest = row?.revokedRefreshSha256
+      const rowRevoked = typeof rowDigest === 'string' && rowDigest !== ''
+        && rowDigest === refreshTokenDigest(row!.credential.refreshToken)
+      if (row !== undefined && !rowRevoked && row.credential.accessToken !== beforeAt
+        && this.isNewerCredentialCandidate(row.credential, account.credential)) {
+        candidates.push(row.credential)
+      }
+    } catch {
+      // store 不可读不阻断源文件重读；拿不到可靠最新凭据时保持旧 AT（fail-closed）。
+    }
+    if (account.credential.sourcePath !== '' && !account.credential.sourcePath.startsWith('channel-pack:')) {
+      const fromFile = await readCredential(account.credential.sourcePath)
+      if (fromFile !== undefined && fromFile.accessToken !== beforeAt
+        && this.isNewerCredentialCandidate(fromFile, account.credential)) {
+        candidates.push(fromFile)
+      }
+    }
+    candidates.sort((a, b) => (issuedLater(a, b) ? -1 : issuedLater(b, a) ? 1 : 0))
+    for (const candidate of candidates) {
+      if (this.isNewerCredentialCandidate(candidate, account.credential)) {
+        this.adoptLocalCredential(account, candidate)
+        return true
+      }
+    }
+    return account.credential.accessToken !== beforeAt
+  }
+
+  /** bare 401 专用公开入口：仅重读本地持久化存储/源文件换新 AT，不花 RT、不标死。 */
+  async adoptNewerStoredCredential(accountId: string): Promise<boolean> {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return false
+    const beforeAt = account.credential.accessToken
+    await this.adoptNewerFromSources(account)
+    return account.credential.accessToken !== beforeAt
+  }
+
+  private hasUncertainCurrentRefreshToken(account: WorkBuddyAccount): boolean {
+    const digest = account.uncertainRefreshDigest
+    if (digest === undefined || digest === '' || account.credential.refreshToken === '') return false
+    return digest === refreshTokenDigest(account.credential.refreshToken)
+  }
+
+  private adoptStoredUncertainFlag(account: WorkBuddyAccount, stored: readonly StoredAccount[]): void {
+    const row = stored.find(entry => entry.id === account.id)
+    const digest = row?.uncertainRefreshDigest
+    if (row === undefined || digest === undefined || digest === '') return
+    if (row.credential.refreshToken !== account.credential.refreshToken) return
+    if (digest !== refreshTokenDigest(row.credential.refreshToken)) return
+    account.uncertainRefreshDigest = digest
+  }
+
   private adoptStoredRotation(account: WorkBuddyAccount, stored: readonly StoredAccount[]): boolean {
     const row = stored.find(entry => entry.id === account.id)
     if (row === undefined) return false
     const digest = row.revokedRefreshSha256
     if (typeof digest === 'string' && digest !== '' && digest === refreshTokenDigest(row.credential.refreshToken)) {
-      // Only a verdict about the token WE hold is worth taking; a digest filed
-      // against an older one says nothing about this credential.
       if (row.credential.refreshToken === account.credential.refreshToken) account.revokedRefreshSha256 = digest
       return false
     }
     if (row.credential.refreshToken === account.credential.refreshToken) return false
-    if (!issuedLater(row.credential, account.credential)) return false
+    if (!issuedLater(row.credential, account.credential) && !this.isNewerCredentialCandidate(row.credential, account.credential)) return false
     account.credential = row.credential
     delete account.revokedRefreshSha256
+    delete account.uncertainRefreshDigest
+    account.refreshBackoff = undefined
     this.logger?.info?.(`dsh-xdpool: ${account.label} was already refreshed elsewhere; reusing the stored token`)
     return true
   }
 
-  /** The upstream round trip itself, plus the two durable outcomes it can have. */
+  /** The upstream round trip itself, plus durable verdict / uncertain / backoff outcomes. */
   private async spendRefresh(account: WorkBuddyAccount): Promise<RefreshOutcome> {
     const credential = account.credential
     if (credential.refreshToken === '') {
-      // Nothing to refresh with; only worth failing if already expired.
-      if (credential.expiresAtMs > Date.now() + 30_000) return 'ok'
+      if (credential.expiresAtMs > this.now() + 30_000) return 'ok'
       this.logger?.warn(`dsh-xdpool: ${account.label} token expired with no refresh token; sign in again`)
       this.penalizeCredentialDead(account.id)
       return 'revoked'
     }
+    if (this.hasUncertainCurrentRefreshToken(account)) {
+      this.logger?.warn?.(
+        `dsh-xdpool: ${account.label} refresh skipped — current refresh token has an uncertain prior outcome `
+          + '(not replayed until newer credentials or re-login arrive)',
+      )
+      return 'ok'
+    }
+    const backoff = account.refreshBackoff
+    if (backoff !== undefined && (backoff.paused || backoff.nextAttemptAtMs > this.now())) {
+      if (backoff.paused) {
+        this.logger?.warn?.(
+          `dsh-xdpool: ${account.label} automatic token refresh is paused after repeated transient failures `
+            + `(same reason ${String(backoff.sameCount)}, total ${String(backoff.totalCount)}); refresh token kept until re-login or restart`,
+        )
+      }
+      return 'ok'
+    }
+
+    const wasHealthy = this.isAccountCredentialHealthy(account.id)
     const hadDeadMark = (account.credentialDeadUntilMs ?? 0) > 0
     try {
-      const outcome = await this.client!.refreshToken(credential)
+      let outcome: Awaited<ReturnType<TokenRefresher['refreshToken']>> | undefined
+      // 发送前失败（RefreshNotSent：DNS/TLS/建连失败）允许 1s/2s 最多重试 3 次；其余失败立即交给分类处理。
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          outcome = await this.client!.refreshToken(credential)
+          break
+        } catch (error: unknown) {
+          if (isRefreshNotSentError(error) && attempt < 3 && attempt < this.refreshRetryDelaysMs.length) {
+            const delayMs = Math.max(0, this.refreshRetryDelaysMs[attempt]!)
+            if (delayMs > 0) await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+            continue
+          }
+          throw error
+        }
+      }
+      if (outcome === undefined) return 'ok'
       const next: WorkBuddyCredential = {
         ...credential,
         accessToken: outcome.accessToken,
         ...outcome.refreshToken === undefined ? {} : { refreshToken: outcome.refreshToken },
         expiresAtMs: outcome.expiresInSec !== undefined
-          ? Date.now() + outcome.expiresInSec * 1000
+          ? this.now() + outcome.expiresInSec * 1000
           : credential.expiresAtMs,
-        /**
-         * Stamped here rather than read from the document: `lastRefreshAtMs` is
-         * what `compareFreshness` orders same-source credentials by, and a
-         * refreshed copy that kept its ORIGINAL issue time loses every rescan
-         * tie to the older snapshot the store is seeded from.
-         */
-        lastRefreshAtMs: Date.now(),
+        ...outcome.expiresInSec === undefined ? {} : { expiresInSec: outcome.expiresInSec },
+        lastRefreshAtMs: this.now(),
         ...outcome.domain === undefined || outcome.domain === '' ? {} : { domain: outcome.domain },
       }
       account.credential = next
-      // The rejection belonged to the login that was just replaced.
       account.credentialDeadUntilMs = 0
       delete account.revokedRefreshSha256
-      // The anchor moves only once the write lands; a failed write must leave
-      // the scan's conflict detector believing the store still holds the old row.
+      delete account.uncertainRefreshDigest
+      account.refreshBackoff = undefined
+      account.lastRenewedInSession = { atMs: this.now(), accessToken: next.accessToken }
       const persisted = await this.persistAccountRow(account, credential, hadDeadMark)
       if (persisted.kind === 'adopted') {
-        /**
-         * Another process rotated the same account while this refresh was in
-         * flight, and the store still holds ITS token. Keeping the one just
-         * minted here would leave memory and disk serving two different
-         * credentials, and the next request would spend a token the store has
-         * already moved past.
-         */
         account.credential = persisted.credential
         delete account.revokedRefreshSha256
+        delete account.uncertainRefreshDigest
         this.logger?.info?.(
           `dsh-xdpool: ${account.label} adopted the newer token another process saved; discarding this rotation`,
         )
         return 'ok'
       }
       if (persisted.kind === 'failed') {
-        /**
-         * The rotation happened upstream but the store never recorded it.
-         *
-         * Falling back to the OLD token is not an option: the upstream has just
-         * retired it, so the next request would fail and the fresh token would be
-         * wasted. Keep the new one in memory, remember that it is not on disk, and
-         * make every later refresh entry retry the write instead of spending a
-         * second token.
-         */
         this.pendingPersistence.set(account.id, { previous: credential, next: account.credential })
         this.logger?.warn?.(
           `dsh-xdpool: ${account.label} rotated its token but the store refused the write; `
@@ -3470,18 +3809,10 @@ export class WorkBuddyAccountPool {
       return 'ok'
     } catch (error: unknown) {
       if (isRefreshTokenRevoked(error)) {
-        /**
-         * The upstream said the refresh token itself is gone
-         * (`invalid_grant: Offline user session not found`). The stored expiry is
-         * meaningless here — it stays in the future for a revoked token — so the
-         * verdict is recorded durably, bound to the token it is about.
-         */
-        account.revokedRefreshSha256 = refreshTokenDigest(credential.refreshToken)
-        const until = Date.now() + this.credentialDeadCooldownMs
-        account.credentialDeadUntilMs = Math.max(account.credentialDeadUntilMs ?? 0, until)
+        // 仅肯定式吊销措辞落持久吊销标记；保留 RT 供重登覆盖，停止路由。
+        this.markRefreshTokenInvalid(account.id)
         const persisted = await this.persistAccountRow(account, credential)
         if (persisted.kind === 'adopted') {
-          // The verdict is about a token the store has already replaced.
           account.credential = persisted.credential
           account.credentialDeadUntilMs = 0
           delete account.revokedRefreshSha256
@@ -3490,19 +3821,59 @@ export class WorkBuddyAccountPool {
           )
           return 'ok'
         }
-        // A failed write is not a reason to keep using the token: the upstream
-        // itself said it is gone. `revoked` stays the answer; the durable mark
-        // simply falls back to the memory-only state this process already holds.
+        if (regionOf(credential.domain) === 'cn' && wasHealthy) {
+          recordWorkBuddyPoolRevocation({
+            region: 'cn',
+            accountKey: account.id,
+            nowMs: this.now(),
+            warn: message => { this.logger?.warn?.(message) },
+          })
+        }
         this.logger?.warn?.(
-          `dsh-xdpool: ${account.label} refresh token was revoked upstream; sign in again to restore it`,
-          error,
+          `dsh-xdpool: ${account.label} refresh token was explicitly revoked upstream (affirmative revocation wording); `
+            + 'persisted revocation digest and stopped routing it until a new sign-in',
         )
         return 'revoked'
       }
-      if (credential.expiresAtMs > Date.now() + 30_000) {
-        this.logger?.warn?.(`dsh-xdpool: token refresh failed but token still valid for ${account.label}`, error)
+
+      if (isRefreshUncertainError(error)) {
+        // 发送后结果未知：持久化旧 RT 摘要，禁止跨重启自动重放；旧 AT 未过期继续用。
+        account.uncertainRefreshDigest = refreshTokenDigest(credential.refreshToken)
+        const persisted = await this.persistAccountRow(account, credential)
+        if (persisted.kind === 'adopted') {
+          account.credential = persisted.credential
+          delete account.uncertainRefreshDigest
+          this.logger?.info?.(
+            `dsh-xdpool: ${account.label} was renewed by another process during an uncertain refresh; adopted the newer token`,
+          )
+          return 'ok'
+        }
+        this.logger?.warn?.(
+          `dsh-xdpool: ${account.label} token refresh outcome uncertain after send; recorded refresh-token digest `
+            + 'to prevent replay across restarts and will keep using the current access token while unexpired',
+        )
+        return 'ok'
+      }
+
+      // 裸 invalid_grant、无吊销措辞的 12153、429、其它临时失败、HTML 401 等：只进退避链，永不落持久吊销/死标。
+      account.refreshBackoff = nextRefreshBackoff(account.refreshBackoff, refreshFailureReasonKey(error), this.now())
+      const currentBackoff = account.refreshBackoff
+      const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+      const httpStatus = typeof record['httpStatus'] === 'number' ? record['httpStatus'] : undefined
+      const businessCode = typeof record['businessCode'] === 'number' ? record['businessCode'] : undefined
+      if (currentBackoff.paused) {
+        this.logger?.warn?.(
+          `dsh-xdpool: ${account.label} automatic refresh paused after repeated temporary refusals `
+            + `(same ${String(currentBackoff.sameCount)}, total ${String(currentBackoff.totalCount)}, `
+            + `http ${String(httpStatus ?? 0)}${businessCode !== undefined ? ` code ${String(businessCode)}` : ''}); `
+            + 'refresh token kept and never marked revoked until re-login or restart',
+        )
       } else {
-        this.logger?.error?.(`dsh-xdpool: token refresh failed and token expired for ${account.label}`, error)
+        this.logger?.warn?.(
+          `dsh-xdpool: token refresh temporarily refused for ${account.label} (http ${String(httpStatus ?? 0)}, `
+            + `code ${businessCode ?? 'n/a'}); backing off ${String(Math.round((currentBackoff.nextAttemptAtMs - this.now()) / 1000))}s `
+            + `(same ${String(currentBackoff.sameCount)}, total ${String(currentBackoff.totalCount)}), refresh token kept`,
+        )
       }
       return 'ok'
     }
@@ -3568,6 +3939,7 @@ export class WorkBuddyAccountPool {
       || next.refreshToken !== previous.refreshToken
       || next.expiresAtMs !== previous.expiresAtMs
       || account.revokedRefreshSha256 !== undefined
+      || account.uncertainRefreshDigest !== undefined
     if (!changed) return { kind: 'persisted' }
     let adopted: WorkBuddyCredential | undefined
     try {
@@ -3579,7 +3951,7 @@ export class WorkBuddyAccountPool {
           adopted = row.credential
           return
         }
-        const merged = row === undefined
+        const merged: StoredAccount[] = row === undefined
           ? [...stored, {
             id: account.id,
             label: account.label,
@@ -3587,6 +3959,7 @@ export class WorkBuddyAccountPool {
             savedAtMs: Date.now(),
             credentialDeadUntilMs: account.credentialDeadUntilMs ?? 0,
             ...account.revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256: account.revokedRefreshSha256 },
+            uncertainRefreshDigest: account.uncertainRefreshDigest,
           }]
           : stored.map(entry => entry.id === account.id
             ? {
@@ -3595,6 +3968,7 @@ export class WorkBuddyAccountPool {
               credential: next,
               credentialDeadUntilMs: account.credentialDeadUntilMs ?? 0,
               ...account.revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256: account.revokedRefreshSha256 },
+              uncertainRefreshDigest: account.uncertainRefreshDigest,
             }
             : entry)
         await saveStoredAccounts(this.storePath, merged)
@@ -3693,6 +4067,8 @@ export class WorkBuddyAccountPool {
       // Same reasoning for a revoked refresh token: this is the one gesture that
       // is allowed to make the pool spend one more of them.
       delete account.revokedRefreshSha256
+      delete account.uncertainRefreshDigest
+      delete account.refreshBackoff
     }
     this.persistCooldowns({ kind: 'reset', ids: new Set(this.accounts.map(account => account.id)) })
   }

@@ -76,18 +76,18 @@ describe('A. a failed catalog fetch is retried', () => {
   })
 
   it('keeps retrying up to the ladder, then throws the last error', async () => {
-    let attempts = 0
+    let v2Attempts = 0
     const client = new WorkBuddyUpstreamClient({
       catalogRetryBackoffMs: [0, 0],
-      fetchImpl: (async () => {
-        attempts += 1
+      fetchImpl: (async (url: unknown) => {
+        if (String(url).includes('/v2/enterprises/personal/models')) v2Attempts += 1
         throw new TypeError('fetch failed')
       }) as unknown as typeof fetch,
     })
 
     await expect(client.fetchModels(credential())).rejects.toThrow('fetch failed')
-    // 1 initial + the 2 configured retries.
-    expect(attempts).toBe(3)
+    // 1 initial + the 2 configured retries (each attempt tries /v3 then falls back to /v2).
+    expect(v2Attempts).toBe(3)
   })
 
   it('does not retry a request the caller aborted', async () => {
@@ -115,7 +115,8 @@ describe('A. a failed catalog fetch is retried', () => {
       catalogRetryBackoffMs: [0],
       fetchImpl: (async () => {
         attempts += 1
-        if (attempts === 1) throw new TypeError('fetch failed')
+        // Both /v3 and /v2 fail in attempt 1, so the outer ladder retries once.
+        if (attempts <= 2) throw new TypeError('fetch failed')
         return new Response(okBody(['glm-5.3']), { status: 200 })
       }) as unknown as typeof fetch,
     })
@@ -127,43 +128,38 @@ describe('A. a failed catalog fetch is retried', () => {
   })
 
   it('an empty ladder means a single attempt', async () => {
-    let attempts = 0
+    let v2Attempts = 0
     const client = new WorkBuddyUpstreamClient({
       catalogRetryBackoffMs: [],
-      fetchImpl: (async () => {
-        attempts += 1
+      fetchImpl: (async (url: unknown) => {
+        if (String(url).includes('/v2/enterprises/personal/models')) v2Attempts += 1
         throw new TypeError('fetch failed')
       }) as unknown as typeof fetch,
     })
     await expect(client.fetchModels(credential())).rejects.toThrow()
-    expect(attempts).toBe(1)
+    expect(v2Attempts).toBe(1)
   })
 
   it('honours a non-zero backoff before retrying', async () => {
     // The ladder must actually be WAITED, not skipped: a retry that fires
     // immediately would hammer a gateway that just rejected us.
-    //
-    // Scope note: this does NOT guard the unref'd-timer hang that the first
-    // implementation had (a retry that never resumed because the event loop had
-    // nothing else keeping it alive). Inside a test runner there are other live
-    // handles, so the bug is invisible here — it only bit the real startup path
-    // and was caught by the end-to-end run, not by a unit test. Asserting the
-    // elapsed time is the closest a unit test gets, and it is still worth
-    // having: it fails if the ladder is ever collapsed to zero.
-    let attempts = 0
+    let calls = 0
+    let v2Attempts = 0
     const started = Date.now()
     const client = new WorkBuddyUpstreamClient({
       catalogRetryBackoffMs: [40],
-      fetchImpl: (async () => {
-        attempts += 1
-        if (attempts === 1) throw new TypeError('fetch failed')
+      fetchImpl: (async (url: unknown) => {
+        calls += 1
+        const href = String(url)
+        if (href.includes('/v2/enterprises/personal/models')) v2Attempts += 1
+        if (href.endsWith('/v3/config') || v2Attempts === 1) throw new TypeError('fetch failed')
         return new Response(okBody(['glm-5.3']), { status: 200 })
       }) as unknown as typeof fetch,
     })
 
     const models = await client.fetchModels(credential())
     const elapsed = Date.now() - started
-    expect(attempts).toBe(2)
+    expect(v2Attempts).toBe(2)
     expect(models.map(m => m.id)).toEqual(['glm-5.3'])
     expect(elapsed).toBeGreaterThanOrEqual(30)
   })

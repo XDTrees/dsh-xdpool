@@ -46,9 +46,11 @@ import { ReadableStream } from 'node:stream/web'
 import {
   AggregateError,
   classifyUpstream,
+  extractSseEvents,
   readSseHead,
   retryAfterMs,
   sniffBodyShape,
+  type SseEvent,
 } from './aggregate.ts'
 import {
   FINGERPRINT_TOOLS,
@@ -281,10 +283,8 @@ export function requestIdFor(sessionId: string, turnSeed: string | undefined): s
   return REQUEST_RE.test(id) ? id : mintRequestId()
 }
 
-/** Strip a trailing "(level)" thinking suffix so lookups hit the base id. */
-export function baseModelId(model: string): string {
-  return model.replace(/\([^()]+\)\s*$/u, '').trim()
-}
+import { baseModelId } from './shared/base-model-id.ts'
+export { baseModelId }
 
 /** `muse-spark` answers on the Responses wire whatever the exact suffix is. */
 function isMuseSpark(modelId: string): boolean {
@@ -900,11 +900,11 @@ export async function postFreeStreamed(
   }
   if (response.body === null) throw new AggregateError('server', 'the free lane returned no body', response.status)
 
-  let events: string[]
+  let events: { event: string; data: string }[]
   let raw = ''
   const head = await readSseHead(response.body, signal ?? new AbortController().signal, timeoutMs)
   if (head.shape === 'sse') {
-    events = head.payloads
+    events = head.events
   } else {
     if (head.shape === 'empty') throw new AggregateError('server', 'the free lane returned no body', response.status)
     raw = head.text
@@ -927,7 +927,13 @@ export async function postFreeStreamed(
   const result: FreeTurnResult = { status: response.status }
   let finish: string | undefined
   let usage: Record<string, unknown> | undefined
-  for (const event of events) {
+  for (const item of events) {
+    const event = item.data
+    if (item.event === 'error') {
+      // An explicit SSE `event: error` frame is a refusal even if its payload
+      // shape is unfamiliar: never fold it into the turn as an ordinary delta.
+      throw withSessionQuotaHint(withFreeTierHint(response.status, event, retryAfter), retryAfter)
+    }
     let decoded: unknown
     try {
       decoded = JSON.parse(event) as unknown
@@ -974,16 +980,12 @@ export async function postFreeStreamed(
  * stream would have delivered. Both are read here so the caller gets one
  * sequence either way.
  */
-function jsonAnswerEvents(raw: string): string[] {
+export function jsonAnswerEvents(raw: string): SseEvent[] {
   if (sniffBodyShape(raw) === 'sse') {
-    // A gateway that answered a stream request with SSE in one write. Keep the
-    // frames rather than re-parsing them as JSON.
-    return raw
-      .split(/\r?\n/u)
-      .map(line => line.trimEnd())
-      .filter(line => line.startsWith('data:'))
-      .map(line => line.slice(5).trimStart())
-      .filter(payload => payload !== '' && payload !== '[DONE]')
+    // A gateway answered a stream request with SSE in one write: reuse the SSE
+    // parser so multi-line `data:` is joined by `\n` and `event:` (e.g. `error`)
+    // is preserved instead of being flattened into plain message payloads.
+    return extractSseEvents(raw)
   }
   let payload: unknown
   try {
@@ -1032,7 +1034,7 @@ function jsonAnswerEvents(raw: string): string[] {
       type: 'response.completed',
       response: isRecord(response) ? response : {},
     }))
-    return events
+    return events.map(data => ({ event: 'message', data }))
   }
-  return [raw]
+  return [{ event: 'message', data: raw }]
 }

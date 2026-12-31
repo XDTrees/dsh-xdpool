@@ -19,8 +19,26 @@ import { Readable, Transform } from 'node:stream'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
+import {
+  channelRescueForceNeutralHead,
+  channelRescueForceSystemHead,
+  channelRescuePerturbFingerprints,
+} from './wb-channel-rescue.ts'
+import {
+  isRiskChatSessionRefusal,
+  isWorkBuddyPoolBreakerOpen,
+  recordWorkBuddyPoolRevocation,
+  tripWorkBuddyRiskCircuit,
+  workBuddyPoolBreakerRemainingMs,
+  WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
+} from './workbuddy-risk-circuit.ts'
+import {
+  hasPositiveRevocationWording,
+  isBareWorkBuddy401,
+  isDeterministic12153,
+} from './workbuddy-auth-policy.ts'
 import { compactWithSummary, estimateMessagesTokens, hardTruncate, type ChatMessage } from './context-budget.ts'
-import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog } from './aggregate.ts'
+import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog, type SseEvent } from './aggregate.ts'
 import { parseProviderModelId } from './providers.ts'
 import {
   COMBO_CHANNEL,
@@ -41,12 +59,14 @@ import {
   createTurnAccumulator,
   drainSsePayloads,
   foldPayload,
+  sseFrameSpan,
   turnToCompletion,
   wantsNonStreaming,
 } from './non-streaming.ts'
 import { FREE_CHANNEL, FREE_MODEL_PREFIX } from './free-catalog.ts'
 import { ChannelRequestError, type ChannelLane } from './channel-lane.ts'
 import { sessionIdFromHeaders, type SessionRouteBook } from './session-route.ts'
+import { verboseEvent } from './verbose-log.ts'
 export interface ShimLogger {
   info?(...args: unknown[]): void
   warn(...args: unknown[]): void
@@ -342,6 +362,7 @@ const KIND_STATUS: Readonly<Record<UpstreamErrorKind, number>> = {
   risk_blocked: 403,
   not_found: 502,
   server: 502,
+  channel_reject: 400,
   client: 400,
 }
 /**
@@ -791,7 +812,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // Always one terminating frame, even when the upstream sent nothing: a
     // decoder that sees no `[DONE]` reads a finished turn as a stream the
     // gateway cut, which the host answers with a retry.
-    for (const payload of frames) res.write(`data: ${payload}\n\n`)
+    for (const payload of frames) res.write(ssePayloadBlock(payload))
     res.write('data: [DONE]\n\n')
     res.end()
   }
@@ -1039,7 +1060,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // The bare model id travels to the provider, never the composite one: no
     // registry publishes a model called `openai/gpt-4.1`.
     const body = withBareModelId(raw, parsed.modelId)
-    const frames: string[] = []
+    const frames: SseEvent[] = []
     /**
      * One id per user request, so a retry across keys counts as ONE turn.
      *
@@ -1051,7 +1072,7 @@ function withBareModelId(raw: string, modelId: string): string {
     try {
       await forwardAggregateStreamed(resolved, parsed.modelId, body, {
         signal,
-        onData: payload => frames.push(payload),
+        onData: (payload, eventName) => frames.push({ data: payload, event: eventName ?? 'message' }),
         // Filed by the forwarder, which is the only place that knows how each
         // physical attempt ended.
         ...usageRecorder === undefined
@@ -1076,7 +1097,7 @@ function withBareModelId(raw: string, modelId: string): string {
     // the account slot would print the same string twice on the chip.
     noteSessionRoute(sessionId, { channel: parsed.providerId, model: parsed.modelId })
     if (wantsNonStreaming(raw)) {
-      writeJson(res, 200, bufferedFramesToCompletion(frames, modelId))
+      writeJson(res, 200, bufferedFramesToCompletion(frames.map(frame => frame.data), modelId))
       return
     }
     res.writeHead(200, {
@@ -1085,7 +1106,7 @@ function withBareModelId(raw: string, modelId: string): string {
       'Connection': 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    for (const payload of frames) res.write(`data: ${payload}\n\n`)
+    for (const frame of frames) res.write(ssePayloadBlock(frame.data, frame.event))
     res.write('data: [DONE]\n\n')
     res.end()
   }
@@ -1504,7 +1525,7 @@ function withBareModelId(raw: string, modelId: string): string {
           'Connection': 'keep-alive',
           'X-Accel-Buffering': 'no',
         })
-        for (const payload of hostFrames) res.write(`data: ${payload}\n\n`)
+        for (const payload of hostFrames) res.write(ssePayloadBlock(payload))
         res.write('data: [DONE]\n\n')
         res.end()
         return
@@ -1569,10 +1590,12 @@ function withBareModelId(raw: string, modelId: string): string {
         }
         last = { kind: result.kind, status: result.status, message: result.message }
         if (result.kind === 'soft_rate') pool.penalize(account.id, rateLimitResetAt(result), member.modelId)
-        else if (result.kind === 'session_dead') pool.penalizeCredentialDead(account.id)
-        // A flagged account is not a dead one: refreshing its token changes nothing, so the
-        // pool cools it and moves on rather than retrying the same credential (issue #127).
-        else if (result.kind === 'risk_blocked') pool.penalize(account.id, 30 * 60_000, member.modelId)
+        else if (result.kind === 'session_dead' && !isBare401Failure(result)) pool.penalizeCredentialDead(account.id)
+        // A flagged account is not a dead one: isolate for 12h (no RT refresh, no login-expiry verdict).
+        else if (result.kind === 'risk_blocked') {
+          if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+          else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
+        }
         else if (result.kind === 'hard_credit') pool.penalizeExhausted(account.id)
         noteSwitch(member.modelId, result.kind, result.status)
         continue
@@ -1605,11 +1628,11 @@ function withBareModelId(raw: string, modelId: string): string {
         noteSwitch(member.modelId, 'combo_config', 400)
         continue
       }
-      const frames: string[] = []
+      const frames: SseEvent[] = []
       try {
         await forwardAggregateStreamed(resolved, parsed.modelId, withBareModelId(raw, parsed.modelId), {
           signal: memberSignal,
-          onData: payload => frames.push(payload),
+          onData: (payload, eventName) => frames.push({ data: payload, event: eventName ?? 'message' }),
           // A chain member on the aggregate side is still a physical call to a
           // third-party vendor, so it belongs in the ledger under that vendor's
           // name. Without this, a chain that answered through OpenCode would leave
@@ -1661,7 +1684,7 @@ function withBareModelId(raw: string, modelId: string): string {
         steps: [...traceSteps, { member: member.modelId, outcome: 'served' }],
       })
       if (wantsNonStreaming(raw)) {
-        writeJson(res, 200, bufferedFramesToCompletion(frames, member.modelId))
+        writeJson(res, 200, bufferedFramesToCompletion(frames.map(frame => frame.data), member.modelId))
         return
       }
       res.writeHead(200, {
@@ -1670,7 +1693,7 @@ function withBareModelId(raw: string, modelId: string): string {
         'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no',
       })
-      for (const payload of frames) res.write(`data: ${payload}\n\n`)
+      for (const frame of frames) res.write(ssePayloadBlock(frame.data, frame.event))
       res.write('data: [DONE]\n\n')
       res.end()
       return
@@ -1872,6 +1895,17 @@ function withBareModelId(raw: string, modelId: string): string {
       if (controller.signal.aborted) return
       const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)
       if (account === undefined) {
+        if ((region ?? 'cn') !== 'global' && isWorkBuddyPoolBreakerOpen('cn')) {
+          const seconds = Math.max(1, Math.ceil(workBuddyPoolBreakerRemainingMs('cn') / 1000))
+          writeOpenAIError(
+            res,
+            429,
+            'soft_rate',
+            `WorkBuddy CN pool risk breaker paused pool dispatch after ≥2 previously healthy accounts hit `
+              + `12153/revocation within 60s; retry in ~${String(seconds)}s (other channels and manual card management are unaffected).`,
+          )
+          return
+        }
         // Ask the POOL why, instead of inferring it from this request alone.
         //
         // The old check used a flag set earlier IN THIS LOOP, which cannot see a
@@ -1971,7 +2005,42 @@ function withBareModelId(raw: string, modelId: string): string {
         return
       }
       tried.push(account.label)
-      const result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+      let result = await runChatWithChannelRescue(client, account.credential, prepared, controller.signal, conversationKey)
+      // bare 401（含 APISIX/OpenResty HTML 401）：绝不花 RT、不落 credentialDead/吊销标记、不跨号连坐重试。
+      if (!result.ok && isBare401Failure(result)) {
+        logger?.warn(
+          `dsh-xdpool: ${account.label} chat was answered 401 without invalid_token; `
+            + 'sign-in is kept and no refresh token was spent (credentialDead untouched, no cross-account retry)',
+        )
+        verboseEvent({ event: 'bare_401_kept', channel: region ?? 'cn', status: 401, reason: '401 without invalid_token', uid: account.credential.uid })
+        // 仅重读本地持久化存储：若已有外部进程写入更鲜的新 token，则换值在同一账号上重试一次。
+        const adopted = typeof pool.adoptNewerStoredCredential === 'function'
+          ? await pool.adoptNewerStoredCredential(account.id)
+          : false
+        if (adopted) {
+          logger?.warn(`dsh-xdpool: ${account.label} adopted a newer locally stored access token after 401 without invalid_token; retrying once on the same account`)
+          result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+        }
+        if (!result.ok && (isBare401Failure(result) || (adopted && result.status === 401))) {
+          usageRecorder?.record({
+            channel: 'workbuddy',
+            region: region ?? 'cn',
+            model: modelId ?? '(none)',
+            account: account.label,
+            turnId,
+            at: Date.now(),
+            ok: false,
+          })
+          writeOpenAIError(
+            res,
+            401,
+            'workbuddy_401_without_invalid_token',
+            'workbuddy chat was answered 401 without invalid_token; sign-in was kept and no refresh token was spent '
+              + '(no cross-account retry on this 401). Retry later or inspect accounts manually on the pool card.',
+          )
+          return
+        }
+      }
       if (result.ok) {
         /**
          * The pool answered on THIS account, so that is what this conversation
@@ -2020,6 +2089,8 @@ function withBareModelId(raw: string, modelId: string): string {
       })
       last = { kind: result.kind, status: result.status, message: result.message }
       poolSteps.push({ member: account.label, outcome: 'skipped', kind: result.kind, status: result.status })
+      // 池级短窗熔断打点：CN 确定性 12153 / 肯定式吊销且原本健康的号（bare 401 与 11140 不计入）。
+      notePoolBreakerCandidate(pool, account, region, result, logger)
       // A dead session is only recoverable when the refresh token still works.
       // `refreshAccount` asks the upstream and reports back: `true` means the
       // token was renewed (retry the request), `false` means the upstream
@@ -2028,7 +2099,35 @@ function withBareModelId(raw: string, modelId: string): string {
       // this, every one of `maxAttempts` hit the same dead account while healthy
       // accounts were never tried.
       if (result.kind === 'session_dead') {
+        // CN 5.13.2 401 / 12153: distinguish a recoverable expired access token
+        // (one forced refresh yields a NEW token) from a risk/revocation refusal.
+        // Once refresh fails to recover, do NOT cascade this refusal to other
+        // accounts (Discussion #54 escalation risk) or spend more RTs; open the
+        // short background-chat circuit instead. Global, non-risk session_dead
+        // and soft_rate rotation keep their existing paths.
+        const riskRefusal = region !== 'global' && isRiskChatSessionRefusal({
+          status: result.status,
+          kind: result.kind,
+          message: result.message,
+        })
         if (refreshedThisRequest.has(account.id)) {
+          if (riskRefusal) {
+            tripWorkBuddyRiskCircuit('cn')
+            verboseEvent({ event: 'risk_circuit_trip', channel: 'cn', status: result.status, reason: '401_12153_after_token_refresh', uid: account.credential.uid })
+            logger?.warn(
+              `dsh-xdpool: ${account.label} still refused after one token refresh on CN 401/12153; `
+                + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
+            )
+            writeOpenAIError(
+              res,
+              401,
+              'session_dead',
+              'workbuddy CN chat refused the refreshed session (http '
+                + `${String(result.status)}); cross-account rotation was halted and background auto-chats `
+                + `paused for ~2m. If the pool card still marks accounts rejected, sign in again from the pool card.`,
+            )
+            return
+          }
           // Second refusal from the same account inside one request: a fresh
           // token did not help, so this is an account-state problem, not a stale
           // token. Cool it and spend the rest of the budget elsewhere.
@@ -2041,6 +2140,10 @@ function withBareModelId(raw: string, modelId: string): string {
         }
         refreshedThisRequest.add(account.id)
         logger?.warn(`dsh-xdpool: ${account.label} session dead; refreshing token and retrying`)
+        // `reason` 如实记录触发本次刷新的上游拒绝分类（刷新前预判，尚未知刷新结果）。
+        verboseEvent({ event: 'token_refresh_start', channel: region, status: result.status, reason: riskRefusal ? 'chat_401_12153_pre_refresh' : 'chat_session_dead_pre_refresh', uid: account.credential.uid })
+        // 若刚由本池续完 AT 又立刻 401：推进 1/2/4/8/16 分钟退避链（刷新会被退避门拦截，不重复花 RT）。
+        if (typeof pool.notePostRenewalRefusal === 'function') pool.notePostRenewalRefusal(account.id)
         const before = account.credential.accessToken
         const recovered = await pool.refreshAccount(account.id, { force: true })
         /**
@@ -2048,13 +2151,39 @@ function withBareModelId(raw: string, modelId: string): string {
          * spent and nothing is known, so this account is neither revived nor
          * condemned. Rotating to the next one is the only honest move.
          */
-        if (recovered === undefined) continue
+        if (recovered === undefined) {
+          verboseEvent({ event: 'token_refresh_skip', channel: region, reason: 'lease_busy_rotate', uid: account.credential.uid })
+          continue
+        }
+        verboseEvent({
+          event: recovered && account.credential.accessToken !== before ? 'token_refresh_ok' : 'token_refresh_failed',
+          channel: region,
+          reason: riskRefusal ? 'chat_401_12153_refusal' : 'chat_session_dead_refusal',
+          uid: account.credential.uid,
+        })
         // A 401 on a token the upstream still hands out refresh credentials for
         // is only "maybe stale". Once the refresh comes back with the SAME token
         // (or fails outright) there is nothing left to try: treat it as dead so
         // the retry budget goes to the other accounts instead of this one.
         if (!recovered || account.credential.accessToken === before) {
           pool.penalizeCredentialDead(account.id)
+          if (riskRefusal) {
+            tripWorkBuddyRiskCircuit('cn')
+            verboseEvent({ event: 'risk_circuit_trip', channel: 'cn', status: result.status, reason: 'refresh_did_not_recover_401_12153', uid: account.credential.uid })
+            logger?.warn(
+              `dsh-xdpool: ${account.label} token refresh did not recover CN 401/12153; `
+                + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
+            )
+            writeOpenAIError(
+              res,
+              401,
+              'session_dead',
+              'workbuddy CN chat refused the session and token refresh did not recover it '
+                + `(http ${String(result.status)}); cross-account rotation was halted and background `
+                + 'auto-chats paused for ~2m. If the pool card marks the account rejected, sign in again from the pool card.',
+            )
+            return
+          }
           logger?.warn(
             `dsh-xdpool: ${account.label} sign-in is no longer valid `
               + `(attempt ${attempt + 1}/${maxAttempts}); rotating`,
@@ -2085,11 +2214,21 @@ function withBareModelId(raw: string, modelId: string): string {
           + `(model ${modelId ?? '(none)'}) — ${requestShape(raw)}; upstream: ${result.message.slice(0, 300)}`,
         )
       }
-      // Other failures are terminal for this request.
+      // Other failures are terminal for this request, except 403/11140 risk-blocked: isolate 12h and rotate.
+      if (result.kind === 'risk_blocked') {
+        if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+        else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
+        logger?.warn(
+          `dsh-xdpool: ${account.label} is risk-blocked (403/11140); cooling for 12h without spending a refresh token `
+            + `(attempt ${attempt + 1}/${maxAttempts})`,
+        )
+        continue
+      }
       if (result.kind !== 'soft_rate') break
       // Cool only this model on this account; the account's other models stay
       // usable (the upstream explicitly allows switching to another model).
       pool.penalize(account.id, parseRateLimitReset(result.message), modelId)
+      verboseEvent({ event: 'rotate_account', channel: region, status: result.status, reason: 'soft_rate', uid: account.credential.uid })
       logger?.warn(
         `dsh-xdpool: ${account.label} rate-limited on ${modelId ?? '(no model)'} ` +
           `(attempt ${attempt + 1}/${maxAttempts}); rotating`,
@@ -2231,11 +2370,62 @@ export function contextOverflowMessage(modelId: string | undefined, detail = '')
  * the stream well-formed.
  */
 function frameSpan(buf: Buffer): { contentEnd: number; frameEnd: number } | undefined {
-  const bare = buf.indexOf('\n\n')
-  const crlf = buf.indexOf('\r\n\r\n')
-  if (bare === -1 && crlf === -1) return undefined
-  if (crlf !== -1 && (bare === -1 || crlf < bare)) return { contentEnd: crlf, frameEnd: crlf + 4 }
-  return { contentEnd: bare, frameEnd: bare + 2 }
+  return sseFrameSpan(buf)
+}
+/**
+ * Serialize one complete SSE event from an already-joined `data:` payload.
+ *
+ * Multi-line payloads are written back out as multiple `data:` lines so a line
+ * of data never goes onto the wire without its `data:` field name, and an
+ * upstream `event: error` keeps its event name instead of being flattened into
+ * an ordinary `message` chunk the host cannot tell apart from content.
+ */
+function ssePayloadBlock(data: string, eventName?: string): string {
+  const head = eventName !== undefined && eventName !== '' && eventName !== 'message'
+    ? `event: ${eventName}\n`
+    : ''
+  const body = data.split('\n').map(line => `data: ${line}`).join('\n')
+  return `${head}${body}\n\n`
+}
+
+/** True only when a complete SSE frame's `data:` field carries `[DONE]`. */
+function frameHasDone(frame: string): boolean {
+  for (const line of frame.split(/\r\n|\r|\n/u)) {
+    if (line.startsWith('data:') && line.slice(5).trim() === '[DONE]') return true
+  }
+  return false
+}
+
+/**
+ * True when a complete SSE frame is a protocol terminal frame even without `[DONE]`:
+ * OpenAI `finish_reason` (non-null, non-empty), Anthropic `message_stop`, or
+ * Responses `response.completed` (matched by payload `type` or `event:` field).
+ */
+function frameHasTerminalFrame(frame: string): boolean {
+  const dataLines: string[] = []
+  let eventName = ''
+  for (const line of frame.split(/\r\n|\r|\n/u)) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim()
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /u, ''))
+  }
+  if (eventName === 'message_stop' || eventName === 'response.completed') return true
+  if (dataLines.length === 0) return false
+  try {
+    const parsed: unknown = JSON.parse(dataLines.join('\n'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    const rec = parsed as Record<string, unknown>
+    if (rec.type === 'message_stop' || rec.type === 'response.completed') return true
+    if (Array.isArray(rec.choices)) {
+      for (const choice of rec.choices) {
+        if (choice === null || typeof choice !== 'object') continue
+        const fr = (choice as { finish_reason?: unknown }).finish_reason
+        if (typeof fr === 'string' && fr !== '') return true
+      }
+    }
+  } catch {
+    return false
+  }
+  return false
 }
 /**
  * The identity one logical turn is filed under, plus where its calls land.
@@ -2323,11 +2513,12 @@ async function serveSuccessfulStream(
     })
   }
   let sawDone = false
-  // Forwarded BYTE FOR BYTE: a frame is sliced by offset and the original buffer
-  // is pushed, never decoded and re-encoded. Decoding here would risk a U+FFFD at
-  // a split boundary, and one replacement character in the middle of an answer is
-  // a bug the user reads but the logs cannot explain.
-  let pending = Buffer.alloc(0)
+  let sawTerminalFrame = false
+  // Forwarded complete SSE frames only: a frame is sliced by event boundary and
+  // the original buffer slice is pushed, never decoded and re-encoded, so a
+  // split UTF-8 codepoint never turns into U+FFFD. Bytes after the last complete
+  // event boundary stay in `pending` and are NEVER flushed raw onto the wire.
+  let pending: Buffer = Buffer.alloc(0)
   const strip = new Transform({
     transform(this: Transform, chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
       // Idempotent: the tracker keeps the earliest byte, so calling it per chunk
@@ -2338,10 +2529,13 @@ async function serveSuccessfulStream(
       for (;;) {
         const span = frameSpan(pending)
         if (span === undefined) break
+        const rawFrame = pending.subarray(0, span.frameEnd)
         const frame = pending.subarray(0, span.contentEnd).toString('utf8')
+        if (frameHasDone(frame)) sawDone = true
+        if (frameHasTerminalFrame(frame)) sawTerminalFrame = true
         const seen = inspectSseFrame(frame)
         if (seen === undefined) {
-          keep.push(pending.subarray(0, span.frameEnd))
+          keep.push(rawFrame)
         } else {
           // Feed usage from EVERY frame that carries it, not only from the
           // trailer: a gateway that reports usage on its last content chunk
@@ -2349,7 +2543,7 @@ async function serveSuccessfulStream(
           // reported nothing at all. Observing never decides deletion - only
           // `usageOnly` does, and a content frame is never dropped.
           tracker.observe(seen.parsed)
-          if (!seen.usageOnly) keep.push(pending.subarray(0, span.frameEnd))
+          if (!seen.usageOnly) keep.push(rawFrame)
         }
         pending = pending.subarray(span.frameEnd)
       }
@@ -2358,23 +2552,39 @@ async function serveSuccessfulStream(
       done()
     },
     flush(done: (error?: Error | null) => void): void {
-      // A trailing fragment with no blank line is still the user's text, and the
-      // host reads end-of-stream as the end of the answer. Dropping it would
-      // silently truncate the last words of every reply.
-      if (pending.length > 0) this.push(pending)
+      // Only complete frames belong on the wire. Anything still in `pending`
+      // never reached a blank-line event boundary (an unfinished `data:` line or
+      // half JSON); dropping it keeps the last frame intact. A clean EOF with
+      // `[DONE]` OR a protocol terminal frame (finish_reason / message_stop /
+      // response.completed) is a successful turn; otherwise file it as failed.
+      // We NEVER synthesize `data: [DONE]` here — in particular Anthropic
+      // `message_stop` must never be followed by an OpenAI `[DONE]` sentinel.
+      const incompleteTail = pending.toString('utf8').trim() !== ''
       tracker.finish(Date.now())
-      finish(sawDone)
+      finish(!incompleteTail && (sawDone || sawTerminalFrame))
       done()
     },
   })
   const body = Readable.fromWeb(result.response.body as Parameters<typeof Readable.fromWeb>[0])
-  body.on('data', (chunk: Buffer) => {
-    if (chunk.includes('[DONE]')) sawDone = true
-  })
-  body.on('error', (error: unknown) => {
+  let closed = false
+  const abortStream = (error: unknown): void => {
+    if (closed) return
+    closed = true
     logger?.warn('dsh-xdpool: upstream stream failed mid-flight', error)
     finish(false)
-    if (!sawDone && res.writable) res.end('data: [DONE]\n\n')
+    // Detach and destroy `strip` WITHOUT calling its flush (`destroy()` skips
+    // `_flush`), so any half line still in `pending` can never be pushed after
+    // complete frames. Close the HTTP body cleanly at the last complete frame
+    // boundary WITHOUT appending `data: [DONE]`.
+    body.unpipe(strip)
+    strip.unpipe(res)
+    strip.destroy()
+    if (res.writable && !res.writableEnded) res.end()
+  }
+  body.on('error', abortStream)
+  strip.on('error', abortStream)
+  res.on('close', () => {
+    if (!res.writableEnded) body.destroy()
   })
   body.pipe(strip).pipe(res)
 }
@@ -2628,22 +2838,51 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       return { ok: false, detail: 'prompt still exceeded the window after compaction' }
     }
     if (result.kind === 'session_dead') {
+      if (isBare401Failure(result)) {
+        logger?.warn(
+          `dsh-xdpool: ${account.label} compaction chat answered 401 without invalid_token; no refresh token spent, account kept`,
+        )
+        return { ok: false, detail: 'compaction chat answered 401 without invalid_token; refresh skipped and sign-in kept' }
+      }
+      notePoolBreakerCandidate(pool, account, region, result, logger)
+      const riskRefusal = region !== 'global' && isRiskChatSessionRefusal({
+        status: result.status,
+        kind: result.kind,
+        message: result.message,
+      })
       // Same rule as the main loop (issue #68): one refresh per request, and a
       // second refusal is an account-state verdict rather than a stale token.
+      // On CN 401/12153 stop cross-account compaction fan-out once refresh fails.
       if (refreshedThisRequest.has(account.id)) {
+        if (riskRefusal) {
+          tripWorkBuddyRiskCircuit('cn')
+          return { ok: false, detail: 'CN chat 401/12153 persisted after refresh; cross-account compaction retry halted' }
+        }
         pool.penalizeCredentialDead(account.id)
         continue
       }
       refreshedThisRequest.add(account.id)
+      if (typeof pool.notePostRenewalRefusal === 'function') pool.notePostRenewalRefusal(account.id)
       const before = account.credential.accessToken
       const recovered = await pool.refreshAccount(account.id, { force: true })
       // Another process is renewing this token; nothing here is evidence of death.
       if (recovered === undefined) continue
-      if (!recovered || account.credential.accessToken === before) pool.penalizeCredentialDead(account.id)
+      if (!recovered || account.credential.accessToken === before) {
+        pool.penalizeCredentialDead(account.id)
+        if (riskRefusal) {
+          tripWorkBuddyRiskCircuit('cn')
+          return { ok: false, detail: 'CN chat 401/12153 refresh did not recover session; cross-account compaction retry halted' }
+        }
+      }
       continue
     }
     if (result.kind === 'hard_credit') {
       pool.penalizeExhausted(account.id)
+      continue
+    }
+    if (result.kind === 'risk_blocked') {
+      if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+      else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
       continue
     }
     if (result.kind === 'soft_rate') {
@@ -2653,4 +2892,73 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
     return { ok: false, detail: `upstream ${result.kind} after compaction` }
   }
   return { ok: false, detail: `no account served the compacted request (tried ${tried.length})` }
+}
+
+type FailedChat = Extract<ChatStreamResult, { ok: false }>
+
+/**
+ * Same-account `11128` channel-reject rescue ladder.
+ *
+ * Only runs when the first answer is `channel_reject` on THIS account. Each rung
+ * is skipped when it produces no new body (never resends an unmodified body just
+ * to fill a step), and at most 4 extra requests are sent — never spends a refresh
+ * token, never marks the credential dead and never rotates to another account.
+ */
+async function runChatWithChannelRescue(
+  client: Pick<WorkBuddyUpstreamClient, 'chatStream'>,
+  credential: Parameters<WorkBuddyUpstreamClient['chatStream']>[0],
+  prepared: string,
+  signal?: AbortSignal,
+  conversationKey?: string,
+): Promise<ChatStreamResult> {
+  const first = await client.chatStream(credential, prepared, signal, conversationKey)
+  if (first.ok || first.kind !== 'channel_reject' || signal?.aborted) return first
+  const rungs: readonly (() => string | undefined)[] = [
+    () => channelRescueForceSystemHead(prepared),
+    () => channelRescuePerturbFingerprints(prepared, false),
+    () => channelRescuePerturbFingerprints(prepared, true),
+    () => channelRescueForceNeutralHead(prepared),
+  ]
+  let last: ChatStreamResult = first
+  for (const rung of rungs) {
+    if (signal?.aborted) return last
+    const body = rung()
+    if (body === undefined || body === prepared) continue
+    const attempt = await client.chatStream(credential, body, signal, conversationKey)
+    if (attempt.ok || attempt.kind !== 'channel_reject') return attempt
+    last = attempt
+  }
+  return last
+}
+
+function isBare401Failure(result: FailedChat): boolean {
+  if (result.status !== 401) return false
+  return result.bare401 ?? isBareWorkBuddy401({ status: result.status, body: result.message })
+}
+
+function notePoolBreakerCandidate(
+  pool: WorkBuddyAccountPool,
+  account: WorkBuddyAccount,
+  region: WorkBuddyRegion | undefined,
+  result: FailedChat,
+  logger?: { warn(...args: unknown[]): void },
+): void {
+  if (region === 'global' || isBare401Failure(result)) return
+  const deterministic = result.businessCode === 12153
+    || isDeterministic12153({
+      ...(result.businessCode !== undefined ? { businessCode: result.businessCode } : {}),
+      message: result.message,
+    })
+    || hasPositiveRevocationWording(result.message, {
+      ...(result.businessCode !== undefined ? { businessCode: result.businessCode } : {}),
+      httpStatus: result.status,
+    })
+  if (!deterministic) return
+  // 只统计命中前原本健康的号（已冷却/死标/吊销不算）。
+  if (typeof pool.isAccountCredentialHealthy === 'function' && !pool.isAccountCredentialHealthy(account.id)) return
+  recordWorkBuddyPoolRevocation({
+    region: 'cn',
+    accountKey: account.id,
+    warn: message => { logger?.warn(message) },
+  })
 }

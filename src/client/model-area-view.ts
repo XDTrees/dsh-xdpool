@@ -10,8 +10,15 @@
  * @module dsh-xdpool/client/model-area-view
  */
 
-/** 模型区的两个视角：全量目录、只要已勾选的那些。 */
-export type ModelFilter = 'all' | 'on'
+import {
+  enrichCatalogModelAt,
+  modelBadgeLabelsAt,
+  type PromoBadgeMeta,
+  type WorkBuddyCatalogPromoCarrier,
+} from '../wb-promo.ts'
+
+/** 模型区的三个视角：全量目录、当前免费、只要已勾选的那些。 */
+export type ModelFilter = 'all' | 'free' | 'on'
 
 /**
  * 这个渠道第一次打开时该停在哪个视角。
@@ -68,4 +75,85 @@ export function clampMenuPosition(input: {
     left: Math.round(Math.min(Math.max(pad, left), maxLeft)),
     top: Math.round(Math.min(Math.max(pad, top), maxTop)),
   }
+}
+
+/** Minimal row shape needed to filter ModelArea models. */
+export interface ModelAreaFilterRow extends WorkBuddyCatalogPromoCarrier {
+  name: string
+  isFree?: boolean | undefined
+  description?: string | undefined
+}
+
+export function isRowFreeAt(model: ModelAreaFilterRow, nowMs = Date.now()): boolean {
+  if (model.promoFeed === true) {
+    const enriched = enrichCatalogModelAt(model, nowMs)
+    return enriched.effectiveMultiplier === 0
+      || enriched.tags?.includes('free') === true
+      || (enriched.promoBadges ?? []).some(b => b.free && b.active)
+  }
+  return model.isFree === true
+    || (typeof model.multiplier === 'number' && model.multiplier === 0)
+    || model.tags?.includes('free') === true
+}
+
+/** Distinct promo badge labels present in the model list at `nowMs`, in stable order. */
+export function collectPromoBadgeLabels(models: readonly WorkBuddyCatalogPromoCarrier[], nowMs = Date.now()): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const model of models) {
+    for (const label of modelBadgeLabelsAt(model, nowMs)) {
+      if (label === '' || seen.has(label)) continue
+      seen.add(label)
+      out.push(label)
+    }
+  }
+  return out
+}
+
+export interface FilterModelAreaOptions {
+  filter: ModelFilter
+  enabledIds: ReadonlySet<string>
+  badgeFilter?: string | null | undefined
+  query?: string | undefined
+  nowMs?: number | undefined
+  searchTextOf?: ((model: ModelAreaFilterRow) => string) | undefined
+}
+
+/** Compose `全部 / 免费 / 仅所选`, the `徽标:` filter and the search box. */
+export function filterModelAreaModels<T extends ModelAreaFilterRow>(models: readonly T[], options: FilterModelAreaOptions): T[] {
+  const nowMs = options.nowMs ?? Date.now()
+  const badgeFilter = options.badgeFilter !== undefined && options.badgeFilter !== '' ? options.badgeFilter : null
+  const needle = (options.query ?? '').trim().toLowerCase()
+  return models.filter(model => {
+    if (options.filter === 'on' && !options.enabledIds.has(model.id)) return false
+    if (options.filter === 'free' && !isRowFreeAt(model, nowMs)) return false
+    if (badgeFilter !== null && !modelBadgeLabelsAt(model, nowMs).includes(badgeFilter)) return false
+    if (needle !== '') {
+      const haystack = (options.searchTextOf !== undefined
+        ? options.searchTextOf(model)
+        : `${model.id} ${model.name} ${model.description ?? ''}`).toLowerCase()
+      if (!haystack.includes(needle)) return false
+    }
+    return true
+  })
+}
+
+/** Hover text for a promo badge chip: real time window, current/base multiplier and campaign note. */
+export function promoBadgeHoverTitle(b: PromoBadgeMeta, modelRate?: number | undefined): string {
+  const parts: string[] = [b.label]
+  if (b.hoursText !== undefined && b.hoursText !== '') parts.push(`时段 ${b.hoursText}`)
+  if (b.active) {
+    if (b.free) parts.push('当前免费')
+    else if (b.effectiveMultiplier !== undefined) parts.push(`当前倍率 x${b.effectiveMultiplier.toFixed(2)}`)
+    else if (modelRate !== undefined) parts.push(`倍率 x${modelRate.toFixed(2)}`)
+  } else {
+    parts.push('非优惠时段')
+    if (b.baseMultiplier !== undefined) parts.push(`当前倍率 x${b.baseMultiplier.toFixed(2)}`)
+    else if (modelRate !== undefined) parts.push(`当前倍率 x${modelRate.toFixed(2)}`)
+    const promoRate = b.promoMultiplier ?? b.effectiveMultiplier
+    if (promoRate !== undefined) parts.push(`优惠倍率 x${promoRate.toFixed(2)}`)
+  }
+  if (b.endLabel !== undefined && b.endLabel !== '') parts.push(b.endLabel)
+  if (b.hoverText !== undefined && b.hoverText !== '') parts.push(b.hoverText)
+  return parts.join(' · ')
 }

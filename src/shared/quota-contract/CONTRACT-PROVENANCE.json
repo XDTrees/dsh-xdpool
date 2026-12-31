@@ -1,0 +1,21 @@
+{
+  "sourcePackage": "D:/Personal/Temp/xdpool-bridge-pkg-a",
+  "sourceCommit": "03fe7bb4b697b5944db99b2f057178cc41d7e264",
+  "algorithm": "sha256",
+  "files": {
+    "src/shared/quota-contract/canonical-id.ts": "d7d5226a833603e48f4ac203ae1ad16916612d8370057da52c9f328cb048403c",
+    "src/shared/quota-contract/from-legacy-bridge.ts": "6bada22c11d4e12ed4a26ec7f4a18b78e92fcd7458d255e34e251e7db7d7a87e",
+    "src/shared/quota-contract/index.ts": "46605b341f4c666633bada448cf6197a168066d88ca660111c619ce1dd0042eb",
+    "src/shared/quota-contract/node-crypto.d.ts": "8ce84a44fc004853ab3a706e673fd6df77769a16288633f35df02afa60cc057a",
+    "src/shared/quota-contract/node.ts": "3b45decb2500f75eb913c3aa408113b251ad0afc8cac29d3d9295d3dbd7954db",
+    "src/shared/quota-contract/redact.ts": "971f07913656ddce77c1b03284f324e563c359ab31adbc86fee77aa0db57a37d",
+    "src/shared/quota-contract/schema.ts": "ff52bcfd85e3fe4e36b6d11cb975efd3f80d3f99aff1cf74f0ac6c7fda6a333d",
+    "src/shared/quota-contract/to-quota-center-vm.ts": "c8c35b9f21176ce6bf439a437a84c776d52b36039d61ef2ed57adefcf12a95eb",
+    "src/shared/quota-contract/fixtures/01-healthy-mixed.json": "f9feedd456d84b4609c7512c8f73197be9838005446dd002cfb6fd436bf76c94",
+    "src/shared/quota-contract/fixtures/02-permanent-and-expiring.json": "4c55414fe3107635bb65b42248b4a2d64874ab0918b34d798c08d90d0dcf0382",
+    "src/shared/quota-contract/fixtures/03-partial-failure-unknown.json": "ac9b38638e8a439855384bcf89168ae60764b7ad9082c6b28e43cac24915ac86",
+    "src/shared/quota-contract/fixtures/04-stale-disconnected.json": "dee5ffef42cf7cd81fc1c7b6dc4d64698955222b3ac428dd5de869dde7d8109e",
+    "src/shared/quota-contract/fixtures/05-checkin-states-cooldown.json": "952457627974718aa3f6581d212f4ef5148d7c045a218d2b817bca9c112021ad",
+    "src/shared/quota-contract/fixtures/06-invalid-schema-v2.json": "66dc151fb3bc3ce17a2c839702dff881524bfd797e021d7dc08cd6fba837817a"
+  }
+}
