@@ -834,90 +834,178 @@ export function sanitizeMarvisUserFilter(
 }
 
 /**
- * Tool `content` guard: plain text goes through the normal code/identifier-aware filter.
- * When `content` is a parseable JSON object/array, object KEYS and non-string scalars are
- * never touched — only string leaf VALUES are scanned, and the JSON is re-serialized only
- * when at least one value actually changed (otherwise the original string is kept verbatim).
+ * Walk a parseable JSON object/array string and run `breakMarvisFilterText` on string leaf VALUES
+ * only. Object KEYS, numbers, booleans and null are never touched. Returns `undefined` when `text`
+ * is not a JSON object/array so the caller decides the fallback policy. Re-serializes only when
+ * at least one leaf changed (otherwise returns the original string byte-for-byte).
  */
-function breakMarvisToolContentText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+function breakMarvisJsonLeafStrings(
+  text: string,
+  skipStats?: MarvisFilterSkipStats,
+): { text: string; breaks: number } | undefined {
   const trimmed = text.trim()
-  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
-    try {
-      const parsed = JSON.parse(text) as unknown
-      if (parsed !== null && typeof parsed === 'object') {
-        const walk = (node: unknown): { value: unknown; breaks: number } => {
-          if (typeof node === 'string') {
-            const r = breakMarvisFilterText(node, skipStats)
-            return { value: r.text, breaks: r.breaks }
-          }
-          if (Array.isArray(node)) {
-            let sum = 0
-            const next = node.map(item => { const r = walk(item); sum += r.breaks; return r.value })
-            return { value: next, breaks: sum }
-          }
-          if (node !== null && typeof node === 'object') {
-            let sum = 0
-            const out: Record<string, unknown> = {}
-            for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
-              const r = walk(val)
-              sum += r.breaks
-              out[key] = r.value
-            }
-            return { value: out, breaks: sum }
-          }
-          return { value: node, breaks: 0 }
-        }
-        const result = walk(parsed)
-        return result.breaks === 0 ? { text, breaks: 0 } : { text: JSON.stringify(result.value), breaks: result.breaks }
-      }
-    } catch { /* not parseable JSON: fall through to plain-text scan */ }
+  if (!((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
+    return undefined
   }
-  return breakMarvisFilterText(text, skipStats)
+  try {
+    const parsed = JSON.parse(text) as unknown
+    if (parsed === null || typeof parsed !== 'object') return undefined
+    const walk = (node: unknown): { value: unknown; breaks: number } => {
+      if (typeof node === 'string') {
+        const r = breakMarvisFilterText(node, skipStats)
+        return { value: r.text, breaks: r.breaks }
+      }
+      if (Array.isArray(node)) {
+        let sum = 0
+        const next = node.map(item => { const r = walk(item); sum += r.breaks; return r.value })
+        return { value: next, breaks: sum }
+      }
+      if (node !== null && typeof node === 'object') {
+        let sum = 0
+        const out: Record<string, unknown> = {}
+        for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+          const r = walk(val)
+          sum += r.breaks
+          out[key] = r.value
+        }
+        return { value: out, breaks: sum }
+      }
+      return { value: node, breaks: 0 }
+    }
+    const result = walk(parsed)
+    return { text: result.breaks === 0 ? text : JSON.stringify(result.value), breaks: result.breaks }
+  } catch {
+    return undefined
+  }
 }
 
 /**
- * Break `ply`/`lsf` in `assistant` and `tool` `content` (string or text blocks) only.
- * `tool_calls` (`id` / `function.name` / `arguments`), `tool_call_id`, `reasoning_content`
- * and any non-text blocks are never referenced for rewrite and stay untouched.
+ * Tool `content` guard: plain text goes through the normal code/identifier-aware filter.
+ * When `content` is a parseable JSON object/array, only string leaf values are scanned.
+ */
+function breakMarvisToolContentText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  return breakMarvisJsonLeafStrings(text, skipStats) ?? breakMarvisFilterText(text, skipStats)
+}
+
+/**
+ * Tool-call `arguments` guard: ONLY a valid JSON object/array is opened, and ONLY its string
+ * leaf values go through `breakMarvisFilterText`. Non-JSON strings, JSON keys, numbers, booleans
+ * and null are returned byte-for-byte; `function.name`, `id` and `type` are never referenced.
+ */
+function breakMarvisArgumentsJsonValues(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  return breakMarvisJsonLeafStrings(text, skipStats) ?? { text, breaks: 0 }
+}
+
+function emptyMarvisSkipStats(): MarvisFilterSkipStats {
+  return { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
+}
+
+function mergeMarvisSkipStats(target: MarvisFilterSkipStats, source: MarvisFilterSkipStats): void {
+  target.fencedCode += source.fencedCode
+  target.inlineCode += source.inlineCode
+  target.underscoreIdent += source.underscoreIdent
+}
+
+function totalMarvisSkips(stats: MarvisFilterSkipStats): number {
+  return stats.fencedCode + stats.inlineCode + stats.underscoreIdent
+}
+
+/** Rewrite string content (string or `{ text }` blocks) in place on an immutable copy only when breaks > 0. */
+function breakMarvisStringOrBlocks(
+  value: unknown,
+  transform: (s: string) => { text: string; breaks: number },
+): { value: unknown; breaks: number; changed: boolean } {
+  if (typeof value === 'string') {
+    const r = transform(value)
+    return { value: r.text, breaks: r.breaks, changed: r.breaks > 0 }
+  }
+  if (Array.isArray(value)) {
+    let breaks = 0
+    const next = value.map((block) => {
+      if (block === null || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      if (typeof b['text'] !== 'string') return block
+      const r = transform(b['text'])
+      if (r.breaks === 0) return block
+      breaks += r.breaks
+      return { ...b, text: r.text }
+    })
+    return { value: next, breaks, changed: breaks > 0 }
+  }
+  return { value, breaks: 0, changed: false }
+}
+
+/**
+ * Break `ply`/`lsf` in non-user natural-language text zones:
+ *   - `tool.content` (plain text, or string leaf values when JSON object/array);
+ *   - `assistant.content` and `assistant.reasoning_content` (string or text blocks);
+ *   - `assistant.tool_calls[].function.arguments` string leaf values inside valid JSON object/array ONLY.
+ * Protocol identifiers are NEVER rewritten: `tool_calls[].id`, `tool_calls[].function.name`,
+ * `type`, `tool_call_id`, JSON keys, non-string scalars and non-text blocks stay byte-identical.
  */
 export function breakMarvisNonUserMessages(
   messages: readonly Record<string, unknown>[],
   skipStats?: MarvisFilterSkipStats,
-): { messages: Record<string, unknown>[]; assistantBreaks: number; toolBreaks: number } {
+): {
+  messages: Record<string, unknown>[]
+  assistantBreaks: number
+  toolBreaks: number
+  skippedByZone: { assistant: number; tool: number }
+} {
   let assistantBreaks = 0
   let toolBreaks = 0
+  const aSkip = emptyMarvisSkipStats()
+  const tSkip = emptyMarvisSkipStats()
   const out = messages.map((message) => {
     const role = message['role']
     if (role !== 'assistant' && role !== 'tool') return message
-    const transform = (s: string): { text: string; breaks: number } =>
-      role === 'tool' ? breakMarvisToolContentText(s, skipStats) : breakMarvisFilterText(s, skipStats)
-    const content = message['content']
-    if (typeof content === 'string') {
-      const r = transform(content)
-      if (r.breaks === 0) return message
-      if (role === 'assistant') assistantBreaks += r.breaks
-      else toolBreaks += r.breaks
-      return { ...message, content: r.text }
+    if (role === 'tool') {
+      const c = breakMarvisStringOrBlocks(message['content'], s => breakMarvisToolContentText(s, tSkip))
+      toolBreaks += c.breaks
+      return c.changed ? { ...message, content: c.value } : message
     }
-    if (Array.isArray(content)) {
-      let blockBreaks = 0
-      const blocks = (content as unknown[]).map((block) => {
-        if (block === null || typeof block !== 'object') return block
-        const b = block as Record<string, unknown>
-        if (typeof b['text'] !== 'string') return block
-        const r = transform(b['text'])
-        if (r.breaks === 0) return block
-        blockBreaks += r.breaks
-        return { ...b, text: r.text }
+    let localBreaks = 0
+    const next: Record<string, unknown> = { ...message }
+    let changed = false
+    const c = breakMarvisStringOrBlocks(message['content'], s => breakMarvisFilterText(s, aSkip))
+    if (c.changed) { next['content'] = c.value; changed = true }
+    localBreaks += c.breaks
+    if (message['reasoning_content'] !== undefined && message['reasoning_content'] !== null) {
+      const r = breakMarvisStringOrBlocks(message['reasoning_content'], s => breakMarvisFilterText(s, aSkip))
+      if (r.changed) { next['reasoning_content'] = r.value; changed = true }
+      localBreaks += r.breaks
+    }
+    const calls = message['tool_calls']
+    if (Array.isArray(calls)) {
+      let callsChanged = false
+      const nextCalls = (calls as unknown[]).map((call) => {
+        if (call === null || typeof call !== 'object') return call
+        const cRec = call as Record<string, unknown>
+        const fn = cRec['function']
+        if (fn === null || typeof fn !== 'object') return call
+        const fnRec = fn as Record<string, unknown>
+        if (typeof fnRec['arguments'] !== 'string') return call
+        const r = breakMarvisArgumentsJsonValues(fnRec['arguments'], aSkip)
+        if (r.breaks === 0) return call
+        localBreaks += r.breaks
+        callsChanged = true
+        return { ...cRec, function: { ...fnRec, arguments: r.text } }
       })
-      if (blockBreaks === 0) return message
-      if (role === 'assistant') assistantBreaks += blockBreaks
-      else toolBreaks += blockBreaks
-      return { ...message, content: blocks }
+      if (callsChanged) { next['tool_calls'] = nextCalls; changed = true }
     }
-    return message
+    assistantBreaks += localBreaks
+    return changed ? next : message
   })
-  return { messages: out, assistantBreaks, toolBreaks }
+  if (skipStats !== undefined) {
+    mergeMarvisSkipStats(skipStats, aSkip)
+    mergeMarvisSkipStats(skipStats, tSkip)
+  }
+  return {
+    messages: out,
+    assistantBreaks,
+    toolBreaks,
+    skippedByZone: { assistant: totalMarvisSkips(aSkip), tool: totalMarvisSkips(tSkip) },
+  }
 }
 
 /** Walk a JSON schema and transform ONLY `description` string values (never keys or structural fields). */
@@ -977,24 +1065,106 @@ export function breakMarvisNonUserToolDescriptions(
   return { tools: out, breaks }
 }
 
-/** Integer-only raw continuous `ply`/`lsf` counts per pre-conversion zone (diagnostics, never text). */
-function rawPlyLsfByZoneOf(
+function countRawContinuous(text: string): number {
+  return text === '' ? 0 : text.match(/ply|lsf/giu)?.length ?? 0
+}
+
+/** Count continuous raw `ply`/`lsf` hits in top-level `description` and every nested schema `description`. */
+function countToolDescriptionsRaw(fn: Record<string, unknown>): number {
+  let total = typeof fn['description'] === 'string' ? countRawContinuous(fn['description']) : 0
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) { for (const item of node) walk(item); return }
+    if (node === null || typeof node !== 'object') return
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'description' && typeof val === 'string') total += countRawContinuous(val)
+      else if (val !== null && typeof val === 'object') walk(val)
+    }
+  }
+  walk(fn['parameters'])
+  return total
+}
+
+export interface MarvisRawPlyLsfSubzones {
+  assistantContent: number
+  assistantReasoning: number
+  assistantToolCallArgs: number
+  assistantToolCallName: number
+  toolsName: number
+  toolsDesc: number
+  toolsOther: number
+}
+
+/**
+ * Integer-only raw continuous `ply`/`lsf` counts on the PRE-CONVERSION WIRE messages (diagnostics,
+ * never text). `byZone.assistant` sums natural-language fields (`content` + `reasoning_content` +
+ * `arguments` string leaves' source string), excluding `function.name` which is never rewritten;
+ * `assistantToolCallName` and the `tools*` fields expose those untouched-name / structural counts.
+ * `toolsName + toolsDesc + toolsOther === byZone.tools` by construction (`toolsOther` covers keys,
+ * `enum`/`const`/`$ref` values and other non-description strings).
+ */
+function rawPlyLsfStatsOf(
   messages: readonly Record<string, unknown>[],
   wireTools: readonly Record<string, unknown>[] | undefined,
-): { system: number; user: number; assistant: number; tool: number; tools: number } {
-  const zones = { system: 0, user: 0, assistant: 0, tool: 0, tools: 0 }
+): {
+  byZone: { system: number; user: number; assistant: number; tool: number; tools: number }
+  subzones: MarvisRawPlyLsfSubzones
+} {
+  const byZone = { system: 0, user: 0, assistant: 0, tool: 0, tools: 0 }
+  const subzones: MarvisRawPlyLsfSubzones = {
+    assistantContent: 0,
+    assistantReasoning: 0,
+    assistantToolCallArgs: 0,
+    assistantToolCallName: 0,
+    toolsName: 0,
+    toolsDesc: 0,
+    toolsOther: 0,
+  }
   for (const message of messages) {
-    const hits = textOf(message['content']).match(/ply|lsf/giu)?.length ?? 0
     const role = message['role']
-    if (role === 'system' || role === 'developer') zones.system += hits
-    else if (role === 'user') zones.user += hits
-    else if (role === 'assistant') zones.assistant += hits
-    else if (role === 'tool') zones.tool += hits
+    if (role === 'assistant') {
+      const rc = message['reasoning_content']
+      const cHits = countRawContinuous(textOf(message['content']))
+      const rHits = countRawContinuous(typeof rc === 'string' ? rc : textOf(rc))
+      let aArgs = 0
+      let aName = 0
+      const calls = message['tool_calls']
+      if (Array.isArray(calls)) {
+        for (const call of calls) {
+          if (call === null || typeof call !== 'object') continue
+          const fn = (call as Record<string, unknown>)['function']
+          if (fn === null || typeof fn !== 'object') continue
+          const fnRec = fn as Record<string, unknown>
+          if (typeof fnRec['name'] === 'string') aName += countRawContinuous(fnRec['name'])
+          if (typeof fnRec['arguments'] === 'string') aArgs += countRawContinuous(fnRec['arguments'])
+        }
+      }
+      subzones.assistantContent += cHits
+      subzones.assistantReasoning += rHits
+      subzones.assistantToolCallArgs += aArgs
+      subzones.assistantToolCallName += aName
+      byZone.assistant += cHits + rHits + aArgs
+      continue
+    }
+    const hits = countRawContinuous(textOf(message['content']))
+    if (role === 'system' || role === 'developer') byZone.system += hits
+    else if (role === 'user') byZone.user += hits
+    else if (role === 'tool') byZone.tool += hits
   }
   if (wireTools !== undefined && wireTools.length > 0) {
-    zones.tools = JSON.stringify(wireTools).match(/ply|lsf/giu)?.length ?? 0
+    byZone.tools = countRawContinuous(JSON.stringify(wireTools))
+    let toolsName = 0
+    let toolsDesc = 0
+    for (const tool of wireTools) {
+      const inner = tool['function']
+      const fn = inner !== null && typeof inner === 'object' ? inner as Record<string, unknown> : tool
+      if (typeof fn['name'] === 'string') toolsName += countRawContinuous(fn['name'])
+      toolsDesc += countToolDescriptionsRaw(fn)
+    }
+    subzones.toolsName = toolsName
+    subzones.toolsDesc = toolsDesc
+    subzones.toolsOther = Math.max(0, byZone.tools - toolsName - toolsDesc)
   }
-  return zones
+  return { byZone, subzones }
 }
 
 /** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
@@ -1247,12 +1417,24 @@ export async function marvisChat(input: {
     ? undefined
     : { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
   const converted = convertMarvisSystemMessagesToUser(forced)
+  const skipBeforeUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
   const sanitized = sanitizeMarvisUserFilter(converted.messages, skipStats)
-  // 非 user 自然语言安全区：assistant/tool content（绝不碰 tool_calls / ID / 参数 JSON）与工具 description。
+  const skipBeforeNonUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  // 非 user 自然语言安全区：assistant content/reasoning_content/tool_calls arguments 字符串叶子值、
+  // tool content 与工具 description；绝不碰 function.name / id / tool_call_id / JSON 键名与非字符串标量。
   const nonUserSanitized = breakMarvisNonUserMessages(sanitized.messages, skipStats)
   const finalMessages = nonUserSanitized.messages
   const rawWireTools = normalizeMarvisTools(input.tools)
+  const skipBeforeTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
   const toolsSanitized = breakMarvisNonUserToolDescriptions(rawWireTools, skipStats)
+  const skipAfterTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
+  const plyLsfSkippedByZone = {
+    system: 0, // system/developer 已转为 user，其豁免次数计入 user（与 plyLsfHitsByZone 同口径）
+    user: Math.max(0, skipBeforeNonUser - skipBeforeUser),
+    assistant: nonUserSanitized.skippedByZone.assistant,
+    tool: nonUserSanitized.skippedByZone.tool,
+    tools: Math.max(0, skipAfterTools - skipBeforeTools),
+  }
   const wireTools = toolsSanitized.tools
   const totalFilterBreaks = sanitized.breaks + nonUserSanitized.assistantBreaks + nonUserSanitized.toolBreaks + toolsSanitized.breaks
   const plyLsfHitsByZone = {
@@ -1284,18 +1466,9 @@ export async function marvisChat(input: {
     systemChars,
     toolsCount: wireTools === undefined ? 0 : wireTools.length,
   }
-  let plyLsfRawByZone: ReturnType<typeof rawPlyLsfByZoneOf> | undefined
-  if (vctx !== undefined) {
-    const preConversionMessages: Record<string, unknown>[] = []
-    if (system !== undefined && system !== '') preConversionMessages.push({ role: 'system', content: system })
-    for (const m of input.messages) {
-      if (m !== null && typeof m === 'object') {
-        const rec = m as Record<string, unknown>
-        preConversionMessages.push({ role: rec['role'], content: rec['content'] })
-      }
-    }
-    plyLsfRawByZone = rawPlyLsfByZoneOf(preConversionMessages, rawWireTools)
-  }
+  const rawStats = vctx === undefined ? undefined : rawPlyLsfStatsOf(baseMessages, rawWireTools)
+  const plyLsfRawByZone = rawStats?.byZone
+  const plyLsfRawSubzones = rawStats?.subzones
   const body: Record<string, unknown> = { model, stream: true }
   if (wireTools !== undefined) body['tools'] = wireTools
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
@@ -1351,7 +1524,9 @@ export async function marvisChat(input: {
         plyLsfHitsByZone,
         qimei36State: { present: qimeiLength > 0, length: qimeiLength },
         plyLsfRawByZone,
+        ...(plyLsfRawSubzones === undefined ? {} : { plyLsfRawSubzones }),
         plyLsfSkippedByReason: { ...skipStats },
+        plyLsfSkippedByZone,
         ...(outcome.errorText === undefined ? {} : { error: summarizeErrorBody(outcome.status, outcome.errorText) }),
       })
     } catch { /* logging must never affect a Marvis turn */ }

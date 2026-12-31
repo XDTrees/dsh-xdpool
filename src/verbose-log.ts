@@ -497,6 +497,7 @@ export function verboseProbeEvent(input: {
   businessCode?: number | undefined
   elapsedMs: number
   errorText?: string | undefined
+  source?: string | undefined
 }, env: NodeJS.ProcessEnv = process.env): void {
   try {
     if (!isVerboseLoggingEnabled(env)) return
@@ -527,6 +528,7 @@ export function verboseProbeEvent(input: {
       ...(errorKind === undefined ? {} : { errorKind: redactForLog(errorKind, 40) }),
       ...(input.businessCode === undefined || !Number.isFinite(input.businessCode) ? {} : { businessCode: Math.round(input.businessCode) }),
       elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
+      ...(input.source === undefined ? {} : { source: redactForLog(input.source, 16) }),
       ...(includeSnippet ? { snippet: summarizeErrorBody(input.status, input.errorText ?? '').snippet } : {}),
     }, env)
   } catch { /* logging must never break a probe */ }

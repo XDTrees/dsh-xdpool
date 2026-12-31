@@ -30,7 +30,7 @@ afterEach(() => {
 })
 
 describe('non-user ply/lsf filter unit boundaries', () => {
-  it('breaks assistant/tool content strings and text blocks while keeping tool_calls / IDs / non-text blocks byte-identical', () => {
+  it('breaks assistant/tool content, reasoning_content and arguments JSON leaves while keeping names/IDs/keys byte-identical', () => {
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
     const toolCalls = [{ id: 'call_ply_1', type: 'function', function: { name: 'apply_patch', arguments: '{"path":"reply.txt","patch":"lsf"}' } }]
     const reasoning = 'reasoning ply lsf left alone'
@@ -41,14 +41,17 @@ describe('non-user ply/lsf filter unit boundaries', () => {
       { role: 'user', content: 'user untouched by non-user pass' },
     ]
     const out = breakMarvisNonUserMessages(messages)
-    expect(out.assistantBreaks).toBe(3) // reply + lsf in m0 (`ply` inline code skipped); lsf in m1 block 2 (`pixels` no contiguous ply/lsf)
+    expect(out.assistantBreaks).toBe(7) // m0: content reply+lsf(2) + reasoning ply+lsf(2) + args reply.txt+lsf(2) = 6; m1: block lsf(1)
     expect(out.toolBreaks).toBe(2) // lsf + reply
     expect(out.messages[0]).toEqual({
       ...messages[0],
       content: 'assistant rep\u2060ly with l\u2060sf and apply_patch and `ply`',
+      reasoning_content: 'reasoning p\u2060ly l\u2060sf left alone',
+      tool_calls: [{ id: 'call_ply_1', type: 'function', function: { name: 'apply_patch', arguments: '{"path":"rep\u2060ly.txt","patch":"l\u2060sf"}' } }],
     })
-    expect(JSON.stringify(out.messages[0]!['tool_calls'])).toBe(JSON.stringify(toolCalls))
-    expect(out.messages[0]!['reasoning_content']).toBe(reasoning)
+    const m0Call = (out.messages[0]!['tool_calls'] as typeof toolCalls)[0]!
+    expect(m0Call.id).toBe('call_ply_1') // ID byte-identical even though it contains ply
+    expect(m0Call.function.name).toBe('apply_patch')
     expect(out.messages[1]!['content']).toEqual([
       { type: 'text', text: 'pixels from block' },
       { type: 'text', text: 'plain l\u2060sf block' },
@@ -171,7 +174,7 @@ describe('marvisChat non-user integration and model id logging', () => {
     return { home, bodies }
   }
 
-  it('sends broken non-user text with unchanged tool_calls/structure and logs full long model id', async () => {
+  it('sends broken non-user text with intact tool_call names/IDs and schema structure and logs full long model id', async () => {
     const { bodies } = setupMock()
     vi.stubEnv('DSH_XDPOOL_VERBOSE', '1')
     resetVerboseLogForTests()
@@ -209,8 +212,12 @@ describe('marvisChat non-user integration and model id logging', () => {
     }
     const assistant = sent.messages.find(m => m['role'] === 'assistant')!
     expect(assistant['content']).toBe('assistant rep\u2060ly l\u2060sf')
-    expect(assistant['tool_calls']).toEqual(toolCalls)
-    expect(assistant['tool_calls']).toEqual(toolCalls) // id / function.name / arguments byte-identical
+    const sentCalls = assistant['tool_calls'] as typeof toolCalls
+    expect(sentCalls).toHaveLength(1)
+    expect(sentCalls[0]!.id).toBe('call_1')
+    expect(sentCalls[0]!.type).toBe('function')
+    expect(sentCalls[0]!.function.name).toBe('apply_patch')
+    expect(sentCalls[0]!.function.arguments).toBe('{"path":"rep\u2060ly.txt","patch":"l\u2060sf"}')
     const toolMsg = sent.messages.find(m => m['role'] === 'tool')!
     expect(toolMsg['tool_call_id']).toBe('call_1')
     const toolContent = JSON.parse(toolMsg['content'] as string) as Record<string, unknown>
@@ -230,9 +237,9 @@ describe('marvisChat non-user integration and model id logging', () => {
     expect(line).toBeTruthy()
     const entry = JSON.parse(line.slice(line.indexOf(' ') + 1)) as Record<string, unknown>
     expect(entry['model']).toBe(longModel)
-    expect(entry['plyLsfHitCount']).toBe(5)
+    expect(entry['plyLsfHitCount']).toBe(7)
     const byZone = entry['plyLsfHitsByZone'] as Record<string, number>
-    expect(byZone).toEqual({ system: 0, user: 0, assistant: 2, tool: 1, tools: 2 })
+    expect(byZone).toEqual({ system: 0, user: 0, assistant: 4, tool: 1, tools: 2 })
     expect(entry['plyLsfHitCount']).toBe(Object.values(byZone).reduce((a, b) => a + b, 0))
     expect((bodies[0]!.match(/\u2060/gu) ?? []).length).toBe(entry['plyLsfHitCount'])
   })

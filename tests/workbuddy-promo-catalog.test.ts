@@ -6,7 +6,9 @@
  *
  * 100% offline: all fetchImpl calls are mocked in memory; zero real network or DSH_HOME access.
  */
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createWorkBuddyAdapter } from '../src/adapter.ts'
 import { WorkBuddyCatalog, catalogFromUpstream, toModelInfo } from '../src/catalog.ts'
@@ -27,6 +29,10 @@ import {
   promoWithinAbsoluteWindow,
   wbNativeBadgeFor,
 } from '../src/wb-promo.ts'
+import {
+  resetVerboseLogForTests,
+  verboseLogPath,
+} from '../src/verbose-log.ts'
 import {
   collectPromoBadgeLabels,
   filterModelAreaModels,
@@ -214,6 +220,39 @@ describe('International 5.13.4 desktop catalog + CLI multiplier overlay', () => 
     const models = await client.fetchModels(cred('www.workbuddy.ai'))
     expect(uas).toEqual([GLOBAL_CATALOG_DESKTOP_UA_5134, GLOBAL_CATALOG_CLI_UA_5134])
     expect(models.map(m => m.id)).toEqual(['glm-5.3'])
+  })
+
+  it('tags the two sequential global /v3/config pulls with source=desktop and source=cli in verbose catalog_fetch', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'xdpool-global-source-'))
+    try {
+      vi.stubEnv('DSH_HOME', home)
+      vi.stubEnv('DSH_XDPOOL_VERBOSE', '1')
+      resetVerboseLogForTests()
+      const client = new WorkBuddyUpstreamClient({
+        catalogRetryBackoffMs: [],
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          const ua = ((init?.headers ?? {}) as Record<string, string>)['User-Agent'] ?? ''
+          if (ua === GLOBAL_CATALOG_DESKTOP_UA_5134) {
+            return jsonOk({ models: [rawModel('glm-5.3', 'x0.99')], agents: [] })
+          }
+          if (ua === GLOBAL_CATALOG_CLI_UA_5134) {
+            return jsonOk({ models: [rawModel('glm-5.3', 'x0.40')], agents: [] })
+          }
+          throw new Error('unexpected UA')
+        }) as unknown as typeof fetch,
+      })
+      const models = await client.fetchModels(cred('www.workbuddy.ai'))
+      expect(models.find(m => m.id === 'glm-5.3')?.creditMultiplier).toBe(0.4)
+      const raw = readFileSync(verboseLogPath(), 'utf8')
+      const entries = raw.split('\n').filter(l => l.includes('"event":"catalog_fetch"')).map(l => JSON.parse(l.slice(l.indexOf(' ') + 1)) as Record<string, unknown>)
+      expect(entries).toHaveLength(2)
+      expect(entries.map(e => e['path'])).toEqual(['/v3/config', '/v3/config'])
+      expect(entries.map(e => e['source'])).toEqual(['desktop', 'cli'])
+    } finally {
+      resetVerboseLogForTests()
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })
 

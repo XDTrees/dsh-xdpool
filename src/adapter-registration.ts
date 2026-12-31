@@ -55,3 +55,45 @@ export function registerOptionalAdapter<A extends LlmAdapter>(
 export function releaseAdapterHandles(handles: readonly (AdapterReleaser | undefined)[]): void {
   for (const release of handles) release?.()
 }
+
+/**
+ * Coalesced, non-throwing refresher for host-cached provider `listModels` results.
+ *
+ * The host caches a provider's model list until the adapter handle's `replace` publishes
+ * `llm/adapters-updated`. Calling `replace` synchronously for every route and re-throwing
+ * nothing (disposed handles answer a throw) keeps login/logout HTTP responses unblocked, and
+ * collapsing calls within the same macrotask tick avoids duplicate refreshes when several
+ * session hooks fire together. `isCancelled` lets teardown disable a pending callback.
+ */
+export function createCoalescedAdapterRefresher(
+  entries: readonly {
+    handle: () => Pick<AdapterHandle, 'replace'> | undefined
+    providers: readonly string[]
+  }[],
+  options: { isCancelled?: () => boolean; schedule?: (fn: () => void) => void } = {},
+): () => void {
+  let pending = false
+  const schedule = options.schedule ?? ((fn: () => void) => { queueMicrotask(fn) })
+  return () => {
+    if (pending || options.isCancelled?.() === true) return
+    pending = true
+    schedule(() => {
+      pending = false
+      if (options.isCancelled?.() === true) return
+      for (const entry of entries) {
+        let handle: Pick<AdapterHandle, 'replace'> | undefined
+        try {
+          handle = entry.handle()
+        } catch {
+          continue
+        }
+        if (handle === undefined) continue
+        try {
+          handle.replace([...entry.providers])
+        } catch {
+          // A disposed handle must never break the remaining routes or the login response.
+        }
+      }
+    })
+  }
+}

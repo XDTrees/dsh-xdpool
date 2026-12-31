@@ -68,7 +68,7 @@ import {
   type AdapterHandle,
   type WorkBuddyAdapter,
 } from './adapter.ts'
-import { registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
+import { createCoalescedAdapterRefresher, registerOptionalAdapter, releaseAdapterHandles } from './adapter-registration.ts'
 import { AggregateCatalog, probeAggregateProvider, type AggregateModelRow } from './aggregate.ts'
 import { adoptChannelPackAccounts, readPackCredentialFor, readPackAccountPool } from './pack-accounts.ts'
 import { FreeCatalog } from './free-catalog.ts'
@@ -2444,8 +2444,9 @@ function canonicalJson(value: unknown): string {
         ...(account.nickname === undefined ? {} : { nickname: account.nickname }),
         loginType: account.loginType,
       })),
-      // R4h：Marvis 的适配器每次现读账号，不需要刷新适配器，但渠道目录缓存同样要立即失效。
-      adopted: () => { channelLane.invalidate() },
+      // 适配器本身每次现读账号，但宿主按 provider 缓存 listModels 且 Marvis 无账号时返回 []；
+      // 删号/重登必须同时失效渠道目录缓存并触发 handle.replace 发布 llm/adapters-updated。
+      adopted: () => { channelLane.invalidate(); ownAdapterRefresherSlot.current?.() },
       /**
        * 首行改写的读写：卡片改完立刻生效（`current()` 每次现读设置，宿主不用重启）。
        */
@@ -3728,24 +3729,17 @@ function canonicalJson(value: unknown): string {
            * refreshes every open view. Without it a freshly signed-in channel stays invisible
            * until DSH restarts, which is exactly the complaint that started this whole batch.
            */
-          const refreshOwnAdapters = (): void => {
-            for (const [handle, route] of [
-              [releaseAdapterAstudio, ASTUDIO_PROVIDER_ID],
-              [releaseAdapterBaizhi, BAIZHI_PROVIDER_ID],
-              [releaseAdapterAccio, ACCIO_PROVIDER_ID],
-              [releaseAdapterMonkeycode, MONKEYCODE_CN.id],
-              [releaseAdapterMonkeycodeIntl, MONKEYCODE_INTL.id],
-              [releaseAdapterAutoclaw, AUTOCLAW_INTL.id],
-              [releaseAdapterAutoclawCn, AUTOCLAW_CN.id],
-            ] as const) {
-              if (handle === undefined) continue
-              try {
-                handle.replace([route])
-              } catch {
-                // A disposed handle answers here; the next mount re-registers it.
-              }
-            }
-          }
+          const refreshOwnAdapters = createCoalescedAdapterRefresher([
+            { handle: () => releaseAdapterMarvis, providers: [MARVIS_PROVIDER_ID] },
+            { handle: () => releaseAdapterAstudio, providers: [ASTUDIO_PROVIDER_ID] },
+            { handle: () => releaseAdapterBaizhi, providers: [BAIZHI_PROVIDER_ID] },
+            { handle: () => releaseAdapterAccio, providers: [ACCIO_PROVIDER_ID] },
+            { handle: () => releaseAdapterMonkeycode, providers: [MONKEYCODE_CN.id] },
+            { handle: () => releaseAdapterMonkeycodeIntl, providers: [MONKEYCODE_INTL.id] },
+            { handle: () => releaseAdapterAutoclaw, providers: [AUTOCLAW_INTL.id] },
+            { handle: () => releaseAdapterAutoclawCn, providers: [AUTOCLAW_CN.id] },
+          ], { isCancelled: () => ownAdapterRefresherSlot.current !== refreshOwnAdapters })
+          ownAdapterRefresherSlot.current = refreshOwnAdapters
         } catch (error: unknown) {
           // An adapter that cannot be created is not survivable — the picker
           // would advertise a provider with nothing behind it — so this is the
@@ -4092,6 +4086,7 @@ function canonicalJson(value: unknown): string {
         syncApixdLanes()
         /** Release everything the providers registered, once. */
         const releaseProviders = (): void => {
+          ownAdapterRefresherSlot.current = undefined
           for (const entry of [...apixdGroupLanes.values()]) entry.release()
           apixdGroupLanes.clear()
           releaseAdapterHandles([

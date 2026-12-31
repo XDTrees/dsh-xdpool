@@ -2300,6 +2300,7 @@ export class WorkBuddyUpstreamClient {
     url: string,
     init: RequestInit,
     credential: WorkBuddyCredential,
+    source?: string,
   ): Promise<Response> {
     if (!isVerboseLoggingEnabled()) return await this.fetchImpl(url, init)
     const startedAt = Date.now()
@@ -2329,12 +2330,14 @@ export class WorkBuddyUpstreamClient {
           status: response.status,
           ...(businessCode === undefined ? {} : { businessCode }),
           elapsedMs,
+          ...(source === undefined ? {} : { source }),
           ...(ok ? {} : { errorText: bodyText !== '' ? bodyText : `HTTP ${String(response.status)}` }),
         })
       } catch {
         if (!response.ok) {
           verboseProbeEvent({
             action, channel, url, ...uidPart, ok: false, status: response.status, elapsedMs,
+            ...(source === undefined ? {} : { source }),
             errorText: `HTTP ${String(response.status)}`,
           })
         }
@@ -2351,6 +2354,7 @@ export class WorkBuddyUpstreamClient {
           status: 0,
           errorKind: 'transport',
           elapsedMs: Math.max(0, Date.now() - startedAt),
+          ...(source === undefined ? {} : { source }),
           errorText: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
         })
       } catch { /* never mask transport error */ }
@@ -2849,12 +2853,12 @@ export class WorkBuddyUpstreamClient {
     const url = `${globalBase(credential)}${GLOBAL_CONFIG_PATH}`
     let desktopModels: WorkBuddyUpstreamModel[]
     try {
-      const data = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_DESKTOP_UA_5134), credential, signal)
+      const data = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_DESKTOP_UA_5134), credential, signal, 'desktop')
       desktopModels = this.parseCatalogModels(data, true)
     } catch (error: unknown) {
       if (signal?.aborted || isAbortError(error)) throw error
       this.logger?.info?.('dsh-xdpool: global 5.13.4 desktop catalog failed; falling back to CLI identity')
-      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal)
+      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal, 'cli-fallback')
       return this.parseCatalogModels(cliData, true)
     }
 
@@ -2862,7 +2866,7 @@ export class WorkBuddyUpstreamClient {
     // are computed dynamically from `promos` at render time, so base overlay never
     // clobbers an active time-window discount. Best-effort only.
     try {
-      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal)
+      const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal, 'cli')
       const cliModels = this.parseCatalogModels(cliData, true)
       const cliRates = new Map<string, number>()
       for (const model of cliModels) {
@@ -2883,11 +2887,12 @@ export class WorkBuddyUpstreamClient {
     headers: Record<string, string>,
     credential: WorkBuddyCredential,
     signal?: AbortSignal,
+    source?: string,
   ): Promise<Record<string, unknown>> {
     const response = await this.fetchProbeLogged('catalog_fetch', url, {
       headers,
       ...signal === undefined ? {} : { signal },
-    }, credential)
+    }, credential, source)
     const envelope = await readEnvelope(response)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
     return typeof envelope.data === 'object' && envelope.data !== null && !Array.isArray(envelope.data)

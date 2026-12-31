@@ -197,7 +197,8 @@ describe('ply / lsf filter break', () => {
     expect(sent[2]?.['role']).toBe('assistant')
     expect(sent[2]?.['content']).toBe('rep\u2060ly from assistant with apply_patch and l\u2060sf')
     expect(sent[2]?.['tool_calls']).toEqual([
-      { id: 'call_1', type: 'function', function: { name: 'search_reply', arguments: '{"q":"lsf"}' } },
+      // 仅 arguments JSON 的字符串叶子值 lsf 被打断；id / function.name 与键名 q 字节级不变。
+      { id: 'call_1', type: 'function', function: { name: 'search_reply', arguments: '{"q":"l\u2060sf"}' } },
     ])
     expect(sent[3]).toEqual({ role: 'user', content: 'dev note apply_patch' })
     expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with l\u2060sf and rep\u2060ly' })
