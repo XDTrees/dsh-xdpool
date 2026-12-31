@@ -162,6 +162,7 @@ describe('account pool', () => {
     await pool.scan()
     // Mutate the discovered credential to be near-expiry.
     const account = pool.list()[0]!
+    account.credential.owner = 'plugin' // 池自有凭据：acquire 主动续期路径（桌面只读另测）
     account.credential = { ...account.credential, expiresAtMs: Date.now() + 1000 }
     const acquired = await pool.acquire()
     expect(acquired!.credential.accessToken).toMatch(/^fresh-/)
@@ -249,6 +250,7 @@ describe('shim failover', () => {
     })
     await pool.scan()
     // The account token starts expired so acquire triggers a refresh.
+    pool.list()[0]!.credential.owner = 'plugin' // 池自有凭据
     pool.list()[0]!.credential = { ...pool.list()[0]!.credential, expiresAtMs: Date.now() - 1000 }
 
     // Upstream: any token except the refreshed one is a dead session; the

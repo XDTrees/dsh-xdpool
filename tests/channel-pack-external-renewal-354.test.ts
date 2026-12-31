@@ -308,6 +308,7 @@ describe('普通账号：认证失败与死标记行为不回归', () => {
     await pool.scan()
     const account = pool.list('cn')[0]!
     expect(account.credential.sourcePath).not.toContain('channel-pack:')
+    account.credential.owner = 'plugin' // 测试目标为池自有续期语义（桌面/导入默认只读另测）
 
     const outcome = await pool.credentialOutcome(account.id)
     /* 普通账号走刷新路径，不返回 externally-managed。 */
@@ -344,6 +345,7 @@ describe('普通账号：认证失败与死标记行为不回归', () => {
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], persistent: true, client })
     await pool.scan()
     const id = pool.list()[0]!.id
+    pool.list()[0]!.credential.owner = 'plugin'
 
     /* 另一「进程」持有续期租约：本进程应得到 deferred，而不是 externally-managed。 */
     const { withRefreshLease } = await import('../src/account-store.ts')

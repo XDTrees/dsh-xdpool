@@ -20,7 +20,7 @@
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
@@ -29,6 +29,9 @@ import { isWorkBuddyRiskCircuitOpen, resetWorkBuddyRiskCircuitsForTests } from '
 import { poolWebStatus } from '../src/web-status.ts'
 
 const shims: { close(): Promise<void> }[] = []
+
+// 文件内用例各自独立：前序用例触发肯定式吊销可能按设计打开池级短窗熔断，逐用例清零避免串扰。
+beforeEach(() => { resetWorkBuddyRiskCircuitsForTests() })
 
 /** The exact upstream rejection seen in the field for the three dead CN accounts. */
 const REVOKED = 'workbuddy upstream session_dead (http 401): 12153:refresh token failed:'
@@ -171,16 +174,18 @@ describe('a revoked sign-in is proven dead, not retried forever', () => {
 describe('CN chat 401 anti-cascade vs refresh-endpoint credentialDead marks', () => {
   afterEach(() => resetWorkBuddyRiskCircuitsForTests())
 
-  /** 401 + HTML for the revoked tokens, a normal SSE stream for everything else. */
+  /** 401 carrying explicit invalid_token for refused tokens, a normal SSE stream for everything else. */
   function deadFetch(deadTokens: readonly string[], hits: string[]) {
     return (async (url: unknown, init: RequestInit): Promise<Response> => {
       const headers = init.headers as Record<string, string>
       const token = (headers['Authorization'] ?? '').replace('Bearer ', '')
       if (String(url).includes('/chat/completions')) hits.push(token)
       if (deadTokens.includes(token)) {
-        return new Response('<html><head><title>401 Authorization Required</title></head></html>', {
+        // Explicit non-bare 401 (carries invalid_token): bare/HTML 401 without invalid_token is
+        // intentionally refresh-free and non-penalizing by the newer state machine (covered separately).
+        return new Response('{"code":401,"msg":"invalid_token"}', {
           status: 401,
-          headers: { 'Content-Type': 'text/html' },
+          headers: { 'Content-Type': 'application/json' },
         })
       }
       return new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', {

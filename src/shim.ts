@@ -21,9 +21,17 @@ import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
 import {
   isRiskChatSessionRefusal,
+  isWorkBuddyPoolBreakerOpen,
+  recordWorkBuddyPoolRevocation,
   tripWorkBuddyRiskCircuit,
+  workBuddyPoolBreakerRemainingMs,
   WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
 } from './workbuddy-risk-circuit.ts'
+import {
+  hasPositiveRevocationWording,
+  isBareWorkBuddy401,
+  isDeterministic12153,
+} from './workbuddy-auth-policy.ts'
 import { compactWithSummary, estimateMessagesTokens, hardTruncate, type ChatMessage } from './context-budget.ts'
 import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog, type SseEvent } from './aggregate.ts'
 import { parseProviderModelId } from './providers.ts'
@@ -1576,10 +1584,12 @@ function withBareModelId(raw: string, modelId: string): string {
         }
         last = { kind: result.kind, status: result.status, message: result.message }
         if (result.kind === 'soft_rate') pool.penalize(account.id, rateLimitResetAt(result), member.modelId)
-        else if (result.kind === 'session_dead') pool.penalizeCredentialDead(account.id)
-        // A flagged account is not a dead one: refreshing its token changes nothing, so the
-        // pool cools it and moves on rather than retrying the same credential (issue #127).
-        else if (result.kind === 'risk_blocked') pool.penalize(account.id, 30 * 60_000, member.modelId)
+        else if (result.kind === 'session_dead' && !isBare401Failure(result)) pool.penalizeCredentialDead(account.id)
+        // A flagged account is not a dead one: isolate for 12h (no RT refresh, no login-expiry verdict).
+        else if (result.kind === 'risk_blocked') {
+          if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+          else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
+        }
         else if (result.kind === 'hard_credit') pool.penalizeExhausted(account.id)
         noteSwitch(member.modelId, result.kind, result.status)
         continue
@@ -1879,6 +1889,17 @@ function withBareModelId(raw: string, modelId: string): string {
       if (controller.signal.aborted) return
       const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)
       if (account === undefined) {
+        if ((region ?? 'cn') !== 'global' && isWorkBuddyPoolBreakerOpen('cn')) {
+          const seconds = Math.max(1, Math.ceil(workBuddyPoolBreakerRemainingMs('cn') / 1000))
+          writeOpenAIError(
+            res,
+            429,
+            'soft_rate',
+            `WorkBuddy CN pool risk breaker paused pool dispatch after ≥2 previously healthy accounts hit `
+              + `12153/revocation within 60s; retry in ~${String(seconds)}s (other channels and manual card management are unaffected).`,
+          )
+          return
+        }
         // Ask the POOL why, instead of inferring it from this request alone.
         //
         // The old check used a flag set earlier IN THIS LOOP, which cannot see a
@@ -1978,7 +1999,42 @@ function withBareModelId(raw: string, modelId: string): string {
         return
       }
       tried.push(account.label)
-      const result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+      let result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+      // bare 401（含 APISIX/OpenResty HTML 401）：绝不花 RT、不落 credentialDead/吊销标记、不跨号连坐重试。
+      if (!result.ok && isBare401Failure(result)) {
+        logger?.warn(
+          `dsh-xdpool: ${account.label} chat was answered 401 without invalid_token; `
+            + 'sign-in is kept and no refresh token was spent (credentialDead untouched, no cross-account retry)',
+        )
+        verboseEvent({ event: 'bare_401_kept', channel: region ?? 'cn', status: 401, reason: '401 without invalid_token', uid: account.credential.uid })
+        // 仅重读本地持久化存储：若已有外部进程写入更鲜的新 token，则换值在同一账号上重试一次。
+        const adopted = typeof pool.adoptNewerStoredCredential === 'function'
+          ? await pool.adoptNewerStoredCredential(account.id)
+          : false
+        if (adopted) {
+          logger?.warn(`dsh-xdpool: ${account.label} adopted a newer locally stored access token after 401 without invalid_token; retrying once on the same account`)
+          result = await client.chatStream(account.credential, prepared, controller.signal, conversationKey)
+        }
+        if (!result.ok && (isBare401Failure(result) || (adopted && result.status === 401))) {
+          usageRecorder?.record({
+            channel: 'workbuddy',
+            region: region ?? 'cn',
+            model: modelId ?? '(none)',
+            account: account.label,
+            turnId,
+            at: Date.now(),
+            ok: false,
+          })
+          writeOpenAIError(
+            res,
+            401,
+            'workbuddy_401_without_invalid_token',
+            'workbuddy chat was answered 401 without invalid_token; sign-in was kept and no refresh token was spent '
+              + '(no cross-account retry on this 401). Retry later or inspect accounts manually on the pool card.',
+          )
+          return
+        }
+      }
       if (result.ok) {
         /**
          * The pool answered on THIS account, so that is what this conversation
@@ -2027,6 +2083,8 @@ function withBareModelId(raw: string, modelId: string): string {
       })
       last = { kind: result.kind, status: result.status, message: result.message }
       poolSteps.push({ member: account.label, outcome: 'skipped', kind: result.kind, status: result.status })
+      // 池级短窗熔断打点：CN 确定性 12153 / 肯定式吊销且原本健康的号（bare 401 与 11140 不计入）。
+      notePoolBreakerCandidate(pool, account, region, result, logger)
       // A dead session is only recoverable when the refresh token still works.
       // `refreshAccount` asks the upstream and reports back: `true` means the
       // token was renewed (retry the request), `false` means the upstream
@@ -2077,6 +2135,8 @@ function withBareModelId(raw: string, modelId: string): string {
         refreshedThisRequest.add(account.id)
         logger?.warn(`dsh-xdpool: ${account.label} session dead; refreshing token and retrying`)
         verboseEvent({ event: 'token_refresh_start', channel: region, status: result.status, reason: riskRefusal ? 'risk_401_12153' : 'session_dead', uid: account.credential.uid })
+        // 若刚由本池续完 AT 又立刻 401：推进 1/2/4/8/16 分钟退避链（刷新会被退避门拦截，不重复花 RT）。
+        if (typeof pool.notePostRenewalRefusal === 'function') pool.notePostRenewalRefusal(account.id)
         const before = account.credential.accessToken
         const recovered = await pool.refreshAccount(account.id, { force: true })
         /**
@@ -2147,7 +2207,16 @@ function withBareModelId(raw: string, modelId: string): string {
           + `(model ${modelId ?? '(none)'}) — ${requestShape(raw)}; upstream: ${result.message.slice(0, 300)}`,
         )
       }
-      // Other failures are terminal for this request.
+      // Other failures are terminal for this request, except 403/11140 risk-blocked: isolate 12h and rotate.
+      if (result.kind === 'risk_blocked') {
+        if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+        else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
+        logger?.warn(
+          `dsh-xdpool: ${account.label} is risk-blocked (403/11140); cooling for 12h without spending a refresh token `
+            + `(attempt ${attempt + 1}/${maxAttempts})`,
+        )
+        continue
+      }
       if (result.kind !== 'soft_rate') break
       // Cool only this model on this account; the account's other models stay
       // usable (the upstream explicitly allows switching to another model).
@@ -2762,6 +2831,13 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       return { ok: false, detail: 'prompt still exceeded the window after compaction' }
     }
     if (result.kind === 'session_dead') {
+      if (isBare401Failure(result)) {
+        logger?.warn(
+          `dsh-xdpool: ${account.label} compaction chat answered 401 without invalid_token; no refresh token spent, account kept`,
+        )
+        return { ok: false, detail: 'compaction chat answered 401 without invalid_token; refresh skipped and sign-in kept' }
+      }
+      notePoolBreakerCandidate(pool, account, region, result, logger)
       const riskRefusal = region !== 'global' && isRiskChatSessionRefusal({
         status: result.status,
         kind: result.kind,
@@ -2779,6 +2855,7 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
         continue
       }
       refreshedThisRequest.add(account.id)
+      if (typeof pool.notePostRenewalRefusal === 'function') pool.notePostRenewalRefusal(account.id)
       const before = account.credential.accessToken
       const recovered = await pool.refreshAccount(account.id, { force: true })
       // Another process is renewing this token; nothing here is evidence of death.
@@ -2796,6 +2873,11 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       pool.penalizeExhausted(account.id)
       continue
     }
+    if (result.kind === 'risk_blocked') {
+      if (typeof pool.penalizeRiskBlocked === 'function') pool.penalizeRiskBlocked(account.id)
+      else pool.penalize(account.id, Date.now() + 12 * 3_600_000)
+      continue
+    }
     if (result.kind === 'soft_rate') {
       pool.penalize(account.id, rateLimitResetAt(result), modelId)
       continue
@@ -2803,4 +2885,38 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
     return { ok: false, detail: `upstream ${result.kind} after compaction` }
   }
   return { ok: false, detail: `no account served the compacted request (tried ${tried.length})` }
+}
+
+type FailedChat = Extract<ChatStreamResult, { ok: false }>
+
+function isBare401Failure(result: FailedChat): boolean {
+  if (result.status !== 401) return false
+  return result.bare401 ?? isBareWorkBuddy401({ status: result.status, body: result.message })
+}
+
+function notePoolBreakerCandidate(
+  pool: WorkBuddyAccountPool,
+  account: WorkBuddyAccount,
+  region: WorkBuddyRegion | undefined,
+  result: FailedChat,
+  logger?: { warn(...args: unknown[]): void },
+): void {
+  if (region === 'global' || isBare401Failure(result)) return
+  const deterministic = result.businessCode === 12153
+    || isDeterministic12153({
+      ...(result.businessCode !== undefined ? { businessCode: result.businessCode } : {}),
+      message: result.message,
+    })
+    || hasPositiveRevocationWording(result.message, {
+      ...(result.businessCode !== undefined ? { businessCode: result.businessCode } : {}),
+      httpStatus: result.status,
+    })
+  if (!deterministic) return
+  // 只统计命中前原本健康的号（已冷却/死标/吊销不算）。
+  if (typeof pool.isAccountCredentialHealthy === 'function' && !pool.isAccountCredentialHealthy(account.id)) return
+  recordWorkBuddyPoolRevocation({
+    region: 'cn',
+    accountKey: account.id,
+    warn: message => { logger?.warn(message) },
+  })
 }

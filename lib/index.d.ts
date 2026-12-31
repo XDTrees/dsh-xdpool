@@ -416,6 +416,12 @@ type ChatStreamResult = {
    * gateway in front of it may answer a bare 429 with the header alone.
    */
   retryAfterMs?: number;
+  /** True when a 401 carries an explicit `invalid_token` challenge/body. */
+  invalidToken?: boolean;
+  /** True for a 401 without explicit `invalid_token` (incl. APISIX/OpenResty HTML 401) and without explicit token-expired/12153 signal. */
+  bare401?: boolean;
+  /** Business code read from the response envelope field when present. */
+  businessCode?: number;
 };
 interface UpstreamClientOptions {
   /** Injectable fetch, primarily for tests. */
@@ -683,7 +689,14 @@ export declare class WorkBuddyUpstreamClient {
    * successful non-streaming call loses nothing.
    */
   private inspectSuccessfulAnswer;
-  /** POST the token-refresh endpoint; the caller merges the outcome. */
+  /**
+   * POST the token-refresh endpoint; the caller merges the outcome.
+   *
+   * 结果防重放分类（吸收 workbuddy2api-hub #277）：
+   * - 建连/DNS/TLS 发送前失败 → `RefreshNotSentError`（可由池按 1s/2s 最多重试 3 次）；
+   * - 发送后断连/超时/重定向(3xx)/5xx/残缺回包 → `RefreshUncertainError`（池持久化 RT 摘要，禁止自动重放）；
+   * - 业务拒绝与网关 HTML 401/403 → `refreshFailureClass: 'business'`（交给池退避或肯定式吊销措辞判定）。
+   */
   refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome>;
   /**
    * Fetch the model catalog, keeping the `cli` agent's models only.
@@ -1021,6 +1034,15 @@ export declare class WorkBuddyUpstreamClient {
   }>;
 }
 //#endregion
+//#region src/workbuddy-auth-policy.d.ts
+interface RefreshBackoffState {
+  reasonKey: string;
+  sameCount: number;
+  totalCount: number;
+  nextAttemptAtMs: number;
+  paused: boolean;
+}
+//#endregion
 //#region src/accounts.d.ts
 /** Minimal upstream surface the pool needs to refresh a token (no circular import). */
 interface TokenRefresher {
@@ -1121,6 +1143,13 @@ interface WorkBuddyCredential {
   domain: string;
   /** Where this credential came from, for diagnostics. */
   sourcePath: string;
+  /**
+   * 凭据续期归属：`'plugin'` 表示本池独立扫码/OAuth 创建、允许按 5 天余量主动续期；
+   * 桌面 `.info` 或导入 JSON 未显式标 `plugin` 时默认只读。
+   */
+  owner?: 'plugin' | 'desktop' | 'import';
+  /** AT 寿命（秒），来自 `expiresIn` / `expiresInSec`，用于 `exp - expiresIn` 反演时间基准。 */
+  expiresInSec?: number;
 }
 /**
  * One row of the host's ignore list, as {@link WorkBuddyAccountPool.applyIgnored} takes it.
@@ -1180,6 +1209,22 @@ interface WorkBuddyAccount {
    * `0`/undefined means "not known to be dead".
    */
   credentialDeadUntilMs?: number;
+  /**
+   * SHA-256 of the CURRENT refresh token whose refresh outcome was uncertain
+   * (post-send timeout/disconnect/5xx/redirect/incomplete reply). Blocks automatic
+   * replay across restarts until a different RT arrives.
+   */
+  uncertainRefreshDigest?: string;
+  /** 进程内刷新退避链状态（重启自然清零；重登/新凭据/业务成功也会清零）。 */
+  refreshBackoff?: RefreshBackoffState | undefined;
+  /** 本进程内最近一次续期成功的时间与所得 AT（用于“续完即 401”退避链识别）。 */
+  lastRenewedInSession?: {
+    atMs: number;
+    accessToken: string;
+  };
+  /** 30 分钟窗口内重登计数与风控提醒（仅后端计数与日志，不大改 UI）。 */
+  reloginRiskCount?: number;
+  reloginRiskNotice?: string;
 }
 /**
  * Platform-default directories holding the desktop app's auth files.
@@ -1281,6 +1326,12 @@ interface AccountPoolOptions {
    * tests opt in explicitly.
    */
   persistent?: boolean;
+  /** Clock override for tests (backoff/margin/stagger decisions only; locks keep real time). */
+  now?: () => number;
+  /** Retry delays after `RefreshNotSent` (max 3 retries); default [1000, 2000, 2000]. */
+  refreshRetryDelaysMs?: readonly number[];
+  /** Random source in [0,1) for 3–5 minute proactive renewal spacing (tests can pin it). */
+  proactiveSpacingRandom?: () => number;
 }
 /**
  * What a caller that needs a usable credential right now actually got.
@@ -1327,6 +1378,11 @@ export declare class WorkBuddyAccountPool {
   private readonly client;
   private readonly refreshMarginMs;
   private readonly expiryReadingTtlMs;
+  private readonly now;
+  private readonly refreshRetryDelaysMs;
+  private readonly proactiveSpacingRandom;
+  /** 下一次允许后台主动续期的时间槽（账号间 3–5 分钟随机错峰，进程内）。 */
+  private proactiveNextSlotMs;
   private accounts;
   /**
    * Ignored accounts, kept as full rows so their `accounts.json` record survives
@@ -2054,6 +2110,27 @@ export declare class WorkBuddyAccountPool {
   penalizeCredentialDead(accountId: string): void;
   /** Put an account back in rotation after its sign-in was proven good again. */
   clearCredentialDead(accountId: string): void;
+  /** 403 / 11140 风控隔离：独立 12h 冷却，不花 RT、不落 credentialDead/吊销标记、不当普通 401 连试。 */
+  penalizeRiskBlocked(accountId: string, durationMs?: number): void;
+  /** 后端重登计数：30 分钟内第 4 次起重登给出风控提醒（不写 UI，随卡片 adopt 响应带出 + warn 日志）。 */
+  noteAccountRelogin(accountId: string): {
+    count: number;
+    warning?: string;
+  };
+  /** 该号当前是否原本健康（未冷却、未死标、RT 未吊销）：用于池级熔断只统计原本健康账号。 */
+  isAccountCredentialHealthy(accountId: string): boolean;
+  /**
+   * 唯一写入持久吊销标记（`revokedRefreshSha256`）的方法。
+   * 只在肯定式吊销措辞确认后由刷新路径调用；保留 token 字段本身供重登覆盖，不清空 RT。
+   */
+  markRefreshTokenInvalid(accountId: string): void;
+  /**
+   * 续完 AT 立刻吃到 401（肯定式 `invalid_token`）时调用：走与刷新失败相同的 1/2/4/8/16 分钟退避链。
+   * 返回 true 表示已记入退避（调用方随后调 refreshAccount 会被退避门 fail-closed 拦住，不会重复花 RT）。
+   */
+  notePostRenewalRefusal(accountId: string): boolean;
+  /** 供 shim 在池级熔断打开时给出准确暂停文案的剩余毫秒数。 */
+  poolBreakerRemainingMs(region?: 'cn' | 'global'): number;
   /** Accounts currently kept out of rotation because their sign-in was rejected. */
   deadCredentials(): readonly WorkBuddyAccount[];
   /**
@@ -2125,33 +2202,33 @@ export declare class WorkBuddyAccountPool {
    * returned as-is; whoever owns the sign-in refreshes it.
    */
   credentialOutcome(id: string): Promise<CredentialOutcome>;
+  /**
+   * 自身续期余量判定（不改宿主 refreshLead，默认 5 分钟仍由 this.refreshMarginMs 承担）：
+   * `min(5 天, life * 25%)` 加下限 `2 * refreshLead` 并以半寿命封顶。
+   * 时间基准严格按 `lastRefreshAtMs → JWT iat → exp - expiresIn`（绝不读 mtime / createdAt）。
+   */
+  needsRefresh(credential: WorkBuddyCredential, now?: number): boolean;
   /** Boolean view of {@link refreshOutcome}: "usable now", with `deferred` reading as no. */
   private ensureFresh;
   private refreshOutcome;
   /**
    * Spend one refresh token, serialized against every other process doing the same.
-   *
-   * The in-process single-flight above covers concurrent requests; this covers
-   * the OTHER refreshers on the machine — most of all the channel pack's own
-   * 30-minute `refreshAll`, which holds the same credentials for accounts it
-   * signed in. Rotating twice is not a slow path, it is a destructive one.
-   *
-   * Inside the lease the store is read again: if another process already spent
-   * this token and saved the answer, that answer is adopted and no request goes
-   * out. A lease that cannot be taken is `deferred` — nothing was spent and
-   * nothing is known, so the caller must not read it as a renewal, and must not
-   * try again on its own.
+   * 租约内先重读 store 与源文件最新凭据（发现更新则采用并弃刷），拿不到锁 fail-closed 返回 deferred。
    */
   private refreshUnderLease;
-  /**
-   * Take another process's rotation instead of spending the one we hold.
-   *
-   * Two things count as "already handled": the store row carries a credential
-   * issued later than ours (adopt it), or it records the very token we hold as
-   * revoked (adopt the verdict, so the caller stops asking).
-   */
+  /** 磁盘/store 凭证是否比内存当前凭证更新（比较 AT/RT 差异 + 签发基准或 expiresAt，绝不读 mtime/createdAt）。 */
+  private isNewerCredentialCandidate;
+  private adoptLocalCredential;
+  /** 只读重读源文件（不回写原文件），若发现更新凭据则采用。 */
+  private adoptNewerFromSourceFile;
+  /** 重读本地持久化存储（及源文件）最新凭据：有更新则换入内存并返回 true（不花 RT、不写源文件）。 */
+  private adoptNewerFromSources;
+  /** bare 401 专用公开入口：仅重读本地持久化存储/源文件换新 AT，不花 RT、不标死。 */
+  adoptNewerStoredCredential(accountId: string): Promise<boolean>;
+  private hasUncertainCurrentRefreshToken;
+  private adoptStoredUncertainFlag;
   private adoptStoredRotation;
-  /** The upstream round trip itself, plus the two durable outcomes it can have. */
+  /** The upstream round trip itself, plus durable verdict / uncertain / backoff outcomes. */
   private spendRefresh;
   /**
    * Retry the store write for a rotation that already happened upstream.
@@ -3022,6 +3099,8 @@ interface PoolWebAccountAdopt {
   /** 解析出的池内账号 id；解析不出来时缺省。 */
   accountId?: string;
   hadTombstone?: boolean;
+  /** 30 分钟内第 4 次起重登触发的后端风控提醒（可选，随 JSON 返回）。 */
+  reloginWarning?: string;
 }
 /**
  * One account the user has thrown out of the pool.

@@ -425,22 +425,26 @@ async function refreshThrough(response: () => Promise<Response>): Promise<{
   return { verdict, revoked: pool.list()[0]!.revokedRefreshSha256 }
 }
 
-describe('only an explicit refresh refusal condemns the refresh token', () => {
-  it('treats HTTP 400 + invalid_grant as a verdict', async () => {
+describe('only affirmative revocation wording condemns the refresh token', () => {
+  it('treats HTTP 400 + affirmative revocation wording as a verdict', async () => {
     const { verdict, revoked } = await refreshThrough(async () =>
-      jsonResponse('{"code":400,"msg":"invalid_grant: Offline user session not found"}', 400))
+      jsonResponse('{"code":400,"msg":"refresh token revoked: Session has been revoked"}', 400))
     expect(verdict).toBe(false)
     expect(revoked).toBeDefined()
   })
 
-  it('treats business code 12153 as a verdict even when msg never repeats the number', async () => {
-    // The code lives in the envelope FIELD; a rule built on the formatted text
-    // alone would miss it, which is exactly what the reference implementation
-    // reads structurally.
+  it('does NOT treat bare invalid_grant without revocation wording as a permanent verdict (backoff instead)', async () => {
+    const { verdict, revoked } = await refreshThrough(async () =>
+      jsonResponse('{"code":400,"msg":"invalid_grant: Offline user session not found"}', 400))
+    expect(verdict).toBe(true)
+    expect(revoked).toBeUndefined()
+  })
+
+  it('does NOT treat bare business code 12153 without revocation wording as a permanent verdict (backoff instead)', async () => {
     const { verdict, revoked } = await refreshThrough(async () =>
       jsonResponse('{"code":12153,"msg":"refresh token failed"}', 401))
-    expect(verdict).toBe(false)
-    expect(revoked).toBeDefined()
+    expect(verdict).toBe(true)
+    expect(revoked).toBeUndefined()
   })
 
   const notVerdicts: readonly [string, () => Promise<Response>][] = [
@@ -469,13 +473,13 @@ describe('only an explicit refresh refusal condemns the refresh token', () => {
 })
 
 describe('a chat refusal never condemns the refresh token', () => {
-  const chatRefusals: readonly [string, string, number][] = [
-    ['invalid_token', '{"error":"invalid_token"}', 401],
-    ['a bare 401', '{"error":"unauthorized"}', 401],
-    ['a 403', '{"error":"forbidden"}', 403],
+  const chatRefusals: readonly [string, string, number, number][] = [
+    ['invalid_token', '{"error":"invalid_token"}', 401, 1],
+    ['a bare 401', '{"error":"unauthorized"}', 401, 0],
+    ['a 403', '{"error":"forbidden"}', 403, 1],
   ]
-  for (const [name, body, status] of chatRefusals) {
-    it(`${name} costs one refresh and nothing more`, async () => {
+  for (const [name, body, status, expectedRefreshes] of chatRefusals) {
+    it(`${name} costs ${expectedRefreshes} refresh(es) and nothing more`, async () => {
       let refreshed = 0
       const pool = poolWith([credential({ expiresAtMs: Date.now() + 3_600_000 })], {
         async refreshToken() {
@@ -502,7 +506,7 @@ describe('a chat refusal never condemns the refresh token', () => {
       await response.text()
 
       expect(response.status).toBe(401)
-      expect(refreshed).toBe(1)
+      expect(refreshed).toBe(expectedRefreshes)
       expect(pool.list()[0]!.revokedRefreshSha256).toBeUndefined()
     })
   }

@@ -1356,8 +1356,8 @@ export class WorkBuddyScheduler {
                * 死标记 —— 账号并未失效，等待渠道包续期后由 scan 导入新凭据。
                */
               if (fresh.kind === 'externally-managed') {
-                detail.push('签到跳过：账号由渠道包负责续期，当前访问令牌已过期，等待外部续期后重试')
-                this.logger.info?.(`automation checkin ${account.label}: credential is externally managed and expired; skipped`)
+                detail.push('签到跳过：账号续期归外部来源负责（渠道包/桌面/导入），当前访问令牌已过期或临期，等待外部续期/更新后重试')
+                this.logger.info?.(`automation checkin ${account.label}: credential renewal is externally managed (pack/desktop/import) and expired; skipped`)
                 break
               }
               if (fresh.kind !== 'ok') {

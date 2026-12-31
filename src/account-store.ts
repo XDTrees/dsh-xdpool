@@ -56,6 +56,13 @@ export interface StoredAccount {
    * than leaving the account parked.
    */
   revokedRefreshSha256?: string
+  /**
+   * SHA-256 of a refresh token whose refresh outcome was UNCERTAIN (post-send
+   * timeout/disconnect/5xx/redirect/incomplete reply). Unlike a positive
+   * revocation verdict, an uncertain RT is never replayed automatically either
+   * — across restarts — until a different (external or fresh sign-in) RT replaces it.
+   */
+  uncertainRefreshDigest?: string | undefined
 }
 
 /**
@@ -71,6 +78,7 @@ interface PersistableAccount {
   cooldownUntilMs?: number
   credentialDeadUntilMs?: number
   revokedRefreshSha256?: string
+  uncertainRefreshDigest?: string | undefined
 }
 
 /** Absolute path of the durable account list. */
@@ -400,6 +408,10 @@ export async function saveStoredAccounts(path: string, accounts: readonly Persis
       && account.revokedRefreshSha256 !== ''
       ? account.revokedRefreshSha256
       : undefined
+    const uncertainRefreshDigest = typeof account.uncertainRefreshDigest === 'string'
+      && account.uncertainRefreshDigest !== ''
+      ? account.uncertainRefreshDigest
+      : undefined
     return {
       id: account.id,
       label: account.label,
@@ -409,6 +421,7 @@ export async function saveStoredAccounts(path: string, accounts: readonly Persis
       ...(cooldownUntilMs === undefined ? {} : { cooldownUntilMs }),
       ...(credentialDeadUntilMs === undefined ? {} : { credentialDeadUntilMs }),
       ...(revokedRefreshSha256 === undefined ? {} : { revokedRefreshSha256 }),
+      ...(uncertainRefreshDigest === undefined ? {} : { uncertainRefreshDigest }),
     }
   })
   const document = JSON.stringify({ version: 1, accounts: stored }, null, 2) + '\n'

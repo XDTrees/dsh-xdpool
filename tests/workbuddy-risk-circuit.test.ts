@@ -282,7 +282,43 @@ describe('shim CN 401/12153 anti-cascade circuit vs recoverable refresh, soft_ra
     })
   }
 
-  it('CN 401 that persists after one successful token refresh halts fan-out without durable chat-side dead marks', async () => {
+  it('CN bare 401 without invalid_token never spends RT, never marks dead, and never rotates across accounts', async () => {
+    let refreshes = 0
+    const chatTokens: string[] = []
+    const pool = await makePool(2, async (credential) => {
+      refreshes += 1
+      return { accessToken: `${credential.accessToken}-fresh${refreshes}`, expiresInSec: 3600 }
+    })
+    const acquireSpy = vi.spyOn(pool, 'acquire')
+
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (_url: unknown, init: RequestInit) => {
+        const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
+        chatTokens.push(token)
+        return new Response('{"code":401,"msg":"unauthorized"}', {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'cn' })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await chatRequest(shim)
+    expect(response.status).toBe(401)
+    const body = await response.json() as { error?: { code?: string; message?: string } }
+    expect(body.error?.code).toBe('workbuddy_401_without_invalid_token')
+    expect(body.error?.message ?? '').toContain('401 without invalid_token')
+    expect(chatTokens).toHaveLength(1) // first account only — zero cross-account fan-out
+    expect(refreshes).toBe(0)
+    expect(acquireSpy.mock.calls.length).toBe(1)
+    expect(pool.deadCredentials()).toHaveLength(0)
+    expect(pool.list().every(a => a.revokedRefreshSha256 === undefined)).toBe(true)
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(false)
+  })
+
+  it('CN explicit invalid_token 401 that persists after one successful token refresh halts fan-out without durable chat-side dead marks', async () => {
     let refreshes = 0
     const chatTokens: string[] = []
     const pool = await makePool(2, async (credential) => {
@@ -297,10 +333,9 @@ describe('shim CN 401/12153 anti-cascade circuit vs recoverable refresh, soft_ra
       fetchImpl: (async (_url: unknown, init: RequestInit) => {
         const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
         chatTokens.push(token)
-        // Every token from the first account is refused — stale OR freshly refreshed.
-        return new Response('{"code":401,"msg":"unauthorized"}', {
+        return new Response('{"code":401,"msg":"invalid_token"}', {
           status: 401,
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer error="invalid_token"' },
         })
       }) as unknown as typeof fetch,
     })
@@ -379,7 +414,7 @@ describe('shim CN 401/12153 anti-cascade circuit vs recoverable refresh, soft_ra
     const client = new WorkBuddyUpstreamClient({
       fetchImpl: (async (_url: unknown, init: RequestInit) => {
         const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
-        if (deadTokens.has(token)) return new Response('{"code":401,"msg":"unauthorized"}', { status: 401 })
+        if (deadTokens.has(token)) return new Response('{"code":401,"msg":"invalid_token"}', { status: 401 })
         return new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', { status: 200 })
       }) as unknown as typeof fetch,
     })

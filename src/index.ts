@@ -2903,8 +2903,16 @@ function canonicalJson(value: unknown): string {
       const credential = await readPackCredentialFor(packPoolGetter?.(), provider, signInId)
       if (credential === undefined) return { adopted: false }
       const accountId = workbuddyAccountId(credential)
+      // 每次显式扫码/授权/导入重登计数：30 分钟内第 4 次起给出风控告警（后端计数与提示，不改 UI）。
+      const relogin = core.pool.noteAccountRelogin(accountId)
       const outcome = await adoptIgnoredSignedIn(accountId, ignoredPath)
-      if (!outcome.readmitted) return { adopted: false, accountId }
+      if (!outcome.readmitted) {
+        return {
+          adopted: false,
+          accountId,
+          ...(relogin.warning === undefined ? {} : { reloginWarning: relogin.warning }),
+        }
+      }
       /*
         清单解除之后必须立刻重扫：清单一解除，账号就在池子的扫描源里了，但池子内存
         列表只在自己 `scan()` 时更新。不重扫的话卡片下一次轮询看到的是「已移出里没了、
@@ -2912,7 +2920,12 @@ function canonicalJson(value: unknown): string {
       */
       refreshIgnored()
       await core.pool.scan()
-      return { adopted: true, accountId, hadTombstone: outcome.hadTombstone }
+      return {
+        adopted: true,
+        accountId,
+        hadTombstone: outcome.hadTombstone,
+        ...(relogin.warning === undefined ? {} : { reloginWarning: relogin.warning }),
+      }
     },
     ignoredAccounts: () => ignoredAccounts,
     // Pin one account to be tried first, or clear the pin with null.

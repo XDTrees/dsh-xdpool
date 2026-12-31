@@ -1996,7 +1996,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           if (outcome.kind === 'externally-managed') {
             return json(res, 409, {
               code: 'externally-managed',
-              error: '这个账号由渠道包负责续期，当前访问令牌已过期，正在等待渠道包续期；请稍后重试',
+              error: '这个账号的续期归外部来源负责（渠道包/桌面端/导入来源，本池不主动花 refresh token），当前访问令牌已过期或临期；请等待外部续期或重新登录/导入后重试',
             })
           }
           if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })

@@ -16,10 +16,19 @@ import type { WorkBuddyCredential } from './accounts.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import {
   isRiskChatSessionRefusal,
+  isWorkBuddyPoolBreakerOpen,
   isWorkBuddyRiskCircuitOpen,
   tripWorkBuddyRiskCircuit,
   WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
 } from './workbuddy-risk-circuit.ts'
+import {
+  classifyRefreshFetchThrow,
+  extractBusinessCodeFromText,
+  isBareWorkBuddy401,
+  RefreshNotSentError,
+  RefreshUncertainError,
+  tagRefreshBusinessError,
+} from './workbuddy-auth-policy.ts'
 import { finishVerboseRequest, startVerboseRequest, verboseEvent } from './verbose-log.ts'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
@@ -409,6 +418,12 @@ export type ChatStreamResult =
      * gateway in front of it may answer a bare 429 with the header alone.
      */
     retryAfterMs?: number
+    /** True when a 401 carries an explicit `invalid_token` challenge/body. */
+    invalidToken?: boolean
+    /** True for a 401 without explicit `invalid_token` (incl. APISIX/OpenResty HTML 401) and without explicit token-expired/12153 signal. */
+    bare401?: boolean
+    /** Business code read from the response envelope field when present. */
+    businessCode?: number
   }
 
 export interface UpstreamClientOptions {
@@ -2358,15 +2373,28 @@ export class WorkBuddyUpstreamClient {
       }
       return result
     }
+    const contentType = response.headers.get('content-type')
     const text = (await response.text().catch(() => '')).slice(0, ERROR_BODY_LIMIT)
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
-    finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: text })
+    finishVerboseRequest(vctx, { ok: false, status: response.status, contentType, ttftMs, errorText: text })
+    const wwwAuthenticate = response.headers.get('www-authenticate')
+    const bare401 = isBareWorkBuddy401({
+      status: response.status,
+      body: text,
+      ...(contentType === null ? {} : { contentType }),
+      wwwAuthenticate,
+    })
+    const invalidToken = response.status === 401 && !bare401
+      && (/invalid_token/i.test(wwwAuthenticate ?? '') || /\binvalid_token\b/i.test(text))
+    const envelopeCode = extractBusinessCodeFromText(text)
     return {
       ok: false,
       kind: classifyUpstreamError(response.status, text),
       status: response.status,
       message: text,
       ...retryAfterMs === undefined ? {} : { retryAfterMs },
+      ...(response.status === 401 ? { invalidToken, bare401 } : {}),
+      ...(envelopeCode !== undefined ? { businessCode: envelopeCode } : {}),
     }
   }
 
@@ -2415,24 +2443,73 @@ export class WorkBuddyUpstreamClient {
       kind: classifyEnvelopeCode(refusal) ?? classifyUpstreamError(response.status, message),
       status: response.status,
       message,
+      businessCode: refusal,
     }
   }
 
-  /** POST the token-refresh endpoint; the caller merges the outcome. */
+  /**
+   * POST the token-refresh endpoint; the caller merges the outcome.
+   *
+   * 结果防重放分类（吸收 workbuddy2api-hub #277）：
+   * - 建连/DNS/TLS 发送前失败 → `RefreshNotSentError`（可由池按 1s/2s 最多重试 3 次）；
+   * - 发送后断连/超时/重定向(3xx)/5xx/残缺回包 → `RefreshUncertainError`（池持久化 RT 摘要，禁止自动重放）；
+   * - 业务拒绝与网关 HTML 401/403 → `refreshFailureClass: 'business'`（交给池退避或肯定式吊销措辞判定）。
+   */
   async refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome> {
-    const response = await this.fetchImpl(`${chatBase(credential)}/v2/plugin/auth/token/refresh`, {
-      method: 'POST',
-      headers: refreshHeaders(credential),
-      signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
-    })
-    const envelope = await readEnvelope(response)
-    if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
+    let response: Response
+    try {
+      response = await this.fetchImpl(`${chatBase(credential)}/v2/plugin/auth/token/refresh`, {
+        method: 'POST',
+        headers: refreshHeaders(credential),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+      })
+    } catch (error: unknown) {
+      if (classifyRefreshFetchThrow(error) === 'not-sent') {
+        throw new RefreshNotSentError('workbuddy token refresh was not sent (connect/DNS/TLS failure)', { cause: error })
+      }
+      throw new RefreshUncertainError('workbuddy token refresh outcome uncertain after send (transport error or timeout)', { cause: error })
+    }
+    if (response.status >= 300 && response.status < 400) {
+      throw new RefreshUncertainError(`workbuddy token refresh was redirected (http ${response.status})`, {
+        httpStatus: response.status,
+      })
+    }
+    let envelope: Envelope
+    try {
+      envelope = await readEnvelope(response)
+    } catch (error: unknown) {
+      if (typeof error === 'object' && error !== null
+        && (error as { failureKind?: unknown }).failureKind === 'gateway_401_html') {
+        throw Object.assign(error as object, { refreshFailureClass: 'business' as const })
+      }
+      if (response.status >= 500 || (response.status >= 200 && response.status < 300)) {
+        throw new RefreshUncertainError(`workbuddy token refresh returned an unreadable reply (http ${response.status})`, {
+          cause: error,
+          httpStatus: response.status,
+        })
+      }
+      throw tagRefreshBusinessError(error, response.status)
+    }
+    if (!response.ok || envelope.code !== 0) {
+      const error = envelopeError(response.status, envelope)
+      if (response.status >= 500) {
+        throw new RefreshUncertainError(`workbuddy token refresh server failure (http ${response.status})`, {
+          cause: error,
+          httpStatus: response.status,
+          businessCode: envelope.code,
+        })
+      }
+      throw tagRefreshBusinessError(error, response.status, envelope.code)
+    }
     const data = typeof envelope.data === 'object' && envelope.data !== null
       ? envelope.data as Record<string, unknown>
       : {}
     const accessToken = typeof data['accessToken'] === 'string' ? data['accessToken'] : ''
     if (accessToken === '') {
-      throw new Error('workbuddy token refresh returned no accessToken; sign in again in the WorkBuddy app')
+      throw new RefreshUncertainError('workbuddy token refresh returned no accessToken (incomplete reply)', {
+        httpStatus: response.status,
+      })
     }
     const outcome: WorkBuddyRefreshOutcome = { accessToken }
     if (typeof data['refreshToken'] === 'string' && data['refreshToken'] !== '') outcome.refreshToken = data['refreshToken']
@@ -3216,6 +3293,10 @@ export class WorkBuddyUpstreamClient {
     // into a flagged session window.
     if (isWorkBuddyRiskCircuitOpen(region)) {
       verboseEvent({ event: 'open_conversation_skip', channel: region, reason: 'risk_circuit_open', uid: credential.uid })
+      return undefined
+    }
+    if (isWorkBuddyPoolBreakerOpen(region)) {
+      verboseEvent({ event: 'open_conversation_skip', channel: region, reason: 'pool_breaker_open', uid: credential.uid })
       return undefined
     }
     const nowMs = Date.now()

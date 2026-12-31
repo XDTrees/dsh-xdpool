@@ -1489,6 +1489,8 @@ export interface PoolWebAccountAdopt {
   /** 解析出的池内账号 id；解析不出来时缺省。 */
   accountId?: string
   hadTombstone?: boolean
+  /** 30 分钟内第 4 次起重登触发的后端风控提醒（可选，随 JSON 返回）。 */
+  reloginWarning?: string
 }
 /**
  * Body of the prefer route: one account id, or `null` to hand the choice back

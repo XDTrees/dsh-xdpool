@@ -417,6 +417,7 @@ describe('续期到期时间未知时允许正常续期', () => {
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
     await pool.scan()
     const account = pool.list()[0]!
+    account.credential.owner = 'plugin' // 本用例测池自有凭据的续期路径
     expect(credentialDeadReasonOf(account)).toBeUndefined()
 
     const outcome = await pool.credentialOutcome(account.id)
@@ -458,6 +459,7 @@ describe('读取状态前先续期过期凭据', () => {
 
     const pool = new WorkBuddyAccountPool({ authDirs: [auth], client })
     await pool.scan()
+    pool.list('cn')[0]!.credential.owner = 'plugin'
     const penalized = vi.spyOn(pool, 'penalizeCredentialDead')
     const deps: PoolStatusRouteOptions = {
       pool,
