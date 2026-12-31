@@ -1084,6 +1084,265 @@ function countToolDescriptionsRaw(fn: Record<string, unknown>): number {
   return total
 }
 
+export interface MarvisToolAliasPlan {
+  /** Original tool name -> reversible wire alias. */
+  readonly aliasByOriginal: ReadonlyMap<string, string>
+  /** Reversible wire alias -> original tool name (for inbound tool_calls restoration). */
+  readonly originalByAlias: ReadonlyMap<string, string>
+  /** Integer count of `tools[].function.name` entries renamed for this request. */
+  readonly toolsCount: number
+}
+
+const MARVIS_TOOL_ALIAS_TRIGGER = /ply|lsf/iu
+const MARVIS_TOOL_ALIAS_IDENT = /^[a-zA-Z0-9_-]+$/u
+
+function escapeToolAliasRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+/**
+ * Build a deterministic, reversible per-request alias map for tool names containing `ply`/`lsf`
+ * (e.g. `apply_patch` -> `ap_pl_y_patch`, `foo_lsf` -> `foo_ls_f`, case-preserving). Aliases
+ * satisfy `^[a-zA-Z0-9_-]+$`, contain no `ply`/`lsf` and never collide with existing tool names
+ * or each other (`_xdN` suffix appended on collision). Deterministic given the same input order.
+ */
+export function buildMarvisToolAliasPlan(
+  tools: readonly Record<string, unknown>[] | undefined,
+): MarvisToolAliasPlan {
+  const names: string[] = []
+  const seenNames = new Set<string>()
+  for (const tool of tools ?? []) {
+    const inner = tool['function']
+    const fn = inner !== null && typeof inner === 'object' ? inner as Record<string, unknown> : tool
+    const name = typeof fn['name'] === 'string' ? fn['name'] : ''
+    if (name !== '' && !seenNames.has(name)) {
+      seenNames.add(name)
+      names.push(name)
+    }
+  }
+  // Reserve every original tool name so an alias never shadows another (non-aliased) tool.
+  const used = new Set<string>(names)
+  const aliasByOriginal = new Map<string, string>()
+  const originalByAlias = new Map<string, string>()
+  for (const name of names) {
+    if (!MARVIS_TOOL_ALIAS_TRIGGER.test(name)) continue
+    // Insert `_` after the 2nd char of each 3-letter hit: ply -> pl_y, lsf -> ls_f (case preserved).
+    const raw = name
+      .replace(/ply|lsf/giu, m => `${m.slice(0, 2)}_${m.slice(2)}`)
+      .replace(/[^a-zA-Z0-9_-]/gu, '_')
+    const base = MARVIS_TOOL_ALIAS_IDENT.test(raw) && !MARVIS_TOOL_ALIAS_TRIGGER.test(raw) ? raw : 'xd_tool'
+    let candidate = base
+    let seq = 1
+    while (used.has(candidate) || MARVIS_TOOL_ALIAS_TRIGGER.test(candidate)) {
+      candidate = `${base}_xd${String(seq)}`
+      seq += 1
+    }
+    used.add(candidate)
+    aliasByOriginal.set(name, candidate)
+    originalByAlias.set(candidate, name)
+  }
+  return { aliasByOriginal, originalByAlias, toolsCount: aliasByOriginal.size }
+}
+
+/**
+ * Replace exact occurrences of aliased tool names on identifier boundaries
+ * (`(?<![A-Za-z0-9_])name(?![A-Za-z0-9_])`) inside natural-language text, longest names first.
+ * This keeps prompt references consistent with renamed tool declarations and avoids the
+ * `apply_patch` underscore-skip mismatching the wire schema.
+ */
+export function replaceMarvisToolNameAliasesInText(
+  text: string,
+  aliasByOriginal: ReadonlyMap<string, string>,
+): string {
+  if (text === '' || aliasByOriginal.size === 0) return text
+  let out = text
+  const entries = [...aliasByOriginal.entries()].sort((a, b) => b[0].length - a[0].length)
+  for (const [orig, alias] of entries) {
+    const re = new RegExp(`(?<![A-Za-z0-9_])${escapeToolAliasRegExp(orig)}(?![A-Za-z0-9_])`, 'gu')
+    out = out.replace(re, () => alias)
+  }
+  return out
+}
+
+/** Point object-form `tool_choice` (`{ function: { name } }` or flat `{ name }`) at the wire alias. */
+export function retargetMarvisToolChoice(
+  choice: unknown,
+  aliasByOriginal: ReadonlyMap<string, string>,
+): unknown {
+  if (aliasByOriginal.size === 0 || choice === null || typeof choice !== 'object' || Array.isArray(choice)) {
+    return choice
+  }
+  const obj = choice as Record<string, unknown>
+  if (typeof obj['name'] === 'string') {
+    const alias = aliasByOriginal.get(obj['name'])
+    return alias === undefined ? choice : { ...obj, name: alias }
+  }
+  const fn = obj['function']
+  if (fn !== null && typeof fn === 'object' && typeof (fn as Record<string, unknown>)['name'] === 'string') {
+    const fnObj = fn as Record<string, unknown>
+    const alias = aliasByOriginal.get(fnObj['name'] as string)
+    if (alias !== undefined) return { ...obj, function: { ...fnObj, name: alias } }
+  }
+  return choice
+}
+
+function rewriteMarvisSchemaDescriptionText(
+  node: unknown,
+  transform: (s: string) => string,
+  depth = 0,
+): unknown {
+  if (depth > 16 || node === null || typeof node !== 'object') return node
+  if (Array.isArray(node)) return node.map(item => rewriteMarvisSchemaDescriptionText(item, transform, depth + 1))
+  const obj = node as Record<string, unknown>
+  const out: Record<string, unknown> = { ...obj }
+  for (const [key, val] of Object.entries(obj)) {
+    if (key === 'description' && typeof val === 'string') out[key] = transform(val)
+    else if (val !== null && typeof val === 'object') out[key] = rewriteMarvisSchemaDescriptionText(val, transform, depth + 1)
+  }
+  return out
+}
+
+function applyMarvisToolAliasesToTools(
+  tools: readonly Record<string, unknown>[] | undefined,
+  aliasByOriginal: ReadonlyMap<string, string>,
+): Record<string, unknown>[] | undefined {
+  if (tools === undefined || aliasByOriginal.size === 0) return tools === undefined ? undefined : tools.map(t => t)
+  return tools.map((tool) => {
+    const inner = tool['function']
+    const hasFn = inner !== null && typeof inner === 'object'
+    const fn = (hasFn ? inner : tool) as Record<string, unknown>
+    const nextFn: Record<string, unknown> = { ...fn }
+    if (typeof fn['name'] === 'string') nextFn['name'] = aliasByOriginal.get(fn['name']) ?? fn['name']
+    if (typeof fn['description'] === 'string') {
+      nextFn['description'] = replaceMarvisToolNameAliasesInText(fn['description'], aliasByOriginal)
+    }
+    if (fn['parameters'] !== null && typeof fn['parameters'] === 'object') {
+      nextFn['parameters'] = rewriteMarvisSchemaDescriptionText(
+        fn['parameters'],
+        s => replaceMarvisToolNameAliasesInText(s, aliasByOriginal),
+      )
+    }
+    return hasFn ? { ...tool, function: nextFn } : nextFn
+  })
+}
+
+function applyAliasToTextOrBlocks(value: unknown, aliasByOriginal: ReadonlyMap<string, string>): unknown {
+  if (typeof value === 'string') return replaceMarvisToolNameAliasesInText(value, aliasByOriginal)
+  if (Array.isArray(value)) {
+    return value.map((block) => {
+      if (block === null || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      if (typeof b['text'] !== 'string') return block
+      return { ...b, text: replaceMarvisToolNameAliasesInText(b['text'], aliasByOriginal) }
+    })
+  }
+  return value
+}
+
+/**
+ * Apply reversible tool aliases to outbound wire messages:
+ * - text zones (`system`/`user`/`assistant.content`/`reasoning_content`/`tool.content`): identifier-boundary alias names;
+ * - historical `assistant.tool_calls[].function.name`: exact alias lookup only (IDs, types, args untouched).
+ */
+function applyMarvisToolAliasesToMessages(
+  messages: readonly Record<string, unknown>[],
+  aliasByOriginal: ReadonlyMap<string, string>,
+): Record<string, unknown>[] {
+  if (aliasByOriginal.size === 0) return [...messages]
+  return messages.map((message) => {
+    const next: Record<string, unknown> = { ...message }
+    if (message['content'] !== undefined) next['content'] = applyAliasToTextOrBlocks(message['content'], aliasByOriginal)
+    if (message['reasoning_content'] !== undefined && message['reasoning_content'] !== null) {
+      next['reasoning_content'] = applyAliasTextOnly(message['reasoning_content'], aliasByOriginal)
+    }
+    const calls = message['tool_calls']
+    if (Array.isArray(calls)) {
+      next['tool_calls'] = (calls as unknown[]).map((call) => {
+        if (call === null || typeof call !== 'object') return call
+        const c = call as Record<string, unknown>
+        const fn = c['function']
+        if (fn === null || typeof fn !== 'object') return call
+        const f = fn as Record<string, unknown>
+        if (typeof f['name'] !== 'string') return call
+        const alias = aliasByOriginal.get(f['name'])
+        return alias === undefined ? call : { ...c, function: { ...f, name: alias } }
+      })
+    }
+    return next
+  })
+}
+
+function applyAliasTextOnly(value: unknown, aliasByOriginal: ReadonlyMap<string, string>): unknown {
+  if (typeof value === 'string') return replaceMarvisToolNameAliasesInText(value, aliasByOriginal)
+  if (Array.isArray(value)) {
+    return value.map((block) => {
+      if (block === null || typeof block !== 'object') return block
+      const b = block as Record<string, unknown>
+      return typeof b['text'] === 'string'
+        ? { ...b, text: replaceMarvisToolNameAliasesInText(b['text'], aliasByOriginal) }
+        : block
+    })
+  }
+  return value
+}
+
+/**
+ * Restore aliased `tool_calls[].function.name` values in a NON-STREAMING OpenAI JSON response
+ * (`choices[].message.tool_calls[].function.name`, plus `delta` defensively) using exact
+ * `alias -> original` lookup. Returns original input reference untouched when nothing changes.
+ */
+export function restoreMarvisToolNamesInResponse(
+  payload: unknown,
+  originalByAlias: ReadonlyMap<string, string>,
+): unknown {
+  if (originalByAlias.size === 0 || payload === null || typeof payload !== 'object') return payload
+  const obj = payload as Record<string, unknown>
+  if (!Array.isArray(obj['choices'])) return payload
+  let anyChanged = false
+  const restoreCalls = (calls: unknown): unknown => {
+    if (!Array.isArray(calls)) return calls
+    let changed = false
+    const next = calls.map((call) => {
+      if (call === null || typeof call !== 'object') return call
+      const c = call as Record<string, unknown>
+      const fn = c['function']
+      if (fn === null || typeof fn !== 'object') return call
+      const f = fn as Record<string, unknown>
+      if (typeof f['name'] !== 'string') return call
+      const orig = originalByAlias.get(f['name'])
+      if (orig === undefined || orig === f['name']) return call
+      changed = true
+      return { ...c, function: { ...f, name: orig } }
+    })
+    return changed ? next : calls
+  }
+  const choices = (obj['choices'] as unknown[]).map((choice) => {
+    if (choice === null || typeof choice !== 'object') return choice
+    const ch = choice as Record<string, unknown>
+    let nextCh = ch
+    const msg = ch['message']
+    if (msg !== null && typeof msg === 'object') {
+      const m = msg as Record<string, unknown>
+      const restored = restoreCalls(m['tool_calls'])
+      if (restored !== m['tool_calls']) {
+        nextCh = { ...nextCh, message: { ...m, tool_calls: restored } }
+        anyChanged = true
+      }
+    }
+    const delta = ch['delta']
+    if (delta !== null && typeof delta === 'object') {
+      const d = delta as Record<string, unknown>
+      const restored = restoreCalls(d['tool_calls'])
+      if (restored !== d['tool_calls']) {
+        nextCh = { ...nextCh, delta: { ...d, tool_calls: restored } }
+        anyChanged = true
+      }
+    }
+    return nextCh
+  })
+  return anyChanged ? { ...obj, choices } : payload
+}
+
 export interface MarvisRawPlyLsfSubzones {
   assistantContent: number
   assistantReasoning: number
@@ -1381,6 +1640,8 @@ export async function marvisChat(input: {
   system?: string
   /** Tool schemas, in whichever shape the caller holds them. */
   tools?: readonly unknown[]
+  /** Optional tool_choice; object-form names are rewritten to the request's tool aliases. */
+  toolChoice?: unknown
   /** Reads one durable attachment into a data URL; absent means images stay text-only. */
   resolveImages?: MarvisImageResolver
   /** 首行改写的当前配置；缺省 = off（一个字节都不改）。 */
@@ -1416,17 +1677,21 @@ export async function marvisChat(input: {
   const skipStats: MarvisFilterSkipStats | undefined = vctx === undefined
     ? undefined
     : { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
-  const converted = convertMarvisSystemMessagesToUser(forced)
+  const rawWireTools = normalizeMarvisTools(input.tools)
+  const toolAliasPlan = buildMarvisToolAliasPlan(rawWireTools)
+  // 可逆工具别名：先把引用文本区与历史 tool_calls.name 对齐到别名，再转 user / 插 U+2060。
+  const aliasedMessages = applyMarvisToolAliasesToMessages(forced, toolAliasPlan.aliasByOriginal)
+  const converted = convertMarvisSystemMessagesToUser(aliasedMessages)
   const skipBeforeUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
   const sanitized = sanitizeMarvisUserFilter(converted.messages, skipStats)
   const skipBeforeNonUser = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
   // 非 user 自然语言安全区：assistant content/reasoning_content/tool_calls arguments 字符串叶子值、
-  // tool content 与工具 description；绝不碰 function.name / id / tool_call_id / JSON 键名与非字符串标量。
+  // tool content 与工具 description；此处不再对 function.name 插零宽字符（名称已在上方可逆别名化）。
   const nonUserSanitized = breakMarvisNonUserMessages(sanitized.messages, skipStats)
   const finalMessages = nonUserSanitized.messages
-  const rawWireTools = normalizeMarvisTools(input.tools)
+  const aliasedRawTools = applyMarvisToolAliasesToTools(rawWireTools, toolAliasPlan.aliasByOriginal)
   const skipBeforeTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
-  const toolsSanitized = breakMarvisNonUserToolDescriptions(rawWireTools, skipStats)
+  const toolsSanitized = breakMarvisNonUserToolDescriptions(aliasedRawTools, skipStats)
   const skipAfterTools = skipStats === undefined ? 0 : totalMarvisSkips(skipStats)
   const plyLsfSkippedByZone = {
     system: 0, // system/developer 已转为 user，其豁免次数计入 user（与 plyLsfHitsByZone 同口径）
@@ -1471,6 +1736,9 @@ export async function marvisChat(input: {
   const plyLsfRawSubzones = rawStats?.subzones
   const body: Record<string, unknown> = { model, stream: true }
   if (wireTools !== undefined) body['tools'] = wireTools
+  if (input.toolChoice !== undefined) {
+    body['tool_choice'] = retargetMarvisToolChoice(input.toolChoice, toolAliasPlan.aliasByOriginal)
+  }
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
     body['temperature'] = input.temperature
   }
@@ -1517,6 +1785,7 @@ export async function marvisChat(input: {
         messagesCount: finalMessages.length,
         systemChars,
         toolsCount: diag.toolsCount,
+        aliasedToolsCount: toolAliasPlan.toolsCount,
         stream: true,
         bodyChars: lastBodyChars,
         roleConvertedCount: diag.roleConversions,
@@ -1590,6 +1859,149 @@ export async function marvisChat(input: {
     const usage = { input: 0, output: 0, cached: 0 }
     const decoder = new TextDecoder()
     let buffer = ''
+
+    const originalByAlias = toolAliasPlan.originalByAlias
+    const aliasKeys = [...originalByAlias.keys()]
+    const applyUsage = (usageIn: unknown): void => {
+      if (usageIn !== null && typeof usageIn === 'object') {
+        const u = usageIn as Record<string, unknown>
+        const details = u['prompt_tokens_details']
+        usage.input = typeof u['prompt_tokens'] === 'number' ? u['prompt_tokens'] : usage.input
+        usage.output = typeof u['completion_tokens'] === 'number' ? u['completion_tokens'] : usage.output
+        usage.cached = details !== null && typeof details === 'object'
+          && typeof (details as Record<string, unknown>)['cached_tokens'] === 'number'
+          ? (details as Record<string, number>)['cached_tokens'] ?? 0
+          : usage.cached
+      }
+    }
+    const checkTurnError = (parsed: Record<string, unknown>, rawPayload: string): void => {
+      const streamError = parsed['error']
+      if (streamError !== null && typeof streamError === 'object') {
+        const e = streamError as Record<string, unknown>
+        const message = typeof e['message'] === 'string' ? e['message'] : JSON.stringify(e)
+        throw new MarvisStreamError(message, res.status, codeOf(e['code']), rawPayload)
+      }
+      if (typeof parsed['code'] === 'number' && parsed['code'] !== 0 && !Array.isArray(parsed['choices'])) {
+        const message = typeof parsed['msg'] === 'string' ? parsed['msg'] : `code=${String(parsed['code'])}`
+        throw new MarvisStreamError(message, res.status, parsed['code'], rawPayload)
+      }
+    }
+    const resultOf = (): MarvisResult => ({
+      text,
+      reasoning,
+      ...(servedModel === undefined ? {} : { servedModel }),
+      ...(conversationId === undefined ? {} : { conversationId }),
+      ...(finishReason === undefined ? {} : { finishReason }),
+      ...(usage.input === 0 && usage.output === 0 ? {} : { usage }),
+    })
+    // Non-streaming JSON (`choices[].message`): names arrive whole, exact alias lookup restores them.
+    const runNonStreamPayload = (rawText: string): void => {
+      const parsedRaw = JSON.parse(rawText) as unknown
+      if (parsedRaw === null || typeof parsedRaw !== 'object') return
+      const parsed = parsedRaw as Record<string, unknown>
+      checkTurnError(parsed, rawText)
+      const restored = restoreMarvisToolNamesInResponse(parsed, originalByAlias) as Record<string, unknown>
+      if (typeof restored['model'] === 'string' && restored['model'] !== '') servedModel = restored['model']
+      const conversation = restored['conversation_id'] ?? restored['conversationId']
+      if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
+      applyUsage(restored['usage'])
+      const choices = restored['choices']
+      if (!Array.isArray(choices)) return
+      for (const choice of choices) {
+        if (choice === null || typeof choice !== 'object') continue
+        const ch = choice as Record<string, unknown>
+        if (typeof ch['finish_reason'] === 'string' && ch['finish_reason'] !== '') finishReason = ch['finish_reason']
+        const msg = ch['message']
+        if (msg === null || typeof msg !== 'object') continue
+        const m = msg as Record<string, unknown>
+        const piece = typeof m['content'] === 'string' ? m['content'] : ''
+        if (piece !== '') { text += piece; onDelta?.({ type: 'text', text: piece }) }
+        const thought = typeof m['reasoning_content'] === 'string'
+          ? m['reasoning_content']
+          : typeof m['reasoning'] === 'string' ? m['reasoning'] : ''
+        if (thought !== '') { reasoning += thought; onDelta?.({ type: 'reasoning', text: thought }) }
+        if (Array.isArray(m['tool_calls'])) {
+          for (let i = 0; i < (m['tool_calls'] as unknown[]).length; i += 1) {
+            const call = (m['tool_calls'] as unknown[])[i]
+            if (call === null || typeof call !== 'object') continue
+            const tc = call as Record<string, unknown>
+            const fn = tc['function'] !== null && typeof tc['function'] === 'object' ? tc['function'] as Record<string, unknown> : {}
+            const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) ? tc['index'] : i
+            emitToolDelta(
+              slot,
+              typeof fn['name'] === 'string' ? fn['name'] : undefined,
+              typeof fn['arguments'] === 'string' ? fn['arguments'] : '',
+              typeof tc['id'] === 'string' && tc['id'] !== '' ? tc['id'] : undefined,
+            )
+          }
+        }
+      }
+    }
+
+    // Per-slot buffer (used only when aliases exist): never emit a partial alias prefix to host.
+    interface PendingSlot { slot: number; name: string; id?: string; args: string[]; emitted: boolean }
+    const pendingSlots = new Map<number, PendingSlot>()
+    const emitToolDelta = (index: number, name: string | undefined, args: string, id?: string): void => {
+      onDelta?.({
+        type: 'tool-call-delta',
+        index,
+        ...(id !== undefined && id !== '' ? { id } : {}),
+        ...(name !== undefined && name !== '' ? { name } : {}),
+        argumentsDelta: args,
+      })
+    }
+    const handleStreamToolCall = (slot: number, tc: Record<string, unknown>, fn: Record<string, unknown>): void => {
+      const tcId = typeof tc['id'] === 'string' && tc['id'] !== '' ? tc['id'] : undefined
+      const rawName = typeof fn['name'] === 'string' ? fn['name'] : ''
+      const argPiece = typeof fn['arguments'] === 'string' ? fn['arguments'] : ''
+      if (originalByAlias.size === 0) {
+        emitToolDelta(slot, rawName, argPiece, tcId)
+        return
+      }
+      const state: PendingSlot = pendingSlots.get(slot) ?? { slot, name: '', args: [], emitted: false }
+      pendingSlots.set(slot, state)
+      if (state.emitted) {
+        emitToolDelta(slot, undefined, argPiece, tcId)
+        return
+      }
+      state.name += rawName
+      if (argPiece !== '') state.args.push(argPiece)
+      if (tcId !== undefined) state.id = tcId
+      const mapped = originalByAlias.get(state.name)
+      const isExactAlias = mapped !== undefined
+      const prefixOfLonger = aliasKeys.some(k => k.length > state.name.length && k.startsWith(state.name))
+      const argsStarted = state.args.length > 0 && rawName === ''
+      const ready = state.name !== '' && (
+        (isExactAlias && (!prefixOfLonger || argsStarted))
+        || (!isExactAlias && !prefixOfLonger)
+      )
+      if (!ready) return
+      const resolvedName = originalByAlias.get(state.name) ?? state.name
+      emitToolDelta(state.slot, resolvedName, state.args.join(''), state.id)
+      state.emitted = true
+      state.args = []
+    }
+    const flushPendingSlots = (): void => {
+      for (const st of pendingSlots.values()) {
+        if (st.emitted || (st.name === '' && st.args.length === 0)) continue
+        const resolvedName = originalByAlias.get(st.name) ?? st.name
+        emitToolDelta(st.slot, resolvedName, st.args.join(''), st.id)
+        st.emitted = true
+        st.args = []
+      }
+    }
+
+    const ctHeader = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (ctHeader.includes('application/json')) {
+      const rawChunks: Buffer[] = []
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        if (firstByteAtMs === undefined) firstByteAtMs = Date.now()
+        rawChunks.push(Buffer.from(chunk))
+      }
+      if (firstByteAtMs === undefined) firstByteAtMs = Date.now()
+      runNonStreamPayload(new TextDecoder('utf-8').decode(Buffer.concat(rawChunks)))
+      return resultOf()
+    }
 
     for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
       if (firstByteAtMs === undefined) firstByteAtMs = Date.now()
@@ -1684,19 +2096,25 @@ export async function marvisChat(input: {
                 const slot = typeof tc['index'] === 'number' && Number.isInteger(tc['index']) && tc['index'] >= 0
                   ? tc['index']
                   : 0
-                onDelta?.({
-                  type: 'tool-call-delta',
-                  index: slot,
-                  ...(typeof tc['id'] === 'string' && tc['id'] !== '' ? { id: tc['id'] } : {}),
-                  ...(typeof fn['name'] === 'string' && fn['name'] !== '' ? { name: fn['name'] } : {}),
-                  argumentsDelta: typeof fn['arguments'] === 'string' ? fn['arguments'] : '',
-                })
+                handleStreamToolCall(slot, tc, fn)
               }
             }
           }
         }
       }
     }
+
+    // Trailing unconsumed JSON payload without SSE framing (non-stream gateway without json content-type).
+    if (text === '' && reasoning === '' && buffer.trimStart().startsWith('{')) {
+      try {
+        runNonStreamPayload(buffer.trim())
+        return resultOf()
+      } catch (err: unknown) {
+        if (err instanceof SyntaxError) { /* not a single JSON body: keep streaming result */ }
+        else throw err
+      }
+    }
+    flushPendingSlots()
 
     return {
       text,

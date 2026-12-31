@@ -192,27 +192,28 @@ describe('ply / lsf filter break', () => {
     const body = f.bodies[0]!
     const sent = body['messages'] as Record<string, unknown>[]
     expect(sent.map((m) => m['role'])).toEqual(['user', 'user', 'assistant', 'user', 'tool', 'user', 'user'])
-    expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and apply_patch' })
+    expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and appl_y_patch' })
     expect(sent[1]).toEqual({ role: 'user', content: 'please rep\u2060ly early' })
     expect(sent[2]?.['role']).toBe('assistant')
-    expect(sent[2]?.['content']).toBe('rep\u2060ly from assistant with apply_patch and l\u2060sf')
+    expect(sent[2]?.['content']).toBe('rep\u2060ly from assistant with appl_y_patch and l\u2060sf')
     expect(sent[2]?.['tool_calls']).toEqual([
-      // 仅 arguments JSON 的字符串叶子值 lsf 被打断；id / function.name 与键名 q 字节级不变。
+      // `search_reply` 不在本次 tools 声明中故不改名；仅 arguments 字符串叶子值 lsf 被打断，键名与 id 不变。
       { id: 'call_1', type: 'function', function: { name: 'search_reply', arguments: '{"q":"l\u2060sf"}' } },
     ])
-    expect(sent[3]).toEqual({ role: 'user', content: 'dev note apply_patch' })
+    expect(sent[3]).toEqual({ role: 'user', content: 'dev note appl_y_patch' })
     expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with l\u2060sf and rep\u2060ly' })
     expect(sent[5]).toEqual({ role: 'user', content: 'latest rep\u2060ly & pixels from image' })
     expect(sent[6]).toEqual({ role: 'user', content: 'trailing system with rep\u2060ly' })
-    // tools 仅 description 被打断；name / properties 键名 / type / required 与规范化结果完全一致
+    // tools 的 name 改为可逆别名（无 U+2060），description 照旧打断，properties 键名 / type / required 不变。
     const expectedTools = normalizeMarvisTools([schema])!
     const sentTools = body['tools'] as Array<Record<string, unknown>>
     expect(sentTools).toHaveLength(1)
     expect(sentTools[0]!['function']).toEqual({
       ...(expectedTools[0]!['function'] as Record<string, unknown>),
+      name: 'appl_y_patch',
       description: 'rep\u2060ly helper l\u2060sf pixels',
     })
-    expect((sentTools[0]!['function'] as Record<string, unknown>)['name']).toBe('apply_patch')
+    expect((sentTools[0]!['function'] as Record<string, unknown>)['name']).toBe('appl_y_patch')
   })
 
   it('covers historical user + leading system converted to user + trailing "hi" and reports exact diag.filterBreaks on 4100406', async () => {

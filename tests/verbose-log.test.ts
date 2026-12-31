@@ -681,7 +681,7 @@ describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics',
 
     const skipped = e['plyLsfSkippedByReason'] as Record<string, unknown>
     expect(Object.keys(skipped).sort()).toEqual(['fencedCode', 'inlineCode', 'underscoreIdent'])
-    expect(skipped).toEqual({ fencedCode: 2, inlineCode: 1, underscoreIdent: 1 })
+    expect(skipped).toEqual({ fencedCode: 1, inlineCode: 1, underscoreIdent: 0 })
 
     // Cross-check plyLsfHitCount against actual inserted U+2060 count in the wire body.
     expect(wireBodies).toHaveLength(1)
@@ -694,7 +694,7 @@ describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics',
     const wireAssistant = wireParsed.messages.find(m => m['role'] === 'assistant')!
     expect(wireAssistant['content']).toBe('assistant has p\u2060ly SECRET_ASSISTANT_MARKER_555')
     expect(JSON.stringify(wireAssistant['tool_calls'])).not.toContain('\u2060')
-    expect((wireParsed.tools[0]!['function'] as Record<string, unknown>)['name']).toBe('apply_patch')
+    expect((wireParsed.tools[0]!['function'] as Record<string, unknown>)['name']).toBe('appl_y_patch')
 
     expectEveryLineValidJsonWithinLimit()
     const raw = readRaw()
