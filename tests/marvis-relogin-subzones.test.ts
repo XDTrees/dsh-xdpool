@@ -192,10 +192,10 @@ describe('marvis_chat pure-integer subzone and per-zone skip diagnostics', () =>
     expect(wireAssistant['reasoning_content']).toBe('think l\u2060sf apply_patch SECRET_REASON_MARKER_202')
     const wireCall = (wireAssistant['tool_calls'] as Array<{ id: string; function: { name: string; arguments: string } }>)[0]!
     expect(wireCall.id).toBe(callId)
-    expect(wireCall.function.name).toBe('ls_ftool') // 可逆别名替换，不插 U+2060
+    expect(wireCall.function.name).toBe('lsftool') // name NEVER broken
     expect(JSON.parse(wireCall.function.arguments)).toEqual({ q: 'arg l\u2060sf SECRET_ARG_MARKER_303', note: 'apply_patch' })
 
-    expect(wire.tools[0]!.function.name).toBe('ls_ftool')
+    expect(wire.tools[0]!.function.name).toBe('lsftool')
     const params = wire.tools[0]!.function.parameters
     expect(Object.keys(params['properties'] as Record<string, unknown>)).toEqual(['replyProp'])
     expect((params['properties'] as Record<string, Record<string, unknown>>)['replyProp']!['enum']).toEqual(['ply', 'clean'])

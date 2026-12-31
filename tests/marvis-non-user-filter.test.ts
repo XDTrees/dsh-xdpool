@@ -174,7 +174,7 @@ describe('marvisChat non-user integration and model id logging', () => {
     return { home, bodies }
   }
 
-  it('sends broken non-user text with aliased tool names and intact tool_call IDs/schema structure and logs long model id', async () => {
+  it('sends broken non-user text with intact tool_call names/IDs and schema structure and logs full long model id', async () => {
     const { bodies } = setupMock()
     vi.stubEnv('DSH_XDPOOL_VERBOSE', '1')
     resetVerboseLogForTests()
@@ -216,7 +216,7 @@ describe('marvisChat non-user integration and model id logging', () => {
     expect(sentCalls).toHaveLength(1)
     expect(sentCalls[0]!.id).toBe('call_1')
     expect(sentCalls[0]!.type).toBe('function')
-    expect(sentCalls[0]!.function.name).toBe('appl_y_patch')
+    expect(sentCalls[0]!.function.name).toBe('apply_patch')
     expect(sentCalls[0]!.function.arguments).toBe('{"path":"rep\u2060ly.txt","patch":"l\u2060sf"}')
     const toolMsg = sent.messages.find(m => m['role'] === 'tool')!
     expect(toolMsg['tool_call_id']).toBe('call_1')
@@ -225,7 +225,7 @@ describe('marvisChat non-user integration and model id logging', () => {
     expect(toolContent['reply']).toBe('tool p\u2060ly result')
 
     const fn = sent.tools[0]!.function
-    expect(fn.name).toBe('appl_y_patch')
+    expect(fn.name).toBe('apply_patch')
     expect(fn.description).toBe('Patch rep\u2060ly helper')
     const props = fn.parameters['properties'] as Record<string, Record<string, unknown>>
     expect(Object.keys(props)).toEqual(['reply'])
