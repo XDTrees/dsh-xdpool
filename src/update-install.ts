@@ -34,7 +34,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, win32 as pathWin32 } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import {
   checkForUpdate,
@@ -120,6 +120,8 @@ export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInv
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
   const isWin = platform === 'win32'
+  const pJoin = isWin ? pathWin32.join : join
+  const pDirname = isWin ? pathWin32.dirname : dirname
   const execPath = options.execPath ?? process.execPath
   const home = options.homedir ?? homedir()
   const exists = options.existsSyncFn ?? ((p: string): boolean => existsSync(p))
@@ -154,7 +156,7 @@ export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInv
     if (d === '') return undefined
     // Prefer native `.exe` (no cmd shell) when available alongside `.cmd`.
     for (const name of (isWin ? ['pnpm.exe', 'pnpm.cmd', 'pnpm.bat'] : ['pnpm'])) {
-      const hit = tryFile(join(d, name), source)
+      const hit = tryFile(pJoin(d, name), source)
       if (hit !== undefined) return hit
     }
     return undefined
@@ -191,18 +193,18 @@ export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInv
 
   // 5. Well-known user installation directories on Windows.
   if (isWin) {
-    const appData = cleanEnvPath(env['APPDATA']) || join(home, 'AppData', 'Roaming')
-    const localAppData = cleanEnvPath(env['LOCALAPPDATA']) || join(home, 'AppData', 'Local')
+    const appData = cleanEnvPath(env['APPDATA']) || pJoin(home, 'AppData', 'Roaming')
+    const localAppData = cleanEnvPath(env['LOCALAPPDATA']) || pJoin(home, 'AppData', 'Local')
     const programData = cleanEnvPath(env['ProgramData']) || 'C:\\ProgramData'
     const scoopHome = cleanEnvPath(env['SCOOP'])
     const scoopDirs = [
-      ...(scoopHome !== '' ? [join(scoopHome, 'shims')] : []),
-      join(home, 'scoop', 'shims'),
-      join(programData, 'scoop', 'shims'),
+      ...(scoopHome !== '' ? [pJoin(scoopHome, 'shims')] : []),
+      pJoin(home, 'scoop', 'shims'),
+      pJoin(programData, 'scoop', 'shims'),
     ]
     const fixedDirs: Array<[string, string]> = [
-      [join(appData, 'npm'), '%APPDATA%\\npm'],
-      [join(localAppData, 'pnpm'), '%LOCALAPPDATA%\\pnpm'],
+      [pJoin(appData, 'npm'), '%APPDATA%\\npm'],
+      [pJoin(localAppData, 'pnpm'), '%LOCALAPPDATA%\\pnpm'],
       ...scoopDirs.map(d => [d, 'Scoop shims'] as [string, string]),
     ]
     for (const [dir, label] of fixedDirs) {
@@ -211,30 +213,30 @@ export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInv
     }
 
     // Volta shims / bin.
-    const voltaHome = cleanEnvPath(env['VOLTA_HOME']) || join(localAppData, 'Volta')
+    const voltaHome = cleanEnvPath(env['VOLTA_HOME']) || pJoin(localAppData, 'Volta')
     for (const sub of ['shims', 'bin']) {
-      const hit = tryPnpmDir(join(voltaHome, sub), 'Volta')
+      const hit = tryPnpmDir(pJoin(voltaHome, sub), 'Volta')
       if (hit !== undefined) return hit
     }
 
     // fnm aliases and nvm-windows version folders (bounded shallow scan).
-    const fnmRoot = cleanEnvPath(env['FNM_DIR']) || join(localAppData, 'fnm')
-    const fnmAliases = join(fnmRoot, 'aliases')
+    const fnmRoot = cleanEnvPath(env['FNM_DIR']) || pJoin(localAppData, 'fnm')
+    const fnmAliases = pJoin(fnmRoot, 'aliases')
     for (const sub of [...listDir(fnmAliases)].sort().slice(0, 32)) {
-      const hit = tryPnpmDir(join(fnmAliases, sub), 'fnm')
+      const hit = tryPnpmDir(pJoin(fnmAliases, sub), 'fnm')
       if (hit !== undefined) return hit
     }
-    const nvmHome = cleanEnvPath(env['NVM_HOME']) || join(appData, 'nvm')
+    const nvmHome = cleanEnvPath(env['NVM_HOME']) || pJoin(appData, 'nvm')
     for (const sub of [...listDir(nvmHome)].filter(s => /^v?\d/u.test(s)).sort().slice(0, 32)) {
-      const hit = tryPnpmDir(join(nvmHome, sub), 'nvm')
+      const hit = tryPnpmDir(pJoin(nvmHome, sub), 'nvm')
       if (hit !== undefined) return hit
     }
   }
 
   // 6. Corepack bundled next to node.exe or on PATH (`corepack pnpm install ...`).
-  for (const dir of [dirname(execPath), ...pathDirs]) {
+  for (const dir of [pDirname(execPath), ...pathDirs]) {
     for (const name of (isWin ? ['corepack.cmd', 'corepack.exe', 'corepack.bat'] : ['corepack'])) {
-      const full = join(dir, name)
+      const full = pJoin(dir, name)
       const key = isWin ? full.toLowerCase() : full
       if (seen.has(key) || !exists(full)) continue
       seen.add(key)
