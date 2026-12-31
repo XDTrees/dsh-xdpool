@@ -22,6 +22,8 @@ type Translate = (key: XdPoolSettingsKey, params?: Record<string, unknown>) => s
 /** 检查接口的回答。 */
 export interface UpdateStatus {
   current?: string
+  /** 仅展示用：dev 分支为 `<基线>+<shortSha>`，不改变 `current` 与 SemVer 比较。 */
+  displayVersion?: string
   latest?: string
   newer?: boolean
   publishedAt?: string
@@ -231,7 +233,7 @@ export function UpdatePanel({ t, clientVersion, onStatus, onClose }: {
   useEffect(() => { void check(false) }, [check])
 
   const backendVersion = status?.current
-  const shownVersion = clientVersion ?? backendVersion
+  const shownVersion = status?.displayVersion ?? clientVersion ?? backendVersion
   const latest = status?.latest
   const versionNewer = latest !== undefined && shownVersion !== undefined
     ? compareVersions(latest, shownVersion) > 0

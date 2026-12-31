@@ -15,8 +15,11 @@
  *
  * @module dsh-xdpool/web-status
  */
+import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { basename } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { formatPoolDisplayVersion, POOL_VERSION, readGitDisplayInfo } from './version.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
@@ -2844,6 +2847,17 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
      * `POST` forces a fresh read — that is the panel's button, and a button that silently
      * returns a cached answer is indistinguishable from one that did nothing.
      */
+    let cachedDisplayVersion: string | undefined
+    const poolDisplayVersion = (): string => {
+      if (cachedDisplayVersion !== undefined) return cachedDisplayVersion
+      const rootDir = fileURLToPath(new URL('..', import.meta.url))
+      cachedDisplayVersion = formatPoolDisplayVersion(POOL_VERSION, readGitDisplayInfo(rel => {
+        try {
+          return readFileSync(isAbsolute(rel) ? rel : join(rootDir, rel), 'utf8')
+        } catch { return null }
+      }))
+      return cachedDisplayVersion
+    }
     const disposeUpdate = register({
       kind: 'exact',
       path: POOL_UPDATE_CHECK_PATH,
@@ -2855,7 +2869,8 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           return json(res, 403, { error: 'origin-not-trusted' })
         }
         try {
-          return json(res, 200, await checkLocalUpdate({ force: req.method === 'POST' }))
+          const status = await checkLocalUpdate({ force: req.method === 'POST' })
+          return json(res, 200, { ...status, displayVersion: poolDisplayVersion() })
         } catch (error: unknown) {
           return json(res, 200, {
             current: 'unknown',
