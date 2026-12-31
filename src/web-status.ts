@@ -19,7 +19,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { originTrusted, type TrustedHosts } from './origin-trust.ts'
-import { checkForUpdate } from './update-check.ts'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts'
@@ -104,9 +103,11 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
-import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_VERBOSE_LOG_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
+import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_UPDATE_CHANNEL_PATH, POOL_VERBOSE_LOG_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
+import { checkLocalUpdate, updateToLatest } from './update-install.ts'
+import { resetUpdateCache, parseUpdateChannel } from './update-check.ts'
+import { getUpdateChannel, setUpdateChannel } from './update-store.ts'
 import { isVerboseLoggingEnabled, setVerboseLogging, VERBOSE_MAX_BYTES, verboseLogPath } from './verbose-log.ts'
-import { updateToLatest } from './update-install.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
 import { latestDecisionSeq, recentDecisions } from './routing-trace.ts'
@@ -2845,7 +2846,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           return json(res, 403, { error: 'origin-not-trusted' })
         }
         try {
-          return json(res, 200, await checkForUpdate({ force: req.method === 'POST' }))
+          return json(res, 200, await checkLocalUpdate({ force: req.method === 'POST' }))
         } catch (error: unknown) {
           return json(res, 200, {
             current: 'unknown',
@@ -2873,11 +2874,38 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           return json(res, 403, { error: 'origin-not-trusted' })
         }
         try {
-          return json(res, 200, await updateToLatest())
+          const body = await readJsonBody(req).catch((): Record<string, unknown> => ({}))
+          return json(res, 200, await updateToLatest({ forceReinstall: body['reinstall'] === true }))
         } catch (error: unknown) {
           // updateToLatest 自己的失败都已经是中文；这里只兜底它没预料到的异常，同样给中文，
           // 并说明数据没动 —— 抛出发生在改 package.json 之前（它是最后一步）。
           return json(res, 200, { ok: false, restartRequired: false, error: `更新失败（${safeMessage(error)}），插件和数据都没有改动` })
+        }
+      },
+    })
+
+    const disposeUpdateChannel = register({
+      kind: 'exact',
+      path: POOL_UPDATE_CHANNEL_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            if (body['channel'] !== 'stable' && body['channel'] !== 'dev') {
+              return json(res, 400, { error: "channel must be 'stable' or 'dev'" })
+            }
+            setUpdateChannel(parseUpdateChannel(body['channel']))
+            resetUpdateCache()
+          }
+          return json(res, 200, { channel: getUpdateChannel() })
+        } catch (error: unknown) {
+          return json(res, 500, { error: safeMessage(error) })
         }
       },
     })
@@ -2947,6 +2975,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       disposeGroupsSave()
       disposeGroups()
       disposeVerboseLog()
+      disposeUpdateChannel()
       disposeLoginPreferences()
       disposeInstall()
       disposeUpdate()

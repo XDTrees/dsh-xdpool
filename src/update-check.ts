@@ -61,9 +61,156 @@ export interface UpdateStatus {
   notes?: readonly string[]
   /** The heading those notes were found under, so the panel can say where they came from. */
   notesTitle?: string
+  /** Selected update channel (`stable` official release, `dev` GitHub dev branch). */
+  channel?: UpdateChannel
+  /** Commit SHA of the currently installed build when known from update state. */
+  currentSha?: string
+  /** Commit SHA (`gitHead` for npm) of the resolved target build. */
+  remoteSha?: string
+  /** Current profile dependency spec when known. */
+  currentSpec?: string
+  /** Target spec that will be written to the profile (e.g. version or github:...#<sha>). */
+  targetSpec?: string
+  /** Whether an install is meaningful (version bump, channel switch, branch SHA change, or downgrade back to stable). */
+  updateAvailable?: boolean
 }
 
-let cached: { at: number; status: UpdateStatus } | undefined
+export type UpdateChannel = 'stable' | 'dev'
+
+/** A fully resolved, immutable download target for one update channel. */
+export interface ChannelTarget {
+  channel: UpdateChannel
+  source: 'npm' | 'github'
+  version: string
+  sha?: string
+  branch?: string
+  tarballUrl: string
+  spec: string
+  readme?: string
+  publishedAt?: string
+}
+
+export function parseUpdateChannel(value: unknown): UpdateChannel {
+  return value === 'dev' ? 'dev' : 'stable'
+}
+
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u
+const GITHUB_REPO = 'XDTrees/dsh-xdpool'
+
+export function isGithubRepoSpec(spec: string): boolean {
+  const s = spec.trim().toLowerCase()
+  return s.startsWith('github:') || s.startsWith('git+https://github.com/') || s.startsWith('git://github.com/')
+    || s.includes('xdtrees/dsh-xdpool')
+}
+
+const cacheMap = new Map<string, { at: number; status: UpdateStatus }>()
+const targetByChannel = new Map<UpdateChannel, ChannelTarget>()
+
+/** Last target resolved by a check — used so install lands the exact SHA that was displayed. */
+export function getResolvedTarget(channel: UpdateChannel): ChannelTarget | undefined {
+  return targetByChannel.get(channel)
+}
+
+function tarballUrlForNpm(version: string): string {
+  if (!VERSION_RE.test(version)) throw new Error(`registry 返回的版本号格式非法：${version}`)
+  return `https://registry.npmjs.org/${PACKAGE}/-/${PACKAGE}-${version}.tgz`
+}
+
+async function fetchTextBounded(
+  fetchImpl: typeof fetch,
+  url: string,
+  accept: string,
+  timeoutMs: number,
+  label: string,
+): Promise<string> {
+  let response: Response
+  try {
+    response = await fetchImpl(url, { headers: { accept }, signal: AbortSignal.timeout(timeoutMs) })
+  } catch (error: unknown) {
+    const name = error instanceof Error ? error.name : ''
+    if (name === 'TimeoutError' || name === 'AbortError') throw new Error(`${label}超时，请检查网络或代理后重试`)
+    throw new Error(`${label}失败：无法连接 ${new URL(url).hostname}（离线或代理未放行）`)
+  }
+  if (!response.ok) throw new Error(`${label}失败（HTTP ${String(response.status)}）`)
+  return await response.text()
+}
+
+/**
+ * Resolve the target for `dev` (GitHub `dev` branch HEAD via Atom feed + immutable
+ * codeload tarball of that exact commit, carrying committed `lib/` build output)
+ * or `stable` (npm official latest release). Never calls api.github.com, which is
+ * subject to shared-IP anonymous rate limits.
+ */
+export async function resolveUpdateTarget(
+  channel: UpdateChannel,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
+): Promise<ChannelTarget> {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const timeoutMs = options.timeoutMs ?? 10_000
+  if (channel === 'dev') {
+    const atomUrl = `https://github.com/${GITHUB_REPO}/commits/dev.atom`
+    const atom = await fetchTextBounded(fetchImpl, atomUrl, 'application/atom+xml, application/xml, text/xml', timeoutMs, '获取 GitHub dev 分支提交')
+    const match = /Commit\/([0-9a-f]{40})/u.exec(atom)
+    const sha = match?.[1]
+    if (sha === undefined) throw new Error('GitHub dev 分支返回的 Atom Feed 中没有有效的提交 SHA')
+    const pkgRaw = await fetchTextBounded(
+      fetchImpl,
+      `https://raw.githubusercontent.com/${GITHUB_REPO}/${sha}/package.json`,
+      'application/json',
+      timeoutMs,
+      '读取 GitHub dev 分支 package.json',
+    )
+    let version: unknown
+    try {
+      version = (JSON.parse(pkgRaw) as Record<string, unknown>)['version']
+    } catch {
+      throw new Error('GitHub dev 分支的 package.json 不是合法 JSON')
+    }
+    if (typeof version !== 'string' || !VERSION_RE.test(version)) {
+      throw new Error('GitHub dev 分支 package.json 的版本号缺失或格式非法')
+    }
+    return {
+      channel: 'dev',
+      source: 'github',
+      version,
+      sha,
+      branch: 'dev',
+      tarballUrl: `https://codeload.github.com/${GITHUB_REPO}/tar.gz/${sha}`,
+      // Pin the full commit SHA in the profile spec: an unchanged `#dev` spec would
+      // let `pnpm install` reuse an old lockfile resolution and keep the old commit.
+      spec: `github:${GITHUB_REPO}#${sha}`,
+    }
+  }
+
+  let lastError = ''
+  for (const url of REGISTRIES) {
+    try {
+      const response = await fetchImpl(url, {
+        headers: { accept: 'application/vnd.npm.install-v1+json, application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!response.ok) {
+        lastError = `HTTP ${String(response.status)}`
+        continue
+      }
+      const parsed = parseRegistry(await response.json())
+      if (parsed.latest === undefined || !VERSION_RE.test(parsed.latest)) continue
+      return {
+        channel: 'stable',
+        source: 'npm',
+        version: parsed.latest,
+        ...(parsed.gitHead === undefined ? {} : { sha: parsed.gitHead }),
+        tarballUrl: tarballUrlForNpm(parsed.latest),
+        spec: parsed.latest,
+        ...(parsed.readme === undefined ? {} : { readme: parsed.readme }),
+        ...(parsed.publishedAt === undefined ? {} : { publishedAt: parsed.publishedAt }),
+      }
+    } catch (error: unknown) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+  }
+  throw new Error(`无法访问 npm registry（离线或代理未放行）${lastError === '' ? '' : `：${lastError.slice(0, 120)}`}`)
+}
 
 /**
  * Compare two dotted versions.
@@ -96,15 +243,21 @@ export function compareVersions(left: string, right: string): number {
 }
 
 /** Read `dist-tags.latest`, its publish time and the README from a registry document. */
-function parseRegistry(body: unknown): { latest?: string; publishedAt?: string; readme?: string } {
+function parseRegistry(body: unknown): { latest?: string; publishedAt?: string; readme?: string; gitHead?: string } {
   if (body === null || typeof body !== 'object') return {}
   const record = body as Record<string, unknown>
   // `/latest` answers the version document; the full document nests it under dist-tags.
   const readmeRaw = record['readme']
   const readme = typeof readmeRaw === 'string' ? readmeRaw : undefined
+  const gitHeadRaw = record['gitHead']
+  const gitHead = typeof gitHeadRaw === 'string' && /^[0-9a-f]{7,40}$/iu.test(gitHeadRaw) ? gitHeadRaw : undefined
+  const withCommon = <T extends { latest?: string; publishedAt?: string; readme?: string }>(v: T): T & { gitHead?: string } => ({
+    ...v,
+    ...(gitHead === undefined ? {} : { gitHead }),
+  })
   const direct = record['version']
   if (typeof direct === 'string' && direct !== '') {
-    return { latest: direct, ...(readme === undefined ? {} : { readme }) }
+    return withCommon({ latest: direct, ...(readme === undefined ? {} : { readme }) })
   }
   const tags = record['dist-tags']
   if (tags !== null && typeof tags === 'object') {
@@ -114,11 +267,11 @@ function parseRegistry(body: unknown): { latest?: string; publishedAt?: string; 
       const when = times !== null && typeof times === 'object'
         ? (times as Record<string, unknown>)[latest]
         : undefined
-      return {
+      return withCommon({
         latest,
         ...(typeof when === 'string' ? { publishedAt: when } : {}),
         ...(readme === undefined ? {} : { readme }),
-      }
+      })
     }
   }
   return {}
@@ -130,47 +283,75 @@ function parseRegistry(body: unknown): { latest?: string; publishedAt?: string; 
  * `force` skips the cache — that is what the card's button does, and a button that silently
  * returns a ten-minute-old answer is indistinguishable from one that did nothing.
  */
-export async function checkForUpdate(options: { force?: boolean; now?: number } = {}): Promise<UpdateStatus> {
+export async function checkForUpdate(options: {
+  force?: boolean
+  now?: number
+  channel?: UpdateChannel
+  currentVersion?: string
+  currentSpec?: string
+  installedSha?: string
+  previousChannel?: UpdateChannel
+  fetchImpl?: typeof fetch
+  timeoutMs?: number
+} = {}): Promise<UpdateStatus> {
   const now = options.now ?? Date.now()
-  if (options.force !== true && cached !== undefined && now - cached.at < TTL_MS) return cached.status
+  const channel: UpdateChannel = options.channel ?? 'stable'
+  const currentVersion = options.currentVersion ?? POOL_VERSION
+  const key = `${channel}|${options.installedSha ?? '-'}|${options.previousChannel ?? '-'}|${options.currentSpec ?? '-'}`
+  const hit = cacheMap.get(key)
+  if (options.force !== true && hit !== undefined && now - hit.at < TTL_MS) return hit.status
 
   const checkedAt = new Date().toISOString()
-  for (const url of REGISTRIES) {
-    try {
-      const response = await fetch(url, {
-        headers: { accept: 'application/vnd.npm.install-v1+json, application/json' },
-        // Bounded: this runs from a panel render path and must not hold it open.
-        signal: AbortSignal.timeout(8_000),
-      })
-      if (!response.ok) continue
-      const parsed = parseRegistry(await response.json())
-      if (parsed.latest === undefined) continue
-      const extracted = extractNotes(parsed.readme)
-      const status: UpdateStatus = {
-        current: POOL_VERSION,
-        latest: parsed.latest,
-        newer: compareVersions(parsed.latest, POOL_VERSION) > 0,
-        ...(parsed.publishedAt === undefined ? {} : { publishedAt: parsed.publishedAt }),
-        ...(extracted.title === undefined ? {} : { notesTitle: extracted.title }),
-        ...(extracted.notes === undefined ? {} : { notes: extracted.notes }),
-        checkedAt,
-      }
-      cached = { at: now, status }
-      return status
-    } catch {
-      // Try the next registry; a failure is reported only when every one fails.
+  try {
+    const target = await resolveUpdateTarget(channel, {
+      ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    })
+    targetByChannel.set(channel, target)
+    const newer = compareVersions(target.version, currentVersion) > 0
+    const previousChannel = options.previousChannel
+    let updateAvailable = newer
+    if (channel === 'dev') {
+      // Equal package.json versions are normal on dev: commits move while `version` stays.
+      updateAvailable = newer || options.installedSha !== target.sha || (previousChannel !== undefined && previousChannel !== channel)
+    } else {
+      // Returning from dev (or a GitHub branch spec) to official stable npm release must not
+      // be short-circuited by equal semver versions — it is a reinstall/downgrade switch.
+      updateAvailable = newer || previousChannel === 'dev' || (options.currentSpec !== undefined && isGithubRepoSpec(options.currentSpec))
     }
+    const extracted = extractNotes(target.readme)
+    const status: UpdateStatus = {
+      current: currentVersion,
+      latest: target.version,
+      newer,
+      ...(target.sha === undefined ? {} : { remoteSha: target.sha }),
+      ...(target.publishedAt === undefined ? {} : { publishedAt: target.publishedAt }),
+      ...(options.installedSha === undefined ? {} : { currentSha: options.installedSha }),
+      ...(options.currentSpec === undefined ? {} : { currentSpec: options.currentSpec }),
+      targetSpec: target.spec,
+      channel,
+      updateAvailable,
+      checkedAt,
+      ...extracted.title === undefined ? {} : { notesTitle: extracted.title },
+      ...extracted.notes === undefined ? {} : { notes: extracted.notes },
+    }
+    cacheMap.set(key, { at: now, status })
+    return status
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error)
+    const status: UpdateStatus = {
+      current: currentVersion,
+      newer: false,
+      channel,
+      updateAvailable: false,
+      error: channel === 'dev' ? `无法检查 GitHub dev 分支更新：${message}` : message,
+      checkedAt,
+    }
+    // A failure is cached for the shorter of the two intervals, so a transient outage does not
+    // pin "could not check" for ten minutes.
+    cacheMap.set(key, { at: now - TTL_MS + 60_000, status })
+    return status
   }
-  const status: UpdateStatus = {
-    current: POOL_VERSION,
-    newer: false,
-    error: '无法访问 npm registry（离线或代理未放行）',
-    checkedAt,
-  }
-  // A failure is cached for the shorter of the two intervals, so a transient outage does not
-  // pin "could not check" for ten minutes.
-  cached = { at: now - TTL_MS + 60_000, status }
-  return status
 }
 
 
@@ -217,5 +398,6 @@ export function extractNotes(readme: string | undefined): { title?: string; note
 
 /** Drop the cache, for a test. */
 export function resetUpdateCache(): void {
-  cached = undefined
+  cacheMap.clear()
+  targetByChannel.clear()
 }

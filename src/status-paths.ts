@@ -215,6 +215,9 @@ export const POOL_AUTOCLAW_CN_WALLET_PATH = '/dsh-xdpool/autoclaw-cn/wallet'
 
 /** Install the newest build. The host applies it on the next start. */
 export const POOL_UPDATE_INSTALL_PATH = '/dsh-xdpool/update/install'
+
+/** Read or switch the update channel (`stable` default | `dev`). */
+export const POOL_UPDATE_CHANNEL_PATH = '/dsh-xdpool/update/channel'
 /** Set or clear one account's reserved-credit floor. */
 export const POOL_CREDIT_RESERVE_PATH = '/dsh-xdpool/accounts/credit-reserve'
 /**
