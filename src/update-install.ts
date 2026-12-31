@@ -242,6 +242,12 @@ export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInv
       seen.add(key)
       const lower = full.toLowerCase()
       if (isWin && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+        // Run corepack.js straight through node.exe when present: skips cmd.exe batch
+        // re-parsing, which splits corepack.cmd paths containing spaces under stripped PATHs.
+        const corepackJs = pJoin(pDirname(full), 'node_modules', 'corepack', 'dist', 'corepack.js')
+        if (exists(corepackJs)) {
+          return { kind: 'corepack', file: execPath, argsPrefix: [corepackJs, 'pnpm'], shell: false, source: 'corepack' }
+        }
         return { kind: 'corepack', file: full, argsPrefix: ['pnpm'], shell: true, source: 'corepack' }
       }
       return { kind: 'corepack', file: full, argsPrefix: ['pnpm'], shell: false, source: 'corepack' }

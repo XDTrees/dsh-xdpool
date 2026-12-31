@@ -224,3 +224,66 @@ describe('reasonCodeForLog enum whitelist and risk_circuit_trip logging', () => 
 
 // Keep `dirname` import used if path helpers adjust above.
 void dirname
+
+describe('corepack resolution with spaced paths under System32-only PATH', () => {
+  const nodeDir = win32.join('C:', 'Program Files', 'nodejs')
+  const execPath = win32.join(nodeDir, 'node.exe')
+  const corepackCmd = win32.join(nodeDir, 'corepack.cmd')
+  const corepackJs = win32.join(nodeDir, 'node_modules', 'corepack', 'dist', 'corepack.js')
+  const baseOptions = {
+    env: {
+      Path: win32.join('C:', 'Windows', 'System32'),
+      APPDATA: win32.join('C:', 'empty-roaming'),
+      LOCALAPPDATA: win32.join('C:', 'empty-local'),
+      PNPM_HOME: '',
+      DSH_XDPOOL_PNPM_PATH: '',
+    },
+    platform: 'win32' as const,
+    execPath,
+    homedir: win32.join('C:', 'empty-home'),
+    readdirSyncFn: () => [] as string[],
+  }
+
+  function fakeOkSpawn(calls: { file: string; args: string[]; shell?: boolean }[]) {
+    return ((file: string, args: string[], opts: { shell?: boolean }) => {
+      calls.push({ file, args, shell: opts.shell })
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; pid: number; kill: () => boolean }
+      child.stdout = new PassThrough()
+      child.stderr = new PassThrough()
+      child.pid = 434343
+      child.kill = () => true
+      queueMicrotask(() => { child.stdout.end(); child.stderr.end(); child.emit('close', 0, null) })
+      return child as unknown as ChildProcess
+    }) as unknown as typeof spawn
+  }
+
+  it('runs corepack.js directly via node.exe without cmd.exe when corepack.js is beside corepack.cmd', async () => {
+    const calls: { file: string; args: string[]; shell?: boolean }[] = []
+    const res = await syncWithPnpm(makeTmpDir('xdpool-cp-js-prof-'), 5000, {
+      ...baseOptions,
+      existsSyncFn: touchFiles([], [corepackCmd, corepackJs]),
+      spawnImpl: fakeOkSpawn(calls),
+    })
+    expect(res.ok).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.shell).toBe(false)
+    expect(calls[0]!.file).toBe(execPath)
+    expect(calls[0]!.args[0]).toBe(corepackJs)
+    expect(calls[0]!.args[1]).toBe('pnpm')
+    expect(calls[0]!.args).toContain('install')
+  })
+
+  it('quotes a corepack.cmd fallback path containing spaces and keeps it as one shell command file token', async () => {
+    const calls: { file: string; args: string[]; shell?: boolean }[] = []
+    const res = await syncWithPnpm(makeTmpDir('xdpool-cp-cmd-prof-'), 5000, {
+      ...baseOptions,
+      existsSyncFn: touchFiles([], [corepackCmd]),
+      spawnImpl: fakeOkSpawn(calls),
+    })
+    expect(res.ok).toBe(true)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.shell).toBe(true)
+    expect(calls[0]!.file).toBe(`"${corepackCmd}"`)
+    expect(calls[0]!.args[0]).toBe('pnpm')
+  })
+})
