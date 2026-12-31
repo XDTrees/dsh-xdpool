@@ -176,7 +176,7 @@ describe('decodeSubprocessBytes CP936/GBK fallback with chunked multibyte bounda
       platform: 'win32',
       execPath: join(fakePnpmDir, 'node.exe'),
       homedir: fakePnpmDir,
-      existsSyncFn: p => p === pnpmCmd,
+      existsSyncFn: p => p.replace(/\\/gu, '/') === pnpmCmd.replace(/\\/gu, '/'),
       readdirSyncFn: () => [],
       spawnImpl: fakeSpawnImpl,
     })
