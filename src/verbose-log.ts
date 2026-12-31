@@ -194,6 +194,22 @@ function contentCharsOf(content: unknown): number {
   return total
 }
 
+/**
+ * Model IDs are identifiers, not free-form prompts: hyphenated IDs such as
+ * `deepseek-v4-1-flash-261017-antidowngrade` (38 chars of `[A-Za-z0-9-]`) would otherwise hit
+ * `redactForLog`'s 28-char `[redacted-long]` rule. Allow the normal model-ID charset and length
+ * budget verbatim, but reject anything containing whitespace/`=`/quotes, bearer/token/api-key
+ * markers, JWT/hex-token shapes or overlong values.
+ */
+export function modelLabelForLog(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > 128) return '[redacted-model]'
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/u.test(trimmed)) return '[redacted-model]'
+  if (/^(?:eyJ)/u.test(trimmed) || /^[0-9a-f]{32,}$/iu.test(trimmed)) return '[redacted-model]'
+  if (/(?:bearer|token|secret|password|api[_-]?key|qimei)/iu.test(trimmed)) return '[redacted-model]'
+  return trimmed
+}
+
 /** Body statistics ONLY: model label, counts and character lengths — never text. */
 export function summarizeChatBodyShape(raw: string | undefined): Record<string, unknown> {
   if (raw === undefined) return { present: false }
@@ -213,7 +229,7 @@ export function summarizeChatBodyShape(raw: string | undefined): Record<string, 
     return {
       ...base,
       parseable: true,
-      ...(modelRaw === undefined ? {} : { model: redactForLog(modelRaw, 60) }),
+      ...(modelRaw === undefined ? {} : { model: modelLabelForLog(modelRaw) }),
       messagesCount: messages.length,
       systemChars,
       toolsCount: Array.isArray(obj['tools']) ? obj['tools'].length : 0,

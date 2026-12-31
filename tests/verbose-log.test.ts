@@ -14,6 +14,8 @@ import {
   setVerboseLogging,
   summarizeErrorBody,
   summarizeSafeHeaders,
+  summarizeChatBodyShape,
+  modelLabelForLog,
   redactForLog,
   verboseEvent,
   verboseLogPath,
@@ -275,6 +277,30 @@ describe('verbose header/body redaction and error classification', () => {
     expect(totalSize).toBeLessThanOrEqual(3 * (600 + 150))
     const combined = [file, `${file}.1`, `${file}.2`].map(p => readFileSync(p, 'utf8')).join('\n')
     expect(combined).not.toContain('"i":0,')
+  })
+
+  it('preserves long hyphenated model IDs verbatim while masking bearer/token/JWT/hex secrets', () => {
+    for (const id of [
+      'deepseek-v4-flash',
+      'deepseek-v4.1-flash-external',
+      'deepseek-v4-1-flash-261017-antidowngrade',
+    ]) {
+      expect(modelLabelForLog(id)).toBe(id)
+      expect(summarizeChatBodyShape(JSON.stringify({ model: id, messages: [] }))['model']).toBe(id)
+    }
+    // General redactForLog rule is unchanged — 38-char contiguous token still masked there.
+    expect(redactForLog('deepseek-v4-1-flash-261017-antidowngrade')).toBe('[redacted-long]')
+    for (const bad of [
+      'Bearer sk-live-abcdef123456',
+      'token=supersecretvalue',
+      'api_key=abcdef1234567890',
+      'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoiMTIzIn0.signature',
+      'a'.repeat(40),
+      'model with spaces',
+      'x'.repeat(200),
+    ]) {
+      expect(modelLabelForLog(bad)).toBe('[redacted-model]')
+    }
   })
 
   it('exposes 5 MiB x 3 limits and 512-char snippet budget', () => {
@@ -629,7 +655,7 @@ describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics',
       businessCode: 0,
       stream: true,
       roleConvertedCount: 1,
-      plyLsfHitCount: 2,
+      plyLsfHitCount: 7,
       qimei36State: { present: false, length: 0 },
     })
     expect(String(e['uidHash'])).toMatch(/^[0-9a-f]{8}$/u)
@@ -656,10 +682,14 @@ describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics',
     expect(wireBodies).toHaveLength(1)
     const inserted = (wireBodies[0]!.match(/\u2060/gu) ?? []).length
     expect(e['plyLsfHitCount']).toBe(inserted)
-    // Non-user zones are never rewritten by sanitizeMarvisUserFilter.
-    const wireParsed = JSON.parse(wireBodies[0]!) as { messages: Array<Record<string, unknown>> }
+    expect(e['plyLsfHitsByZone']).toEqual({ system: 0, user: 2, assistant: 1, tool: 1, tools: 3 })
+    // Non-user assistant/tool text is now safely broken, while tool_calls stay untouched.
+    const wireParsed = JSON.parse(wireBodies[0]!) as { messages: Array<Record<string, unknown>>; tools: Array<Record<string, unknown>> }
     expect(e['messagesCount']).toBe(wireParsed.messages.length)
-    expect(wireParsed.messages.find(m => m['role'] === 'assistant')!['content']).toBe(assistantText)
+    const wireAssistant = wireParsed.messages.find(m => m['role'] === 'assistant')!
+    expect(wireAssistant['content']).toBe('assistant has p\u2060ly SECRET_ASSISTANT_MARKER_555')
+    expect(JSON.stringify(wireAssistant['tool_calls'])).not.toContain('\u2060')
+    expect((wireParsed.tools[0]!['function'] as Record<string, unknown>)['name']).toBe('apply_patch')
 
     expectEveryLineValidJsonWithinLimit()
     const raw = readRaw()

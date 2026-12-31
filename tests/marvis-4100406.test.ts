@@ -159,7 +159,7 @@ describe('ply / lsf filter break', () => {
     expect(twice.breaks).toBe(0)
   })
 
-  it('breaks ply/lsf in ALL user messages after system/developer -> user conversion, leaving assistant/tool and tools schema intact', async () => {
+  it('breaks ply/lsf in user + assistant/tool content + tool descriptions while leaving tool_calls and schema structure intact', async () => {
     const f = captureFetch([new Response(SSE_OK, { status: 200 })])
     const schema = {
       name: 'apply_patch',
@@ -195,15 +195,23 @@ describe('ply / lsf filter break', () => {
     expect(sent[0]).toEqual({ role: 'user', content: 'first sys rep\u2060ly and apply_patch' })
     expect(sent[1]).toEqual({ role: 'user', content: 'please rep\u2060ly early' })
     expect(sent[2]?.['role']).toBe('assistant')
-    expect(sent[2]?.['content']).toBe('reply from assistant with apply_patch and lsf')
-    expect(JSON.stringify(sent[2]?.['tool_calls'])).not.toContain('\u2060')
+    expect(sent[2]?.['content']).toBe('rep\u2060ly from assistant with apply_patch and l\u2060sf')
+    expect(sent[2]?.['tool_calls']).toEqual([
+      { id: 'call_1', type: 'function', function: { name: 'search_reply', arguments: '{"q":"lsf"}' } },
+    ])
     expect(sent[3]).toEqual({ role: 'user', content: 'dev note apply_patch' })
-    expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with lsf and reply' })
+    expect(sent[4]).toEqual({ role: 'tool', tool_call_id: 'call_1', content: 'tool output with l\u2060sf and rep\u2060ly' })
     expect(sent[5]).toEqual({ role: 'user', content: 'latest rep\u2060ly & pixels from image' })
     expect(sent[6]).toEqual({ role: 'user', content: 'trailing system with rep\u2060ly' })
-    // tools schema 完全不动：结构化结果与纯规范化一致且不含 U+2060
-    expect(body['tools']).toEqual(normalizeMarvisTools([schema]))
-    expect(JSON.stringify(body['tools'])).not.toContain('\u2060')
+    // tools 仅 description 被打断；name / properties 键名 / type / required 与规范化结果完全一致
+    const expectedTools = normalizeMarvisTools([schema])!
+    const sentTools = body['tools'] as Array<Record<string, unknown>>
+    expect(sentTools).toHaveLength(1)
+    expect(sentTools[0]!['function']).toEqual({
+      ...(expectedTools[0]!['function'] as Record<string, unknown>),
+      description: 'rep\u2060ly helper l\u2060sf pixels',
+    })
+    expect((sentTools[0]!['function'] as Record<string, unknown>)['name']).toBe('apply_patch')
   })
 
   it('covers historical user + leading system converted to user + trailing "hi" and reports exact diag.filterBreaks on 4100406', async () => {
@@ -225,9 +233,9 @@ describe('ply / lsf filter break', () => {
     expect(err.status).toBe(400)
     expect(err.code).toBe('4100406')
     expect(err.kind).toBe('invalid_request')
-    // diag.filterBreaks = 2（历史 user）+ 1（首条 system 转 user，apply_patch 受保护）+ 1（后续 user，pixels from 不再跨词命中）+ 0（末尾 hi）= 4
+    // diag.filterBreaks = 2（历史 user）+ 1（首条 system 转 user，apply_patch 受保护）+ 1（后续 user，pixels from 不再跨词命中）+ 2（assistant 自然语言 reply + lsf）+ 0（末尾 hi）= 6
     expect(err.message).toContain('角色转换 system/developer→user 1 条')
-    expect(err.message).toContain('已命中 ply/lsf 打断（4 处）')
+    expect(err.message).toContain('已命中 ply/lsf 打断（6 处）')
     expect(f.bodies).toHaveLength(1)
 
     const sent = f.bodies[0]?.['messages'] as Record<string, unknown>[]
@@ -235,7 +243,7 @@ describe('ply / lsf filter break', () => {
     expect(sent[0]?.['content']).toBe('early rep\u2060ly and l\u2060sf here')
     expect(sent[1]?.['content']).toBe('first sys rep\u2060ly and apply_patch')
     expect(sent[2]?.['content']).toBe('pixels from there, l\u2060sf again')
-    expect(sent[3]).toEqual({ role: 'assistant', content: 'assistant reply with lsf' })
+    expect(sent[3]).toEqual({ role: 'assistant', content: 'assistant rep\u2060ly with l\u2060sf' })
     expect(sent[4]).toEqual({ role: 'user', content: 'hi' })
   })
 

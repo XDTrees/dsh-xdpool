@@ -29,7 +29,7 @@ import { failureMessage } from './error-body.ts'
 import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
-import { redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
+import { modelLabelForLog, redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
 
 /** Optional listener invoked whenever a live Marvis wallet read succeeds. */
 let marvisWalletObserver: ((openid: string, wallet: MarvisWallet) => void) | undefined
@@ -833,6 +833,150 @@ export function sanitizeMarvisUserFilter(
   return { messages: changed ? out : [...messages], breaks: totalBreaks }
 }
 
+/**
+ * Tool `content` guard: plain text goes through the normal code/identifier-aware filter.
+ * When `content` is a parseable JSON object/array, object KEYS and non-string scalars are
+ * never touched — only string leaf VALUES are scanned, and the JSON is re-serialized only
+ * when at least one value actually changed (otherwise the original string is kept verbatim).
+ */
+function breakMarvisToolContentText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
+  const trimmed = text.trim()
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      const parsed = JSON.parse(text) as unknown
+      if (parsed !== null && typeof parsed === 'object') {
+        const walk = (node: unknown): { value: unknown; breaks: number } => {
+          if (typeof node === 'string') {
+            const r = breakMarvisFilterText(node, skipStats)
+            return { value: r.text, breaks: r.breaks }
+          }
+          if (Array.isArray(node)) {
+            let sum = 0
+            const next = node.map(item => { const r = walk(item); sum += r.breaks; return r.value })
+            return { value: next, breaks: sum }
+          }
+          if (node !== null && typeof node === 'object') {
+            let sum = 0
+            const out: Record<string, unknown> = {}
+            for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+              const r = walk(val)
+              sum += r.breaks
+              out[key] = r.value
+            }
+            return { value: out, breaks: sum }
+          }
+          return { value: node, breaks: 0 }
+        }
+        const result = walk(parsed)
+        return result.breaks === 0 ? { text, breaks: 0 } : { text: JSON.stringify(result.value), breaks: result.breaks }
+      }
+    } catch { /* not parseable JSON: fall through to plain-text scan */ }
+  }
+  return breakMarvisFilterText(text, skipStats)
+}
+
+/**
+ * Break `ply`/`lsf` in `assistant` and `tool` `content` (string or text blocks) only.
+ * `tool_calls` (`id` / `function.name` / `arguments`), `tool_call_id`, `reasoning_content`
+ * and any non-text blocks are never referenced for rewrite and stay untouched.
+ */
+export function breakMarvisNonUserMessages(
+  messages: readonly Record<string, unknown>[],
+  skipStats?: MarvisFilterSkipStats,
+): { messages: Record<string, unknown>[]; assistantBreaks: number; toolBreaks: number } {
+  let assistantBreaks = 0
+  let toolBreaks = 0
+  const out = messages.map((message) => {
+    const role = message['role']
+    if (role !== 'assistant' && role !== 'tool') return message
+    const transform = (s: string): { text: string; breaks: number } =>
+      role === 'tool' ? breakMarvisToolContentText(s, skipStats) : breakMarvisFilterText(s, skipStats)
+    const content = message['content']
+    if (typeof content === 'string') {
+      const r = transform(content)
+      if (r.breaks === 0) return message
+      if (role === 'assistant') assistantBreaks += r.breaks
+      else toolBreaks += r.breaks
+      return { ...message, content: r.text }
+    }
+    if (Array.isArray(content)) {
+      let blockBreaks = 0
+      const blocks = (content as unknown[]).map((block) => {
+        if (block === null || typeof block !== 'object') return block
+        const b = block as Record<string, unknown>
+        if (typeof b['text'] !== 'string') return block
+        const r = transform(b['text'])
+        if (r.breaks === 0) return block
+        blockBreaks += r.breaks
+        return { ...b, text: r.text }
+      })
+      if (blockBreaks === 0) return message
+      if (role === 'assistant') assistantBreaks += blockBreaks
+      else toolBreaks += blockBreaks
+      return { ...message, content: blocks }
+    }
+    return message
+  })
+  return { messages: out, assistantBreaks, toolBreaks }
+}
+
+/** Walk a JSON schema and transform ONLY `description` string values (never keys or structural fields). */
+function breakMarvisSchemaDescriptions(node: unknown, skipStats?: MarvisFilterSkipStats): { value: unknown; breaks: number } {
+  if (Array.isArray(node)) {
+    let sum = 0
+    const next = node.map(item => { const r = breakMarvisSchemaDescriptions(item, skipStats); sum += r.breaks; return r.value })
+    return { value: next, breaks: sum }
+  }
+  if (node !== null && typeof node === 'object') {
+    let sum = 0
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'description' && typeof val === 'string') {
+        const r = breakMarvisFilterText(val, skipStats)
+        sum += r.breaks
+        out[key] = r.text
+      } else if (val !== null && typeof val === 'object') {
+        const r = breakMarvisSchemaDescriptions(val, skipStats)
+        sum += r.breaks
+        out[key] = r.value
+      } else {
+        out[key] = val
+      }
+    }
+    return { value: out, breaks: sum }
+  }
+  return { value: node, breaks: 0 }
+}
+
+/** Break `ply`/`lsf` in `function.description` and nested schema `description` fields, never `function.name`. */
+export function breakMarvisNonUserToolDescriptions(
+  tools: readonly Record<string, unknown>[] | undefined,
+  skipStats?: MarvisFilterSkipStats,
+): { tools: Record<string, unknown>[] | undefined; breaks: number } {
+  if (tools === undefined) return { tools: undefined, breaks: 0 }
+  let breaks = 0
+  const out = tools.map((tool) => {
+    const inner = tool['function']
+    const hasFn = inner !== null && typeof inner === 'object'
+    const fn = hasFn ? inner as Record<string, unknown> : tool
+    let localBreaks = 0
+    const nextFn: Record<string, unknown> = { ...fn }
+    if (typeof fn['description'] === 'string') {
+      const r = breakMarvisFilterText(fn['description'], skipStats)
+      localBreaks += r.breaks
+      nextFn['description'] = r.text
+    }
+    if (fn['parameters'] !== null && typeof fn['parameters'] === 'object') {
+      const r = breakMarvisSchemaDescriptions(fn['parameters'], skipStats)
+      localBreaks += r.breaks
+      nextFn['parameters'] = r.value
+    }
+    breaks += localBreaks
+    return hasFn ? { ...tool, function: nextFn } : nextFn
+  })
+  return { tools: out, breaks }
+}
+
 /** Integer-only raw continuous `ply`/`lsf` counts per pre-conversion zone (diagnostics, never text). */
 function rawPlyLsfByZoneOf(
   messages: readonly Record<string, unknown>[],
@@ -1104,6 +1248,20 @@ export async function marvisChat(input: {
     : { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
   const converted = convertMarvisSystemMessagesToUser(forced)
   const sanitized = sanitizeMarvisUserFilter(converted.messages, skipStats)
+  // 非 user 自然语言安全区：assistant/tool content（绝不碰 tool_calls / ID / 参数 JSON）与工具 description。
+  const nonUserSanitized = breakMarvisNonUserMessages(sanitized.messages, skipStats)
+  const finalMessages = nonUserSanitized.messages
+  const rawWireTools = normalizeMarvisTools(input.tools)
+  const toolsSanitized = breakMarvisNonUserToolDescriptions(rawWireTools, skipStats)
+  const wireTools = toolsSanitized.tools
+  const totalFilterBreaks = sanitized.breaks + nonUserSanitized.assistantBreaks + nonUserSanitized.toolBreaks + toolsSanitized.breaks
+  const plyLsfHitsByZone = {
+    system: 0, // system/developer 已在上方转为 user，其打断次数计入 user
+    user: sanitized.breaks,
+    assistant: nonUserSanitized.assistantBreaks,
+    tool: nonUserSanitized.toolBreaks,
+    tools: toolsSanitized.breaks,
+  }
   const qimeiLength = marvisQimei36(account).length
   const systemChars = forced.reduce((sum, message) => {
     const role = message['role']
@@ -1119,10 +1277,9 @@ export async function marvisChat(input: {
     }
     return sum
   }, 0)
-  const wireTools = normalizeMarvisTools(input.tools)
   const diag: MarvisRequestDiagnostics = {
     roleConversions: converted.converted,
-    filterBreaks: sanitized.breaks,
+    filterBreaks: totalFilterBreaks,
     qimeiLength,
     systemChars,
     toolsCount: wireTools === undefined ? 0 : wireTools.length,
@@ -1137,7 +1294,7 @@ export async function marvisChat(input: {
         preConversionMessages.push({ role: rec['role'], content: rec['content'] })
       }
     }
-    plyLsfRawByZone = rawPlyLsfByZoneOf(preConversionMessages, wireTools)
+    plyLsfRawByZone = rawPlyLsfByZoneOf(preConversionMessages, rawWireTools)
   }
   const body: Record<string, unknown> = { model, stream: true }
   if (wireTools !== undefined) body['tools'] = wireTools
@@ -1173,7 +1330,7 @@ export async function marvisChat(input: {
         event: 'marvis_chat',
         requestId: vctx.requestId,
         channel: 'marvis',
-        model: redactForLog(model, 60),
+        model: modelLabelForLog(model),
         ...(vctx.uidHash === undefined ? {} : { uidHash: vctx.uidHash }),
         method: vctx.method,
         host: vctx.host,
@@ -1184,13 +1341,14 @@ export async function marvisChat(input: {
         contentType: outcome.contentType == null ? '' : redactForLog(outcome.contentType, 60),
         ttftMs,
         elapsedMs: Math.max(ttftMs, now - t0),
-        messagesCount: sanitized.messages.length,
+        messagesCount: finalMessages.length,
         systemChars,
         toolsCount: diag.toolsCount,
         stream: true,
         bodyChars: lastBodyChars,
         roleConvertedCount: diag.roleConversions,
         plyLsfHitCount: diag.filterBreaks,
+        plyLsfHitsByZone,
         qimei36State: { present: qimeiLength > 0, length: qimeiLength },
         plyLsfRawByZone,
         plyLsfSkippedByReason: { ...skipStats },
@@ -1229,7 +1387,7 @@ export async function marvisChat(input: {
 
   let response: Response
   try {
-    response = await send(sanitized.messages)
+    response = await send(finalMessages)
     headersAtMs = Date.now()
   } catch (error: unknown) {
     emitMarvisLog({
