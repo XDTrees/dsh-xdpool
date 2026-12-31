@@ -29,7 +29,7 @@ import {
   RefreshUncertainError,
   tagRefreshBusinessError,
 } from './workbuddy-auth-policy.ts'
-import { finishVerboseRequest, startVerboseRequest, verboseEvent } from './verbose-log.ts'
+import { finishVerboseRequest, finishVerboseStreamEnd, isVerboseLoggingEnabled, startVerboseRequest, verboseEvent, verboseProbeEvent } from './verbose-log.ts'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
 
@@ -2116,6 +2116,52 @@ function parseTask(value: unknown): WorkBuddyTask | undefined {
 }
 
 
+/**
+ * Pass-through stream wrapper for `upstream_chat_end`: reads chunk-by-chunk from
+ * the original reader (no body buffering, backpressure preserved), reports only
+ * the terminal outcome (`eof` / `abort` / `error`), and rethrows/forwards the
+ * exact original completion, error or cancellation semantics.
+ */
+function wrapStreamForVerboseEnd(
+  response: Response,
+  onOutcome: (outcome: 'eof' | 'abort' | 'error') => void,
+): Response {
+  const body = response.body
+  if (body === null) return response
+  const reader = body.getReader()
+  let settled = false
+  const settle = (outcome: 'eof' | 'abort' | 'error'): void => {
+    if (settled) return
+    settled = true
+    try { onOutcome(outcome) } catch { /* logging must never affect the stream */ }
+  }
+  const wrapped = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          settle('eof')
+          try { controller.close() } catch { /* already closed */ }
+          return
+        }
+        if (value !== undefined) controller.enqueue(value)
+      } catch (error: unknown) {
+        settle('error')
+        try { controller.error(error) } catch { /* already errored */ }
+      }
+    },
+    async cancel(reason: unknown) {
+      settle('abort')
+      try { await reader.cancel(reason) } catch { /* ignore cancellation teardown errors */ }
+    },
+  })
+  return new Response(wrapped, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
+}
+
 export class WorkBuddyUpstreamClient {
   private readonly fetchImpl: typeof fetch
   private readonly clientVersion: string
@@ -2134,6 +2180,76 @@ export class WorkBuddyUpstreamClient {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch
     this.clientVersion = options.clientVersion ?? '2.0.4'
     this.catalogRetryBackoffMs = options.catalogRetryBackoffMs ?? CATALOG_RETRY_BACKOFF_MS
+  }
+
+  /**
+   * Run one REAL outbound probe request with an optional verbose trace around it.
+   * When verbose is OFF it is a bare pass-through to `this.fetchImpl` (no clone,
+   * no extra body read, no file I/O). When ON it returns the untouched original
+   * `Response` and never changes thrown error types or retry behaviour; it reads
+   * a `clone()` only to extract the business code and a scrubbed error snippet.
+   */
+  private async fetchProbeLogged(
+    action: 'quota_probe' | 'catalog_fetch' | 'checkin' | 'token_refresh',
+    url: string,
+    init: RequestInit,
+    credential: WorkBuddyCredential,
+  ): Promise<Response> {
+    if (!isVerboseLoggingEnabled()) return await this.fetchImpl(url, init)
+    const startedAt = Date.now()
+    const channel = regionOf(credential.domain)
+    const uidPart = credential.uid === undefined || credential.uid === '' ? {} : { uid: credential.uid }
+    try {
+      const response = await this.fetchImpl(url, init)
+      const elapsedMs = Math.max(0, Date.now() - startedAt)
+      try {
+        const bodyText = await response.clone().text()
+        let businessCode: number | undefined
+        try {
+          const parsed = JSON.parse(bodyText) as unknown
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const rawCode = (parsed as Record<string, unknown>)['code']
+            const numeric = typeof rawCode === 'string' && rawCode.trim() !== '' ? Number(rawCode) : rawCode
+            if (typeof numeric === 'number' && Number.isFinite(numeric)) businessCode = numeric
+          }
+        } catch { /* non-JSON body: businessCode stays undefined */ }
+        const ok = response.ok && (businessCode === undefined || businessCode === 0)
+        verboseProbeEvent({
+          action,
+          channel,
+          url,
+          ...uidPart,
+          ok,
+          status: response.status,
+          ...(businessCode === undefined ? {} : { businessCode }),
+          elapsedMs,
+          ...(ok ? {} : { errorText: bodyText !== '' ? bodyText : `HTTP ${String(response.status)}` }),
+        })
+      } catch {
+        if (!response.ok) {
+          verboseProbeEvent({
+            action, channel, url, ...uidPart, ok: false, status: response.status, elapsedMs,
+            errorText: `HTTP ${String(response.status)}`,
+          })
+        }
+      }
+      return response
+    } catch (error: unknown) {
+      try {
+        verboseProbeEvent({
+          action,
+          channel,
+          url,
+          ...uidPart,
+          ok: false,
+          status: 0,
+          errorKind: 'transport',
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          errorText: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        })
+      } catch { /* never mask transport error */ }
+      throw error
+    }
   }
 
   /**
@@ -2368,6 +2484,18 @@ export class WorkBuddyUpstreamClient {
       const result = await this.inspectSuccessfulAnswer(response)
       if (result.ok) {
         finishVerboseRequest(vctx, { ok: true, status: response.status, contentType: response.headers.get('content-type'), ttftMs })
+        if (vctx !== undefined && vctx.body['stream'] === true) {
+          return {
+            ok: true,
+            response: wrapStreamForVerboseEnd(result.response, (outcome) => {
+              finishVerboseStreamEnd(vctx, {
+                ttftMs,
+                totalMs: Math.max(ttftMs, Date.now() - vctx.startedAtMs),
+                outcome: outcome === 'error' && signal?.aborted === true ? 'abort' : outcome,
+              })
+            }),
+          }
+        }
       } else {
         finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: result.message, outcomeKind: result.kind })
       }
@@ -2458,12 +2586,12 @@ export class WorkBuddyUpstreamClient {
   async refreshToken(credential: WorkBuddyCredential): Promise<WorkBuddyRefreshOutcome> {
     let response: Response
     try {
-      response = await this.fetchImpl(`${chatBase(credential)}/v2/plugin/auth/token/refresh`, {
+      response = await this.fetchProbeLogged('token_refresh', `${chatBase(credential)}/v2/plugin/auth/token/refresh`, {
         method: 'POST',
         headers: refreshHeaders(credential),
         redirect: 'manual',
         signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
-      })
+      }, credential)
     } catch (error: unknown) {
       if (classifyRefreshFetchThrow(error) === 'not-sent') {
         throw new RefreshNotSentError('workbuddy token refresh was not sent (connect/DNS/TLS failure)', { cause: error })
@@ -2596,10 +2724,10 @@ export class WorkBuddyUpstreamClient {
       headers['X-Enterprise-Id'] = credential.enterpriseId
     }
 
-    const response = await this.fetchImpl(url, {
+    const response = await this.fetchProbeLogged('catalog_fetch', url, {
       headers,
       ...signal === undefined ? {} : { signal },
-    })
+    }, credential)
     const envelope = await readEnvelope(response)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
     const data = typeof envelope.data === 'object' && envelope.data !== null
@@ -2664,7 +2792,7 @@ export class WorkBuddyUpstreamClient {
       const p = (n: number) => n.toString().padStart(2, '0')
       return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`
     }
-    const response = await this.fetchImpl(`${billingBase(credential)}/v2/billing/meter/get-user-resource`, {
+    const response = await this.fetchProbeLogged('quota_probe', `${billingBase(credential)}/v2/billing/meter/get-user-resource`, {
       method: 'POST',
       headers: billingHeaders(credential),
       body: JSON.stringify({
@@ -2676,7 +2804,7 @@ export class WorkBuddyUpstreamClient {
         PackageEndTimeRangeEnd: fmt(new Date(now.getTime() + 365 * 101 * 24 * 3600 * 1000)),
       }),
       signal: signal === undefined ? timeout : AbortSignal.any([timeout, signal]),
-    })
+    }, credential)
     const envelope = await readEnvelope(response)
     if (!response.ok || envelope.code !== 0) throw envelopeError(response.status, envelope)
     const wrapper = typeof envelope.data === 'object' && envelope.data !== null
@@ -2970,12 +3098,12 @@ export class WorkBuddyUpstreamClient {
 
   /** Claim today's check-in reward. The browser route guards this mutation. */
   async claimDailyCheckin(credential: WorkBuddyCredential): Promise<WorkBuddyCheckinClaim> {
-    const response = await this.fetchImpl(`${billingBase(credential)}/v2/billing/meter/daily-checkin`, {
+    const response = await this.fetchProbeLogged('checkin', `${billingBase(credential)}/v2/billing/meter/daily-checkin`, {
       method: 'POST',
       headers: billingHeaders(credential),
       body: '{}',
       signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
-    })
+    }, credential)
     const envelope = await readEnvelope(response)
     const neutral = (data_: Record<string, unknown>): WorkBuddyCheckinClaim => ({
       credit: 0,

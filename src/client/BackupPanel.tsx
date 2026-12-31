@@ -85,7 +85,7 @@ function VerboseLogRow(): ReactElement {
       <span className="ic-settings-copy">
         <span className="ic-settings-k">详细请求日志（verbose，强制脱敏）</span>
         <span className="ic-settings-d">
-          默认关闭；开启后写入 .xdpool/verbose.log（2 MB 滚动、最多保留 2 份），只记请求形态、状态码、耗时与脱敏错误摘要，不记 token/凭据/对话正文。环境变量 DSH_XDPOOL_VERBOSE=1（或 0）可强制覆盖。
+          默认关闭；开启后写入 .xdpool/verbose.log（5 MB 滚动、最多保留 3 份），只记请求形态、状态码、耗时与脱敏错误摘要，不记 token/凭据/对话正文。环境变量 DSH_XDPOOL_VERBOSE=1（或 0）可强制覆盖。
         </span>
       </span>
       <button type="button" role="switch" className="sw"

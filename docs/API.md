@@ -54,7 +54,7 @@
 | POST | `/groups/save` | 只接受 `{groups:[...]}`（不接受裸数组）。保存前整表校验：循环或自引用、引用不存在的组、嵌套超过一层、引用已停用或隐藏的组均 400 且不覆盖原表；`groups: []` 为清空全部组 | 返回保存后的路由组文档 | web-status.ts（`POOL_GROUPS_SAVE_PATH`）、group-routing.ts `validateGroupSubmission` |
 | POST | `/session/pin?sessionId=` | `{accountId:string}` 固定，`{accountId:null}` 取消 | `{ok,sessionId,accountId}`；只信本机来源，`sessionId` 必填 | session-route-handler.ts |
 | POST | `/login-preferences` | `{autoOpen:boolean}`，其他类型 400 | `{autoOpen}` | web-status.ts（`POOL_LOGIN_PREFERENCES_PATH`） |
-| GET/POST | `/verbose-log` | POST `{enabled:boolean}`（必填布尔，否则 400） | `{enabled,path,maxBytes}`：默认关闭的强制脱敏上游详细日志开关，写入 `<DSH_HOME>/.xdpool/verbose.log`（2 MiB 滚动到 `.1`，最多约 4 MiB；env `DSH_XDPOOL_VERBOSE` 可覆盖），只记请求形态/白名单头/耗时/状态与脱敏错误摘要，不记 token、凭据、完整 UID 或正文 | web-status.ts（`POOL_VERBOSE_LOG_PATH`）、verbose-log.ts |
+| GET/POST | `/verbose-log` | POST `{enabled:boolean}`（必填布尔，否则 400） | `{enabled,path,maxBytes}`：默认关闭的强制脱敏上游详细日志开关，写入 `<DSH_HOME>/.xdpool/verbose.log`（5 MiB 滚动到 `.2`，含 `.1`/`.2` 共 3 份文件、最多约 15 MiB；env `DSH_XDPOOL_VERBOSE` 可覆盖），记录上游 chat（含流结束事件）、Marvis 出站与改写计数、WorkBuddy 积分/目录/签到/token 刷新探测，以及请求形态/白名单头/耗时/状态与 512 字脱敏错误摘要，不记 token、凭据、完整 UID 或对话正文 | web-status.ts（`POOL_VERBOSE_LOG_PATH`）、verbose-log.ts |
 
 ## 3. 签到与自动化
 

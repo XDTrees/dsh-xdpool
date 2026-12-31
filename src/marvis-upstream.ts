@@ -29,6 +29,7 @@ import { failureMessage } from './error-body.ts'
 import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
+import { redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
 
 /** Optional listener invoked whenever a live Marvis wallet read succeeds. */
 let marvisWalletObserver: ((openid: string, wallet: MarvisWallet) => void) | undefined
@@ -681,10 +682,24 @@ function isProtectedMarvisFilterIdentifier(text: string, start: number, end: num
   return token.includes('_')
 }
 
-function breakMarvisFilterSegment(text: string): { text: string; breaks: number } {
+export interface MarvisFilterSkipStats {
+  fencedCode: number
+  inlineCode: number
+  underscoreIdent: number
+}
+
+function countMarvisFilterMatches(text: string): number {
+  if (text === '') return 0
+  return text.match(/p[\u200B-\u200D]*l[\u200B-\u200D]*y|l[\u200B-\u200D]*s[\u200B-\u200D]*f/giu)?.length ?? 0
+}
+
+function breakMarvisFilterSegment(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
   let breaks = 0
   const next = text.replace(MARVIS_FILTER_PATTERN, (match: string, offset: number) => {
-    if (isProtectedMarvisFilterIdentifier(text, offset, offset + match.length)) return match
+    if (isProtectedMarvisFilterIdentifier(text, offset, offset + match.length)) {
+      if (skipStats !== undefined) skipStats.underscoreIdent += 1
+      return match
+    }
     breaks += 1
     return match[0] + '\u2060' + match.slice(1)
   })
@@ -695,14 +710,14 @@ function breakMarvisFilterSegment(text: string): { text: string; breaks: number 
  * Insert U+2060 into `ply` / `lsf` hits in plain text, but skip fenced code blocks, inline code
  * spans, and underscore identifiers (`apply_patch`, SDK names) so copied SDK snippets stay valid.
  */
-export function breakMarvisFilterText(text: string): { text: string; breaks: number } {
+export function breakMarvisFilterText(text: string, skipStats?: MarvisFilterSkipStats): { text: string; breaks: number } {
   let out = ''
   let breaks = 0
   let i = 0
   const n = text.length
   const appendPlain = (segment: string): void => {
     if (segment === '') return
-    const r = breakMarvisFilterSegment(segment)
+    const r = breakMarvisFilterSegment(segment, skipStats)
     breaks += r.breaks
     out += r.text
   }
@@ -739,6 +754,7 @@ export function breakMarvisFilterText(text: string): { text: string; breaks: num
             pos = lineEnd === -1 ? n : lineEnd + 1
           }
         }
+        if (skipStats !== undefined) skipStats.fencedCode += countMarvisFilterMatches(text.slice(fence.start, closeEnd))
         out += text.slice(fence.start, closeEnd)
         i = closeEnd
         continue
@@ -750,6 +766,7 @@ export function breakMarvisFilterText(text: string): { text: string; breaks: num
       const ticks = '`'.repeat(run)
       const close = text.indexOf(ticks, i + run)
       if (close !== -1) {
+        if (skipStats !== undefined) skipStats.inlineCode += countMarvisFilterMatches(text.slice(i, close + run))
         out += text.slice(i, close + run)
         i = close + run
         continue
@@ -781,6 +798,7 @@ export function breakMarvisFilterText(text: string): { text: string; breaks: num
  */
 export function sanitizeMarvisUserFilter(
   messages: readonly Record<string, unknown>[],
+  skipStats?: MarvisFilterSkipStats,
 ): { messages: Record<string, unknown>[]; breaks: number } {
   let totalBreaks = 0
   let changed = false
@@ -788,7 +806,7 @@ export function sanitizeMarvisUserFilter(
     if (message === undefined || message['role'] !== 'user') return message
     const content = message['content']
     if (typeof content === 'string') {
-      const r = breakMarvisFilterText(content)
+      const r = breakMarvisFilterText(content, skipStats)
       if (r.breaks === 0) return message
       totalBreaks += r.breaks
       changed = true
@@ -800,7 +818,7 @@ export function sanitizeMarvisUserFilter(
         if (block === null || typeof block !== 'object') return block
         const b = block as Record<string, unknown>
         if (typeof b['text'] !== 'string') return block
-        const r = breakMarvisFilterText(b['text'])
+        const r = breakMarvisFilterText(b['text'], skipStats)
         if (r.breaks === 0) return block
         blocksBreaks += r.breaks
         return { ...b, text: r.text }
@@ -813,6 +831,26 @@ export function sanitizeMarvisUserFilter(
     return message
   })
   return { messages: changed ? out : [...messages], breaks: totalBreaks }
+}
+
+/** Integer-only raw continuous `ply`/`lsf` counts per pre-conversion zone (diagnostics, never text). */
+function rawPlyLsfByZoneOf(
+  messages: readonly Record<string, unknown>[],
+  wireTools: readonly Record<string, unknown>[] | undefined,
+): { system: number; user: number; assistant: number; tool: number; tools: number } {
+  const zones = { system: 0, user: 0, assistant: 0, tool: 0, tools: 0 }
+  for (const message of messages) {
+    const hits = textOf(message['content']).match(/ply|lsf/giu)?.length ?? 0
+    const role = message['role']
+    if (role === 'system' || role === 'developer') zones.system += hits
+    else if (role === 'user') zones.user += hits
+    else if (role === 'assistant') zones.assistant += hits
+    else if (role === 'tool') zones.tool += hits
+  }
+  if (wireTools !== undefined && wireTools.length > 0) {
+    zones.tools = JSON.stringify(wireTools).match(/ply|lsf/giu)?.length ?? 0
+  }
+  return zones
 }
 
 /** 业务码：错误体是 `{"code":4100406,…}`，偶尔是 `{"error":{"code":…}}`。 */
@@ -1060,8 +1098,12 @@ export async function marvisChat(input: {
     : baseMessages
   // 可选首行改写（forced）保持在最前且语义不变；先把所有 system/developer 转成 user，
   // 再对所有 user 消息做幂等 ply/lsf 打断，保证刚转出的 system/developer 与历史 user 都被覆盖。
+  const vctx = startVerboseRequest({ url: MARVIS_CHAT_URL, method: 'POST', headers: {}, uid: account.openid, channel: 'marvis' })
+  const skipStats: MarvisFilterSkipStats | undefined = vctx === undefined
+    ? undefined
+    : { fencedCode: 0, inlineCode: 0, underscoreIdent: 0 }
   const converted = convertMarvisSystemMessagesToUser(forced)
-  const sanitized = sanitizeMarvisUserFilter(converted.messages)
+  const sanitized = sanitizeMarvisUserFilter(converted.messages, skipStats)
   const qimeiLength = marvisQimei36(account).length
   const systemChars = forced.reduce((sum, message) => {
     const role = message['role']
@@ -1085,6 +1127,18 @@ export async function marvisChat(input: {
     systemChars,
     toolsCount: wireTools === undefined ? 0 : wireTools.length,
   }
+  let plyLsfRawByZone: ReturnType<typeof rawPlyLsfByZoneOf> | undefined
+  if (vctx !== undefined) {
+    const preConversionMessages: Record<string, unknown>[] = []
+    if (system !== undefined && system !== '') preConversionMessages.push({ role: 'system', content: system })
+    for (const m of input.messages) {
+      if (m !== null && typeof m === 'object') {
+        const rec = m as Record<string, unknown>
+        preConversionMessages.push({ role: rec['role'], content: rec['content'] })
+      }
+    }
+    plyLsfRawByZone = rawPlyLsfByZoneOf(preConversionMessages, wireTools)
+  }
   const body: Record<string, unknown> = { model, stream: true }
   if (wireTools !== undefined) body['tools'] = wireTools
   if (typeof input.temperature === 'number' && Number.isFinite(input.temperature)) {
@@ -1096,6 +1150,53 @@ export async function marvisChat(input: {
   if (input.stop !== undefined && input.stop.length > 0) body['stop'] = [...input.stop]
   if (input.reasoningEffort !== undefined && input.reasoningEffort !== '') {
     body['reasoning_effort'] = input.reasoningEffort
+  }
+
+  let lastBodyChars = 0
+  const t0 = Date.now()
+  let headersAtMs = t0
+  let firstByteAtMs: number | undefined
+
+  const emitMarvisLog = (outcome: {
+    ok: boolean
+    status: number
+    businessCode?: number | undefined
+    contentType?: string | null | undefined
+    errorText?: string | undefined
+    ttftMs?: number | undefined
+  }): void => {
+    if (vctx === undefined || plyLsfRawByZone === undefined || skipStats === undefined) return
+    try {
+      const now = Date.now()
+      const ttftMs = Math.max(0, Math.round(outcome.ttftMs ?? (firstByteAtMs !== undefined ? firstByteAtMs - t0 : headersAtMs - t0)))
+      writeVerboseEntry({
+        event: 'marvis_chat',
+        requestId: vctx.requestId,
+        channel: 'marvis',
+        model: redactForLog(model, 60),
+        ...(vctx.uidHash === undefined ? {} : { uidHash: vctx.uidHash }),
+        method: vctx.method,
+        host: vctx.host,
+        path: vctx.path,
+        ok: outcome.ok,
+        status: Math.round(outcome.status),
+        ...(outcome.businessCode === undefined || !Number.isFinite(outcome.businessCode) ? {} : { businessCode: Math.round(outcome.businessCode) }),
+        contentType: outcome.contentType == null ? '' : redactForLog(outcome.contentType, 60),
+        ttftMs,
+        elapsedMs: Math.max(ttftMs, now - t0),
+        messagesCount: sanitized.messages.length,
+        systemChars,
+        toolsCount: diag.toolsCount,
+        stream: true,
+        bodyChars: lastBodyChars,
+        roleConvertedCount: diag.roleConversions,
+        plyLsfHitCount: diag.filterBreaks,
+        qimei36State: { present: qimeiLength > 0, length: qimeiLength },
+        plyLsfRawByZone,
+        plyLsfSkippedByReason: { ...skipStats },
+        ...(outcome.errorText === undefined ? {} : { error: summarizeErrorBody(outcome.status, outcome.errorText) }),
+      })
+    } catch { /* logging must never affect a Marvis turn */ }
   }
 
   /**
@@ -1116,15 +1217,29 @@ export async function marvisChat(input: {
         lastTicket = ticket
       },
     })
+    const payload = JSON.stringify({ ...body, messages: wire })
+    lastBodyChars = payload.length
     return fetch(MARVIS_CHAT_URL, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ ...body, messages: wire }),
+      body: payload,
       signal,
     })
   }
 
-  const response = await send(sanitized.messages)
+  let response: Response
+  try {
+    response = await send(sanitized.messages)
+    headersAtMs = Date.now()
+  } catch (error: unknown) {
+    emitMarvisLog({
+      ok: false,
+      status: 0,
+      errorText: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+      ttftMs: Date.now() - t0,
+    })
+    throw error
+  }
 
   /**
    * 读完一次响应。
@@ -1144,6 +1259,7 @@ export async function marvisChat(input: {
     let buffer = ''
 
     for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      if (firstByteAtMs === undefined) firstByteAtMs = Date.now()
       buffer += decoder.decode(chunk, { stream: true })
       // SSE frames are separated by a blank line; a frame may be split across chunks.
       let boundary = buffer.indexOf('\n\n')
@@ -1261,15 +1377,42 @@ export async function marvisChat(input: {
 
   if (!response.ok) {
     const text = await response.text().catch(() => '')
-    marvisFailure(response.status, text, bizCodeOf(text), diag, lastTicket, uskeyMode)
+    const businessCode = bizCodeOf(text)
+    emitMarvisLog({
+      ok: false,
+      status: response.status,
+      ...(businessCode === undefined ? {} : { businessCode }),
+      contentType: response.headers.get('content-type'),
+      errorText: text !== '' ? text : `HTTP ${String(response.status)}`,
+      ttftMs: headersAtMs - t0,
+    })
+    marvisFailure(response.status, text, businessCode, diag, lastTicket, uskeyMode)
   }
 
   try {
-    return await runTurn(response)
+    const result = await runTurn(response)
+    emitMarvisLog({ ok: true, status: response.status, businessCode: 0, contentType: response.headers.get('content-type') })
+    return result
   } catch (error: unknown) {
-    if (!(error instanceof MarvisStreamError)) throw error
-    // 流内错误帧：HTTP 已是 200，但业务码仍按同一套归因映射（4100406 → 不可重试 400）。
-    marvisFailure(error.status, error.body, error.code, diag, lastTicket, uskeyMode)
+    if (error instanceof MarvisStreamError) {
+      const streamCode = error.code ?? bizCodeOf(error.body)
+      emitMarvisLog({
+        ok: false,
+        status: error.status,
+        ...(streamCode === undefined ? {} : { businessCode: streamCode }),
+        contentType: response.headers.get('content-type'),
+        errorText: error.body !== '' ? error.body : error.message,
+      })
+      // 流内错误帧：HTTP 已是 200，但业务码仍按同一套归因映射（4100406 → 不可重试 400）。
+      marvisFailure(error.status, error.body, error.code, diag, lastTicket, uskeyMode)
+    }
+    emitMarvisLog({
+      ok: false,
+      status: response.status,
+      contentType: response.headers.get('content-type'),
+      errorText: error instanceof Error ? error.message : String(error),
+    })
+    throw error
   }
 }
 

@@ -600,6 +600,14 @@ export declare class WorkBuddyUpstreamClient {
   } | undefined;
   constructor(options?: UpstreamClientOptions);
   /**
+   * Run one REAL outbound probe request with an optional verbose trace around it.
+   * When verbose is OFF it is a bare pass-through to `this.fetchImpl` (no clone,
+   * no extra body read, no file I/O). When ON it returns the untouched original
+   * `Response` and never changes thrown error types or retry behaviour; it reads
+   * a `clone()` only to extract the business code and a scrubbed error snippet.
+   */
+  private fetchProbeLogged;
+  /**
    * Normalize an OpenAI chat-completions body for the WorkBuddy upstream:
    * force `stream: true` (the upstream rejects non-streaming), convert the
    * DSH `developer` role into `system` (upstream rejects `developer` with

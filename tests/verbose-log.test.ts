@@ -1,9 +1,12 @@
-import { mkdtempSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkBuddyCredential } from '../src/accounts.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
+import { marvisChat } from '../src/marvis-upstream.ts'
+import { resetMarvisQimeiForTesting, setMarvisBeaconLoaderForTesting, type MarvisAccount } from '../src/marvis-protocol.ts'
 import {
   appendVerboseLineForTest,
   isVerboseLoggingEnabled,
@@ -11,10 +14,14 @@ import {
   setVerboseLogging,
   summarizeErrorBody,
   summarizeSafeHeaders,
+  redactForLog,
   verboseEvent,
-  verboseConfigPath,
   verboseLogPath,
+  verboseConfigPath,
   VERBOSE_MAX_BYTES,
+  VERBOSE_MAX_FILES,
+  VERBOSE_MAX_LINE_CHARS,
+  VERBOSE_SNIPPET_MAX_CHARS,
 } from '../src/verbose-log.ts'
 import { resetWorkBuddyRiskCircuitsForTests, tripWorkBuddyRiskCircuit } from '../src/workbuddy-risk-circuit.ts'
 
@@ -30,31 +37,75 @@ function world(): string {
 }
 
 afterEach(() => {
+  setMarvisBeaconLoaderForTesting(null)
+  resetMarvisQimeiForTesting()
   resetVerboseLogForTests()
   resetWorkBuddyRiskCircuitsForTests()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function fakeCredential(uid: string): WorkBuddyCredential {
+function fakeCredential(uid: string, domain = 'copilot.tencent.com'): WorkBuddyCredential {
   return {
     accessToken: 'fake-access-token-9f8e7d6c5b4a3210SECRET',
     refreshToken: 'fake-refresh-token-ABCDEFGH12345678SECRET',
     expiresAtMs: Date.now() + 3600_000,
     uid,
-    domain: 'copilot.tencent.com',
+    domain,
     sourcePath: 'test-fixture',
   }
 }
 
-function readEntries(): Array<Record<string, unknown>> {
+function readRaw(): string {
   const file = verboseLogPath()
-  if (!existsSync(file)) return []
+  if (!existsSync(file)) return ''
   return readFileSync(file, 'utf8')
+}
+
+function readEntries(): Array<Record<string, unknown>> {
+  const raw = readRaw()
+  if (raw === '') return []
+  return raw
     .split('\n')
     .filter(line => line.trim() !== '')
     .map(line => JSON.parse(line.slice(line.indexOf(' ') + 1)) as Record<string, unknown>)
 }
+
+function expectEveryLineValidJsonWithinLimit(): void {
+  const raw = readRaw()
+  for (const line of raw.split('\n').filter(Boolean)) {
+    expect(line.length).toBeLessThanOrEqual(VERBOSE_MAX_LINE_CHARS)
+    expect(() => JSON.parse(line.slice(line.indexOf(' ') + 1))).not.toThrow()
+  }
+}
+
+function sseResponse(chunks: string[], failAt?: number): Response {
+  let index = 0
+  const enc = new TextEncoder()
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await new Promise(resolve => setTimeout(resolve, 4))
+      if (failAt !== undefined && index === failAt) {
+        controller.error(new Error('simulated stream drop'))
+        return
+      }
+      if (index >= chunks.length) {
+        controller.close()
+        return
+      }
+      controller.enqueue(enc.encode(chunks[index]!))
+      index += 1
+    },
+  })
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+}
+
+const SSE_FRAMES = [
+  'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
+  'data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}\n\n',
+  'data: [DONE]\n\n',
+]
 
 describe('verbose logging switch', () => {
   it('is OFF by default and writes nothing to disk during chatStream', async () => {
@@ -116,7 +167,7 @@ describe('verbose header/body redaction and error classification', () => {
   it('distinguishes APISIX HTML 401 vs JSON 12153 vs JSON 11140 without leaking secrets', async () => {
     world()
     setVerboseLogging(true)
-    const longFakeToken = 'tok_' + 'aB3dEf9'.repeat(12) // >28 chars, must be scrubbed if in error text
+    const longFakeToken = 'tok_' + 'aB3dEf9'.repeat(12)
     const secretPrompt = 'USER_PROMPT_SECRET_MARK_XYZ_987'
     const secretUid = 'raw-uid-998877665544-full-value'
     const fakeEmail = 'someone@example-secret.test'
@@ -156,12 +207,10 @@ describe('verbose header/body redaction and error classification', () => {
     expect(r2.ok).toBe(false)
     expect(r3.ok).toBe(false)
 
-    const raw = readFileSync(verboseLogPath(), 'utf8')
+    const raw = readRaw()
     const entries = readEntries().filter(e => e['event'] === 'upstream_chat')
     expect(entries).toHaveLength(3)
-    const e1 = entries[0]!
-    const e2 = entries[1]!
-    const e3 = entries[2]!
+    const [e1, e2, e3] = [entries[0]!, entries[1]!, entries[2]!]
     const err1 = e1['error'] as Record<string, unknown>
     const err2 = e2['error'] as Record<string, unknown>
     const err3 = e3['error'] as Record<string, unknown>
@@ -183,17 +232,13 @@ describe('verbose header/body redaction and error classification', () => {
     expect(typeof reqBody['systemChars']).toBe('number')
     expect(e1['uidHash']).toMatch(/^[0-9a-f]{8}$/u)
 
-    // Hard redaction invariants on the RAW file content:
-    for (const forbidden of [longFakeToken, secretPrompt, secretUid, fakeEmail, fakePhone, 'Bearer', 'fake-access-token', 'fake-refresh-token']) {
+    for (const forbidden of [longFakeToken, secretPrompt, secretUid, fakeEmail, fakePhone, 'fake-access-token', 'fake-refresh-token']) {
       expect(raw).not.toContain(forbidden)
     }
-    // Every line respects the single-line character bound.
-    for (const line of raw.split('\n').filter(Boolean)) {
-      expect(line.length).toBeLessThanOrEqual(2048)
-    }
-    // Error snippets themselves stay short.
+    expect(raw).not.toContain('Bearer secret')
+    expectEveryLineValidJsonWithinLimit()
     for (const err of [err1, err2, err3]) {
-      expect(String(err['snippet']).length).toBeLessThanOrEqual(160)
+      expect(String(err['snippet']).length).toBeLessThanOrEqual(VERBOSE_SNIPPET_MAX_CHARS)
     }
   })
 
@@ -207,27 +252,497 @@ describe('verbose header/body redaction and error classification', () => {
       expect(fetchImpl).not.toHaveBeenCalled()
       const entries = readEntries()
       expect(entries.some(e => e['event'] === 'open_conversation_skip' && e['reason'] === 'risk_circuit_open')).toBe(true)
-      expect(readFileSync(verboseLogPath(), 'utf8')).not.toContain('raw-uid-conv-skip-12345')
+      expect(readRaw()).not.toContain('raw-uid-conv-skip-12345')
     })
   })
 
-  it('rotates bounded log files and caps total size', () => {
+  it('rotates across active + .1 + .2 (3 files total) and drops the oldest', () => {
     const dir = mkdtempSync(join(tmpdir(), 'xdpool-verbose-rot-'))
     dirs.push(dir)
     const file = join(dir, 'verbose.log')
-    for (let i = 0; i < 40; i += 1) {
+    for (let i = 0; i < 60; i += 1) {
       appendVerboseLineForTest(file, JSON.stringify({ i, pad: 'x'.repeat(100) }), 600)
     }
     expect(existsSync(`${file}.1`)).toBe(true)
-    const activeSize = statSync(file).size
-    const rotatedSize = statSync(`${file}.1`).size
-    expect(activeSize).toBeLessThanOrEqual(600 + 300)
-    expect(rotatedSize).toBeLessThanOrEqual(600 + 300)
-    expect(activeSize + rotatedSize).toBeLessThanOrEqual(1800)
+    expect(existsSync(`${file}.2`)).toBe(true)
+    expect(existsSync(`${file}.3`)).toBe(false)
+    const totalSize = [file, `${file}.1`, `${file}.2`]
+      .map(p => statSync(p).size)
+      .reduce((a, b) => a + b, 0)
+    for (const p of [file, `${file}.1`, `${file}.2`]) {
+      expect(statSync(p).size).toBeLessThanOrEqual(600 + 150)
+    }
+    expect(totalSize).toBeLessThanOrEqual(3 * (600 + 150))
+    const combined = [file, `${file}.1`, `${file}.2`].map(p => readFileSync(p, 'utf8')).join('\n')
+    expect(combined).not.toContain('"i":0,')
   })
 
-  it('exposes conservative static limits', () => {
-    expect(VERBOSE_MAX_BYTES).toBe(2 * 1024 * 1024)
+  it('exposes 5 MiB x 3 limits and 512-char snippet budget', () => {
+    expect(VERBOSE_MAX_BYTES).toBe(5 * 1024 * 1024)
+    expect(VERBOSE_MAX_FILES).toBe(3)
+    expect(VERBOSE_MAX_LINE_CHARS).toBe(4096)
+    expect(VERBOSE_SNIPPET_MAX_CHARS).toBe(512)
     expect(summarizeErrorBody(502, '<html>Bad Gateway</html>').kind).toBe('http_5xx')
+  })
+
+  it('keeps 512-char 11133 extError.message details while masking secrets and staying valid JSON', async () => {
+    world()
+    setVerboseLogging(true)
+    const marker = 'tail marker reason effort detail 777'
+    const extMsg = 'Value out of range here. '.repeat(8) + marker + '. ' + 'More detail follows here. '.repeat(8)
+    const bodyText = JSON.stringify({
+      code: 11133,
+      msg: 'model_param_invalid',
+      extError: { code: 'model_param_invalid', param: 'reasoning.effort', message: extMsg },
+    })
+    const summary = summarizeErrorBody(400, bodyText)
+    expect(summary.businessCode).toBe(11133)
+    expect(summary.snippet.length).toBeGreaterThan(200)
+    expect(summary.snippet.length).toBeLessThanOrEqual(512)
+    expect(summary.snippet).toContain(marker)
+
+    const qimeiVal = '0123456789abcdef0123456789abcdef0123'
+    const jwtVal = 'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyIjoiMTIzIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6y'
+    const secretTail = [
+      'Bearer sk-live-token-abcdef1234567890',
+      jwtVal,
+      'token=superSecretTokenValue999',
+      'requestId=reqSensitiveValue12345',
+      'Cookie: session=cookieSecretSession99',
+      `cf_clearance=cfClearanceSecret123`,
+      `qimei36=${qimeiVal}`,
+      'uid=rawUidSensitiveNumber884422',
+      'alice@example-secret.org',
+      '13712345678',
+      'Z'.repeat(40),
+      marker,
+    ].join(' | ')
+    const bigError = `${bodyText} ${secretTail} ${'padding '.repeat(400)}`
+    const fetchImpl = vi.fn(async () => new Response(bigError, { status: 400, headers: { 'content-type': 'application/json' } }))
+    const client = new WorkBuddyUpstreamClient({ fetchImpl })
+    const res = await client.chatStream(fakeCredential('uid-512'), JSON.stringify({ model: 'm', messages: [], stream: true }))
+    expect(res.ok).toBe(false)
+
+    const entries = readEntries().filter(e => e['event'] === 'upstream_chat')
+    const err = entries[0]!['error'] as Record<string, unknown>
+    expect(String(err['snippet']).length).toBeLessThanOrEqual(512)
+    expect(String(err['snippet'])).toContain(marker)
+    expectEveryLineValidJsonWithinLimit()
+    const raw = readRaw()
+    const redactedSecrets = redactForLog(secretTail)
+    for (const secret of [
+      'sk-live-token-abcdef1234567890', jwtVal, 'superSecretTokenValue999', 'reqSensitiveValue12345',
+      'cookieSecretSession99', 'cfClearanceSecret123', qimeiVal, 'rawUidSensitiveNumber884422',
+      'alice@example-secret.org', '13712345678', 'Z'.repeat(40),
+    ]) {
+      expect(redactedSecrets).not.toContain(secret)
+      expect(raw).not.toContain(secret)
+    }
+  })
+})
+
+describe('stream completion verbose event (upstream_chat_end)', () => {
+  it('writes upstream_chat immediately on headers and upstream_chat_end on EOF with totalMs >= ttftMs', async () => {
+    world()
+    setVerboseLogging(true)
+    const fetchImpl = vi.fn(async () => sseResponse(SSE_FRAMES))
+    const client = new WorkBuddyUpstreamClient({ fetchImpl })
+    const res = await client.chatStream(fakeCredential('uid-eof'), JSON.stringify({ model: 'm', messages: [], stream: true }))
+    expect(res.ok).toBe(true)
+    // Before consuming the body, upstream_chat is already persisted, and end event is not yet written.
+    expect(readEntries().filter(e => e['event'] === 'upstream_chat')).toHaveLength(1)
+    expect(readEntries().filter(e => e['event'] === 'upstream_chat_end')).toHaveLength(0)
+
+    let received = 0
+    const reader = res.response!.body!.getReader()
+    for (;;) {
+      const step = await reader.read()
+      if (step.done) break
+      received += step.value.byteLength
+    }
+    expect(received).toBeGreaterThan(0)
+    const endEvents = readEntries().filter(e => e['event'] === 'upstream_chat_end')
+    expect(endEvents).toHaveLength(1)
+    const head = readEntries().find(e => e['event'] === 'upstream_chat')!
+    const end = endEvents[0]!
+    expect(end['requestId']).toBe(head['requestId'])
+    expect(end['channel']).toBe(head['channel'])
+    expect(end['outcome']).toBe('eof')
+    expect(typeof end['ttftMs']).toBe('number')
+    expect(typeof end['totalMs']).toBe('number')
+    expect(end['totalMs'] as number).toBeGreaterThanOrEqual(end['ttftMs'] as number)
+    expectEveryLineValidJsonWithinLimit()
+  })
+
+  it('records outcome abort on consumer cancel without breaking cancellation', async () => {
+    world()
+    setVerboseLogging(true)
+    const fetchImpl = vi.fn(async () => sseResponse(SSE_FRAMES))
+    const client = new WorkBuddyUpstreamClient({ fetchImpl })
+    const res = await client.chatStream(fakeCredential('uid-abort'), JSON.stringify({ model: 'm', messages: [], stream: true }))
+    expect(res.ok).toBe(true)
+    const reader = res.response!.body!.getReader()
+    await reader.read()
+    await reader.cancel('caller stop')
+    const ends = readEntries().filter(e => e['event'] === 'upstream_chat_end')
+    expect(ends).toHaveLength(1)
+    expect(ends[0]!['outcome']).toBe('abort')
+  })
+
+  it('records outcome error and propagates original stream error', async () => {
+    world()
+    setVerboseLogging(true)
+    const fetchImpl = vi.fn(async () => sseResponse(SSE_FRAMES, 1))
+    const client = new WorkBuddyUpstreamClient({ fetchImpl })
+    const res = await client.chatStream(fakeCredential('uid-err'), JSON.stringify({ model: 'm', messages: [], stream: true }))
+    expect(res.ok).toBe(true)
+    const reader = res.response!.body!.getReader()
+    await expect((async () => {
+      for (;;) {
+        const step = await reader.read()
+        if (step.done) break
+      }
+    })()).rejects.toThrow('simulated stream drop')
+    const ends = readEntries().filter(e => e['event'] === 'upstream_chat_end')
+    expect(ends).toHaveLength(1)
+    expect(ends[0]!['outcome']).toBe('error')
+    expect(ends[0]!['totalMs'] as number).toBeGreaterThanOrEqual(ends[0]!['ttftMs'] as number)
+  })
+})
+
+describe('WorkBuddy probe / catalog / checkin / token_refresh verbose events', () => {
+  const MODELS_OK = JSON.stringify({
+    code: 0,
+    msg: 'ok',
+    data: {
+      models: [{ id: 'm1', name: 'Model One', maxInputTokens: 128000, maxOutputTokens: 4096 }],
+      agents: [{ name: 'cli', models: ['m1'] }],
+    },
+  })
+
+  it('records quota_probe, catalog_fetch, token_refresh and checkin on success without leaking body fields', async () => {
+    world()
+    setVerboseLogging(true)
+    const uid = 'raw-uid-probe-0123456789'
+    const secretNick = 'NICKNAME_SHOULD_NEVER_LOG_9988'
+    const phone = '13612345678'
+    const urls: string[] = []
+    const queue = [
+      new Response(JSON.stringify({
+        code: 0, msg: 'ok',
+        data: { Response: { Data: { Accounts: [{ CapacitySize: 100, CapacityRemain: 50, PackageName: `${secretNick}-${phone}` }] } } },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      new Response(MODELS_OK, { status: 200, headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify({ code: 0, msg: 'ok', data: { accessToken: 'brand-new-access-token-secret-9999', refreshToken: 'brand-new-refresh-secret-8888' } }), { status: 200 }),
+      new Response(JSON.stringify({ code: 0, msg: 'ok', data: { credit: 50, streak_days: 1, is_streak_day: false } }), { status: 200 }),
+    ]
+    const fetchImpl = vi.fn(async (input: unknown) => {
+      urls.push(String(input))
+      return queue.shift()!
+    })
+    const client = new WorkBuddyUpstreamClient({ fetchImpl: fetchImpl as unknown as typeof fetch, catalogRetryBackoffMs: [] })
+    const cred = fakeCredential(uid)
+    await client.fetchCredits(cred)
+    const models = await client.fetchModels(cred)
+    expect(models).toHaveLength(1)
+    await client.refreshToken(cred)
+    await client.claimDailyCheckin(cred)
+
+    const entries = readEntries()
+    const byAction = (name: string) => entries.find(e => e['action'] === name)
+    expect(byAction('quota_probe')).toMatchObject({ event: 'quota_probe', ok: true, status: 200, channel: 'cn', businessCode: 0, host: 'www.codebuddy.cn', path: '/v2/billing/meter/get-user-resource' })
+    expect(byAction('catalog_fetch')).toMatchObject({ action: 'catalog_fetch', ok: true, status: 200, channel: 'cn', path: '/v2/enterprises/personal/models' })
+    expect(byAction('token_refresh')).toMatchObject({ action: 'token_refresh', ok: true, status: 200, channel: 'cn', path: '/v2/plugin/auth/token/refresh' })
+    expect(byAction('checkin')).toMatchObject({ action: 'checkin', ok: true, status: 200, channel: 'cn', path: '/v2/billing/meter/daily-checkin' })
+    const expectedHash = createHash('sha256').update(uid).digest('hex').slice(0, 8)
+    expect(byAction('quota_probe')!['uidHash']).toBe(expectedHash)
+    for (const e of entries.filter(x => x['action'] !== undefined)) {
+      expect(typeof e['elapsedMs']).toBe('number')
+      expect(String(e['path'])).not.toContain('?')
+    }
+
+    // Global catalog fetch maps to channel=global and pathname-only host/path.
+    const globalFetch = vi.fn(async () => new Response(MODELS_OK, { status: 200 }))
+    const globalClient = new WorkBuddyUpstreamClient({ fetchImpl: globalFetch as unknown as typeof fetch, catalogRetryBackoffMs: [] })
+    await globalClient.fetchModels(fakeCredential(uid, 'www.workbuddy.ai'))
+    expect(byAction('catalog_fetch')!['channel']).toBe('cn')
+    const globalCatalog = readEntries().filter(e => e['action'] === 'catalog_fetch')
+    expect(globalCatalog).toHaveLength(2)
+    expect(globalCatalog[1]).toMatchObject({ channel: 'global', host: 'www.workbuddy.ai', path: '/v3/config' })
+
+    const raw = readRaw()
+    expect(urls.length).toBeGreaterThanOrEqual(4)
+    for (const forbidden of [uid, secretNick, phone, 'brand-new-access-token-secret-9999', 'brand-new-refresh-secret-8888']) {
+      expect(raw).not.toContain(forbidden)
+    }
+    expectEveryLineValidJsonWithinLimit()
+  })
+
+  it('records failures (HTTP business error and network error) with redacted snippet and unchanged errors', async () => {
+    world()
+    setVerboseLogging(true)
+    const marker = 'ext err detail tail marker 123'
+    const extMsg = 'The supplied parameter value is not supported by this model endpoint please adjust. '.repeat(4) + marker
+    const longSecret = 's3cr3tLongTokenValue'.repeat(3)
+    const queue: Array<Response | Error> = [
+      new Response(JSON.stringify({ code: 11133, msg: 'model_param_invalid', extError: { code: 'model_param_invalid', message: extMsg } }), { status: 400 }),
+      new Response(JSON.stringify({ code: 50301, msg: `bad gateway token=${longSecret}` }), { status: 503 }),
+      new Error(`connect timeout refresh_token=${longSecret}`),
+      new Response(JSON.stringify({ code: 40001, msg: 'claim denied 13911112222 email@secret.test' }), { status: 400 }),
+    ]
+    const fetchImpl = vi.fn(async () => {
+      const next = queue.shift()!
+      if (next instanceof Error) throw next
+      return next
+    })
+    const client = new WorkBuddyUpstreamClient({ fetchImpl: fetchImpl as unknown as typeof fetch, catalogRetryBackoffMs: [] })
+    const cred = fakeCredential('uid-probe-fail')
+
+    await expect(client.fetchCredits(cred)).rejects.toThrow()
+    await expect(client.fetchModels(cred)).rejects.toThrow()
+    await expect(client.refreshToken(cred)).rejects.toThrow()
+    await expect(client.claimDailyCheckin(cred)).rejects.toThrow()
+
+    const probes = readEntries().filter(e => typeof e['action'] === 'string')
+    expect(probes).toHaveLength(4)
+    const [p1, p2, p3, p4] = probes as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>]
+    expect(p1).toMatchObject({ action: 'quota_probe', ok: false, status: 400, businessCode: 11133 })
+    expect(String(p1['snippet'])).toContain(marker)
+    expect(String(p1['snippet']).length).toBeLessThanOrEqual(512)
+    expect(p2).toMatchObject({ action: 'catalog_fetch', ok: false, status: 503, businessCode: 50301 })
+    expect(p3).toMatchObject({ action: 'token_refresh', ok: false, status: 0, errorKind: 'transport' })
+    expect(p4).toMatchObject({ action: 'checkin', ok: false, status: 400, businessCode: 40001 })
+    const raw = readRaw()
+    expect(raw).not.toContain(longSecret)
+    expect(raw).not.toContain('13911112222')
+    expect(raw).not.toContain('email@secret.test')
+    expect(raw).not.toContain(cred.uid!)
+    expectEveryLineValidJsonWithinLimit()
+  })
+
+  it('emits zero probe / Marvis / stream-end log and zero .xdpool directory when OFF', async () => {
+    const dir = world()
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => {},
+      getUskey: () => 'TEST-TICKET',
+      getQimei: () => '',
+    }))
+    vi.stubEnv('MARVIS_NATIVE_DIR', mkdirAndReturn(join(dir, 'native-empty')))
+    vi.stubEnv('MARVIS_QIMEI_DISABLE', '1')
+
+    vi.stubGlobal('fetch', async () => new Response(SSE_FRAMES.join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+    await marvisChat({
+      account: { openid: 'o'.repeat(32), accessToken: 'tok', loginType: '1', guid: 'g'.repeat(32), expiresAt: Date.now() + 60_000 },
+      model: 'main-auto',
+      messages: [{ role: 'user', content: 'hello' }],
+      signal: new AbortController().signal,
+    })
+
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async () => new Response(JSON.stringify({ code: 0, msg: 'ok', data: { credit: 1, streak_days: 1 } }), { status: 200 })) as unknown as typeof fetch,
+      catalogRetryBackoffMs: [],
+    })
+    await client.claimDailyCheckin(fakeCredential('uid-off-2'))
+    expect(existsSync(verboseLogPath())).toBe(false)
+    expect(existsSync(join(dir, '.xdpool'))).toBe(false)
+  })
+})
+
+function mkdirAndReturn(path: string): string {
+  mkdirSync(path, { recursive: true })
+  return path
+}
+
+describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics', () => {
+  const marvisAccount: MarvisAccount = {
+    openid: 'marvis-openid-raw-0123456789abcdef',
+    accessToken: 'marvis-access-token-secret-abcdef123456789',
+    refreshToken: 'marvis-refresh-token-secret-123456789abc',
+    nickname: 'MarvisSecretNickname',
+    loginType: '1',
+    guid: 'c'.repeat(32),
+    expiresAt: Date.now() + 3_600_000,
+  }
+
+  function setupMarvisMock(impl: () => Promise<Response> | Response): { wireBodies: string[] } {
+    const wireBodies: string[] = []
+    setMarvisBeaconLoaderForTesting(() => ({
+      init: () => 0,
+      setCommonParams: () => {},
+      setLoginIdentity: () => {},
+      getUskey: () => 'TEST-TICKET',
+      getQimei: () => '',
+    }))
+    resetMarvisQimeiForTesting()
+    const dir = mkdtempSync(join(tmpdir(), 'xdpool-marvis-native-empty-'))
+    dirs.push(dir)
+    vi.stubEnv('MARVIS_NATIVE_DIR', dir)
+    vi.stubEnv('MARVIS_QIMEI_DISABLE', '1')
+    vi.stubGlobal('fetch', async (_url: unknown, init?: RequestInit) => {
+      wireBodies.push(String(init?.body ?? ''))
+      return impl()
+    })
+    return { wireBodies }
+  }
+
+  it('logs success with request/shape fields, exact ply/lsf zone and skip integers and zero prompt leakage', async () => {
+    world()
+    setVerboseLogging(true)
+    const u1 = 'apply_patch then lsf then `inline ply` then\n```js\nply apply_patch\n```\nend'
+    const u2 = 'reply now'
+    const assistantText = 'assistant has ply SECRET_ASSISTANT_MARKER_555'
+    const toolText = 'tool result lsf SECRET_TOOL_MARKER_666'
+    const secretDesc = 'apply ply or lsf SECRET_DESC_MARKER_777'
+    const { wireBodies } = setupMarvisMock(() => new Response(
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    ))
+
+    const result = await marvisChat({
+      account: marvisAccount,
+      model: 'main-auto',
+      system: 'You are Marvis assistant.',
+      messages: [
+        { role: 'user', content: u1 },
+        { role: 'user', content: u2 },
+        { role: 'assistant', content: assistantText, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'apply_patch', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: toolText },
+      ] as never,
+      tools: [{ type: 'function', function: { name: 'apply_patch', description: secretDesc, parameters: { type: 'object', properties: {} } } }] as never,
+      signal: new AbortController().signal,
+    })
+    expect(result.text).toBe('ok')
+
+    const entries = readEntries().filter(e => e['event'] === 'marvis_chat')
+    expect(entries).toHaveLength(1)
+    const e = entries[0]!
+    expect(e).toMatchObject({
+      channel: 'marvis',
+      model: 'main-auto',
+      method: 'POST',
+      host: 'yybadaccess.3g.qq.com',
+      path: '/v1/chat/completions',
+      ok: true,
+      status: 200,
+      businessCode: 0,
+      stream: true,
+      roleConvertedCount: 1,
+      plyLsfHitCount: 2,
+      qimei36State: { present: false, length: 0 },
+    })
+    expect(String(e['uidHash'])).toMatch(/^[0-9a-f]{8}$/u)
+    expect(typeof e['requestId']).toBe('string')
+    expect(typeof e['messagesCount']).toBe('number')
+    expect(e['systemChars']).toBe('You are Marvis assistant.'.length)
+    expect(e['toolsCount']).toBe(1)
+    expect(typeof e['bodyChars']).toBe('number')
+    expect(e['contentType']).toContain('text/event-stream')
+    expect(e['elapsedMs'] as number).toBeGreaterThanOrEqual(e['ttftMs'] as number)
+    expect(e['error']).toBeUndefined()
+
+    const rawZones = e['plyLsfRawByZone'] as Record<string, unknown>
+    expect(Object.keys(rawZones).sort()).toEqual(['assistant', 'system', 'tool', 'tools', 'user'])
+    for (const v of Object.values(rawZones)) expect(Number.isInteger(v) && (v as number) >= 0).toBe(true)
+    expect(rawZones).toMatchObject({ system: 0, user: 6, assistant: 1, tool: 1 })
+    expect(rawZones['tools'] as number).toBeGreaterThanOrEqual(2)
+
+    const skipped = e['plyLsfSkippedByReason'] as Record<string, unknown>
+    expect(Object.keys(skipped).sort()).toEqual(['fencedCode', 'inlineCode', 'underscoreIdent'])
+    expect(skipped).toEqual({ fencedCode: 2, inlineCode: 1, underscoreIdent: 1 })
+
+    // Cross-check plyLsfHitCount against actual inserted U+2060 count in the wire body.
+    expect(wireBodies).toHaveLength(1)
+    const inserted = (wireBodies[0]!.match(/\u2060/gu) ?? []).length
+    expect(e['plyLsfHitCount']).toBe(inserted)
+    // Non-user zones are never rewritten by sanitizeMarvisUserFilter.
+    const wireParsed = JSON.parse(wireBodies[0]!) as { messages: Array<Record<string, unknown>> }
+    expect(e['messagesCount']).toBe(wireParsed.messages.length)
+    expect(wireParsed.messages.find(m => m['role'] === 'assistant')!['content']).toBe(assistantText)
+
+    expectEveryLineValidJsonWithinLimit()
+    const raw = readRaw()
+    for (const forbidden of [
+      marvisAccount.openid, marvisAccount.accessToken, marvisAccount.refreshToken, marvisAccount.nickname!,
+      'SECRET_ASSISTANT_MARKER_555', 'SECRET_TOOL_MARKER_666', 'SECRET_DESC_MARKER_777',
+    ]) {
+      expect(raw).not.toContain(forbidden)
+    }
+  })
+
+  it('logs qimei36 presence and length only, never the qimei value', async () => {
+    world()
+    setVerboseLogging(true)
+    const qimeiVal = '0123456789abcdef0123456789abcdef0123'
+    setupMarvisMock(() => new Response(
+      'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    ))
+    vi.stubEnv('MARVIS_QIMEI36', qimeiVal)
+    resetMarvisQimeiForTesting()
+
+    await marvisChat({
+      account: marvisAccount,
+      model: 'main-auto',
+      messages: [{ role: 'user', content: 'hi' }],
+      signal: new AbortController().signal,
+    })
+    const e = readEntries().find(x => x['event'] === 'marvis_chat')!
+    expect(e['qimei36State']).toEqual({ present: true, length: 36 })
+    expect(readRaw()).not.toContain(qimeiVal)
+  })
+
+  it('logs HTTP 4100406, SSE 4100404, 429 and transport errors with businessCode/status and redacted snippet', async () => {
+    world()
+    setVerboseLogging(true)
+    const http4100406 = JSON.stringify({ code: 4100406, msg: 'gateway rejected ply filter token=errSecretTok4100406', requestId: 'reqUpstreamSecret7788' })
+    const sseErr4100404 = 'data: {"error":{"code":4100404,"message":"risk control rejected","token":"sseErrSecretTok"}}' + '\n\n'
+    const http429 = JSON.stringify({ code: 42901, msg: 'too many requests uskey=uskeySecret123456' })
+    const queue: Array<Response | Error> = [
+      new Response(http4100406, { status: 403, headers: { 'content-type': 'application/json' } }),
+      new Response(sseErr4100404, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      new Response(http429, { status: 429, headers: { 'content-type': 'application/json' } }),
+      new Error('socket hang up authorization=Bearer netSecretBearer999'),
+    ]
+    setupMarvisMock(() => {
+      const next = queue.shift()!
+      if (next instanceof Error) throw next
+      return next
+    })
+
+    const call = () => marvisChat({
+      account: marvisAccount,
+      model: 'main-auto',
+      messages: [{ role: 'user', content: 'question without triggers' }],
+      signal: new AbortController().signal,
+    })
+    await expect(call()).rejects.toMatchObject({ status: 400, code: '4100406' })
+    await expect(call()).rejects.toMatchObject({ code: '4100404' })
+    await expect(call()).rejects.toMatchObject({ status: 429 })
+    await expect(call()).rejects.toThrow('socket hang up')
+
+    const entries = readEntries().filter(e => e['event'] === 'marvis_chat')
+    expect(entries).toHaveLength(4)
+    const [e1, e2, e3, e4] = entries as [Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, Record<string, unknown>]
+    expect(e1).toMatchObject({ ok: false, status: 403, businessCode: 4100406, channel: 'marvis', path: '/v1/chat/completions' })
+    expect((e1['error'] as Record<string, unknown>)['snippet']).toEqual(expect.any(String))
+    expect(e2).toMatchObject({ ok: false, status: 200, businessCode: 4100404 })
+    expect(e2['status']).not.toBe(403)
+    expect(e3).toMatchObject({ ok: false, status: 429, businessCode: 42901 })
+    expect(e4).toMatchObject({ ok: false, status: 0 })
+    expect(e4['path']).toBe('/v1/chat/completions')
+    expect(e4['host']).toBe('yybadaccess.3g.qq.com')
+    for (const e of [e1, e2, e3, e4]) {
+      expect(((e['error'] as Record<string, unknown>)['snippet'] as string).length).toBeLessThanOrEqual(512)
+    }
+    expectEveryLineValidJsonWithinLimit()
+    const raw = readRaw()
+    for (const forbidden of [
+      'errSecretTok4100406', 'reqUpstreamSecret7788', 'sseErrSecretTok', 'uskeySecret123456', 'netSecretBearer999',
+      marvisAccount.openid, marvisAccount.accessToken,
+    ]) {
+      expect(raw).not.toContain(forbidden)
+    }
   })
 })

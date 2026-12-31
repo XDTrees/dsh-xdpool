@@ -19,7 +19,8 @@
  * - Upstream status, content-type, elapsed/TTFT ms, and a classified + scrubbed
  *   short error summary (APISIX HTML 401 / invalid_token / 12153 / 11140 / 5xx).
  *
- * Rotation: `verbose.log` rotates to `verbose.log.1` at 2 MiB (at most ~4 MiB total).
+ * Rotation: `verbose.log` rotates through `verbose.log.1` and `verbose.log.2` at
+ * 5 MiB per file (3 files total, at most ~15 MiB).
  * Every path swallows its own errors so logging can never break a chat request.
  *
  * @module dsh-xdpool/verbose-log
@@ -32,8 +33,11 @@ import { pluginDataDir } from './ignored.ts'
 export const VERBOSE_ENV_NAME = 'DSH_XDPOOL_VERBOSE'
 export const VERBOSE_CONFIG_FILE = 'verbose-log.json'
 export const VERBOSE_LOG_FILE_NAME = 'verbose.log'
-export const VERBOSE_MAX_BYTES = 2 * 1024 * 1024
-export const VERBOSE_MAX_LINE_CHARS = 2048
+export const VERBOSE_MAX_BYTES = 5 * 1024 * 1024
+/** Total retained files including the active `verbose.log` (active + `.1` + `.2`). */
+export const VERBOSE_MAX_FILES = 3
+export const VERBOSE_MAX_LINE_CHARS = 4096
+export const VERBOSE_SNIPPET_MAX_CHARS = 512
 const CONFIG_TTL_MS = 2_000
 
 const TRUE_ENV = new Set(['1', 'true', 'yes', 'on'])
@@ -131,14 +135,20 @@ export function uidShortHash(uid: string | undefined): string | undefined {
  * Scrub token/email/phone/long-random strings and control characters from a short
  * diagnostic string. Applied before truncation as well as after.
  */
-export function redactForLog(value: string, maxChars = 160): string {
+export function redactForLog(value: string, maxChars = VERBOSE_SNIPPET_MAX_CHARS): string {
   let text = value.replace(/[\u0000-\u001f\u007f]/gu, ' ')
   text = text
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [redacted]')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, ' ')
+    .replace(/<[^>]{0,200}>/gu, ' ')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, '[redacted-bearer]')
     .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/gu, '[redacted-jwt]')
+    .replace(/((?:Cookie)\s*[:=]\s*)\\?["']?[^\n"']+/giu, '$1[redacted-cookie]')
+    .replace(/\b(cf_clearance|sessionid|session|sessdata|sid)\s*=\s*[^\s;,"'}\\]+/giu, '$1=[redacted]')
+    .replace(/((?:access_token|refresh_token|token|api_key|apikey|secret|uskey|password|key|qimei36|qimei|request_id|requestid)\s*\\?["']?\s*[:=]\s*)\\?["']?[^\s"',;}\\]+/giu, '$1[redacted]')
+    .replace(/(\b(?:uid|openid)\s*\\?["']?\s*[:=]\s*)\\?["']?[^\s"',;}\\]+/giu, '$1[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gu, '[redacted-email]')
     .replace(/\b1[3-9]\d{9}\b/gu, '[redacted-phone]')
-    .replace(/((?:access_token|refresh_token|token|api_key|apikey|secret|uskey|password|key)\s*["']?\s*[:=]\s*["']?)[^\s"',;}]+/giu, '$1[redacted]')
     .replace(/\b[A-Za-z0-9_-]{28,}\b/gu, '[redacted-long]')
   const collapsed = text.replace(/\s+/gu, ' ').trim()
   if (collapsed.length <= maxChars) return collapsed
@@ -242,15 +252,11 @@ export function summarizeErrorBody(status: number, text: string): ErrorSummary {
   else if (status >= 500) kind = 'http_5xx'
   else kind = 'http_error'
 
-  const codeMatch = /["']?(?:code|error_code)["']?\s*[:=]\s*(\d{3,8})/u.exec(text)
+  const codeMatch = /["']?(?:code|error_code)["']?\s*[:=]\s*["']?(\d{3,8})/u.exec(text)
   const businessCode = codeMatch?.[1] === undefined ? undefined : Number.parseInt(codeMatch[1], 10)
-  // Strip script/style bodies and HTML tags before scrubbing so error pages do not
-  // fill the snippet with markup or inline scripts.
-  const noScripts = text
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, ' ')
-    .replace(/<[^>]{0,200}>/gu, ' ')
-  const snippet = redactForLog(noScripts, 160)
+  // redactForLog strips script/style bodies, HTML tags and secrets BEFORE cutting
+  // at VERBOSE_SNIPPET_MAX_CHARS so a long `extError.message` survives intact.
+  const snippet = redactForLog(text, VERBOSE_SNIPPET_MAX_CHARS)
   return {
     kind,
     status,
@@ -260,9 +266,7 @@ export function summarizeErrorBody(status: number, text: string): ErrorSummary {
 }
 
 function appendBoundedLine(path: string, lineText: string, maxBytes: number = VERBOSE_MAX_BYTES): void {
-  let line = lineText
-  if (line.length > VERBOSE_MAX_LINE_CHARS) line = `${line.slice(0, VERBOSE_MAX_LINE_CHARS - 16)}…"[truncated]"}`
-  line += '\n'
+  const line = `${lineText}\n`
   const lineBytes = Buffer.byteLength(line, 'utf8')
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   let currentSize = sizeCache.get(path)
@@ -274,10 +278,15 @@ function appendBoundedLine(path: string, lineText: string, maxBytes: number = VE
     }
   }
   if (currentSize > 0 && currentSize + lineBytes > maxBytes) {
-    const rotated = `${path}.1`
     try {
-      rmSync(rotated, { force: true })
-      renameSync(path, rotated)
+      // Keep VERBOSE_MAX_FILES total files (active + .1 + .2 by default): drop the
+      // oldest slot first, shift the rest up one slot, then move active to `.1`.
+      rmSync(`${path}.${VERBOSE_MAX_FILES - 1}`, { force: true })
+      for (let slot = VERBOSE_MAX_FILES - 1; slot >= 2; slot -= 1) {
+        const from = `${path}.${slot - 1}`
+        if (existsSync(from)) renameSync(from, `${path}.${slot}`)
+      }
+      if (existsSync(path)) renameSync(path, `${path}.1`)
       currentSize = 0
     } catch {
       // If rotation fails (e.g. lock), fall back to truncating the active file so
@@ -297,14 +306,22 @@ function appendBoundedLine(path: string, lineText: string, maxBytes: number = VE
 
 function emitEntry(entry: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): boolean {
   try {
+    const prefix = `${new Date().toISOString()} `
+    const maxJsonChars = VERBOSE_MAX_LINE_CHARS - prefix.length
     let json = JSON.stringify(entry)
-    if (json.length > VERBOSE_MAX_LINE_CHARS) {
-      // Never truncate inside a JSON escape in a way that corrupts parsing: drop
-      // optional error detail first, then write a minimal well-formed line.
+    if (json.length > maxJsonChars) {
+      // Never string-slice JSON (would break escaping/quotes). Drop `error` first,
+      // then fall back to a minimal well-formed line that always fits the budget.
       const { error: _error, ...withoutError } = entry
       json = JSON.stringify({ ...withoutError, truncated: true })
+      if (json.length > maxJsonChars) {
+        json = JSON.stringify({
+          event: typeof entry['event'] === 'string' ? redactForLog(entry['event'], 48) : 'verbose',
+          truncated: true,
+        })
+      }
     }
-    appendBoundedLine(verboseLogPath(env), `${new Date().toISOString()} ${json}`)
+    appendBoundedLine(verboseLogPath(env), `${prefix}${json}`)
     return true
   } catch {
     return false
@@ -417,6 +434,86 @@ export function verboseEvent(input: {
     ...(input.reason === undefined ? {} : { reason: redactForLog(input.reason, 80) }),
     ...(input.detail === undefined ? {} : { detail: redactForLog(input.detail, 160) }),
   }, env)
+}
+
+/** Write one pre-built verbose entry (re-checks the switch; swallows all I/O errors). */
+export function writeVerboseEntry(
+  entry: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  try {
+    if (!isVerboseLoggingEnabled(env)) return
+    emitEntry(entry, env)
+  } catch { /* logging must never break the caller */ }
+}
+
+/** Record the terminal state of a stream previously logged as `upstream_chat`. */
+export function finishVerboseStreamEnd(
+  ctx: VerboseRequestContext | undefined,
+  input: { ttftMs?: number | undefined; totalMs: number; outcome: 'eof' | 'abort' | 'error' },
+  env: NodeJS.ProcessEnv = process.env,
+): void {
+  if (ctx === undefined) return
+  const ttftMs = input.ttftMs === undefined ? undefined : Math.max(0, Math.round(input.ttftMs))
+  writeVerboseEntry({
+    event: 'upstream_chat_end',
+    requestId: ctx.requestId,
+    channel: ctx.channel,
+    ...(ttftMs === undefined ? {} : { ttftMs }),
+    totalMs: Math.max(ttftMs ?? 0, Math.max(0, Math.round(input.totalMs))),
+    outcome: input.outcome,
+  }, env)
+}
+
+/**
+ * WorkBuddy quota / catalog / checkin / token-refresh probe trace. Only host and
+ * pathname are taken from `url` (query strings dropped); `snippet` is produced
+ * by `summarizeErrorBody` (HTML strip + redaction + 512-char bound).
+ */
+export function verboseProbeEvent(input: {
+  action: string
+  channel?: string | undefined
+  url?: string | undefined
+  uid?: string | undefined
+  ok: boolean
+  status: number
+  errorKind?: string | undefined
+  businessCode?: number | undefined
+  elapsedMs: number
+  errorText?: string | undefined
+}, env: NodeJS.ProcessEnv = process.env): void {
+  try {
+    if (!isVerboseLoggingEnabled(env)) return
+    let host = ''
+    let path = '/'
+    if (input.url !== undefined) {
+      try {
+        const parsed = new URL(input.url)
+        host = parsed.hostname
+        path = parsed.pathname
+      } catch {
+        host = ''
+        path = '[unparseable-url]'
+      }
+    }
+    const uidHash = uidShortHash(input.uid)
+    const includeSnippet = input.errorText !== undefined || !input.ok
+    const errorKind = input.errorKind ?? (input.ok ? undefined : summarizeErrorBody(input.status, input.errorText ?? '').kind)
+    emitEntry({
+      event: redactForLog(input.action, 32),
+      action: redactForLog(input.action, 32),
+      ...(input.channel === undefined ? {} : { channel: redactForLog(input.channel, 24) }),
+      ...(uidHash === undefined ? {} : { uidHash }),
+      host: redactForLog(host, 80),
+      path: redactForLog(path, 160),
+      ok: input.ok,
+      status: Math.round(input.status),
+      ...(errorKind === undefined ? {} : { errorKind: redactForLog(errorKind, 40) }),
+      ...(input.businessCode === undefined || !Number.isFinite(input.businessCode) ? {} : { businessCode: Math.round(input.businessCode) }),
+      elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
+      ...(includeSnippet ? { snippet: summarizeErrorBody(input.status, input.errorText ?? '').snippet } : {}),
+    }, env)
+  } catch { /* logging must never break a probe */ }
 }
 
 /** Test-only helper to exercise rotation with a tiny byte cap on an arbitrary tmp path. */
