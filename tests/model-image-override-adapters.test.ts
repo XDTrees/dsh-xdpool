@@ -45,11 +45,14 @@ describe('Marvis：卡片说了算，否则跟随模型表', () => {
   })
 
   it('手动开启把纯文本模型提成图文', async () => {
-    const textModel = MARVIS_MODELS.find(model => model.vision !== true)
-    expect(textModel).toBeDefined()
-    const id = textModel?.id ?? ''
-    const models = await marvis(modelId => modelId === id ? { on: [modelId] } : undefined).listModels('marvis')
-    expect(models.find(model => model.id === id)?.inputModalities).toEqual(['text', 'image'])
+    // Upstream magpie-marvis 0.2.65 marks ALL seven live slots `vision: true` (measured vision-capable),
+    // so MARVIS_MODELS intentionally has no non-vision row to borrow. `resolveModel` on an unlisted slot
+    // describes it with `vision` undefined (non-vision default) and runs through the SAME `describe()`
+    // `imageOverride` -> `inputModalities` seam.
+    const id = 'fixture-text-only-slot'
+    expect((await marvis(() => undefined).resolveModel('marvis', id)).inputModalities).toEqual(['text'])
+    const resolved = await marvis(modelId => modelId === id ? { on: [modelId] } : undefined).resolveModel('marvis', id)
+    expect(resolved.inputModalities).toEqual(['text', 'image'])
   })
 
   it('没有意见时保持模型表自己的答案', async () => {
