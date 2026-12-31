@@ -210,6 +210,29 @@ export function modelLabelForLog(value: string): string {
   return trimmed
 }
 
+/**
+ * Enum / reason codes (`risk_circuit_trip` reason `401_12153_after_token_refresh` is 29 chars)
+ * are machine identifiers, not free-form text: allow safe snake/short codes (segments <= 16 chars,
+ * no separators/whitespace, not JWT/bearer/secret prefixes) verbatim past `redactForLog`'s 28-char
+ * random-token rule; everything else falls back to normal redaction.
+ */
+export function reasonCodeForLog(value: string, maxChars = 80): string {
+  const budget = Math.max(1, Math.min(80, Math.trunc(maxChars)))
+  const trimmed = value.trim()
+  if (
+    trimmed !== ''
+    && trimmed.length <= budget
+    && /^[A-Za-z0-9][A-Za-z0-9_]*$/u.test(trimmed)
+    && !/^eyJ/iu.test(trimmed)
+    && !/^(?:sk[-_]|bearer)/iu.test(trimmed)
+    && !/(?:password|secret|api[_-]?key)/iu.test(trimmed)
+    && trimmed.split('_').every(part => part.length <= 16)
+  ) {
+    return trimmed
+  }
+  return redactForLog(value, budget)
+}
+
 /** Body statistics ONLY: model label, counts and character lengths — never text. */
 export function summarizeChatBodyShape(raw: string | undefined): Record<string, unknown> {
   if (raw === undefined) return { present: false }
@@ -447,7 +470,7 @@ export function verboseEvent(input: {
     ...(input.channel === undefined ? {} : { channel: redactForLog(input.channel, 24) }),
     ...(uidHash === undefined ? {} : { uidHash }),
     ...(input.status === undefined ? {} : { status: input.status }),
-    ...(input.reason === undefined ? {} : { reason: redactForLog(input.reason, 80) }),
+    ...(input.reason === undefined ? {} : { reason: reasonCodeForLog(input.reason, 80) }),
     ...(input.detail === undefined ? {} : { detail: redactForLog(input.detail, 160) }),
   }, env)
 }

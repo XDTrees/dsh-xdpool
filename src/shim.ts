@@ -2140,7 +2140,8 @@ function withBareModelId(raw: string, modelId: string): string {
         }
         refreshedThisRequest.add(account.id)
         logger?.warn(`dsh-xdpool: ${account.label} session dead; refreshing token and retrying`)
-        verboseEvent({ event: 'token_refresh_start', channel: region, status: result.status, reason: riskRefusal ? 'risk_401_12153' : 'session_dead', uid: account.credential.uid })
+        // `reason` 如实记录触发本次刷新的上游拒绝分类（刷新前预判，尚未知刷新结果）。
+        verboseEvent({ event: 'token_refresh_start', channel: region, status: result.status, reason: riskRefusal ? 'chat_401_12153_pre_refresh' : 'chat_session_dead_pre_refresh', uid: account.credential.uid })
         // 若刚由本池续完 AT 又立刻 401：推进 1/2/4/8/16 分钟退避链（刷新会被退避门拦截，不重复花 RT）。
         if (typeof pool.notePostRenewalRefusal === 'function') pool.notePostRenewalRefusal(account.id)
         const before = account.credential.accessToken
@@ -2157,7 +2158,7 @@ function withBareModelId(raw: string, modelId: string): string {
         verboseEvent({
           event: recovered && account.credential.accessToken !== before ? 'token_refresh_ok' : 'token_refresh_failed',
           channel: region,
-          reason: riskRefusal ? 'risk_401_12153' : 'session_dead',
+          reason: riskRefusal ? 'chat_401_12153_refusal' : 'chat_session_dead_refusal',
           uid: account.credential.uid,
         })
         // A 401 on a token the upstream still hands out refresh credentials for

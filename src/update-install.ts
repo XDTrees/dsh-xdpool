@@ -32,7 +32,7 @@
  * @module dsh-xdpool/update-install
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -73,7 +73,7 @@ export function profileDir(): string | undefined {
   return profileDirFromEnv(process.env)
 }
 
-type SyncImplementation = (profile: string, timeoutMs?: number) => Promise<{ ok: boolean; detail: string }>
+type SyncImplementation = (profile: string, timeoutMs?: number, options?: PnpmResolveOptions) => Promise<{ ok: boolean; detail: string }>
 let syncImplementation: SyncImplementation = syncWithPnpm
 
 /** Test seam retained for backwards compatibility; options.syncImpl is preferred per call. */
@@ -85,27 +85,226 @@ function scrubUrlCredentials(text: string): string {
   return text.replace(/https?:\/\/[^\s/:@]+:[^\s@]+@/gu, 'https://[redacted]@')
 }
 
+export interface PnpmInvocation {
+  /** `node-script` runs `file` (node binary) with `argsPrefix[0]` (script path) first. */
+  kind: 'exe' | 'cmd' | 'node-script' | 'corepack'
+  file: string
+  argsPrefix: string[]
+  shell: boolean
+  source: string
+}
+
+export interface PnpmResolveOptions {
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  execPath?: string
+  homedir?: string
+  existsSyncFn?: (p: string) => boolean
+  readdirSyncFn?: (p: string) => string[]
+}
+
+function cleanEnvPath(raw: string | undefined): string {
+  if (typeof raw !== 'string') return ''
+  const t = raw.trim()
+  if (t === '' || t.includes('\0')) return ''
+  return (t.length >= 2 && t.startsWith('"') && t.endsWith('"') ? t.slice(1, -1) : t).trim()
+}
+
 /**
- * Hardened pnpm sync: pnpm 11 release-age/purge flags, finite timeout, bounded
- * output tail, settle-once guard and Windows process-tree termination on timeout.
+ * Resolve a real, existing pnpm executable (or Corepack fallback) using `existsSync`.
+ * Desktop hosts (Tauri) often start with a stripped PATH where bare `'pnpm.cmd'` is not found.
+ * Order: explicit env path -> npm_execpath (pnpm only) -> PNPM_HOME -> PATH -> well-known Windows
+ * user dirs (%APPDATA%\npm, %LOCALAPPDATA%\pnpm, Scoop shims, Volta, fnm/nvm) -> Corepack.
  */
-async function syncWithPnpm(profile: string, timeoutMs: number = DEFAULT_SYNC_TIMEOUT_MS): Promise<{ ok: boolean; detail: string }> {
+export function resolvePnpmInvocation(options: PnpmResolveOptions = {}): PnpmInvocation | undefined {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const isWin = platform === 'win32'
+  const execPath = options.execPath ?? process.execPath
+  const home = options.homedir ?? homedir()
+  const exists = options.existsSyncFn ?? ((p: string): boolean => existsSync(p))
+  const listDir = options.readdirSyncFn ?? ((p: string): string[] => {
+    try { return readdirSync(p).slice(0, 64) } catch { return [] }
+  })
+
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path')
+  const pathDirs = (pathKey === undefined ? '' : cleanEnvPath(env[pathKey]))
+    .split(isWin ? ';' : ':')
+    .map(s => cleanEnvPath(s))
+    .filter(s => s !== '')
+
+  const seen = new Set<string>()
+  const tryFile = (file: string, source: string): PnpmInvocation | undefined => {
+    if (file === '') return undefined
+    const key = isWin ? file.toLowerCase() : file
+    if (seen.has(key)) return undefined
+    seen.add(key)
+    if (!exists(file)) return undefined
+    const lower = file.toLowerCase()
+    if (lower.endsWith('.js') || lower.endsWith('.cjs') || lower.endsWith('.mjs')) {
+      return { kind: 'node-script', file: execPath, argsPrefix: [file], shell: false, source }
+    }
+    if (isWin && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+      return { kind: 'cmd', file, argsPrefix: [], shell: true, source }
+    }
+    return { kind: 'exe', file, argsPrefix: [], shell: false, source }
+  }
+  const tryPnpmDir = (dir: string, source: string): PnpmInvocation | undefined => {
+    const d = cleanEnvPath(dir)
+    if (d === '') return undefined
+    // Prefer native `.exe` (no cmd shell) when available alongside `.cmd`.
+    for (const name of (isWin ? ['pnpm.exe', 'pnpm.cmd', 'pnpm.bat'] : ['pnpm'])) {
+      const hit = tryFile(join(d, name), source)
+      if (hit !== undefined) return hit
+    }
+    return undefined
+  }
+
+  // 1. Explicit environment override (executable file path, or install directory).
+  const explicit = cleanEnvPath(env['DSH_XDPOOL_PNPM_PATH']) || cleanEnvPath(env['XDP_POOL_PNPM_PATH'])
+  if (explicit !== '') {
+    const direct = tryFile(explicit, 'env:DSH_XDPOOL_PNPM_PATH')
+    if (direct !== undefined) return direct
+    const inDir = tryPnpmDir(explicit, 'env:DSH_XDPOOL_PNPM_DIR')
+    if (inDir !== undefined) return inDir
+  }
+
+  // 2. npm_execpath when launched from a pnpm script (JS entry supported via node.exe).
+  const npmExec = cleanEnvPath(env['npm_execpath'])
+  if (npmExec !== '' && /pnpm/iu.test(npmExec)) {
+    const hit = tryFile(npmExec, 'env:npm_execpath')
+    if (hit !== undefined) return hit
+  }
+
+  // 3. PNPM_HOME.
+  const pnpmHome = cleanEnvPath(env['PNPM_HOME'])
+  if (pnpmHome !== '') {
+    const hit = tryPnpmDir(pnpmHome, 'env:PNPM_HOME')
+    if (hit !== undefined) return hit
+  }
+
+  // 4. PATH entries (case-insensitive env key on Windows).
+  for (const dir of pathDirs) {
+    const hit = tryPnpmDir(dir, 'PATH')
+    if (hit !== undefined) return hit
+  }
+
+  // 5. Well-known user installation directories on Windows.
+  if (isWin) {
+    const appData = cleanEnvPath(env['APPDATA']) || join(home, 'AppData', 'Roaming')
+    const localAppData = cleanEnvPath(env['LOCALAPPDATA']) || join(home, 'AppData', 'Local')
+    const programData = cleanEnvPath(env['ProgramData']) || 'C:\\ProgramData'
+    const scoopHome = cleanEnvPath(env['SCOOP'])
+    const scoopDirs = [
+      ...(scoopHome !== '' ? [join(scoopHome, 'shims')] : []),
+      join(home, 'scoop', 'shims'),
+      join(programData, 'scoop', 'shims'),
+    ]
+    const fixedDirs: Array<[string, string]> = [
+      [join(appData, 'npm'), '%APPDATA%\\npm'],
+      [join(localAppData, 'pnpm'), '%LOCALAPPDATA%\\pnpm'],
+      ...scoopDirs.map(d => [d, 'Scoop shims'] as [string, string]),
+    ]
+    for (const [dir, label] of fixedDirs) {
+      const hit = tryPnpmDir(dir, label)
+      if (hit !== undefined) return hit
+    }
+
+    // Volta shims / bin.
+    const voltaHome = cleanEnvPath(env['VOLTA_HOME']) || join(localAppData, 'Volta')
+    for (const sub of ['shims', 'bin']) {
+      const hit = tryPnpmDir(join(voltaHome, sub), 'Volta')
+      if (hit !== undefined) return hit
+    }
+
+    // fnm aliases and nvm-windows version folders (bounded shallow scan).
+    const fnmRoot = cleanEnvPath(env['FNM_DIR']) || join(localAppData, 'fnm')
+    const fnmAliases = join(fnmRoot, 'aliases')
+    for (const sub of [...listDir(fnmAliases)].sort().slice(0, 32)) {
+      const hit = tryPnpmDir(join(fnmAliases, sub), 'fnm')
+      if (hit !== undefined) return hit
+    }
+    const nvmHome = cleanEnvPath(env['NVM_HOME']) || join(appData, 'nvm')
+    for (const sub of [...listDir(nvmHome)].filter(s => /^v?\d/u.test(s)).sort().slice(0, 32)) {
+      const hit = tryPnpmDir(join(nvmHome, sub), 'nvm')
+      if (hit !== undefined) return hit
+    }
+  }
+
+  // 6. Corepack bundled next to node.exe or on PATH (`corepack pnpm install ...`).
+  for (const dir of [dirname(execPath), ...pathDirs]) {
+    for (const name of (isWin ? ['corepack.cmd', 'corepack.exe', 'corepack.bat'] : ['corepack'])) {
+      const full = join(dir, name)
+      const key = isWin ? full.toLowerCase() : full
+      if (seen.has(key) || !exists(full)) continue
+      seen.add(key)
+      const lower = full.toLowerCase()
+      if (isWin && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+        return { kind: 'corepack', file: full, argsPrefix: ['pnpm'], shell: true, source: 'corepack' }
+      }
+      return { kind: 'corepack', file: full, argsPrefix: ['pnpm'], shell: false, source: 'corepack' }
+    }
+  }
+  return undefined
+}
+
+/**
+ * Decode child-process stdout/stderr bytes: strict UTF-8 first (`fatal: true` so CP936 bytes never
+ * turn into U+FFFD mojibake), then GB18030 / GBK for Windows Chinese console output. Never throws.
+ */
+export function decodeSubprocessBytes(buffers: readonly Buffer[]): string {
+  const total = Buffer.concat(buffers.map(b => Buffer.from(b)))
+  if (total.length === 0) return ''
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(total)
+  } catch { /* not valid UTF-8 — fall back to Chinese Windows code page */ }
+  for (const label of ['gb18030', 'gbk']) {
+    try {
+      return new TextDecoder(label).decode(total)
+    } catch { /* label unsupported by this ICU build */ }
+  }
+  return total.toString('utf8')
+}
+
+/**
+ * Hardened pnpm sync: resolved pnpm executable, pnpm 11 release-age/purge flags, finite timeout,
+ * byte-buffered UTF-8/GB18030 decoding with bounded tail, settle-once guard and Windows tree kill.
+ */
+export async function syncWithPnpm(
+  profile: string,
+  timeoutMs: number = DEFAULT_SYNC_TIMEOUT_MS,
+  options: PnpmResolveOptions & { spawnImpl?: typeof spawn } = {},
+): Promise<{ ok: boolean; detail: string }> {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const invocation = resolvePnpmInvocation({ ...options, env, platform })
+  if (invocation === undefined) {
+    return {
+      ok: false,
+      detail: '未找到 pnpm 可执行文件（已检查 DSH_XDPOOL_PNPM_PATH、PATH、%APPDATA%\\npm、%LOCALAPPDATA%\\pnpm、Scoop shims、Volta、fnm/nvm 及 Node 同目录 Corepack）。'
+        + '请先在终端执行 `where pnpm` 确认安装并将 pnpm 目录加入系统 PATH 后重启 DSH；也可改在 DSH 的「插件管理」页面更新本插件，或手动下载最新 release 压缩包覆盖插件目录。',
+    }
+  }
   return await new Promise<{ ok: boolean; detail: string }>((resolve) => {
-    const command = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+    const pnpmArgs = [
+      'install',
+      '--config.auto-install-peers=false',
+      '--ignore-scripts',
+      '--config.minimumReleaseAge=0',
+      '--config.confirmModulesPurge=false',
+      '--no-frozen-lockfile',
+    ]
+    const doSpawn = options.spawnImpl ?? spawn
+    const args = [...invocation.argsPrefix, ...pnpmArgs]
+    // On Windows `shell: true` joins file + args into one cmd line: quote absolute path spaces.
+    const file = invocation.shell && platform === 'win32' ? `"${invocation.file}"` : invocation.file
     let child: ChildProcess
     try {
-      child = spawn(command, [
-        'install',
-        '--config.auto-install-peers=false',
-        '--ignore-scripts',
-        '--config.minimumReleaseAge=0',
-        '--config.confirmModulesPurge=false',
-        '--no-frozen-lockfile',
-      ], {
+      child = doSpawn(file, args, {
         cwd: profile,
-        env: process.env,
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        shell: invocation.shell,
         windowsHide: true,
       })
     } catch (error: unknown) {
@@ -113,7 +312,19 @@ async function syncWithPnpm(profile: string, timeoutMs: number = DEFAULT_SYNC_TI
       return
     }
     let settled = false
-    let output = ''
+    const outChunks: Buffer[] = []
+    const errChunks: Buffer[] = []
+    let outBytes = 0
+    let errBytes = 0
+    const pushBounded = (list: Buffer[], chunk: Buffer, total: number): number => {
+      list.push(Buffer.from(chunk))
+      let sum = total + chunk.byteLength
+      while (sum > 64 * 1024 && list.length > 1) {
+        const dropped = list.shift()
+        sum -= dropped === undefined ? 0 : dropped.byteLength
+      }
+      return sum
+    }
     const finish = (result: { ok: boolean; detail: string }): void => {
       if (settled) return
       settled = true
@@ -122,7 +333,7 @@ async function syncWithPnpm(profile: string, timeoutMs: number = DEFAULT_SYNC_TI
     }
     const killTree = (): void => {
       try {
-        if (process.platform === 'win32' && child.pid !== undefined) {
+        if (platform === 'win32' && child.pid !== undefined) {
           spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
         } else {
           child.kill('SIGKILL')
@@ -133,16 +344,21 @@ async function syncWithPnpm(profile: string, timeoutMs: number = DEFAULT_SYNC_TI
       killTree()
       finish({ ok: false, detail: `pnpm install 超时（超过 ${String(Math.round(timeoutMs / 1000))}s 未完成，已终止安装进程）` })
     }, timeoutMs)
-    const append = (chunk: Buffer): void => {
-      output = (output + chunk.toString('utf8')).slice(-32_000)
-    }
-    child.stdout?.on('data', append)
-    child.stderr?.on('data', append)
+    child.stdout?.on('data', (chunk: Buffer) => {
+      outBytes = pushBounded(outChunks, chunk, outBytes)
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      errBytes = pushBounded(errChunks, chunk, errBytes)
+    })
     child.on('error', (error: Error) => {
-      finish({ ok: false, detail: `无法运行 pnpm（请确认 pnpm 已安装并在 PATH 中）：${error.message}` })
+      finish({ ok: false, detail: `无法运行 pnpm（来源 ${invocation.source}）：${error.message}` })
     })
     child.on('close', (code: number | null) => {
-      const tail = scrubUrlCredentials(output).slice(-400).trim()
+      // Decode concatenated bytes per stream so multi-byte characters split across chunks survive.
+      const outText = decodeSubprocessBytes(outChunks)
+      const errText = decodeSubprocessBytes(errChunks)
+      const combined = [errText, outText].map(s => s.trim()).filter(s => s !== '').join('\n')
+      const tail = scrubUrlCredentials(combined).slice(-400).trim()
       if (code === 0) finish({ ok: true, detail: 'pnpm install ok（lockfile 与 node_modules 已同步）' })
       else finish({ ok: false, detail: `pnpm 退出码 ${String(code)}${tail === '' ? '' : `：${tail}`}` })
     })
@@ -578,7 +794,7 @@ export async function installTarget(target: ChannelTarget, options: InstallTarge
 
     // 5. 同步 lockfile/node_modules + 装后真实落地校验；失败回滚 manifest 与 lockfile 两者
     const syncImpl = options.syncImpl ?? syncImplementation
-    const synced = await syncImpl(profile, options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS)
+    const synced = await syncImpl(profile, options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS, { env })
     const landed = synced.ok ? verifyInstalledInProfile(profile, target.version) : { ok: false, detail: synced.detail }
     if (!landed.ok) {
       const rollbackError = restoreManifestAndLock(pkgPath, originalManifest, lockPath, lockBefore)
