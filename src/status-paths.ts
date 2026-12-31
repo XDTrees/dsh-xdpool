@@ -125,6 +125,9 @@ export const POOL_AUTOMATION_SET_PATH = '/dsh-xdpool/automation/set'
 /** Is there a newer build of this plugin? */
 export const POOL_UPDATE_CHECK_PATH = '/dsh-xdpool/update'
 
+/** Opt-in, redacted verbose upstream log switch (`.xdpool/verbose.log`). */
+export const POOL_VERBOSE_LOG_PATH = '/dsh-xdpool/verbose-log'
+
 /** Marvis (腾讯应用宝 AI): the stored accounts, and how to forget them. */
 export const POOL_MARVIS_SESSION_PATH = '/dsh-xdpool/marvis/session'
 

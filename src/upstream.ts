@@ -20,6 +20,7 @@ import {
   tripWorkBuddyRiskCircuit,
   WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
 } from './workbuddy-risk-circuit.ts'
+import { finishVerboseRequest, startVerboseRequest, verboseEvent } from './verbose-log.ts'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
 
@@ -2305,16 +2306,22 @@ export class WorkBuddyUpstreamClient {
     signal?: AbortSignal,
     conversationKey?: string,
   ): Promise<string> {
+    const headers = chatCompletionHeaders(credential, conversationKey)
+    const vctx = startVerboseRequest({ url: `${chatBase(credential)}/v2/chat/completions`, method: 'POST', headers, body: prepared, uid: credential.uid })
+    const t0 = Date.now()
     const response = await this.fetchImpl(`${chatBase(credential)}/v2/chat/completions`, {
       method: 'POST',
-      headers: chatCompletionHeaders(credential, conversationKey),
+      headers,
       body: prepared,
       ...signal === undefined ? {} : { signal },
     })
+    const ttftMs = Date.now() - t0
     if (!response.ok) {
       const text = (await response.text().catch(() => '')).slice(0, ERROR_BODY_LIMIT)
+      finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: text })
       throw new Error(`compaction upstream http ${response.status}: ${text}`)
     }
+    finishVerboseRequest(vctx, { ok: true, status: response.status, contentType: response.headers.get('content-type'), ttftMs })
     if (response.body === null) throw new Error('compaction upstream returned no body')
     return await readCompletionText(response.body)
   }
@@ -2326,20 +2333,34 @@ export class WorkBuddyUpstreamClient {
     signal?: AbortSignal,
     conversationKey?: string,
   ): Promise<ChatStreamResult> {
+    const headers = chatCompletionHeaders(credential, conversationKey)
+    const vctx = startVerboseRequest({ url: `${chatBase(credential)}/v2/chat/completions`, method: 'POST', headers, body: prepared, uid: credential.uid })
+    const t0 = Date.now()
     let response: Response
     try {
       response = await this.fetchImpl(`${chatBase(credential)}/v2/chat/completions`, {
         method: 'POST',
-        headers: chatCompletionHeaders(credential, conversationKey),
+        headers,
         body: prepared,
         ...signal === undefined ? {} : { signal },
       })
     } catch (error: unknown) {
+      finishVerboseRequest(vctx, { ok: false, status: 0, errorText: `transport error: ${String(error)}`, outcomeKind: 'transport' })
       return { ok: false, kind: 'server', status: 0, message: `transport error: ${String(error)}` }
     }
-    if (response.ok) return await this.inspectSuccessfulAnswer(response)
+    const ttftMs = Date.now() - t0
+    if (response.ok) {
+      const result = await this.inspectSuccessfulAnswer(response)
+      if (result.ok) {
+        finishVerboseRequest(vctx, { ok: true, status: response.status, contentType: response.headers.get('content-type'), ttftMs })
+      } else {
+        finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: result.message, outcomeKind: result.kind })
+      }
+      return result
+    }
     const text = (await response.text().catch(() => '')).slice(0, ERROR_BODY_LIMIT)
     const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'))
+    finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: text })
     return {
       ok: false,
       kind: classifyUpstreamError(response.status, text),
@@ -3193,7 +3214,10 @@ export class WorkBuddyUpstreamClient {
     // Background task-centre auto chats are the first thing to pause once chat
     // risk control answers 401/12153 — never keep firing `fast-model` prompts
     // into a flagged session window.
-    if (isWorkBuddyRiskCircuitOpen(region)) return undefined
+    if (isWorkBuddyRiskCircuitOpen(region)) {
+      verboseEvent({ event: 'open_conversation_skip', channel: region, reason: 'risk_circuit_open', uid: credential.uid })
+      return undefined
+    }
     const nowMs = Date.now()
     const conversationId = uuidV7(nowMs)
     const conversationRequestId = uuidV7(nowMs)
@@ -3209,32 +3233,39 @@ export class WorkBuddyUpstreamClient {
       stream: true,
       stream_options: { include_usage: true },
     })
+    const ocHeaders: Record<string, string> = {
+      // Share the region's chat header contract: CN keeps its 5.13.2 UA (not
+      // `DESKTOP_TASK_UA` 5.12.5 workbuddy-ai) and UUID conversation headers.
+      ...chatCompletionHeaders(credential, conversationId, {
+        nowMs,
+        conversationId,
+        conversationRequestId,
+        messageId,
+      }),
+      'Accept': 'text/event-stream',
+      ...expertId === '' ? {} : { 'X-Expert-Id': expertId },
+    }
+    const vctx = startVerboseRequest({ url: `${chatBase(credential)}/v2/chat/completions`, method: 'POST', headers: ocHeaders, body, uid: credential.uid, channel: region })
+    const t0 = Date.now()
     let response: Response
     try {
       response = await this.fetchImpl(`${chatBase(credential)}/v2/chat/completions`, {
         method: 'POST',
-        headers: {
-          // Share the region's chat header contract: CN keeps its 5.13.2 UA (not
-          // `DESKTOP_TASK_UA` 5.12.5 workbuddy-ai) and UUID conversation headers.
-          ...chatCompletionHeaders(credential, conversationId, {
-            nowMs,
-            conversationId,
-            conversationRequestId,
-            messageId,
-          }),
-          'Accept': 'text/event-stream',
-          ...expertId === '' ? {} : { 'X-Expert-Id': expertId },
-        },
+        headers: ocHeaders,
         body,
         signal: signal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS),
       })
-    } catch {
+    } catch (error: unknown) {
+      finishVerboseRequest(vctx, { ok: false, status: 0, errorText: `transport error: ${String(error)}`, outcomeKind: 'transport' })
       return undefined
     }
+    const ttftMs = Date.now() - t0
     if (!response.ok) {
       const text = (await response.text().catch(() => '')).slice(0, 4096)
+      finishVerboseRequest(vctx, { ok: false, status: response.status, contentType: response.headers.get('content-type'), ttftMs, errorText: text })
       if (isRiskChatSessionRefusal({ status: response.status, kind: 'session_dead', message: text })) {
         tripWorkBuddyRiskCircuit(region)
+        verboseEvent({ event: 'risk_circuit_trip', channel: region, status: response.status, reason: 'open_conversation_401_12153', uid: credential.uid })
         // Log only the status and window — never response bodies or credentials.
         this.logger?.warn?.(
           `dsh-xdpool: openConversation received HTTP ${String(response.status)} risk refusal; `
@@ -3245,6 +3276,7 @@ export class WorkBuddyUpstreamClient {
       }
       return undefined
     }
+    finishVerboseRequest(vctx, { ok: true, status: response.status, contentType: response.headers.get('content-type'), ttftMs, outcomeKind: 'open_conversation' })
     if (response.body === null) return undefined
     const reader = response.body.getReader()
     const decoder = new TextDecoder()

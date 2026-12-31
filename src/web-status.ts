@@ -104,7 +104,8 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
-import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
+import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_VERBOSE_LOG_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
+import { isVerboseLoggingEnabled, setVerboseLogging, VERBOSE_MAX_BYTES, verboseLogPath } from './verbose-log.ts'
 import { updateToLatest } from './update-install.ts'
 import { autoOpenBrowser, setAutoOpenBrowser } from './login-preferences.ts'
 import { sortFreeFirst } from './badges.ts'
@@ -2912,10 +2913,40 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
       },
     })
 
+    const disposeVerboseLog = register({
+      kind: 'exact',
+      path: POOL_VERBOSE_LOG_PATH,
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        if (req.method !== 'GET' && req.method !== 'POST') {
+          return json(res, 405, { error: 'method not allowed' })
+        }
+        if (!originTrusted(req, deps.trustedHosts?.() ?? [])) {
+          return json(res, 403, { error: 'origin-not-trusted' })
+        }
+        try {
+          if (req.method === 'POST') {
+            const body = await readJsonBody(req)
+            if (typeof body['enabled'] !== 'boolean') {
+              return json(res, 400, { error: 'enabled must be a boolean' })
+            }
+            setVerboseLogging(body['enabled'])
+          }
+          return json(res, 200, {
+            enabled: isVerboseLoggingEnabled(),
+            path: verboseLogPath(),
+            maxBytes: VERBOSE_MAX_BYTES,
+          })
+        } catch (error: unknown) {
+          return json(res, 500, { error: safeMessage(error) })
+        }
+      },
+    })
+
     return () => {
       disposeRouteTrace()
       disposeGroupsSave()
       disposeGroups()
+      disposeVerboseLog()
       disposeLoginPreferences()
       disposeInstall()
       disposeUpdate()

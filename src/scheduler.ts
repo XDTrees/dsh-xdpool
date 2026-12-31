@@ -36,6 +36,7 @@ import {
 import type { MarketExpert, TaskEventChain } from './task-events.ts'
 import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-paths.ts'
 import { isWorkBuddyRiskCircuitOpen } from './workbuddy-risk-circuit.ts'
+import { verboseEvent } from './verbose-log.ts'
 
 /** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
 export const AUTOMATION_ACCOUNT_DELAY_MS = 800
@@ -1667,8 +1668,18 @@ export class WorkBuddyScheduler {
    * without failing the surrounding job (non-chat checkin/claim chains still run,
    * and `automation.enabled` continues to govern the pass as before).
    */
+  private lastCircuitVerboseAt = 0
+
   private backgroundChatAllowed(): boolean {
-    return !isWorkBuddyRiskCircuitOpen('cn', this.now().getTime())
+    const allowed = !isWorkBuddyRiskCircuitOpen('cn', this.now().getTime())
+    if (!allowed) {
+      const nowMs = this.now().getTime()
+      if (nowMs - this.lastCircuitVerboseAt >= 10_000) {
+        this.lastCircuitVerboseAt = nowMs
+        verboseEvent({ event: 'scheduler_skip', channel: 'cn', reason: 'risk_circuit_open' })
+      }
+    }
+    return allowed
   }
 
   private async chainsFor(task: WorkBuddyTask, credential: WorkBuddyCredential): Promise<readonly TaskEventChain[]> {

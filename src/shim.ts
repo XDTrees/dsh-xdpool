@@ -53,6 +53,7 @@ import {
 import { FREE_CHANNEL, FREE_MODEL_PREFIX } from './free-catalog.ts'
 import { ChannelRequestError, type ChannelLane } from './channel-lane.ts'
 import { sessionIdFromHeaders, type SessionRouteBook } from './session-route.ts'
+import { verboseEvent } from './verbose-log.ts'
 export interface ShimLogger {
   info?(...args: unknown[]): void
   warn(...args: unknown[]): void
@@ -2048,6 +2049,7 @@ function withBareModelId(raw: string, modelId: string): string {
         if (refreshedThisRequest.has(account.id)) {
           if (riskRefusal) {
             tripWorkBuddyRiskCircuit('cn')
+            verboseEvent({ event: 'risk_circuit_trip', channel: 'cn', status: result.status, reason: '401_12153_after_token_refresh', uid: account.credential.uid })
             logger?.warn(
               `dsh-xdpool: ${account.label} still refused after one token refresh on CN 401/12153; `
                 + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
@@ -2074,6 +2076,7 @@ function withBareModelId(raw: string, modelId: string): string {
         }
         refreshedThisRequest.add(account.id)
         logger?.warn(`dsh-xdpool: ${account.label} session dead; refreshing token and retrying`)
+        verboseEvent({ event: 'token_refresh_start', channel: region, status: result.status, reason: riskRefusal ? 'risk_401_12153' : 'session_dead', uid: account.credential.uid })
         const before = account.credential.accessToken
         const recovered = await pool.refreshAccount(account.id, { force: true })
         /**
@@ -2081,7 +2084,16 @@ function withBareModelId(raw: string, modelId: string): string {
          * spent and nothing is known, so this account is neither revived nor
          * condemned. Rotating to the next one is the only honest move.
          */
-        if (recovered === undefined) continue
+        if (recovered === undefined) {
+          verboseEvent({ event: 'token_refresh_skip', channel: region, reason: 'lease_busy_rotate', uid: account.credential.uid })
+          continue
+        }
+        verboseEvent({
+          event: recovered && account.credential.accessToken !== before ? 'token_refresh_ok' : 'token_refresh_failed',
+          channel: region,
+          reason: riskRefusal ? 'risk_401_12153' : 'session_dead',
+          uid: account.credential.uid,
+        })
         // A 401 on a token the upstream still hands out refresh credentials for
         // is only "maybe stale". Once the refresh comes back with the SAME token
         // (or fails outright) there is nothing left to try: treat it as dead so
@@ -2090,6 +2102,7 @@ function withBareModelId(raw: string, modelId: string): string {
           pool.penalizeCredentialDead(account.id)
           if (riskRefusal) {
             tripWorkBuddyRiskCircuit('cn')
+            verboseEvent({ event: 'risk_circuit_trip', channel: 'cn', status: result.status, reason: 'refresh_did_not_recover_401_12153', uid: account.credential.uid })
             logger?.warn(
               `dsh-xdpool: ${account.label} token refresh did not recover CN 401/12153; `
                 + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
@@ -2139,6 +2152,7 @@ function withBareModelId(raw: string, modelId: string): string {
       // Cool only this model on this account; the account's other models stay
       // usable (the upstream explicitly allows switching to another model).
       pool.penalize(account.id, parseRateLimitReset(result.message), modelId)
+      verboseEvent({ event: 'rotate_account', channel: region, status: result.status, reason: 'soft_rate', uid: account.credential.uid })
       logger?.warn(
         `dsh-xdpool: ${account.label} rate-limited on ${modelId ?? '(no model)'} ` +
           `(attempt ${attempt + 1}/${maxAttempts}); rotating`,

@@ -5409,6 +5409,7 @@ export declare class WorkBuddyScheduler {
    * without failing the surrounding job (non-chat checkin/claim chains still run,
    * and `automation.enabled` continues to govern the pass as before).
    */
+  private lastCircuitVerboseAt;
   private backgroundChatAllowed;
   private chainsFor;
   /**
