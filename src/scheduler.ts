@@ -35,6 +35,7 @@ import {
 } from './task-events.ts'
 import type { MarketExpert, TaskEventChain } from './task-events.ts'
 import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-paths.ts'
+import { isWorkBuddyRiskCircuitOpen } from './workbuddy-risk-circuit.ts'
 
 /** Per-account gap between upstream calls, so a pool of accounts is not a burst. */
 export const AUTOMATION_ACCOUNT_DELAY_MS = 800
@@ -1660,6 +1661,16 @@ export class WorkBuddyScheduler {
    * that join a conversation (skill, expert) open a real one first, which is why
    * this is async.
    */
+  /**
+   * `openConversation` sends a real `/v2/chat/completions` prompt. During a CN
+   * 401/12153 risk circuit window, skip every background conversation opener
+   * without failing the surrounding job (non-chat checkin/claim chains still run,
+   * and `automation.enabled` continues to govern the pass as before).
+   */
+  private backgroundChatAllowed(): boolean {
+    return !isWorkBuddyRiskCircuitOpen('cn', this.now().getTime())
+  }
+
   private async chainsFor(task: WorkBuddyTask, credential: WorkBuddyCredential): Promise<readonly TaskEventChain[]> {
     switch (task.taskCode) {
       case 'Buddy_App':
@@ -1684,6 +1695,10 @@ export class WorkBuddyScheduler {
       case 'Library_read':
         return [libraryReadChain()]
       case 'skill_1': {
+        if (!this.backgroundChatAllowed()) {
+          this.logger.info?.('automation events skill_1: CN chat risk circuit open, skipping background openConversation')
+          return []
+        }
         const chat = await this.client.openConversation(credential)
         if (chat === undefined) throw new Error('skill_1: no server conversation')
         return [skillChain(chat.conversationId, chat.requestId)]
@@ -1788,6 +1803,8 @@ export class WorkBuddyScheduler {
     credential: WorkBuddyCredential,
     task: WorkBuddyTask,
   ): Promise<readonly TaskEventChain[]> {
+    // Covers both the deeplink expert opener below and the shared call from chainsFor.
+    if (!this.backgroundChatAllowed()) return []
     // Two ways to learn the expert id, in order of certainty.
     //
     // 1. The task's own deeplink. Best, because it cannot be wrong: the id came
@@ -1845,7 +1862,7 @@ export class WorkBuddyScheduler {
     const out: TaskEventChain[] = []
     for (const expert of experts) {
       if (out.length >= needed) break
-      if (this.stopped) break
+      if (this.stopped || !this.backgroundChatAllowed()) break
       try {
         await this.client.reportDesktopEvents(credential, expertSummonEvents(expert))
         if (this.delayMs > 0 && !this.stopped) await sleep(pacedDelay(this.delayMs))
@@ -1877,6 +1894,7 @@ export class WorkBuddyScheduler {
    * the lighthouse criterion looks for.
    */
   private async lighthouseChains(credential: WorkBuddyCredential): Promise<readonly TaskEventChain[]> {
+    if (!this.backgroundChatAllowed()) return []
     let expert = LIGHTHOUSE_EXPERT
     // Prefer the marketplace's own record when it lists this expert, so the
     // version and title come from the server rather than this constant.

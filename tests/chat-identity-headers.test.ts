@@ -100,7 +100,9 @@ describe('chat completions carry the desktop client identity', () => {
  * a duplicate submission.
  */
 describe('chat completions carry the conversation identity the channel check wants', () => {
-  const STABLE = ['X-Conversation-ID', 'X-Conversation-Request-ID', 'acp-connection-id'] as const
+  // CN (`credential()` above has non-global domain) follows the v1.31.3 contract,
+  // which does NOT send `acp-connection-id`; global keeps its own triple below.
+  const STABLE = ['X-Conversation-ID', 'X-Conversation-Request-ID'] as const
   const PER_REQUEST = ['X-Conversation-Message-ID', 'X-Request-ID'] as const
 
   for (const path of chatPaths()) {
@@ -162,11 +164,30 @@ describe('chat completions carry the conversation identity the channel check wan
     const { seen, options } = recordingFetch()
     const client = new WorkBuddyUpstreamClient(options)
     await client.chatStream(credential(), '{}')
-    // The same set `Yr()` in the shipped app's daemon-bootstrap sets.
     expect(seen[0].headers['X-Agent-Intent']).toBe('craft')
     expect(seen[0].headers['X-Agent-Purpose']).toBe('conversation')
     expect(seen[0].headers['X-Private-Data']).toBe('true')
-    expect(seen[0].headers['x-codebuddy-request']).toBe('1')
+    // Locked v1.31.3 CN contract: no X-CodeBuddy-Request or acp-connection-id.
+    expect(seen[0].headers['x-codebuddy-request']).toBeUndefined()
+    expect(seen[0].headers['acp-connection-id']).toBeUndefined()
+    expect(seen[0].headers['X-Client-Product']).toBe('WorkBuddy')
+    expect(seen[0].headers['X-Stainless-Package-Version']).toBe('7.39.0')
+    expect(seen[0].headers['X-Auth-Method']).toBe('bearer')
+  })
+
+  it('global chat keeps its own verified triple and x-codebuddy-request', async () => {
+    const { seen, options } = recordingFetch()
+    const client = new WorkBuddyUpstreamClient(options)
+    const globalCred = { ...credential(), domain: 'www.workbuddy.ai' } as WorkBuddyCredential
+    await client.chatStream(globalCred, '{}', undefined, 'global-conv')
+    const h = seen[0].headers
+    expect(h['User-Agent']).toBe('WorkBuddy/5.12.5 workbuddy-ai/5.12.5 CLI/2.181.0')
+    expect(h['X-IDE-Version']).toBe('5.12.5')
+    expect(h['acp-connection-id']).toBeTruthy()
+    expect(h['x-codebuddy-request']).toBe('1')
+    expect(h['X-Stainless-Package-Version']).toBeUndefined()
+    expect(h['Origin']).toBeUndefined()
+    expect(h['Referer']).toBeUndefined()
   })
 })
 

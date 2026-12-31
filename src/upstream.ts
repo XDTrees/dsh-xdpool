@@ -13,7 +13,13 @@
  */
 
 import type { WorkBuddyCredential } from './accounts.ts'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import {
+  isRiskChatSessionRefusal,
+  isWorkBuddyRiskCircuitOpen,
+  tripWorkBuddyRiskCircuit,
+  WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
+} from './workbuddy-risk-circuit.ts'
 import type { MarketExpert } from './task-events.ts'
 import type { ChatMessage } from './context-budget.ts'
 
@@ -975,23 +981,177 @@ export function conversationIdentityOf(
  * attributed. The per-request ids are fresh UUIDs every call; only the triple
  * from `conversationIdentityOf` is stable.
  */
+export interface ChatCompletionHeaderOptions {
+  nowMs?: number
+  conversationId?: string
+  conversationRequestId?: string
+  messageId?: string
+}
+
+/** Canonical hyphenated UUIDv7 (`RFC 9562`), generated locally without dependencies. */
+function uuidV7(nowMs: number = Date.now()): string {
+  const bytes = randomBytes(16)
+  const ts = BigInt(nowMs) & 0xffffffffffffn
+  bytes[0] = Number((ts >> 40n) & 0xffn)
+  bytes[1] = Number((ts >> 32n) & 0xffn)
+  bytes[2] = Number((ts >> 24n) & 0xffn)
+  bytes[3] = Number((ts >> 16n) & 0xffn)
+  bytes[4] = Number((ts >> 8n) & 0xffn)
+  bytes[5] = Number(ts & 0xffn)
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x70
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
+  const h = bytes.toString('hex')
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`
+}
+
+/** Official `main/client-identity.js` platform spelling (never Node's `win32`). */
+function officialClientPlatform(): string {
+  if (process.platform === 'win32') return 'windows'
+  if (process.platform === 'darwin') return 'macos'
+  if (process.platform === 'linux') return 'linux'
+  return process.platform
+}
+
+function stainlessOs(): string {
+  if (process.platform === 'win32') return 'Windows'
+  if (process.platform === 'darwin') return 'MacOS'
+  if (process.platform === 'linux') return 'Linux'
+  return `Other:${process.platform}`
+}
+
+function stainlessArch(): string {
+  return process.arch === 'x64' || process.arch === 'arm64' || process.arch === 'ia32'
+    ? process.arch
+    : `other:${process.arch}`
+}
+
+/** Official `X-Userinfo` (`base64(JSON{uin, owner_uin?, token_source})`); absent without uid. */
+function chatUserInfoHeader(credential: WorkBuddyCredential): string | undefined {
+  const uid = typeof credential.uid === 'string' ? credential.uid.trim() : ''
+  if (uid === '') return undefined
+  const payload: Record<string, string> = { uin: uid }
+  if (credential.enterpriseId !== undefined && credential.enterpriseId !== '') {
+    payload['owner_uin'] = credential.enterpriseId
+  }
+  payload['token_source'] = 'bearer'
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64')
+}
+
+/** W3C `baggage` matching the official 5.13.2 built-in CLI chat shape. */
+function chatBaggage(conversationId: string, conversationRequestId: string, clientSendTime: number): string {
+  const value = [
+    'buddyId=',
+    'buddyName=',
+    `workbuddy.prompt_request_id=${encodeURIComponent(conversationRequestId)}`,
+    `workbuddy.client_send_time=${encodeURIComponent(String(clientSendTime))}`,
+    `codebuddy.session_id=${encodeURIComponent(conversationId)}`,
+    'workbuddy.client_platform=pc',
+    `codebuddy.conversation_request_id=${encodeURIComponent(conversationRequestId)}`,
+    'x-agent-intent=craft',
+  ].join(',')
+  return Buffer.byteLength(value, 'utf8') <= 8192 ? value : ''
+}
+
+/**
+ * `/v2/chat/completions` headers only — built without `commonHeaders()` so the
+ * billing/web-only `Origin`/`Referer` and `X-Requested-With` never leak onto chat.
+ *
+ * CN contract source: `Ianzhyh/workbuddy-to-dsh` v1.31.3 (`80031468`,
+ * `buildChatHeaders` / `buildHeaders(flow='chat')`):
+ * - `X-Product: SaaS` is the official `deploymentType` (`X-Product-Code` stays on
+ *   billing headers only and is NOT sent on chat).
+ * - `X-Client-Platform` is `windows`/`macos`/`linux`, `X-Client-Product` is
+ *   `WorkBuddy`, OpenAI Node SDK 7.39.0 `X-Stainless-*` (Electron 37.10.3 Node
+ *   `v22.21.1`), `X-Agent-*`, `X-Auth-Method`/`X-Userinfo` and W3C trace/`baggage`.
+ * - Per this task's explicit isolation rule `X-Requested-With` is also stripped
+ *   on chat (the reference's `buildHeaders` still carries it — noted in contract).
+ * - Omits non-official `X-No-*`, `X-CodeBuddy-Request`, `acp-connection-id` and
+ *   `X-IDE-Intent`, and never forges `X-Device-Token` (P1 native host SDK).
+ *
+ * Global keeps its own verified desktop identity (`DESKTOP_UA`, 5.12.5 IDE version,
+ * `acp-connection-id`, `x-codebuddy-request`), minus billing-only Origin/Referer/
+ * X-Requested-With. `chatHeaders()` itself stays untouched for non-chat callers.
+ */
 export function chatCompletionHeaders(
   credential: WorkBuddyCredential,
   conversationKey?: string,
+  options: ChatCompletionHeaderOptions = {},
 ): Record<string, string> {
+  const nowMs = options.nowMs ?? Date.now()
   const identity = conversationIdentityOf(conversationKey)
+  const conversationId = options.conversationId ?? identity.conversationId
+  const conversationRequestId = options.conversationRequestId ?? identity.conversationRequestId
+  const messageId = options.messageId ?? uuidV7(nowMs)
+
+  if (regionOf(credential.domain) === 'global') {
+    const globalHeaders = chatHeaders(credential)
+    delete globalHeaders['Origin']
+    delete globalHeaders['Referer']
+    delete globalHeaders['X-Requested-With']
+    return {
+      ...globalHeaders,
+      ...chatIdentityHeaders('global'),
+      'X-Conversation-ID': conversationId,
+      'X-Conversation-Request-ID': conversationRequestId,
+      'acp-connection-id': identity.acpConnectionId,
+      'X-Conversation-Message-ID': messageId,
+      'X-Request-ID': messageId,
+      'X-Agent-Intent': 'craft',
+      'X-Agent-Purpose': 'conversation',
+      'X-Private-Data': 'true',
+      'x-codebuddy-request': '1',
+    }
+  }
+
+  const traceId = randomBytes(16).toString('hex')
+  const spanId = traceId.slice(0, 16)
+  const parentSpanId = traceId.slice(16, 32)
+  const userinfo = chatUserInfoHeader(credential)
   return {
-    ...chatHeaders(credential),
-    ...chatIdentityHeaders(regionOf(credential.domain)),
-    'X-Conversation-ID': identity.conversationId,
-    'X-Conversation-Request-ID': identity.conversationRequestId,
-    'acp-connection-id': identity.acpConnectionId,
-    'X-Conversation-Message-ID': randomUUID(),
-    'X-Request-ID': randomUUID(),
-    'X-Agent-Intent': 'craft',
+    'Authorization': `Bearer ${credential.accessToken}`,
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'User-Agent': CLIENT_UA,
+    'X-Product': 'SaaS',
+    'X-Client-Version': IDE_APP_VERSION.cn,
+    'X-Client-Platform': officialClientPlatform(),
+    'X-Client-Product': 'WorkBuddy',
+    'X-Stainless-Retry-Count': '0',
+    'X-Stainless-Timeout': '1200',
+    'X-Stainless-Lang': 'js',
+    'X-Stainless-Package-Version': '7.39.0',
+    'X-Stainless-OS': stainlessOs(),
+    'X-Stainless-Arch': stainlessArch(),
+    'X-Stainless-Runtime': 'node',
+    // WorkBuddy 5.13.2 Electron 37.10.3 built-in Node version.
+    'X-Stainless-Runtime-Version': 'v22.21.1',
+    ...chatIdentityHeaders('cn'),
     'X-Agent-Purpose': 'conversation',
+    'X-Agent-Intent': 'craft',
+    'X-Agent-Runtime': 'local-agent',
+    'X-Agent-Type': 'main',
+    'X-Agent-Core': 'agent-cli',
+    'X-Feature-Module': '',
     'X-Private-Data': 'true',
-    'x-codebuddy-request': '1',
+    ...userinfo === undefined ? {} : { 'X-Auth-Method': 'bearer', 'X-Userinfo': userinfo },
+    ...credential.uid === undefined || credential.uid === '' ? {} : { 'X-User-Id': credential.uid },
+    ...credential.enterpriseId === undefined || credential.enterpriseId === ''
+      ? {}
+      : { 'X-Enterprise-Id': credential.enterpriseId, 'X-Tenant-Id': credential.enterpriseId },
+    ...credential.domain === '' ? {} : { 'X-Domain': credential.domain },
+    'X-Conversation-ID': conversationId,
+    'X-Conversation-Request-ID': conversationRequestId,
+    'X-Conversation-Message-ID': messageId,
+    'X-Request-ID': messageId,
+    'X-Root-Request-ID': conversationRequestId,
+    'X-Trace-ID': traceId,
+    'traceparent': `00-${traceId}-${spanId}-01`,
+    'b3': `${traceId}-${spanId}-1-${parentSpanId}`,
+    'X-B3-TraceId': traceId,
+    'X-B3-ParentSpanId': parentSpanId,
+    'X-B3-SpanId': spanId,
+    'X-B3-Sampled': '1',
+    'baggage': chatBaggage(conversationId, conversationRequestId, nowMs),
   }
 }
 
@@ -3029,7 +3189,15 @@ export class WorkBuddyUpstreamClient {
     expertId = '',
     signal?: AbortSignal,
   ): Promise<{ conversationId: string; requestId: string } | undefined> {
-    const conversationId = `wb2auto-conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const region = regionOf(credential.domain)
+    // Background task-centre auto chats are the first thing to pause once chat
+    // risk control answers 401/12153 — never keep firing `fast-model` prompts
+    // into a flagged session window.
+    if (isWorkBuddyRiskCircuitOpen(region)) return undefined
+    const nowMs = Date.now()
+    const conversationId = uuidV7(nowMs)
+    const conversationRequestId = uuidV7(nowMs)
+    const messageId = uuidV7(nowMs)
     const body = JSON.stringify({
       model: 'fast-model',
       messages: [
@@ -3046,15 +3214,15 @@ export class WorkBuddyUpstreamClient {
       response = await this.fetchImpl(`${chatBase(credential)}/v2/chat/completions`, {
         method: 'POST',
         headers: {
-          ...chatHeaders(credential),
-          ...chatIdentityHeaders(regionOf(credential.domain)),
+          // Share the region's chat header contract: CN keeps its 5.13.2 UA (not
+          // `DESKTOP_TASK_UA` 5.12.5 workbuddy-ai) and UUID conversation headers.
+          ...chatCompletionHeaders(credential, conversationId, {
+            nowMs,
+            conversationId,
+            conversationRequestId,
+            messageId,
+          }),
           'Accept': 'text/event-stream',
-          'User-Agent': DESKTOP_TASK_UA,
-          'X-Conversation-ID': conversationId,
-          'X-Request-ID': String(Date.now()) + '000000',
-          'X-Agent-Intent': 'craft',
-          'X-Agent-Type': 'main',
-          'x-codebuddy-request': '1',
           ...expertId === '' ? {} : { 'X-Expert-Id': expertId },
         },
         body,
@@ -3063,10 +3231,21 @@ export class WorkBuddyUpstreamClient {
     } catch {
       return undefined
     }
-    if (!response.ok || response.body === null) {
-      await response.body?.cancel().catch(() => {})
+    if (!response.ok) {
+      const text = (await response.text().catch(() => '')).slice(0, 4096)
+      if (isRiskChatSessionRefusal({ status: response.status, kind: 'session_dead', message: text })) {
+        tripWorkBuddyRiskCircuit(region)
+        // Log only the status and window — never response bodies or credentials.
+        this.logger?.warn?.(
+          `dsh-xdpool: openConversation received HTTP ${String(response.status)} risk refusal; `
+          + `pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
+        )
+      } else {
+        await response.body?.cancel().catch(() => {})
+      }
       return undefined
     }
+    if (response.body === null) return undefined
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''

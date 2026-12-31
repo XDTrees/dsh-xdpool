@@ -19,6 +19,11 @@ import { Readable, Transform } from 'node:stream'
 import type { WorkBuddyAccount, WorkBuddyAccountPool } from './accounts.ts'
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { parseRateLimitReset, WorkBuddyUpstreamClient, type ChatStreamResult, type UpstreamErrorKind, type WorkBuddyRegion } from './upstream.ts'
+import {
+  isRiskChatSessionRefusal,
+  tripWorkBuddyRiskCircuit,
+  WORKBUDDY_RISK_CIRCUIT_WINDOW_MS,
+} from './workbuddy-risk-circuit.ts'
 import { compactWithSummary, estimateMessagesTokens, hardTruncate, type ChatMessage } from './context-budget.ts'
 import { AggregateError, forwardAggregateStreamed, resolveAggregateProvider, type AggregateCatalog, type SseEvent } from './aggregate.ts'
 import { parseProviderModelId } from './providers.ts'
@@ -2029,7 +2034,34 @@ function withBareModelId(raw: string, modelId: string): string {
       // this, every one of `maxAttempts` hit the same dead account while healthy
       // accounts were never tried.
       if (result.kind === 'session_dead') {
+        // CN 5.13.2 401 / 12153: distinguish a recoverable expired access token
+        // (one forced refresh yields a NEW token) from a risk/revocation refusal.
+        // Once refresh fails to recover, do NOT cascade this refusal to other
+        // accounts (Discussion #54 escalation risk) or spend more RTs; open the
+        // short background-chat circuit instead. Global, non-risk session_dead
+        // and soft_rate rotation keep their existing paths.
+        const riskRefusal = region !== 'global' && isRiskChatSessionRefusal({
+          status: result.status,
+          kind: result.kind,
+          message: result.message,
+        })
         if (refreshedThisRequest.has(account.id)) {
+          if (riskRefusal) {
+            tripWorkBuddyRiskCircuit('cn')
+            logger?.warn(
+              `dsh-xdpool: ${account.label} still refused after one token refresh on CN 401/12153; `
+                + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
+            )
+            writeOpenAIError(
+              res,
+              401,
+              'session_dead',
+              'workbuddy CN chat refused the refreshed session (http '
+                + `${String(result.status)}); cross-account rotation was halted and background auto-chats `
+                + `paused for ~2m. If the pool card still marks accounts rejected, sign in again from the pool card.`,
+            )
+            return
+          }
           // Second refusal from the same account inside one request: a fresh
           // token did not help, so this is an account-state problem, not a stale
           // token. Cool it and spend the rest of the budget elsewhere.
@@ -2056,6 +2088,22 @@ function withBareModelId(raw: string, modelId: string): string {
         // the retry budget goes to the other accounts instead of this one.
         if (!recovered || account.credential.accessToken === before) {
           pool.penalizeCredentialDead(account.id)
+          if (riskRefusal) {
+            tripWorkBuddyRiskCircuit('cn')
+            logger?.warn(
+              `dsh-xdpool: ${account.label} token refresh did not recover CN 401/12153; `
+                + `halting cross-account rotation and pausing background auto-chats for ${String(WORKBUDDY_RISK_CIRCUIT_WINDOW_MS / 1000)}s`,
+            )
+            writeOpenAIError(
+              res,
+              401,
+              'session_dead',
+              'workbuddy CN chat refused the session and token refresh did not recover it '
+                + `(http ${String(result.status)}); cross-account rotation was halted and background `
+                + 'auto-chats paused for ~2m. If the pool card marks the account rejected, sign in again from the pool card.',
+            )
+            return
+          }
           logger?.warn(
             `dsh-xdpool: ${account.label} sign-in is no longer valid `
               + `(attempt ${attempt + 1}/${maxAttempts}); rotating`,
@@ -2700,9 +2748,19 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       return { ok: false, detail: 'prompt still exceeded the window after compaction' }
     }
     if (result.kind === 'session_dead') {
+      const riskRefusal = region !== 'global' && isRiskChatSessionRefusal({
+        status: result.status,
+        kind: result.kind,
+        message: result.message,
+      })
       // Same rule as the main loop (issue #68): one refresh per request, and a
       // second refusal is an account-state verdict rather than a stale token.
+      // On CN 401/12153 stop cross-account compaction fan-out once refresh fails.
       if (refreshedThisRequest.has(account.id)) {
+        if (riskRefusal) {
+          tripWorkBuddyRiskCircuit('cn')
+          return { ok: false, detail: 'CN chat 401/12153 persisted after refresh; cross-account compaction retry halted' }
+        }
         pool.penalizeCredentialDead(account.id)
         continue
       }
@@ -2711,7 +2769,13 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       const recovered = await pool.refreshAccount(account.id, { force: true })
       // Another process is renewing this token; nothing here is evidence of death.
       if (recovered === undefined) continue
-      if (!recovered || account.credential.accessToken === before) pool.penalizeCredentialDead(account.id)
+      if (!recovered || account.credential.accessToken === before) {
+        pool.penalizeCredentialDead(account.id)
+        if (riskRefusal) {
+          tripWorkBuddyRiskCircuit('cn')
+          return { ok: false, detail: 'CN chat 401/12153 refresh did not recover session; cross-account compaction retry halted' }
+        }
+      }
       continue
     }
     if (result.kind === 'hard_credit') {

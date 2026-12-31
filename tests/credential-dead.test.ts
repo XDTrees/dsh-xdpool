@@ -20,11 +20,12 @@
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { WorkBuddyAccountPool } from '../src/accounts.ts'
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import { WorkBuddyUpstreamClient } from '../src/upstream.ts'
+import { isWorkBuddyRiskCircuitOpen, resetWorkBuddyRiskCircuitsForTests } from '../src/workbuddy-risk-circuit.ts'
 import { poolWebStatus } from '../src/web-status.ts'
 
 const shims: { close(): Promise<void> }[] = []
@@ -167,13 +168,15 @@ describe('a revoked sign-in is proven dead, not retried forever', () => {
   })
 })
 
-describe('the shim rotates away from a dead account instead of burning every attempt', () => {
+describe('CN chat 401 anti-cascade vs refresh-endpoint credentialDead marks', () => {
+  afterEach(() => resetWorkBuddyRiskCircuitsForTests())
+
   /** 401 + HTML for the revoked tokens, a normal SSE stream for everything else. */
   function deadFetch(deadTokens: readonly string[], hits: string[]) {
-    return (async (_url: unknown, init: RequestInit): Promise<Response> => {
+    return (async (url: unknown, init: RequestInit): Promise<Response> => {
       const headers = init.headers as Record<string, string>
       const token = (headers['Authorization'] ?? '').replace('Bearer ', '')
-      hits.push(token)
+      if (String(url).includes('/chat/completions')) hits.push(token)
       if (deadTokens.includes(token)) {
         return new Response('<html><head><title>401 Authorization Required</title></head></html>', {
           status: 401,
@@ -187,7 +190,7 @@ describe('the shim rotates away from a dead account instead of burning every att
     }) as unknown as typeof fetch
   }
 
-  it('serves the request from a healthy account after the first one is revoked', async () => {
+  it('stops same-request fan-out when refresh fails, yet still serves later user requests from healthy accounts', async () => {
     const pool = poolWithRefresher(await fakeAuthDir(2), ['token-0'])
     await pool.scan()
     const hits: string[] = []
@@ -196,21 +199,34 @@ describe('the shim rotates away from a dead account instead of burning every att
     shims.push(shim)
     await shim.ready
 
-    const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+    const first = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
       body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi' }] }),
     })
-
-    expect(response.status).toBe(200)
-    expect(await response.text()).toContain('[DONE]')
-    // The dead account is out of rotation, and the request did not spend every
-    // attempt on it: exactly one 401 was seen, then the healthy account served.
-    expect(pool.deadCredentials()).toHaveLength(1)
+    // The first 401 + failed refresh opens the short CN risk circuit instead of
+    // spending the second account in the same fan-out request.
+    expect(first.status).toBe(401)
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(true)
     expect(hits.filter(token => token === 'token-0')).toHaveLength(1)
+    expect(hits.filter(token => token === 'token-1')).toHaveLength(0)
+    // credentialDead from the refresh endpoint is still recorded (never lost),
+    // and the healthy second account was never needlessly probed or penalized.
+    expect(pool.deadCredentials()).toHaveLength(1)
+
+    // The next independent user request (not a blind same-request cascade) still
+    // serves from the healthy account immediately.
+    const second = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
+      body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi again' }] }),
+    })
+    expect(second.status).toBe(200)
+    expect(await second.text()).toContain('[DONE]')
+    expect(hits.filter(token => token === 'token-1')).toHaveLength(1)
   })
 
-  it('answers 401 session_dead — never "not signed in" — when the whole pool was revoked', async () => {
+  it('answers 401 session_dead without fanning out to the next account when all are revoked', async () => {
     const pool = poolWithRefresher(await fakeAuthDir(2), ['token-0', 'token-1'])
     await pool.scan()
     const hits: string[] = []
@@ -229,9 +245,11 @@ describe('the shim rotates away from a dead account instead of burning every att
     expect(response.status).toBe(401)
     expect(body.error?.code).toBe('session_dead')
     expect(body.error?.message ?? '').toContain('sign in again')
-    // Each dead account is tried at most once — not `maxAttempts` times each.
+    // Only the first account was probed and refresh-confirmed dead; the second
+    // was NOT touched by this request's cascade.
     expect(hits.filter(token => token === 'token-0')).toHaveLength(1)
-    expect(hits.filter(token => token === 'token-1')).toHaveLength(1)
+    expect(hits.filter(token => token === 'token-1')).toHaveLength(0)
+    expect(pool.deadCredentials()).toHaveLength(1)
   })
 
   it('does not re-probe a dead account on every card refresh', async () => {

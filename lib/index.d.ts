@@ -5403,6 +5403,13 @@ export declare class WorkBuddyScheduler {
    * that join a conversation (skill, expert) open a real one first, which is why
    * this is async.
    */
+  /**
+   * `openConversation` sends a real `/v2/chat/completions` prompt. During a CN
+   * 401/12153 risk circuit window, skip every background conversation opener
+   * without failing the surrounding job (non-chat checkin/claim chains still run,
+   * and `automation.enabled` continues to govern the pass as before).
+   */
+  private backgroundChatAllowed;
   private chainsFor;
   /**
    * Summon-and-use one expert NAMED BY THE TASK.
