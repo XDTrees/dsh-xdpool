@@ -98,7 +98,7 @@ import {
   type AggregateStore,
   type RelaySetting,
 } from './store.ts'
-import { aggregateStatusOf, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
+import { aggregateStatusOf, mergeAutomationSwitch, registerPoolStatusRoute, type AutomationHourKey } from './web-status.ts'
 import { registerApixdRoutes } from './apixd-routes.ts'
 import { reconcileApixdLanes } from './apixd-lanes.ts'
 import { apixdModelsStale, onApixdBindingChanged, syncApixdModels } from './apixd-portal.ts'
@@ -116,6 +116,7 @@ import type {
   PoolWebRelayPatch,
   PoolWebRelayStatus,
 } from './status-paths.ts'
+import { normalizeDisabledTasks, type PoolWebAutomationJobKind } from './status-paths.ts'
 import { describeError, recordStartupNote } from './diagnostics.ts'
 import { applyLaneSelection, laneSelectionFrom } from './model-switch-bridge.ts'
 import {
@@ -668,6 +669,10 @@ export interface AutomationConfig {
   compensationHours?: number[]
   /** How long an account rests after its credits run out, in milliseconds. */
   exhaustCooldownMs?: number
+  /** Jobs explicitly disabled by the user; absent/empty keeps all six enabled. */
+  disabledTasks?: string[]
+  /** Skip the benched-cooldown probe at job start; absent reads as false. */
+  skipReviveBenched?: boolean
 }
 /** Upper bound the card offers as the "default" context window, in tokens. */
 export const DEFAULT_CONTEXT_BUDGET = 200_000
@@ -687,6 +692,8 @@ export function automationOptions(automation: AutomationConfig | undefined): Aut
     ...automation?.streakHours === undefined ? {} : { streakHours: automation.streakHours },
     ...automation?.travelHours === undefined ? {} : { travelHours: automation.travelHours },
     ...automation?.compensationHours === undefined ? {} : { compensationHours: automation.compensationHours },
+    ...automation?.disabledTasks === undefined ? {} : { disabledTasks: normalizeDisabledTasks(automation.disabledTasks) },
+    ...automation?.skipReviveBenched === undefined ? {} : { skipReviveBenched: automation.skipReviveBenched === true },
   }
 }
 /**
@@ -775,6 +782,8 @@ const automationSchema = z.object({
   streakHours: z.array(z.number().step(1).min(0).max(23)).description('Local hours for streak redemption'),
   travelHours: z.array(z.number().step(1).min(0).max(23)).description('Local hours for the buddy travel loop'),
   compensationHours: z.array(z.number().step(1).min(0).max(23)).description('Local hours for the outage-compensation claim'),
+  disabledTasks: z.array(z.string()).description('Automation jobs individually disabled by the user'),
+  skipReviveBenched: z.boolean().description('Skip the fetchCredits probe on benched cooldown accounts before a job'),
   exhaustCooldownMs: z.number().step(1).min(1000).description('How long a spent account rests, in milliseconds'),
 })
 /** Settings key holding one region's saved selection. */
@@ -2663,9 +2672,15 @@ function canonicalJson(value: unknown): string {
     setAutomationEnabled: async (
       enabled: boolean,
       hours?: Partial<Record<AutomationHourKey, readonly number[]>>,
+      extra?: { disabledTasks?: readonly PoolWebAutomationJobKind[]; skipReviveBenched?: boolean },
     ) => {
       const held = current().automation as Record<string, unknown> | undefined
-      const next: Record<string, unknown> = { ...(held ?? {}), ...(hours ?? {}), enabled }
+      const next = mergeAutomationSwitch(held, {
+        enabled,
+        ...(hours === undefined ? {} : { hours }),
+        ...(extra?.disabledTasks === undefined ? {} : { disabledTasks: [...extra.disabledTasks] }),
+        ...(extra?.skipReviveBenched === undefined ? {} : { skipReviveBenched: extra.skipReviveBenched }),
+      })
       await setSetting('automation', next, next)
       applyConfigFromSource()
       return core.scheduler.status()

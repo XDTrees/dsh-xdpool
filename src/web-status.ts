@@ -107,6 +107,7 @@ import {
   type PoolWebRelayPatch,
   type PoolWebRelayStatus,
 } from './status-paths.ts'
+import { POOL_AUTOMATION_JOB_KINDS, normalizeDisabledTasks, type PoolWebAutomationJobKind } from './status-paths.ts'
 import { POOL_UPDATE_CHECK_PATH, POOL_UPDATE_INSTALL_PATH, POOL_UPDATE_CHANNEL_PATH, POOL_VERBOSE_LOG_PATH, POOL_LOGIN_PREFERENCES_PATH, POOL_GROUPS_PATH, POOL_GROUPS_SAVE_PATH, POOL_ROUTE_TRACE_PATH } from './status-paths.ts'
 import { checkLocalUpdate, updateToLatest } from './update-install.ts'
 import { resetUpdateCache, parseUpdateChannel } from './update-check.ts'
@@ -260,6 +261,7 @@ export interface PoolStatusRouteOptions {
   setAutomationEnabled?: (
     enabled: boolean,
     hours?: Partial<Record<AutomationHourKey, readonly number[]>>,
+    extra?: { disabledTasks?: readonly PoolWebAutomationJobKind[]; skipReviveBenched?: boolean },
   ) => Promise<AutomationStatus> | AutomationStatus
   /**
    * The accounts currently ignored, for the card's "ignored" list.
@@ -618,35 +620,81 @@ export interface AutomationSwitchRequest {
   enabled: boolean
   /** The card's schedule block, carried along so a save cannot drop the hours it shows. */
   hours?: Partial<Record<AutomationHourKey, readonly number[]>>
+  /** Sanitized, de-duplicated job kinds to disable; absent keeps the stored list. */
+  disabledTasks?: PoolWebAutomationJobKind[]
+  /** Skip the benched-cooldown probe; absent keeps the stored value. */
+  skipReviveBenched?: boolean
 }
 
 /**
  * Read the automation switch request.
  *
  * The boolean is required; the hour lists are optional but, when sent, every
- * entry must be a real local hour. They are carried along rather than looked up
- * on the host because the card already renders them: a save that dropped a list
- * the user could see is the same defect the settings-form path had.
+ * entry must be a real local hour. `disabledTasks` and `skipReviveBenched` are
+ * optional and omitted from the returned patch when absent so old clients cannot
+ * erase them by omission.
  */
 export function parseAutomationSwitch(body: Record<string, unknown>): AutomationSwitchRequest | undefined {
   const enabled = body['enabled']
   if (typeof enabled !== 'boolean') return undefined
+  const out: AutomationSwitchRequest = { enabled }
   const rawHours = body['hours']
-  if (rawHours === undefined) return { enabled }
-  if (rawHours === null || typeof rawHours !== 'object') return undefined
-  const hours: Partial<Record<AutomationHourKey, readonly number[]>> = {}
-  for (const key of AUTOMATION_HOUR_KEYS) {
-    const raw = (rawHours as Record<string, unknown>)[key]
-    if (raw === undefined) continue
-    if (!Array.isArray(raw) || raw.length > 24) return undefined
-    const list: number[] = []
-    for (const value of raw) {
-      if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 23) return undefined
-      list.push(value)
+  if (rawHours !== undefined) {
+    if (rawHours === null || typeof rawHours !== 'object') return undefined
+    const hours: Partial<Record<AutomationHourKey, readonly number[]>> = {}
+    for (const key of AUTOMATION_HOUR_KEYS) {
+      const raw = (rawHours as Record<string, unknown>)[key]
+      if (raw === undefined) continue
+      if (!Array.isArray(raw) || raw.length > 24) return undefined
+      const list: number[] = []
+      for (const value of raw) {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 23) return undefined
+        list.push(value)
+      }
+      hours[key] = list
     }
-    hours[key] = list
+    out.hours = hours
   }
-  return { enabled, hours }
+  if (body['disabledTasks'] !== undefined) {
+    const raw = body['disabledTasks']
+    if (!Array.isArray(raw)) return undefined
+    out.disabledTasks = normalizeDisabledTasks(raw)
+  }
+  if (body['skipReviveBenched'] !== undefined) {
+    const raw = body['skipReviveBenched']
+    if (typeof raw !== 'boolean') return undefined
+    out.skipReviveBenched = raw
+  }
+  return out
+}
+
+/** Merge a switch patch into the held settings block without dropping omitted fields. */
+export function mergeAutomationSwitch(
+  held: Record<string, unknown> | undefined,
+  patch: AutomationSwitchRequest,
+): Record<string, unknown> {
+  return {
+    ...(held ?? {}),
+    ...(patch.hours ?? {}),
+    enabled: patch.enabled,
+    ...patch.disabledTasks === undefined ? {} : { disabledTasks: normalizeDisabledTasks(patch.disabledTasks) },
+    ...patch.skipReviveBenched === undefined ? {} : { skipReviveBenched: patch.skipReviveBenched },
+  }
+}
+
+/** Clear Chinese reason when a manual run targets a disabled task (or an all-disabled pass). */
+export function automationRunBlockReason(
+  job: PoolWebAutomationRun['job'],
+  disabledTasks: readonly PoolWebAutomationJobKind[],
+): string | undefined {
+  if (job === 'all') {
+    return POOL_AUTOMATION_JOB_KINDS.every(kind => disabledTasks.includes(kind))
+      ? '全部自动化任务已单独禁用，请先在自动化设置中开启'
+      : undefined
+  }
+  return isAutomationJobKind(job) && disabledTasks.includes(job)
+    ? '该任务已单独禁用，请先在自动化设置中开启'
+    : undefined
 }
 /**
  * Validate a model-probe request.
@@ -2351,7 +2399,7 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const body = await readJsonBody(req)
           const parsed = parseAutomationSwitch(body)
           if (parsed === undefined) return json(res, 400, { error: 'invalid automation switch payload' })
-          const automation = await deps.setAutomationEnabled(parsed.enabled, parsed.hours)
+          const automation = await deps.setAutomationEnabled(parsed.enabled, parsed.hours, parsed)
           if (automation.enabled !== parsed.enabled) {
             // A persisted setting the scheduler did not adopt is NOT a success.
             return json(res, 500, {
@@ -2386,6 +2434,12 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
           const body = await readJsonBody(req)
           const run = parseAutomationRun(body)
           if (run === undefined) return json(res, 400, { error: 'invalid automation run payload' })
+          const disabledTasks = deps.scheduler?.().disabledTasks ?? []
+          const blockReason = automationRunBlockReason(run.job, disabledTasks)
+          if (blockReason !== undefined) {
+            invalidatePoolStatus()
+            return json(res, 200, { ok: false, job: run.job, started: false, disabled: true, reason: blockReason })
+          }
           // Start, do not await: the pass runs for tens of seconds and the card
           // polls the status document for progress and earnings. Holding this
           // request open would time out and read as a hung button.

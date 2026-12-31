@@ -127,6 +127,7 @@ import {
 
 import {
   POOL_AUTOMATION_RUN_PATH,
+  POOL_AUTOMATION_SET_PATH,
   POOL_CATALOG_REFRESH_PATH,
   POOL_DOUBAO_AUTOMATION_PATH,
   POOL_DOUBAO_CLAIM_PATH,
@@ -167,6 +168,13 @@ export function automationHoursOf(automation: PoolWebAutomation, kind: PoolWebAu
     case 'travel': return automation.travelHours
     case 'compensation': return automation.compensationHours
   }
+}
+
+function toggleAutomationDisabled(
+  list: readonly PoolWebAutomationJobKind[],
+  kind: PoolWebAutomationJobKind,
+): PoolWebAutomationJobKind[] {
+  return list.includes(kind) ? list.filter(item => item !== kind) : [...list, kind]
 }
 
 /** `09:00 / 21:00`, or the "not scheduled" wording when the list is empty. */
@@ -2362,6 +2370,18 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /** pack 冷启动时自动重读的次数（见 load 里的合并规则）。 */
   const coldRetries = useRef(0)
   const [notice, setNotice] = useState<string | undefined>(undefined)
+  const [localAutoSwitch, setLocalAutoSwitch] = useState<{
+    disabled: readonly PoolWebAutomationJobKind[]
+    skipRevive: boolean
+  } | undefined>(undefined)
+  const [autoSwitchBusy, setAutoSwitchBusy] = useState(false)
+  const serverAutoDisabledKey = (automation?.disabledTasks ?? []).join(',')
+  useEffect(() => {
+    setLocalAutoSwitch(undefined)
+  }, [serverAutoDisabledKey, automation?.skipReviveBenched])
+  const effectiveAutoDisabled: readonly PoolWebAutomationJobKind[] =
+    localAutoSwitch?.disabled ?? (automation?.disabledTasks ?? [])
+  const effectiveSkipRevive = localAutoSwitch?.skipRevive ?? (automation?.skipReviveBenched === true)
   /** `undefined` when idle; otherwise how far the global claim has got. */
   const [claimAllProgress, setClaimAllProgress] = useState<{ done: number; total: number } | undefined>(undefined)
   /** Guards against a second press landing before React disables the button. */
@@ -4840,6 +4860,9 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
    * the status document for its result.
    */
   const startBuddyCheckin = async (): Promise<string | undefined> => {
+    if (effectiveAutoDisabled.includes('checkin')) {
+      return '该任务已单独禁用，请先在自动化设置中开启'
+    }
     try {
       const response = await fetch(POOL_AUTOMATION_RUN_PATH, {
         method: 'POST',
@@ -4847,11 +4870,41 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
         credentials: 'same-origin',
         body: JSON.stringify({ job: 'checkin' }),
       })
-      const body = await response.json().catch(() => undefined) as { started?: boolean; error?: string } | undefined
+      const body = await response.json().catch(() => undefined) as { started?: boolean; error?: string; reason?: string } | undefined
       if (!response.ok) return body?.error ?? `HTTP ${String(response.status)}`
-      return body?.started === false ? '已在运行或本小时已跑过' : undefined
+      return body?.started === false ? (body.reason ?? '已在运行或本小时已跑过') : undefined
     } catch (cause: unknown) {
       return cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+
+  const saveAutomationSwitches = async (
+    nextDisabled: readonly PoolWebAutomationJobKind[],
+    nextSkipRevive: boolean,
+  ): Promise<void> => {
+    setAutoSwitchBusy(true)
+    setLocalAutoSwitch({ disabled: [...nextDisabled], skipRevive: nextSkipRevive })
+    try {
+      const response = await fetch(POOL_AUTOMATION_SET_PATH, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          enabled: automation?.enabled === true,
+          disabledTasks: nextDisabled,
+          skipReviveBenched: nextSkipRevive,
+        }),
+      })
+      const body = await response.json().catch(() => undefined) as { ok?: boolean; error?: string } | undefined
+      if (!response.ok || body?.ok !== true) {
+        throw new Error(body?.error ?? `HTTP ${String(response.status)}`)
+      }
+      setNotice('积分自动化任务开关已保存')
+    } catch (cause: unknown) {
+      setLocalAutoSwitch(undefined)
+      setNotice(`保存自动化任务开关失败：${cause instanceof Error ? cause.message : String(cause)}`)
+    } finally {
+      setAutoSwitchBusy(false)
     }
   }
 
@@ -5205,42 +5258,93 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
                   <span className="policy-hint">
                     {t?.('row.autoJobsHint') ?? '每项独立运行；「强制重跑」会忽略本小时已执行的保护。'}
                   </span>
+                  <span className="policy-hint">清空小时数组不会关闭任务，请使用上方单独开关。</span>
+                  {POOL_AUTOMATION_JOB_KINDS.map(kind => {
+                    const off = effectiveAutoDisabled.includes(kind)
+                    const riskText = kind === 'tasks'
+                      ? '高风险：含真实对话与改皮肤，风控期建议禁用'
+                      : kind === 'report'
+                        ? '中高风险：上报合成活跃事件'
+                        : kind === 'checkin'
+                          ? '中风险：AT 临期可能触发 RT 轮换'
+                          : '低风险：非对话任务'
+                    return (
+                      <label className="row" key={`auto-sw-${kind}`}>
+                        <input
+                          type="checkbox"
+                          checked={!off}
+                          disabled={autoSwitchBusy}
+                          onChange={() => {
+                            void saveAutomationSwitches(toggleAutomationDisabled(effectiveAutoDisabled, kind), effectiveSkipRevive)
+                          }}
+                        />
+                        <span>{`${t?.(`row.autoJob_${kind}`) ?? kind} · ${riskText}`}</span>
+                        {off ? <span className="chip">已禁用</span> : null}
+                      </label>
+                    )
+                  })}
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      checked={effectiveSkipRevive}
+                      disabled={autoSwitchBusy}
+                      onChange={() => { void saveAutomationSwitches(effectiveAutoDisabled, !effectiveSkipRevive) }}
+                    />
+                    <span>跳过冷却号积分探测（reviveBenched：勾选后任务前不再探测冷却号）</span>
+                  </label>
                   {POOL_AUTOMATION_JOB_KINDS.map(kind => {
                     const state = automation.jobs[kind]
                     const chip = automationJobChip(t, state)
+                    const off = effectiveAutoDisabled.includes(kind)
                     const busy = automation.runInProgress || automationJob !== undefined
                     const thisRow = automationJob?.job === kind
                     return (
                       <div className="row" key={kind}>
                         <span className="chip" data-tone={chip.tone}>{chip.text}</span>
                         <span>{t?.(`row.autoJob_${kind}`) ?? kind}</span>
+                        {off ? <span className="chip">已禁用</span> : null}
                         {/* Plain span: a nowrap `.tiny` cannot wrap the schedule+time text. */}
                         <span>
-                          {`${automationScheduleText(t, automationHoursOf(automation, kind))} · ${automationLastRunText(t, state)}`}
+                          {off
+                            ? '已单独禁用'
+                            : `${automationScheduleText(t, automationHoursOf(automation, kind))} · ${automationLastRunText(t, state)}`}
                         </span>
                         <span className="sec-actions">
-                          <button
-                            type="button"
-                            className="tiny"
-                            disabled={busy}
-                            title={t?.('row.autoRunHint') ?? '只运行这一项；本小时已执行过时不会重复执行'}
-                            onClick={() => { onRunAutomationJob(kind, false) }}
-                          >
-                            {thisRow && automationJob?.force !== true
-                              ? (t?.('row.autoRunning') ?? 'Running…')
-                              : (t?.('row.autoRun') ?? 'Run now')}
-                          </button>
-                          <button
-                            type="button"
-                            className="tiny"
-                            disabled={busy}
-                            title={t?.('row.autoForceHint') ?? '忽略本小时已执行的保护，强制再跑一次'}
-                            onClick={() => { onRunAutomationJob(kind, true) }}
-                          >
-                            {thisRow && automationJob?.force === true
-                              ? (t?.('row.autoRunning') ?? 'Running…')
-                              : (t?.('row.autoForce') ?? 'Force run')}
-                          </button>
+                          {off ? (
+                            <button
+                              type="button"
+                              className="tiny"
+                              disabled
+                              title="该任务已单独禁用，请先在自动化设置中开启"
+                            >
+                              已禁用
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="tiny"
+                                disabled={busy}
+                                title={t?.('row.autoRunHint') ?? '只运行这一项；本小时已执行过时不会重复执行'}
+                                onClick={() => { onRunAutomationJob(kind, false) }}
+                              >
+                                {thisRow && automationJob?.force !== true
+                                  ? (t?.('row.autoRunning') ?? 'Running…')
+                                  : (t?.('row.autoRun') ?? 'Run now')}
+                              </button>
+                              <button
+                                type="button"
+                                className="tiny"
+                                disabled={busy}
+                                title={t?.('row.autoForceHint') ?? '忽略本小时已执行的保护，强制再跑一次'}
+                                onClick={() => { onRunAutomationJob(kind, true) }}
+                              >
+                                {thisRow && automationJob?.force === true
+                                  ? (t?.('row.autoRunning') ?? 'Running…')
+                                  : (t?.('row.autoForce') ?? 'Force run')}
+                              </button>
+                            </>
+                          )}
                         </span>
                       </div>
                     )

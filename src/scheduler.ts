@@ -34,7 +34,7 @@ import {
   expertSummonEvents, libraryReadChain, playbookChain, skillChain, templateChains,
 } from './task-events.ts'
 import type { MarketExpert, TaskEventChain } from './task-events.ts'
-import { DEFAULT_AUTOMATION_HOURS, type PoolWebAutomationItem } from './status-paths.ts'
+import { DEFAULT_AUTOMATION_HOURS, normalizeDisabledTasks, type PoolWebAutomationItem, type PoolWebAutomationJobKind } from './status-paths.ts'
 import { isWorkBuddyRiskCircuitOpen } from './workbuddy-risk-circuit.ts'
 import { verboseEvent } from './verbose-log.ts'
 
@@ -199,6 +199,10 @@ export interface AutomationOptions {
   travelHours?: readonly number[]
   /** Hour list for the outage-compensation claim. */
   compensationHours?: readonly number[]
+  /** Per-job disabled switches; absent or [] means all six jobs are allowed to run. */
+  disabledTasks?: readonly string[]
+  /** Skip the `reviveBenched` fetchCredits probe at the start of a job. Default false. */
+  skipReviveBenched?: boolean
   /** Per-account serial delay, in milliseconds. */
   accountDelayMs?: number
   /** Override the gap between expert chains, in milliseconds (tests use 0). */
@@ -389,6 +393,8 @@ export interface AutomationStatus {
   streakHours: readonly number[]
   travelHours: readonly number[]
   compensationHours: readonly number[]
+  disabledTasks?: readonly PoolWebAutomationJobKind[]
+  skipReviveBenched?: boolean
   jobs: {
     checkin: AutomationJobState
     report: AutomationJobState
@@ -658,6 +664,8 @@ export class WorkBuddyScheduler {
   private streakHours: readonly number[]
   private travelHours: readonly number[]
   private compensationHours: readonly number[]
+  private disabledTasks: PoolWebAutomationJobKind[] = []
+  private skipReviveBenched = false
 
   private timer: NodeJS.Timeout | undefined
 
@@ -744,6 +752,8 @@ export class WorkBuddyScheduler {
     // outage is announced, so an early slot would find nothing. By mid-morning a
     // fresh offer is live and the deadline (typically days out) still has room.
     this.compensationHours = hoursOrDefault(options.compensationHours, DEFAULT_AUTOMATION_HOURS.compensation)
+    this.disabledTasks = normalizeDisabledTasks(options.disabledTasks)
+    this.skipReviveBenched = options.skipReviveBenched === true
   }
 
   /** Apply a new configuration; safe to call while running. */
@@ -810,6 +820,12 @@ export class WorkBuddyScheduler {
     if (options.compensationHours !== undefined) {
       this.compensationHours = hoursOrDefault(options.compensationHours, DEFAULT_AUTOMATION_HOURS.compensation)
     }
+    if (options.disabledTasks !== undefined) this.disabledTasks = normalizeDisabledTasks(options.disabledTasks)
+    if (options.skipReviveBenched !== undefined) this.skipReviveBenched = options.skipReviveBenched === true
+  }
+
+  private isJobDisabled(kind: JobKind): boolean {
+    return this.disabledTasks.includes(kind)
   }
 
   /** Hours for one job, used by the loop and the status document. */
@@ -857,6 +873,10 @@ export class WorkBuddyScheduler {
    * button a second time means.
    */
   async runNow(kind: AutomationJobKind, force = false): Promise<AutomationJobState> {
+    if (this.isJobDisabled(kind)) {
+      this.logger.info?.(`automation ${kind}: skipped (disabled in settings)`)
+      return { ...this.states[kind] }
+    }
     const today = dayKey(this.now())
     const state = this.states[kind]
     // Throttle on the START hour, not on the schedule ledger: a manual run is
@@ -915,6 +935,7 @@ export class WorkBuddyScheduler {
     // R5a（F11）：与 startRunNow 同一准入 —— 手动在途或定时任务进行中（busy）
     // 都不再启动，两种到达顺序下最多只有一个工作函数。
     if (this.runInFlight || this.busy) return false
+    if (kind !== 'all' && this.isJobDisabled(kind)) return false
     /*
      * A second press inside the same hour used to answer `true` while `runNow`
      * immediately short-circuited: the card flashed "started", the row spun for
@@ -948,6 +969,7 @@ export class WorkBuddyScheduler {
    */
   startRunNow(kind: AutomationJobKind, force = false): boolean {
     if (this.runInFlight || this.busy) return false
+    if (this.isJobDisabled(kind)) return false
     this.runInFlight = true
     void this.runNow(kind, force)
       .catch((error: unknown) => {
@@ -975,6 +997,7 @@ export class WorkBuddyScheduler {
       // run on top. (The trade-off is that a manual pass does not suppress the
       // next automated one — which is the safer direction, and each job is
       // idempotent anyway.)
+      if (this.isJobDisabled(kind)) continue
       jobsRun += 1
       this.busy = true
       try {
@@ -1013,6 +1036,8 @@ export class WorkBuddyScheduler {
       streakHours: this.streakHours,
       travelHours: this.travelHours,
       compensationHours: this.compensationHours,
+      disabledTasks: [...this.disabledTasks],
+      skipReviveBenched: this.skipReviveBenched,
       jobs,
       claimableSeen: this.claimableSeen,
       earningsToday: this.earningsSnapshot(),
@@ -1102,6 +1127,7 @@ export class WorkBuddyScheduler {
       const today = dayKey(now)
       for (const kind of JOB_KINDS) {
         if (this.stopped) return
+        if (this.isJobDisabled(kind)) continue
         // Throttle only: never start the same job twice inside one clock hour.
         // This is NOT the schedule ledger — that is `firedSlots`, checked by
         // `dueSlot` below. Tying the throttle to the ledger is what let a
@@ -1256,6 +1282,10 @@ export class WorkBuddyScheduler {
    * them costs one shared wait instead of one wait per account.
    */
   private async runJob(kind: JobKind, today: string, consumedSlot?: string): Promise<void> {
+    if (this.isJobDisabled(kind)) {
+      this.logger.info?.(`automation ${kind}: skipped (disabled in settings)`)
+      return
+    }
     const accountWord = kind === 'report' ? 'report' : kind
     let ok = 0
     let failed = 0
@@ -1286,12 +1316,14 @@ export class WorkBuddyScheduler {
     // credential itself is accepted: a read, no generation, and it is the same
     // endpoint the balance refresh already uses, so a passing probe also warms
     // the number the card shows.
-    try {
-      const revived = await this.pool.reviveBenched(credential => this.client.fetchCredits(credential))
-      for (const account of revived) detail.push(`复活 ${account.label}`)
-    } catch (error: unknown) {
-      // A probe loop must never fail the run it was meant to help.
-      this.logger.warn?.('automation: could not probe benched accounts:', error)
+    if (!this.skipReviveBenched) {
+      try {
+        const revived = await this.pool.reviveBenched(credential => this.client.fetchCredits(credential))
+        for (const account of revived) detail.push(`复活 ${account.label}`)
+      } catch (error: unknown) {
+        // A probe loop must never fail the run it was meant to help.
+        this.logger.warn?.('automation: could not probe benched accounts:', error)
+      }
     }
 
     const accounts = this.accountsInOrder(kind)

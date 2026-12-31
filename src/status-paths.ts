@@ -1753,6 +1753,21 @@ export const POOL_AUTOMATION_JOB_KINDS = [
 ] as const
 /** One runnable automation job. */
 export type PoolWebAutomationJobKind = typeof POOL_AUTOMATION_JOB_KINDS[number]
+
+/** Whitelist, deduplicate and trim a `disabledTasks` value; non-arrays yield an empty list. */
+export function normalizeDisabledTasks(raw: unknown): PoolWebAutomationJobKind[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: PoolWebAutomationJobKind[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const kind = item.trim()
+    if (!(POOL_AUTOMATION_JOB_KINDS as readonly string[]).includes(kind) || seen.has(kind)) continue
+    seen.add(kind)
+    out.push(kind as PoolWebAutomationJobKind)
+  }
+  return out
+}
 /** One item an automation job considered, with what happened to it. */
 export interface PoolWebAutomationItem {
   /** The task board's own title, or a short label for a non-task step. */
@@ -1783,6 +1798,10 @@ export interface PoolWebAutomation {
   streakHours: readonly number[]
   travelHours: readonly number[]
   compensationHours: readonly number[]
+  /** Per-job switches (jobs listed here are skipped); absent/empty means all enabled. */
+  disabledTasks?: readonly PoolWebAutomationJobKind[]
+  /** Skip the `reviveBenched` fetchCredits probe before a job. Absent reads as false. */
+  skipReviveBenched?: boolean
   jobs: {
     checkin: PoolWebAutomationJob
     report: PoolWebAutomationJob
