@@ -25,6 +25,7 @@ import { credentialDeadReasonOf, type CredentialDeadReason } from './accounts.ts
 import type { WorkBuddyCatalog } from './catalog.ts'
 import { regionOf, type WorkBuddyUpstreamClient } from './upstream.ts'
 import { upstreamFailureKind } from './credential-errors.ts'
+import { enrichCatalogModelAt, type WorkBuddyPromo } from './wb-promo.ts'
 import { PACK_REGION_CHANNELS } from './pack-accounts.ts'
 import type { WorkBuddyShim } from './shim.ts'
 import type { UsageSummary } from './stats.ts'
@@ -1041,17 +1042,31 @@ function toWebModel(
     supportsImages: boolean
     tags?: readonly string[]
     supportedEfforts?: readonly string[]
+    promos?: readonly WorkBuddyPromo[]
+    promoFeed?: boolean
   },
   selection: PoolWebModelSelection,
 ): PoolWebModel {
   const enabled = selection.enabledModelIds
   const budget = selection.contextBudgets?.[model.id]
   const capped = budget !== undefined && budget > 0 && budget < model.nativeContextWindow
+  const enriched = enrichCatalogModelAt({
+    id: model.id,
+    ...(model.multiplier === undefined ? {} : { multiplier: model.multiplier }),
+    ...(model.tags === undefined ? {} : { tags: model.tags }),
+    ...(model.promos === undefined ? {} : { promos: model.promos }),
+    ...(model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed }),
+  })
   return {
     id: model.id,
     name: model.name,
     ...model.multiplier === undefined ? {} : { multiplier: model.multiplier },
-    ...model.tags === undefined ? {} : { tags: model.tags },
+    ...enriched.tags === undefined ? {} : { tags: enriched.tags },
+    ...model.promos === undefined ? {} : { promos: model.promos },
+    ...model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed },
+    ...enriched.promoBadge === undefined ? {} : { promoBadge: enriched.promoBadge },
+    ...enriched.promoBadges === undefined ? {} : { promoBadges: enriched.promoBadges },
+    ...enriched.effectiveMultiplier === undefined ? {} : { effectiveMultiplier: enriched.effectiveMultiplier },
     ...model.supportedEfforts === undefined || model.supportedEfforts.length === 0
       ? {}
       : { supportedEfforts: model.supportedEfforts },
@@ -1674,6 +1689,8 @@ function assemblePoolWebStatus(
       ...model.multiplier === undefined ? {} : { multiplier: model.multiplier },
       ...model.tags === undefined ? {} : { tags: model.tags },
       ...model.supportedEfforts === undefined ? {} : { supportedEfforts: model.supportedEfforts },
+      ...model.promos === undefined ? {} : { promos: model.promos },
+      ...model.promoFeed === undefined ? {} : { promoFeed: model.promoFeed },
       supportsImages: model.supportsImages,
     }, selection)),
     selection,

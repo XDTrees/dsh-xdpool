@@ -66,6 +66,24 @@ interface WorkBuddyPromo {
   discount?: WorkBuddyPromoDiscount;
   priority: number;
 }
+type PromoTone = 'neutral' | 'info' | 'success' | 'warning';
+/** Public badge metadata carried on catalog/status/RPC model rows. */
+interface PromoBadgeMeta {
+  label: string;
+  labelEn?: string;
+  color?: string;
+  kind: 'promo' | 'tier' | 'legacy';
+  tone: PromoTone;
+  free: boolean;
+  active: boolean;
+  discountNow: boolean;
+  effectiveMultiplier?: number;
+  baseMultiplier?: number;
+  promoMultiplier?: number;
+  endLabel?: string;
+  hoursText?: string;
+  hoverText?: string;
+}
 //#endregion
 //#region src/task-events.d.ts
 /**
@@ -3120,7 +3138,6 @@ interface PoolWebCheckinClaim {
   streakDays: number;
   isStreakDay: boolean;
 }
-/** One model the pool exposes to DSH, with cost / free tags. */
 interface PoolWebModel {
   id: string;
   name: string;
@@ -3128,6 +3145,13 @@ interface PoolWebModel {
   multiplier?: number;
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[];
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[];
+  promoFeed?: boolean;
+  /** Server-side snapshot of promo badge metadata at document assembly time. */
+  promoBadge?: PromoBadgeMeta;
+  promoBadges?: readonly PromoBadgeMeta[];
+  effectiveMultiplier?: number;
   /** Effective image support after the user's per-model toggle. */
   supportsImages: boolean;
   /** Effective context window after the user's budget cap. */
@@ -3542,6 +3566,10 @@ interface WorkBuddyModelInfo {
   supportsImages: boolean;
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[];
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[];
+  /** True when `promos` is the authoritative promo feed (legacy `badge:` tags ignored). */
+  promoFeed?: boolean;
 }
 /**
  * Static fallback used before the first live catalog fetch, and whenever the

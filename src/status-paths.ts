@@ -1395,6 +1395,8 @@ export interface PoolWebCheckinClaim {
   isStreakDay: boolean
 }
 /** One model the pool exposes to DSH, with cost / free tags. */
+import type { PromoBadgeMeta, WorkBuddyPromo } from './wb-promo.ts'
+
 export interface PoolWebModel {
   id: string
   name: string
@@ -1402,6 +1404,13 @@ export interface PoolWebModel {
   multiplier?: number
   /** Upstream tags: free / limited-free / night-discount. */
   tags?: readonly string[]
+  /** Structured promotions / time-window badges from `/v3/config` or `modelTiers`. */
+  promos?: readonly WorkBuddyPromo[]
+  promoFeed?: boolean
+  /** Server-side snapshot of promo badge metadata at document assembly time. */
+  promoBadge?: PromoBadgeMeta
+  promoBadges?: readonly PromoBadgeMeta[]
+  effectiveMultiplier?: number
   /** Effective image support after the user's per-model toggle. */
   supportsImages: boolean
   /** Effective context window after the user's budget cap. */

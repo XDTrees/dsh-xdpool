@@ -18,6 +18,7 @@ import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { ResolvedPiAiProviderProfile } from '@deepseek-ai/dsh-llm-pi-ai'
 import type { Context } from '@deepseek-ai/cordis'
 import { badgeLabels, shouldSpellOutFree } from './badges.ts'
+import { enrichCatalogModelAt, wbNativeBadgeFor } from './wb-promo.ts'
 import type { WorkBuddyCatalog, WorkBuddyModelInfo } from './catalog.ts'
 import { isAggregateCatalog, type AggregateCatalog, type AggregateModelRow } from './aggregate.ts'
 import type { ComboModelRow } from './combos.ts'
@@ -280,6 +281,8 @@ const TAG_LABEL: Readonly<Record<string, string>> = {
  *  Returns `undefined` when there's nothing to show — the name is left alone
  *  so we don't tack a trailing separator on a plain model. */
 function displaySuffix(info: WorkBuddyModelInfo): string | undefined {
+  const enriched = enrichCatalogModelAt(info, Date.now())
+  const rate = enriched.effectiveMultiplier ?? info.multiplier
   const parts: string[] = []
   // `multiplier: 0` is the gateways' own spelling of "free" (`credits:
   // "x0.00"`), so it prints as the free badge instead of "x0.00" — which read
@@ -290,19 +293,20 @@ function displaySuffix(info: WorkBuddyModelInfo): string | undefined {
   // rendered the one fact twice ("免费 · 限时免费"). The gateway's own wording is
   // the more informative of the two, so it wins — and the badge loop below
   // supplies it.
-  if (shouldSpellOutFree(info)) {
+  if (shouldSpellOutFree(info) || (rate === 0 && enriched.promoBadges?.some(b => b.free && b.active) === true)) {
     parts.push('免费')
   } else if (
     // The `!== 0` guard is load-bearing, not redundant: a zero-priced row that
     // carries a badge falls through BOTH branches, and without the guard it
     // would print the bare rate "x0.00" that the badge exists to replace.
-    info.multiplier !== 0
-    && typeof info.multiplier === 'number'
-    && Number.isFinite(info.multiplier)
+    rate !== 0
+    && typeof rate === 'number'
+    && Number.isFinite(rate)
+    && enriched.promoBadges?.some(b => b.free && b.active) !== true
   ) {
-    parts.push(`x${info.multiplier.toFixed(2)}`)
+    parts.push(`x${rate.toFixed(2)}`)
   }
-  for (const tag of info.tags ?? []) {
+  for (const tag of enriched.tags ?? info.tags ?? []) {
     const label = TAG_LABEL[tag]
     if (label !== undefined && !parts.includes(label)) parts.push(label)
   }
@@ -313,6 +317,12 @@ function displaySuffix(info: WorkBuddyModelInfo): string | undefined {
   // would need a table that goes stale the first time a badge is reworded.
   for (const label of badgeLabels(info.tags)) {
     if (!parts.includes(label)) parts.push(label)
+  }
+  // Multi-badges from `/v3/config` `modelPromotions` + `modelTiers` (clock-aware):
+  // active badges carry their live label; non-free models still print their rate
+  // above (`· x0.xx`) alongside the promo label.
+  for (const badge of enriched.promoBadges ?? []) {
+    if (badge.active && !parts.includes(badge.label)) parts.push(badge.label)
   }
   return parts.length === 0 ? undefined : parts.join(DISPLAY_SEPARATOR)
 }
@@ -642,6 +652,23 @@ export function createWorkBuddyAdapter(options: WorkBuddyAdapterOptions): WorkBu
     resolveImageAccess: (attachments, ref) =>
       resolveImageAttachmentAccess(attachments, hostPath => options.ctx.get('fs')?.processPathFromHostPath(hostPath), ref),
   })
+  // Host 0.2.2+ renders `LlmModelBadge` as a native colored `<Tag>` in the model
+  // dropdown. `PiAiAdapter.listModels` itself only projects 4 fields, so attach
+  // the clock-aware `badge` metadata in a thin wrapper around its result
+  // (older hosts ignore unknown keys).
+  const baseListModels = adapter.listModels.bind(adapter)
+  adapter.listModels = async (provider: string) => {
+    const rows = await baseListModels(provider)
+    if (aggregateCatalog || extraRows !== undefined) return rows
+    const byId = new Map(catalog.current().map(info => [info.id, info]))
+    const nowMs = Date.now()
+    return rows.map(row => {
+      const info = byId.get(row.id)
+      if (info === undefined) return row
+      const badge = wbNativeBadgeFor(info, nowMs)
+      return badge === undefined ? row : { ...row, badge } as unknown as (typeof rows)[number]
+    })
+  }
   return {
     providerId,
     displayName,

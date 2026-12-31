@@ -67,6 +67,7 @@ export interface PromoBadgeView {
   active: boolean
   discountNow: boolean
   discounted?: number
+  scheduledMultiplier?: number
   endLabel?: string
   hoursText?: string
   hoverText?: string
@@ -85,6 +86,7 @@ export interface PromoBadgeMeta {
   discountNow: boolean
   effectiveMultiplier?: number
   baseMultiplier?: number
+  promoMultiplier?: number
   endLabel?: string
   hoursText?: string
   hoverText?: string
@@ -92,11 +94,11 @@ export interface PromoBadgeMeta {
 
 export interface WorkBuddyCatalogPromoCarrier {
   id: string
-  multiplier?: number
-  creditMultiplier?: number
-  tags?: readonly string[]
-  promos?: readonly WorkBuddyPromo[]
-  promoFeed?: boolean
+  multiplier?: number | undefined
+  creditMultiplier?: number | undefined
+  tags?: readonly string[] | undefined
+  promos?: readonly WorkBuddyPromo[] | undefined
+  promoFeed?: boolean | undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -288,9 +290,16 @@ export function attachPromos<T extends { id: string; promos?: readonly WorkBuddy
     }
   }
   return models.map(model => {
-    const list = byModel.get(model.id)
-    if (list === undefined) return model
-    return { ...model, promos: [...list].sort((a, b) => b.priority - a.priority) }
+    const incoming = byModel.get(model.id)
+    if (incoming === undefined) return model
+    const merged: WorkBuddyPromo[] = []
+    const seen = new Set<string>()
+    for (const item of [...(Array.isArray(model.promos) ? model.promos : []), ...incoming]) {
+      if (seen.has(item.id)) continue
+      seen.add(item.id)
+      merged.push(item)
+    }
+    return { ...model, promos: merged.sort((a, b) => b.priority - a.priority) }
   })
 }
 
@@ -437,6 +446,9 @@ function buildViewForPromo(promo: WorkBuddyPromo, nowMs: number): PromoBadgeView
     active,
     discountNow: ownDiscount !== undefined,
     ...(ownDiscount !== undefined ? { discounted: ownDiscount } : {}),
+    ...(d !== undefined && (d.displayMode === 'replace' || d.displayMode === 'strikethrough') && typeof d.multiplier === 'number'
+      ? { scheduledMultiplier: d.multiplier }
+      : {}),
     ...(endLabel !== undefined ? { endLabel } : {}),
     ...(hoursText !== undefined ? { hoursText } : {}),
     ...(typeof hoverText === 'string' && hoverText !== '' ? { hoverText } : {}),
@@ -558,7 +570,8 @@ export function enrichCatalogModelAt<T extends WorkBuddyCatalogPromoCarrier>(
     active: b.active,
     discountNow: b.discountNow,
     ...(b.discounted !== undefined ? { effectiveMultiplier: b.discounted } : {}),
-    ...(discounted !== undefined && typeof baseRate === 'number' ? { baseMultiplier: baseRate } : {}),
+    ...(typeof baseRate === 'number' ? { baseMultiplier: baseRate } : {}),
+    ...(b.scheduledMultiplier !== undefined && !b.free ? { promoMultiplier: b.scheduledMultiplier } : {}),
     ...(b.endLabel !== undefined ? { endLabel: b.endLabel } : {}),
     ...(b.hoursText !== undefined ? { hoursText: b.hoursText } : {}),
     ...(b.hoverText !== undefined ? { hoverText: b.hoverText } : {}),
