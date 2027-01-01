@@ -2051,7 +2051,7 @@ export declare class WorkBuddyAccountPool {
    * confirmed a zero-credit model. It never bypasses disabled, dead credentials, cooldowns or region.
    * `conversationKey` is only consulted under `sticky`; other modes ignore it.
    */
-  acquire(modelId?: string, region?: WorkBuddyRegion, conversationKey?: string, reserveExempt?: ReadonlySet<string>): Promise<WorkBuddyAccount | undefined>;
+  acquire(modelId?: string, region?: WorkBuddyRegion, conversationKey?: string, reserveExempt?: ReadonlySet<string>, excludeIds?: ReadonlySet<string>): Promise<WorkBuddyAccount | undefined>;
   /**
    * Whether an account belongs to a band that is currently in play.
    *
@@ -2210,6 +2210,13 @@ export declare class WorkBuddyAccountPool {
   refreshAccount(accountId: string, options?: {
     force?: boolean;
   }): Promise<boolean | undefined>;
+  /**
+   * Read-only verdict for callers of `refreshAccount`: true when a refresh was
+   * held back by `refreshBackoff` or an uncertain current-RT outcome (so
+   * `refreshAccount` returned `true` without rotating the AT), NOT because a new
+   * AT was proven bad. Never mutates state and never touches refresh semantics.
+   */
+  isRefreshBackoffOrUncertain(accountId: string): boolean;
   /**
    * Cool a whole account because the upstream REJECTED its sign-in (401/403).
    *
