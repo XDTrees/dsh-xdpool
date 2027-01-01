@@ -375,6 +375,11 @@ export const SWITCH_CSS = `
 .app label.sw:has(input:checked)::after {
   left: 8px;
   right: auto;
+  /* 几何：26px 轨道（width:26 / margin-left:-13 锚在按钮中心）扣掉 1px 内描边后，
+     内腔是 8px–32px（宽 24px）。12px 滑块从 left:8px 起 translateX(12px) 后落在
+     20px–32px，右缘正好贴住内腔右缘；关态在 8px–20px 贴住左缘。两个位置沿 24px
+     内腔左右对称贴边 —— 所以 12px 才是「开 / 关」两态的对称位移。14px 会把它推到
+     22px–34px，越过轨道右缘（33px）溢出。 */
   transform: translateX(12px);
   background: var(--accent-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-fg) 30%, transparent);
@@ -591,6 +596,14 @@ export const UI_POLISH_CSS = `
   border-color: transparent;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24), 0 4px 14px -3px color-mix(in srgb, var(--accent) 46%, transparent);
 }
+/* 禁用的主按钮：底色仍是主色时（宿主近白主题）opacity 叠加后白底白字，
+   文字完全读不出来。禁用态把字与边框拉回中性色，形状保留、对比度可读。 */
+.app .btn-primary:disabled {
+  background: transparent;
+  border-color: var(--line-3);
+  color: var(--muted);
+  box-shadow: none;
+}
 .app .tiny,
 .app a.tiny {
   border-radius: var(--r-sm);
@@ -658,12 +671,31 @@ export const UI_POLISH_CSS = `
 .app .banner {
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 7%, var(--surface)), var(--surface) 64%);
   border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
-  box-shadow: inset 3px 0 0 var(--accent), var(--sh-sm);
+  /* 左侧提示条用描边而不是 3px 内阴影：跟随宿主时 --accent 可能近白，
+     一条 3px 的白粗边压在渐变上非常刺眼。4px 的柔和色条足够可见，
+     又不会在近白主色下变成一条白杠。 */
+  box-shadow: inset 4px 0 0 color-mix(in srgb, var(--accent) 45%, var(--accent-line)), var(--sh-sm);
 }
 .app .banner-icon {
   background: var(--accent-dim);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
 }
+/* 空态的趋势图：130px 的图表高度是为柱子准备的，占位文字用不着这么高。 */
+.app .chart:has(> .col) { height: 130px; }
+.app .trend .chart { min-height: 0; }
+.app .trend .chart:not(:has(.col)) { height: 56px; }
+
+/* 页面大标题回到无衬线：--sans-head 是设计稿的衬线标题 token（.sec-title 等
+   分区小标题继续用它），但页面级 mhead-name 与左侧导航、正文并排时衬线显混。
+   只拉回这一个选择器，token 体系不动。 */
+.app .mhead-name {
+  font-family: var(--sans);
+  letter-spacing: -0.01em;
+}
+
+/* 展开箭头与前面的数字/文字贴得太近（如积分条 1258.76▾）：统一补一点左距。
+   四处复用同一 caret（积分条 / 余额面板 / 用量窗 / 豆包面板），一并受益。 */
+.app .strip-caret { margin-left: 6px; }
 .app .hint {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
@@ -927,7 +959,8 @@ export const UI_POLISH_CSS = `
   padding-top: var(--s2);
 }
 .app .vd {
-  padding: 14px;
+  padding: 12px 14px;
+  gap: var(--s2);
   border-radius: var(--r-lg);
   background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 34%, var(--surface)), var(--surface));
   transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease);

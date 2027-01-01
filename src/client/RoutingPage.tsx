@@ -246,7 +246,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
     return () => { mounted.current = false }
   }, [])
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
-    const failed = tRef.current?.('route.failed') ?? '链没能读出来。池子本身不受影响。'
+    const failed = tRef.current?.('route.failed') ?? '规则没能读出来。池子本身不受影响。'
     try {
       const response = await fetch(POOL_COMBOS_PATH, {
         headers: { accept: 'application/json' },
@@ -323,7 +323,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
   const persist = useCallback(async (list: readonly ChainDraft[]): Promise<boolean> => {
     setSaving(true)
     setFlash(undefined)
-    const failed = t?.('route.saveFailed') ?? '链没能保存'
+    const failed = t?.('route.saveFailed') ?? '规则没能保存'
     try {
       const response = await fetch(POOL_COMBOS_SAVE_PATH, {
         method: 'POST',
@@ -373,7 +373,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
       }
       setStatus(next)
       setDrafts((next.combos ?? []).map(draftOf))
-      setFlash({ text: t?.('route.saved') ?? '链已保存', ok: true })
+      setFlash({ text: t?.('route.saved') ?? '规则已保存', ok: true })
       return true
     } catch {
       if (mounted.current) setFlash({ text: `${failed}：${saveFailReason(undefined)}`, ok: false })
@@ -422,7 +422,11 @@ export function RoutingPage({ t }: RoutingPageProps) {
           <span className="mhead-org">决定每个请求走哪个渠道</span>
         </div>
         <div className="mhead-actions">
-          <button type="button" className="btn btn-primary" disabled={!ready} onClick={openNew}>
+          {/*
+            新建表单常驻在页面底部，顶部这个按钮不再是一张「新建规则」卡 ——
+            降为次要动作：滚过去并重置成空白草稿。
+          */}
+          <button type="button" className="btn" disabled={!ready} onClick={openNew}>
             新建规则
           </button>
         </div>
@@ -438,7 +442,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
           <span className="banner-body">
             <span className="banner-t">{t?.('route.bannerTitle') ?? '规则从上往下匹配，命中就停'}</span>
             <span className="banner-d">
-              {t?.('route.bannerBody') ?? '一条链里的成员按顺序试，谁先能上就用谁。'}
+              {t?.('route.bannerBody') ?? '一条规则里的成员按顺序试，谁先能上就用谁。'}
             </span>
           </span>
         </div>
@@ -509,7 +513,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
             {saving ? <span className="pill">{t?.('route.saving') ?? '保存中…'}</span> : null}
           </div>
           {status === undefined && error === undefined
-            ? <p className="hint">{t?.('route.loading') ?? '正在读取链…'}</p>
+            ? <p className="hint">{t?.('route.loading') ?? '正在读取规则…'}</p>
             : (
               <div className="table">
                 <div className="tr tr-head" style={{ gridTemplateColumns: RULE_COLUMNS }}>
@@ -523,7 +527,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
                   ? (
                     <div className="tr" style={{ gridTemplateColumns: 'minmax(0,1fr)' }}>
                       <span className="td" style={{ color: 'var(--faint)' }}>
-                        {t?.('route.empty') ?? '还没有链。建一条，被限流就不会再把一整轮对话掐断。'}
+                        {t?.('route.empty') ?? '还没有规则。建一条，被限流就不会再把一整轮对话掐断。'}
                       </span>
                     </div>
                   )
@@ -550,7 +554,7 @@ export function RoutingPage({ t }: RoutingPageProps) {
           <div className="sec-head">
             <span className="sec-title">
               {editingExisting
-                ? `编辑规则：${editor.name === '' ? (t?.('route.newChain') ?? '新建一条链') : editor.name}`
+                ? `编辑规则：${editor.name === '' ? (t?.('route.newChain') ?? '新建一条规则') : editor.name}`
                 : '新建规则'}
             </span>
             <span className="pill">
@@ -610,7 +614,7 @@ function RuleRow({
     <div className="tr" style={{ gridTemplateColumns: RULE_COLUMNS, alignItems: 'start' }}>
       <span className="td" style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
         <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: draft.enabled ? 1 : 0.55 }}>
-          {draft.name === '' ? (t?.('route.newChain') ?? '新建一条链') : draft.name}
+          {draft.name === '' ? (t?.('route.newChain') ?? '新建一条规则') : draft.name}
         </span>
         {draft.id === undefined ? null : <span className="td-mono" style={{ color: 'var(--faint)' }} title={draft.id}>{draft.id}</span>}
         <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>
@@ -780,7 +784,7 @@ function ChainEditor({
     <div className="card stack">
       <div className="grid2">
         <div className="field">
-          <label htmlFor={`${uid}-name`}>{t?.('route.chainName') ?? '链的名字'}</label>
+          <label htmlFor={`${uid}-name`}>{t?.('route.chainName') ?? '规则的名字'}</label>
           <input
             id={`${uid}-name`}
             className="input"
@@ -809,6 +813,8 @@ function ChainEditor({
             className="input"
             type="number"
             min={1}
+            /* 数字输入框不拉满整行：紧凑宽度，与旁边的开关行对齐 */
+            style={{ width: '96px' }}
             value={draft.stickyLimit}
             title={t?.('route.stickyHint') ?? '在轮到下一个成员之前，同一个成员连续回答几轮。'}
             onChange={event => {
@@ -829,7 +835,7 @@ function ChainEditor({
               onClick={() => { onChange({ enabled: !draft.enabled }) }}
             />
             <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--faint)' }}>
-              {draft.enabled ? '保存后立刻生效' : (t?.('route.chainDisabled') ?? '已停用')}
+              {draft.enabled ? (t?.('route.enabledHint') ?? '保存后立刻生效') : (t?.('route.chainDisabled') ?? '保存为停用状态')}
             </span>
           </div>
         </div>
@@ -838,7 +844,7 @@ function ChainEditor({
       <div className="field">
         <label>{t?.('route.platformOrder') ?? '平台顺序（越靠上越优先）'}</label>
         {platforms.length === 0
-          ? <p className="hint">{t?.('route.noMembers') ?? '至少加一个成员——空链没有东西可调，答不了话。'}</p>
+          ? <p className="hint">{t?.('route.noMembers') ?? '至少加一个成员——空规则没有东西可调，答不了话。'}</p>
           : (
             <div className="stack">
               {platforms.map((platform, index) => {
@@ -986,7 +992,7 @@ function ChainEditor({
           type="button"
           className="btn btn-primary"
           disabled={busy || !ready || blocked}
-          title={nameEmpty ? '先给这条链起个名字' : (memberless ? '先给它加一个模型' : undefined)}
+          title={nameEmpty ? '先给这条规则起个名字' : (memberless ? '先给它加一个模型' : undefined)}
           onClick={onSubmit}
         >
           {busy ? (t?.('route.saving') ?? '保存中…') : (isNew ? '添加' : '保存修改')}

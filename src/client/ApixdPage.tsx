@@ -965,7 +965,9 @@ export function ApixdPage() {
         {bootstrap === null && (
           // Equal-height cards: the sign-in card grows a disclosure row for the
           // manual fallback, and a lone short card beside it read as broken.
-          <div className="grid2" style={{ alignItems: 'stretch' }}>
+          // 超宽主栏下两张卡各拉到一半宽，一行文字一行按钮散得很开 —— 收束到
+          // 720px 居中，卡片保持可读宽度，控制台链接不再贴着右边界。
+          <div className="grid2" style={{ alignItems: 'stretch', maxWidth: '720px' }}>
             <section className="acct">
               <div className="acct-head">
                 <span className="step-n">1</span>
@@ -973,7 +975,11 @@ export function ApixdPage() {
               </div>
               <p className="step-d">还没有账号就点下面用邀请码 XDPOOL 注册；已经有账号可以直接做第 2 步。</p>
               <div className="acct-more">
-                <a className="btn btn-primary" href={APIXD_SIGNUP_URL} target="_blank" rel="noopener noreferrer">用邀请码 XDPOOL 注册</a>
+                {/*
+                  第 1 步是可选支线（有账号就直接做第 2 步），降为描边次要按钮，
+                  把「主按钮」留给第 2 步的登录动作，两个白底主按钮不再互相竞争。
+                */}
+                <a className="btn" href={APIXD_SIGNUP_URL} target="_blank" rel="noopener noreferrer">用邀请码 XDPOOL 注册</a>
                 <a className="tiny" href={APIXD_SITE} target="_blank" rel="noopener noreferrer">控制台</a>
               </div>
             </section>

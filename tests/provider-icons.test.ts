@@ -34,7 +34,15 @@ describe('the aggregate vendors carry their own artwork', () => {
     expect(vector.length).toBeGreaterThan(30)
     for (const [id, { uri }] of vector) {
       const decoded = decodeURIComponent(uri.slice('data:image/svg+xml;utf8,'.length))
-      expect(decoded, id).toMatch(/^<svg [^>]*><path fill="white" d="[^"]+"\/><\/svg>$/u)
+      if (id.startsWith('opencode')) {
+        // simple-icons 官方的 opencode 路径是满幅实心矩形（fill=white），22px 下
+        // 就是一块纯白方块。这三个 id 重绘为「描边方环 + 白色识别图形」，仍满足
+        // 「白色可见于深色卡片」的初衷，但不再是一块实心白。
+        expect(decoded, id).toContain('stroke="white"')
+        expect(decoded, id).not.toContain('fill="white" d="M22 24H2V0h20z')
+      } else {
+        expect(decoded, id).toMatch(/^<svg [^>]*><path fill="white" d="[^"]+"\/><\/svg>$/u)
+      }
       // simple-icons' own fill is near-black; leaving it would put an invisible
       // mark on a near-black card.
       expect(decoded, id).not.toContain('#191919')

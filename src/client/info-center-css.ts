@@ -87,11 +87,21 @@ export const INFO_CENTER_CSS = `
   width:100%;height:32px;padding:0 10px;flex-shrink:0;
   border:1px solid var(--line-2);border-radius:8px;
   background:var(--surface);color:var(--text);font-size:var(--fs-sm);
+  /* 实体不透明底 + 底部分隔线：列表从它下面滚过时不再透出残影 */
+  position:relative;z-index:1;
 }
 .app .ic-picker-search:focus{outline:2px solid var(--line-3);outline-offset:-1px;border-color:transparent}
+.app .ic-picker-search-wrap{
+  flex-shrink:0;
+  padding-bottom:6px;
+  border-bottom:1px solid var(--line-2);
+}
 .app .ic-picker-list{
   display:flex;flex-direction:column;gap:2px;
   flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px;
+  /* 上下留白：首行不再贴着搜索框被裁半行，末行不再贴死弹窗下边框 */
+  padding-top:6px;
+  padding-bottom:8px;
 }
 .app .ic-picker-item{
   display:flex;align-items:center;gap:10px;width:100%;
@@ -99,7 +109,15 @@ export const INFO_CENTER_CSS = `
   color:var(--text);font-size:var(--fs-sm);text-align:left;
 }
 .app .ic-picker-item:hover{background:var(--surface-3)}
-.app .ic-picker-item .ch-mark{width:26px;height:26px;flex-basis:26px}
+.app .ic-picker-item .ch-mark{
+  width:26px;height:26px;flex-basis:26px;
+  /* 图标容器规范：固定尺寸 + 统一圆角 + 柔和底框 —— 白底方块、透明 logo、
+     圆形图标与 MJ/MI 字母块在弹窗里坐进同一个视觉框。 */
+  border-radius:var(--r-md);
+  background-color:var(--surface-3);
+  box-shadow:inset 0 0 0 1px var(--line);
+  overflow:hidden;
+}
 .app .ic-picker-name{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app .ic-picker-org{
   margin-left:auto;flex:0 0 auto;color:var(--faint);

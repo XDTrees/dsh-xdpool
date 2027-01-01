@@ -245,9 +245,12 @@ describe('开关：开启态一眼可辨', () => {
     expect(SWITCH_CSS).toContain('label.sw:has(input:checked)::after')
     expect(SWITCH_CSS).toContain('background: var(--accent);')
     expect(SWITCH_CSS).toContain('background: var(--accent-fg);')
-    // 滑块位移统一 12px：设计稿的 label 变体写的是 16px，滑块会跑出 26px 轨道
+    // 滑块位移统一 12px：26px 轨道扣掉 1px 内描边后内腔 8px–32px（24px 宽），
+    // 12px 滑块从 left:8px 起 translateX(12px) 落到 20px–32px，正好贴内腔右缘；
+    // 关态 8px–20px 贴左缘 —— 两态沿内腔左右对称。14px 会顶到 22px–34px 溢出右缘。
     expect(SWITCH_CSS).toContain('transform: translateX(12px);')
     expect(SWITCH_CSS).not.toContain('translateX(16px)')
+    expect(SWITCH_CSS).not.toContain('translateX(14px)')
     // 旧的「白滑块」不能再回来
     expect(SWITCH_CSS).not.toContain('oklch(98% 0 0)')
   })

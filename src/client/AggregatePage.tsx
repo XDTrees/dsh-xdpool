@@ -576,7 +576,7 @@ export function AggregatePage({ t }: AggregatePageProps) {
         {flash['lane'] === undefined ? null : <p className="hint">{flash['lane']}</p>}
 
         <p className="note">
-          这些厂商不走扫码，直接填 API Key。填完点「发现模型」，拉到列表后勾选要用的，勾上的才进模型选择器。
+          这些厂商不走扫码，直接填 API Key。填完点「发现模型」拉到列表，勾选要用的——勾上的才进模型选择器。
         </p>
 
         <div className="tabs" role="group" aria-label="按类别筛选">
@@ -758,7 +758,14 @@ function ProviderRow({
   onTestModel: (modelId: string) => void
 }) {
   const enabled = provider.enabled
-  const effective = enabled && laneEnabled
+  /*
+    这家「真的在池里」才算开：持久化的 `enabled` 只是用户的意向 —— 一个没填/
+    没保存 Key 的厂商即使意向为 true 也接不进来。`provider.configured` 是「有没有
+    可用 Key」的真相（免 Key 厂商恒为 true）。让开关的 `aria-checked` 与状态文案
+    共用这一个 `on`，两处就不会各说各话：一边停在「开」的位置、一边写着「未接入」。
+  */
+  const on = enabled && provider.configured
+  const effective = on && laneEnabled
   // Sign-in channel artwork first: where a vendor is both (minimax, gemini) that
   // icon is already worn by the login page, and two different marks for one
   // company would read as a bug. Then the vendor table. Only custom_openai has
@@ -779,7 +786,7 @@ function ProviderRow({
   const names = roster.map(id => modelNameOf(provider, modelRows, id))
   const modelsLine = names.length === 0
     ? '还没有模型列表，填好 Key 后点「发现模型」拉取'
-    : `${String(names.length)} 个模型 · ${names.slice(0, MODEL_PREVIEW).join(' · ')}${names.length > MODEL_PREVIEW ? ` 等 ${String(names.length)} 个` : ''}`
+    : `${String(names.length)} 个模型 · ${names.slice(0, MODEL_PREVIEW).join(' · ')}${names.length > MODEL_PREVIEW ? ` 等` : ''}`
   const category = (CATEGORIES as readonly string[]).includes(provider.category)
     ? CATEGORY_ZH[provider.category as Category]
     : '其他'
@@ -791,7 +798,7 @@ function ProviderRow({
   const paneDirty = (draft?.baseUrl ?? '') !== '' || (draft?.extraKey ?? '').trim() !== ''
   const stateText = effective
     ? contributed > 0 ? `已接入 ${String(contributed)}` : '已接入'
-    : enabled ? '聚合已关' : '未接入'
+    : on ? '聚合已关' : '未接入'
   /**
    * The served rows ranked, so the facts list in the pane reads in the same
    * order as the chooser.
@@ -865,7 +872,15 @@ function ProviderRow({
       <div className="vd-foot">
         <span className="vd-state" data-on={effective ? 'true' : 'false'}>{stateText}</span>
         <span className="vd-actions">
-          <button type="button" className="tiny" disabled={!provider.supported} onClick={onPick}>
+          <button
+            type="button"
+            className="tiny"
+            disabled={!provider.supported}
+            title={keyNeeded && !keySet
+              ? '还没有保存这家的 API Key：先在上方粘贴并保存，才能拉到模型列表'
+              : undefined}
+            onClick={onPick}
+          >
             发现模型
           </button>
           <button
@@ -882,10 +897,10 @@ function ProviderRow({
             type="button"
             className="sw"
             role="switch"
-            aria-checked={enabled}
+            aria-checked={on}
             aria-label={`${provider.name} · ${t?.('agg.enable') ?? '接入'}`}
             title={t?.('agg.enableHint') ?? '保存 Key 会自动接入这家；用这个开关可以在保留 Key 的情况下先摘出去。'}
-            disabled={busy || !provider.supported}
+            disabled={busy || !provider.supported || !provider.configured}
             onClick={() => { onToggle(!enabled) }}
           />
         </span>

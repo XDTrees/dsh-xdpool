@@ -27,7 +27,10 @@ export const RESPONSIVE_CSS = `
   padding-bottom:0;
 }
 .app-wide.app[data-w="wide"]{grid-template-columns:var(--rail-w) minmax(0,1fr)}
-/* 池页加载态无 .list：.main 是详情容器的唯一子项时落第 3 列，不挤进 264px 中栏 */
+/* 池页加载态无 .list：.main 是详情容器的唯一子项时落第 3 列，不挤进 264px 中栏。
+   两栏页（.app-wide）没有中栏，.main 必须留在第 2 列 —— 之前这条没排除它们，
+   四个单栏页的 main 被放进第 3 列，左边空出一条约等于中栏宽度的黑带。 */
+.app-wide.app[data-w="wide"] > .dsm-xdpool-body > .main:only-child{grid-column:2}
 .app[data-w="wide"] > .dsm-xdpool-body > .main:only-child{grid-column:3}
 /* 把 @media(max-width:1180px) 对侧栏的「图标条」化改回完整侧栏 */
 .app[data-w="wide"] .rail{padding:var(--s3) var(--s2);align-items:stretch;position:static}

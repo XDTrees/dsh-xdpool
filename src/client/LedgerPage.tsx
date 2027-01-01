@@ -323,6 +323,11 @@ function FilterPick({ allLabel, value, options, onPick }: {
         onClick={() => { setOpen(!open) }}
       >
         {current === undefined ? allLabel : current.label}
+        {/*
+          下拉箭头：把「点开有菜单」的 FilterPick 和旁边「点了就切」的
+          「只看失败」芯片在视觉上分开。
+        */}
+        <span aria-hidden="true" style={{ marginLeft: 2, fontSize: '0.9em', opacity: 0.75 }}>⌄</span>
       </button>
       {open
         ? (
@@ -689,7 +694,7 @@ export function LedgerPage({ t, usage: shared }: LedgerPageProps) {
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn btn-danger"
             disabled={clearing || (own?.calls ?? 0) === 0}
             onClick={() => { void clearUsage() }}
           >
@@ -753,7 +758,7 @@ export function LedgerPage({ t, usage: shared }: LedgerPageProps) {
                 <SumCell
                   label="调用"
                   value={fmtInt(summary.calls)}
-                  sub={summary.turns > 0 ? `每轮 ${(summary.calls / summary.turns).toFixed(1)} 次` : '还没有调用'}
+                  sub={summary.turns > 0 ? `每轮 ${(summary.calls / summary.turns).toFixed(1)} 次` : '暂无数据'}
                 />
                 <SumCell
                   label="Token"
@@ -782,7 +787,7 @@ export function LedgerPage({ t, usage: shared }: LedgerPageProps) {
                   value={totals?.avgTps === null || totals?.avgTps === undefined ? '—' : fmtInt(totals.avgTps)}
                   unit={totals?.avgTps === null || totals?.avgTps === undefined ? undefined : 'tok/s'}
                   sub={totals?.avgTtftMs === null || totals?.avgTtftMs === undefined
-                    ? '没有计时数据'
+                    ? '暂无数据'
                     : `首 token 平均 ${(totals.avgTtftMs / 1000).toFixed(1)} 秒`}
                 />
               </div>
