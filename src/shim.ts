@@ -605,6 +605,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     sessionId: string | undefined,
     conversationKey: string | undefined,
     signal: AbortSignal,
+    excludeAccountIds?: ReadonlySet<string>,
   ) {
     const pinnedId = sessionId === undefined ? undefined : sessionRoutes?.pinned(sessionId)
     /** 已为固定账号查过价的 id：后续批次不再重复查它，也不替它改判。 */
@@ -638,7 +639,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     }
     // Try ordinary eligible accounts first: a reserve on another account must
     // never put a catalog request on the healthy account's critical path.
-    const ordinary = await pool.acquire(modelId, region, conversationKey)
+    const ordinary = await pool.acquire(modelId, region, conversationKey, undefined, excludeAccountIds)
     const reserveExempt = new Set<string>()
     if (ordinary !== undefined || modelId === undefined || signal.aborted) {
       return { account: ordinary, reserveExempt }
@@ -655,7 +656,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
       if (await zeroPricedHere(account, modelId, pricingSignal)) reserveExempt.add(account.id)
     }))
     if (signal.aborted) return { account: undefined, reserveExempt }
-    return { account: await pool.acquire(modelId, region, conversationKey, reserveExempt), reserveExempt }
+    return { account: await pool.acquire(modelId, region, conversationKey, reserveExempt, excludeAccountIds), reserveExempt }
   }
   /**
    * Whether `account`'s OWN credentials report the requested model at zero
@@ -1883,6 +1884,8 @@ function withBareModelId(raw: string, modelId: string): string {
     // the refresh says: one retry to rule out a genuinely stale token, then cool
     // it so the budget reaches the healthy accounts.
     const refreshedThisRequest = new Set<string>()
+    /** Accounts skipped in THIS request because refresh was deferred by backoff/uncertainty (never dead-marked). */
+    const refreshDeferredSkip = new Set<string>()
     // One identity per user request, minted once, so every account the pool
     // rotates through - and the compaction retry below - file under the SAME
     // turn. Counting those separately would overstate how much the user asked
@@ -1893,7 +1896,7 @@ function withBareModelId(raw: string, modelId: string): string {
       : { recorder: usageRecorder, region: region ?? 'cn', model: modelId ?? '(none)', turnId }
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (controller.signal.aborted) return
-      const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal)
+      const { account, reserveExempt } = await acquireForRequest(modelId, sessionId, conversationKey, controller.signal, refreshDeferredSkip)
       if (account === undefined) {
         if ((region ?? 'cn') !== 'global' && isWorkBuddyPoolBreakerOpen('cn')) {
           const seconds = Math.max(1, Math.ceil(workBuddyPoolBreakerRemainingMs('cn') / 1000))
@@ -2166,6 +2169,21 @@ function withBareModelId(raw: string, modelId: string): string {
         // (or fails outright) there is nothing left to try: treat it as dead so
         // the retry budget goes to the other accounts instead of this one.
         if (!recovered || account.credential.accessToken === before) {
+          // refreshAccount 在 refreshBackoff / uncertainRefreshDigest 暂缓时返回 true，
+          // 但 AT 根本没换：这不是「刷新后仍被拒」，不能据此打 credentialDead 死标。
+          // CN 401/12153 的 riskRefusal 不进入此豁免，照旧打标 + 熔断 + 停轮换。
+          if (
+            !riskRefusal
+            && recovered === true
+            && pool.isRefreshBackoffOrUncertain?.(account.id) === true
+          ) {
+            verboseEvent({ event: 'token_refresh_skip', channel: region, reason: 'refresh_backoff_or_uncertain', uid: account.credential.uid })
+            logger?.warn(
+              `dsh-xdpool: ${account.label} token refresh deferred by backoff/uncertain outcome (refresh token kept); rotating without a dead mark`,
+            )
+            refreshDeferredSkip.add(account.id)
+            continue
+          }
           pool.penalizeCredentialDead(account.id)
           if (riskRefusal) {
             tripWorkBuddyRiskCircuit('cn')
@@ -2801,9 +2819,10 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
   const tried: string[] = []
   // Same one-refresh-per-request rule as the main loop (issue #68).
   const refreshedThisRequest = new Set<string>()
+  const refreshDeferredSkip = new Set<string>()
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (controller.signal.aborted) return { ok: false, detail: 'client disconnected' }
-    const account = await (options.acquireAccount?.() ?? pool.acquire(modelId, region))
+    const account = await (options.acquireAccount?.() ?? pool.acquire(modelId, region, undefined, undefined, refreshDeferredSkip))
     if (account === undefined) return { ok: false, detail: 'no account available after compaction' }
     tried.push(account.label)
     const result = await client.chatStream(
@@ -2868,6 +2887,14 @@ async function recoverFromContextOverrun(options: RecoverOptions): Promise<Recov
       // Another process is renewing this token; nothing here is evidence of death.
       if (recovered === undefined) continue
       if (!recovered || account.credential.accessToken === before) {
+        // Same as the main loop: refreshBackoff / uncertain deferral is not proof of death.
+        if (!riskRefusal && recovered === true && pool.isRefreshBackoffOrUncertain?.(account.id) === true) {
+          logger?.warn(
+            `dsh-xdpool: ${account.label} compaction refresh deferred by backoff/uncertain outcome; rotating without a dead mark`,
+          )
+          refreshDeferredSkip.add(account.id)
+          continue
+        }
         pool.penalizeCredentialDead(account.id)
         if (riskRefusal) {
           tripWorkBuddyRiskCircuit('cn')

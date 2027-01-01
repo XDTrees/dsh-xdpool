@@ -16,7 +16,12 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { WorkBuddyUpstreamClient, CATALOG_RETRY_BACKOFF_MS } from '../src/upstream.ts'
+import {
+  WorkBuddyUpstreamClient,
+  CATALOG_RETRY_BACKOFF_MS,
+  GLOBAL_CATALOG_DESKTOP_UA_5134,
+  GLOBAL_CATALOG_CLI_UA_5134,
+} from '../src/upstream.ts'
 import type { WorkBuddyCredential } from '../src/accounts.ts'
 import { WorkBuddyCatalog, FALLBACK_WORKBUDDY_MODELS } from '../src/catalog.ts'
 
@@ -170,6 +175,113 @@ describe('A. a failed catalog fetch is retried', () => {
     const total = CATALOG_RETRY_BACKOFF_MS.reduce((sum, ms) => sum + ms, 0)
     expect(CATALOG_RETRY_BACKOFF_MS.length).toBeGreaterThan(0)
     expect(total).toBeLessThan(30_000)
+  })
+})
+
+function globalCredential(): WorkBuddyCredential {
+  return { ...credential(), domain: 'www.workbuddy.ai' }
+}
+
+function refusalBody(status: number, code: number, msg: string): Response {
+  return new Response(JSON.stringify({ code, msg }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+describe('A-auth. catalog auth/risk refusals never fall back or burn retry ladder', () => {
+  const authCases = [
+    { label: 'HTTP 401', status: 401, code: 401, msg: 'unauthorized' },
+    { label: 'HTTP 403', status: 403, code: 403, msg: 'forbidden' },
+    { label: 'business 11140', status: 403, code: 11140, msg: 'forbidden by policy' },
+    { label: 'business 12153 (even on HTTP 200)', status: 200, code: 12153, msg: 'refresh token revoked' },
+  ] as const
+
+  for (const c of authCases) {
+    it(`CN /v3/config ${c.label} rethrows without /v2 fallback or ladder retries`, async () => {
+      const urls: string[] = []
+      const client = new WorkBuddyUpstreamClient({
+        catalogRetryBackoffMs: [0, 0, 0],
+        fetchImpl: (async (url: unknown) => {
+          const href = String(url)
+          urls.push(href)
+          if (href.endsWith('/v3/config')) return refusalBody(c.status, c.code, c.msg)
+          return new Response(okBody(['glm-5.3']), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }) as unknown as typeof fetch,
+      })
+      await expect(client.fetchModels(credential())).rejects.toThrow()
+      expect(urls.filter(u => u.endsWith('/v3/config'))).toHaveLength(1)
+      expect(urls.filter(u => u.includes('/v2/enterprises/personal/models'))).toHaveLength(0)
+    })
+
+    it(`Global desktop ${c.label} rethrows without cli-fallback or ladder retries`, async () => {
+      const uas: string[] = []
+      const client = new WorkBuddyUpstreamClient({
+        catalogRetryBackoffMs: [0, 0, 0],
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>
+          const ua = headers['User-Agent'] ?? ''
+          uas.push(ua)
+          if (ua === GLOBAL_CATALOG_DESKTOP_UA_5134) return refusalBody(c.status, c.code, c.msg)
+          return new Response(okBody(['global-model']), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }) as unknown as typeof fetch,
+      })
+      await expect(client.fetchModels(globalCredential())).rejects.toThrow()
+      expect(uas).toEqual([GLOBAL_CATALOG_DESKTOP_UA_5134])
+    })
+  }
+
+  it('CN non-JSON HTTP 403 also rethrows without /v2 fallback (httpStatus carried on error)', async () => {
+    const urls: string[] = []
+    const client = new WorkBuddyUpstreamClient({
+      catalogRetryBackoffMs: [0, 0],
+      fetchImpl: (async (url: unknown) => {
+        const href = String(url)
+        urls.push(href)
+        if (href.endsWith('/v3/config')) return new Response('Forbidden', { status: 403 })
+        return new Response(okBody(['glm-5.3']), { status: 200 })
+      }) as unknown as typeof fetch,
+    })
+    await expect(client.fetchModels(credential())).rejects.toThrow()
+    expect(urls).toHaveLength(1)
+  })
+
+  it('CN /v3/config 404 and 500 still fall back to /v2 personal models', async () => {
+    for (const status of [404, 500]) {
+      const urls: string[] = []
+      const client = new WorkBuddyUpstreamClient({
+        catalogRetryBackoffMs: [0, 0],
+        fetchImpl: (async (url: unknown) => {
+          const href = String(url)
+          urls.push(href)
+          if (href.endsWith('/v3/config')) return refusalBody(status, status === 404 ? 1004 : 1500, status === 404 ? 'not found' : 'server error')
+          return new Response(okBody(['glm-5.3']), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }) as unknown as typeof fetch,
+      })
+      const models = await client.fetchModels(credential())
+      expect(models.map(m => m.id)).toEqual(['glm-5.3'])
+      expect(urls.filter(u => u.endsWith('/v3/config'))).toHaveLength(1)
+      expect(urls.filter(u => u.includes('/v2/enterprises/personal/models'))).toHaveLength(1)
+    }
+  })
+
+  it('Global desktop 404 and 500 still fall back to cli-fallback identity', async () => {
+    for (const status of [404, 500]) {
+      const uas: string[] = []
+      const client = new WorkBuddyUpstreamClient({
+        catalogRetryBackoffMs: [0, 0],
+        fetchImpl: (async (_url: unknown, init?: RequestInit) => {
+          const headers = (init?.headers ?? {}) as Record<string, string>
+          const ua = headers['User-Agent'] ?? ''
+          uas.push(ua)
+          if (ua === GLOBAL_CATALOG_DESKTOP_UA_5134) return refusalBody(status, status === 404 ? 1004 : 1500, 'not supported')
+          return new Response(okBody(['global-model']), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }) as unknown as typeof fetch,
+      })
+      const models = await client.fetchModels(globalCredential())
+      expect(models.map(m => m.id)).toEqual(['global-model'])
+      expect(uas).toEqual([GLOBAL_CATALOG_DESKTOP_UA_5134, GLOBAL_CATALOG_CLI_UA_5134])
+    }
   })
 })
 

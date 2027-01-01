@@ -2059,7 +2059,23 @@ export function registerPoolStatusRoute(ctx: Context, deps: PoolStatusRouteOptio
               error: '这个账号的续期归外部来源负责（渠道包/桌面端/导入来源，本池不主动花 refresh token），当前访问令牌已过期或临期；请等待外部续期或重新登录/导入后重试',
             })
           }
-          if (outcome.kind !== 'ok') return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })
+          if (outcome.kind !== 'ok') {
+            // `CredentialOutcome` 只剩 'unavailable' 走到这里（deferred / externally-managed
+            // 已在上方分流）。'unavailable' 也可能是只读凭据过期、无 refresh token 或账号消失，
+            // 只有池内当前凭据确实带吊销摘要（deadReason === 'revoked'）才讲「已被上游吊销」。
+            const freshAccount = deps.pool.list().find(item => item.id === accountId)
+            const currentDeadReason = freshAccount === undefined ? undefined : credentialDeadReasonOf(freshAccount)
+            if (currentDeadReason === 'revoked') {
+              return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice('revoked') })
+            }
+            if (currentDeadReason !== undefined) {
+              return json(res, 409, { code: 'credential-dead', error: credentialDeadNotice(currentDeadReason) })
+            }
+            return json(res, 409, {
+              code: 'credential-unavailable',
+              error: '这个账号的凭据当前不可用（访问令牌过期、缺少可用 refresh token 或续期未完成），未确认被上游吊销；本次没有发起领取，请稍后重试或确认续期来源后再试',
+            })
+          }
           const credential = outcome.credential
           const before = await deps.client.fetchCheckinStatus(credential)
           // Second guard: never re-claim a reward the status already reports as

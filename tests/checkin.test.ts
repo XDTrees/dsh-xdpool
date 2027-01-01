@@ -282,4 +282,58 @@ describe('check-in route', () => {
     await routes.get(POOL_CHECKIN_PATH)!(req, res)
     expect(res.status).toBe(403)
   })
+
+  it('reports non-revoked unavailable outcomes honestly instead of saying sign-in was revoked', async () => {
+    const pool = new WorkBuddyAccountPool({ authDirs: [await fakeAuthDir(1)] })
+    await pool.scan()
+    const target = pool.list()[0]!
+    let upstreamCalls = 0
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async () => {
+        upstreamCalls += 1
+        return jsonResponse(checkinPayload(false))
+      }) as never,
+    })
+
+    const runClaim = async () => {
+      const routes = new Map<string, (req: unknown, res: unknown) => Promise<void> | void>()
+      registerPoolStatusRoute(fakeContext(routes) as never, {
+        pool,
+        catalogs: { cn: new WorkBuddyCatalog(), global: new WorkBuddyCatalog() },
+        client,
+      })
+      const res = fakeResponse()
+      await routes.get(POOL_CHECKIN_PATH)!(fakeRequest({ accountId: target.id }), res)
+      return res
+    }
+
+    // 1. Plain unavailable (e.g. read-only expired token / no refresh token): not "revoked".
+    pool.credentialOutcome = async () => ({ kind: 'unavailable' })
+    const plainRes = await runClaim()
+    const plainBody = plainRes.body as { code?: string; error?: string }
+    expect(plainRes.status).toBe(409)
+    expect(plainBody.code).toBe('credential-unavailable')
+    expect(plainBody.error).toContain('未确认被上游吊销')
+    expect(plainBody.error).not.toContain('已被上游吊销')
+    expect(upstreamCalls).toBe(0)
+
+    // 2. Gateway-rejected cooldown without revocation digest: "已被上游拒绝", not "已被上游吊销".
+    pool.penalizeCredentialDead(target.id)
+    const benchRes = await runClaim()
+    const benchBody = benchRes.body as { code?: string; error?: string }
+    expect(benchRes.status).toBe(409)
+    expect(benchBody.code).toBe('credential-dead')
+    expect(benchBody.error).toContain('已被上游拒绝')
+    expect(benchBody.error).not.toContain('已被上游吊销')
+    expect(upstreamCalls).toBe(0)
+
+    // 3. Confirmed revocation digest on the account: keeps the revoked notice.
+    pool.markRefreshTokenInvalid(target.id)
+    const revokedRes = await runClaim()
+    const revokedBody = revokedRes.body as { code?: string; error?: string }
+    expect(revokedRes.status).toBe(409)
+    expect(revokedBody.code).toBe('credential-dead')
+    expect(revokedBody.error).toContain('已被上游吊销')
+    expect(upstreamCalls).toBe(0)
+  })
 })

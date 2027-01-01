@@ -1382,15 +1382,20 @@ export function isGatewayRejectionError(error: unknown): boolean {
 }
 
 /**
- * Auth rejections that must NOT be blindly retried on the catalog backoff ladder
- * (`[1s, 3s, 8s]`): HTTP 401 (JSON envelope or HTML APISIX page) and gateway HTML
- * rejections. Retrying them only multiplies 401s from one account in one second.
+ * Auth/risk rejections that must NOT be retried or fallen back on in the catalog
+ * path: HTTP 401 / 403 (JSON envelope or HTML APISIX page), gateway HTML
+ * rejections, and business codes 12153 / 11140. Retrying or falling back only
+ * multiplies refusals from one account and muddies risk accounting.
  */
 function isCatalogAuthRejection(error: unknown): boolean {
   if (isGatewayRejectionError(error)) return true
   if (typeof error !== 'object' || error === null) return false
-  const carrier = error as { httpStatus?: unknown; status?: unknown }
-  return carrier.httpStatus === 401 || carrier.status === 401
+  const carrier = error as { httpStatus?: unknown; status?: unknown; businessCode?: unknown }
+  const httpStatus = carrier.httpStatus ?? carrier.status
+  if (httpStatus === 401 || httpStatus === 403) return true
+  const rawCode = carrier.businessCode
+  const code = typeof rawCode === 'string' && rawCode.trim() !== '' ? Number(rawCode) : rawCode
+  return code === 12153 || code === 11140
 }
 
 async function readEnvelope(response: Response): Promise<Envelope> {
@@ -1424,10 +1429,10 @@ async function readEnvelope(response: Response): Promise<Envelope> {
   try {
     parsed = JSON.parse(text)
   } catch {
-    throw new Error(`workbuddy upstream returned non-JSON (http ${response.status}): ${text.slice(0, 160)}`)
+    throw Object.assign(new Error(`workbuddy upstream returned non-JSON (http ${response.status}): ${text.slice(0, 160)}`), { httpStatus: response.status })
   }
   if (typeof parsed !== 'object' || parsed === null) {
-    throw new Error(`workbuddy upstream returned an unexpected document (http ${response.status})`)
+    throw Object.assign(new Error(`workbuddy upstream returned an unexpected document (http ${response.status})`), { httpStatus: response.status })
   }
   const document = parsed as Record<string, unknown>
   /**
@@ -2840,7 +2845,8 @@ export class WorkBuddyUpstreamClient {
         const v3Data = await this.fetchCatalogData(`${chatBase(credential)}${GLOBAL_CONFIG_PATH}`, headers, credential, signal)
         primary = this.parseCatalogModels(v3Data, true)
       } catch (error: unknown) {
-        if (signal?.aborted || isAbortError(error)) throw error
+        // 鉴权/风控拒绝（401/403/12153/11140）直接上抛：不再回退 /v2 再撞一次同一凭据。
+        if (signal?.aborted || isAbortError(error) || isCatalogAuthRejection(error)) throw error
         this.logger?.info?.('dsh-xdpool: CN /v3/config catalog unavailable; falling back to /v2 personal models')
       }
       if (primary === undefined) {
@@ -2856,7 +2862,8 @@ export class WorkBuddyUpstreamClient {
       const data = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_DESKTOP_UA_5134), credential, signal, 'desktop')
       desktopModels = this.parseCatalogModels(data, true)
     } catch (error: unknown) {
-      if (signal?.aborted || isAbortError(error)) throw error
+      // 同上：desktop 身份被鉴权/风控拒绝时不再换 CLI 身份回退撞请求，直接抛出。
+      if (signal?.aborted || isAbortError(error) || isCatalogAuthRejection(error)) throw error
       this.logger?.info?.('dsh-xdpool: global 5.13.4 desktop catalog failed; falling back to CLI identity')
       const cliData = await this.fetchCatalogData(url, globalCatalogHeaders(credential, GLOBAL_CATALOG_CLI_UA_5134), credential, signal, 'cli-fallback')
       return this.parseCatalogModels(cliData, true)

@@ -2807,7 +2807,13 @@ export class WorkBuddyAccountPool {
    * confirmed a zero-credit model. It never bypasses disabled, dead credentials, cooldowns or region.
    * `conversationKey` is only consulted under `sticky`; other modes ignore it.
    */
-  async acquire(modelId?: string, region?: WorkBuddyRegion, conversationKey?: string, reserveExempt?: ReadonlySet<string>): Promise<WorkBuddyAccount | undefined> {
+  async acquire(
+    modelId?: string,
+    region?: WorkBuddyRegion,
+    conversationKey?: string,
+    reserveExempt?: ReadonlySet<string>,
+    excludeIds?: ReadonlySet<string>,
+  ): Promise<WorkBuddyAccount | undefined> {
     // 池级短窗熔断只暂停 WB CN 池内派发，不影响手动管理或其他渠道/区域。
     if (region === 'cn' && isWorkBuddyPoolBreakerOpen('cn', this.now())) return undefined
     if (this.accounts.length === 0) await this.scan()
@@ -2817,7 +2823,8 @@ export class WorkBuddyAccountPool {
     // healthy account in that turn instead of failing over a dead one.
     const maxTries = this.accounts.length + 1
     // 本次 acquire 内 ensureFresh 未通过的账号（如只读外部凭据过期/临期但未被判死）不再反复选中，让后续健康账号能被拿到。
-    const unfreshThisCall = new Set<string>()
+    // excludeIds 用于调用方在一次请求内跳过刚被续期退避暂缓的号（不写死标、不写冷却）。
+    const unfreshThisCall = new Set<string>(excludeIds)
     for (let attempt = 0; attempt < maxTries; attempt += 1) {
       let bands = this.rankedPool(Date.now(), modelId, region, reserveExempt)
       if (bands.ready.length === 0 && bands.limited.length === 0 && bands.resting.length === 0 && attempt === 0) {
@@ -3228,6 +3235,20 @@ export class WorkBuddyAccountPool {
     if (account === undefined) return false
     const outcome = await this.refreshOutcome(account, options?.force === true)
     return outcome === 'deferred' ? undefined : outcome === 'ok'
+  }
+
+  /**
+   * Read-only verdict for callers of `refreshAccount`: true when a refresh was
+   * held back by `refreshBackoff` or an uncertain current-RT outcome (so
+   * `refreshAccount` returned `true` without rotating the AT), NOT because a new
+   * AT was proven bad. Never mutates state and never touches refresh semantics.
+   */
+  isRefreshBackoffOrUncertain(accountId: string): boolean {
+    const account = this.accounts.find(item => item.id === accountId)
+    if (account === undefined) return false
+    if (this.hasUncertainCurrentRefreshToken(account)) return true
+    const backoff = account.refreshBackoff
+    return backoff !== undefined && (backoff.paused || backoff.nextAttemptAtMs > this.now())
   }
 
   /**

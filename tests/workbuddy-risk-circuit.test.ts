@@ -13,6 +13,7 @@ import { WorkBuddyAccountPool, type WorkBuddyAccount, type WorkBuddyCredential }
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import { WorkBuddyScheduler } from '../src/scheduler.ts'
+import { RefreshUncertainError } from '../src/workbuddy-auth-policy.ts'
 import { WorkBuddyUpstreamClient, chatCompletionHeaders } from '../src/upstream.ts'
 import type { WorkBuddyTask } from '../src/upstream.ts'
 import type { TaskEventChain } from '../src/task-events.ts'
@@ -424,6 +425,131 @@ describe('shim CN 401/12153 anti-cascade circuit vs recoverable refresh, soft_ra
     const response = await chatRequest(shim)
     expect(response.status).toBe(200)
     expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(false)
+  })
+})
+
+describe('shim refresh deferral by refreshBackoff / uncertain outcome never writes false credentialDead marks', () => {
+  async function makePool(
+    count: number,
+    refresh: (credential: WorkBuddyCredential) => Promise<{ accessToken: string; expiresInSec: number }>,
+    domain = 'www.workbuddy.ai',
+  ): Promise<WorkBuddyAccountPool> {
+    const pool = new WorkBuddyAccountPool({
+      authDirs: [await fakeAuthDir(count, domain)],
+      logger: { warn() {}, info() {}, error() {} },
+      client: { refreshToken: refresh },
+    })
+    await pool.scan()
+    return pool
+  }
+
+  function chatRequest(shim: { baseUrl(): string; token(): string }): Promise<Response> {
+    return fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${shim.token()}` },
+      body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+  }
+
+  it('global session_dead deferred by pre-existing refreshBackoff skips penalizeCredentialDead and rotates to next healthy account', async () => {
+    let refreshes = 0
+    const pool = await makePool(2, async (credential) => {
+      refreshes += 1
+      return { accessToken: `${credential.accessToken}-new`, expiresInSec: 3600 }
+    })
+    pool.list()[0]!.refreshBackoff = {
+      reasonKey: 'transient:429', sameCount: 1, totalCount: 1, nextAttemptAtMs: Date.now() + 60_000, paused: false,
+    }
+    const chatTokens: string[] = []
+    const firstToken = pool.list()[0]!.credential.accessToken
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (_url: unknown, init: RequestInit) => {
+        const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
+        chatTokens.push(token)
+        if (token === firstToken) return new Response('{"code":401,"msg":"token expired"}', { status: 401 })
+        return new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', { status: 200 })
+      }) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'global' })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await chatRequest(shim)
+    expect(response.status).toBe(200)
+    expect(refreshes).toBe(0) // RT never spent: backoff gate held
+    expect(pool.deadCredentials()).toHaveLength(0)
+    expect(pool.list()[0]!.credentialDeadUntilMs ?? 0).toBe(0)
+    expect(chatTokens[0]).toBe(firstToken)
+    expect(chatTokens.length).toBeGreaterThanOrEqual(2)
+    expect(chatTokens[1]).not.toBe(firstToken)
+    expect(chatTokens.slice(1)).not.toContain(firstToken)
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(false)
+  })
+
+  it('global session_dead where refresh lands uncertain-after-send skips dead mark and rotates', async () => {
+    let refreshes = 0
+    const pool = await makePool(2, async () => {
+      refreshes += 1
+      throw new RefreshUncertainError('response lost after request sent')
+    })
+    const chatTokens: string[] = []
+    const firstToken = pool.list()[0]!.credential.accessToken
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (_url: unknown, init: RequestInit) => {
+        const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
+        chatTokens.push(token)
+        if (token === firstToken) return new Response('{"code":401,"msg":"token expired"}', { status: 401 })
+        return new Response('data: {"ok":true}\n\ndata: [DONE]\n\n', { status: 200 })
+      }) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'global' })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await chatRequest(shim)
+    expect(response.status).toBe(200)
+    expect(refreshes).toBe(1)
+    expect(pool.list()[0]!.uncertainRefreshDigest).toBeDefined()
+    expect(pool.deadCredentials()).toHaveLength(0)
+    expect(chatTokens[0]).toBe(firstToken)
+    expect(chatTokens.length).toBeGreaterThanOrEqual(2)
+    expect(chatTokens[1]).not.toBe(firstToken)
+    expect(chatTokens.slice(1)).not.toContain(firstToken)
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(false)
+  })
+
+  it('CN 401/12153 riskRefusal with refreshBackoff deferral STILL marks dead, trips circuit and halts fan-out', async () => {
+    let refreshes = 0
+    const pool = await makePool(2, async (credential) => {
+      refreshes += 1
+      return { accessToken: `${credential.accessToken}-new`, expiresInSec: 3600 }
+    }, 'www.workbuddy.cn')
+    pool.list()[0]!.refreshBackoff = {
+      reasonKey: 'transient:429', sameCount: 1, totalCount: 1, nextAttemptAtMs: Date.now() + 60_000, paused: false,
+    }
+    const chatTokens: string[] = []
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (_url: unknown, init: RequestInit) => {
+        const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
+        chatTokens.push(token)
+        return new Response('{"code":401,"msg":"invalid_token"}', {
+          status: 401,
+          headers: { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer error="invalid_token"' },
+        })
+      }) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'cn' })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await chatRequest(shim)
+    expect(response.status).toBe(401)
+    const body = await response.json() as { error?: { code?: string } }
+    expect(body.error?.code).toBe('session_dead')
+    expect(refreshes).toBe(0)
+    expect(chatTokens).toEqual([pool.list()[0]!.credential.accessToken])
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(true)
+    expect(pool.deadCredentials().map(a => a.id)).toContain(pool.list()[0]!.id)
   })
 })
 
