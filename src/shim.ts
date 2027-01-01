@@ -610,7 +610,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const pinnedId = sessionId === undefined ? undefined : sessionRoutes?.pinned(sessionId)
     /** 已为固定账号查过价的 id：后续批次不再重复查它，也不替它改判。 */
     let pricedPinnedId: string | undefined
-    if (pinnedId !== undefined) {
+    if (pinnedId !== undefined && !excludeAccountIds?.has(pinnedId)) {
       const now = Date.now()
       const pinned = pool.list(region).find(account => account.id === pinnedId)
       if (pinned !== undefined
@@ -649,6 +649,7 @@ export function createWorkBuddyShim(options: WorkBuddyShimOptions): WorkBuddyShi
     const now = Date.now()
     const held = pool.list(region).filter(account => pool.isReserved(account.id)
       && account.id !== pricedPinnedId
+      && !excludeAccountIds?.has(account.id)
       && !pool.isDisabled(account.id) && (account.credentialDeadUntilMs ?? 0) <= now
       && account.cooldownUntilMs <= now && (account.modelCooldowns[modelId] ?? 0) <= now)
     const pricingSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)])

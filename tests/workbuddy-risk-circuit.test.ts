@@ -13,6 +13,7 @@ import { WorkBuddyAccountPool, type WorkBuddyAccount, type WorkBuddyCredential }
 import { WorkBuddyCatalog } from '../src/catalog.ts'
 import { createWorkBuddyShim } from '../src/shim.ts'
 import { WorkBuddyScheduler } from '../src/scheduler.ts'
+import { SessionRouteBook } from '../src/session-route.ts'
 import { RefreshUncertainError } from '../src/workbuddy-auth-policy.ts'
 import { WorkBuddyUpstreamClient, chatCompletionHeaders } from '../src/upstream.ts'
 import type { WorkBuddyTask } from '../src/upstream.ts'
@@ -550,6 +551,55 @@ describe('shim refresh deferral by refreshBackoff / uncertain outcome never writ
     expect(chatTokens).toEqual([pool.list()[0]!.credential.accessToken])
     expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(true)
     expect(pool.deadCredentials().map(a => a.id)).toContain(pool.list()[0]!.id)
+  })
+
+  it('pinned session skips refresh-deferred account on rotation instead of re-selecting it via pin', async () => {
+    let refreshes = 0
+    const pool = await makePool(2, async (credential) => {
+      refreshes += 1
+      return { accessToken: `${credential.accessToken}-new`, expiresInSec: 3600 }
+    })
+    const account0 = pool.list()[0]!
+    const account1 = pool.list()[1]!
+    account0.refreshBackoff = {
+      reasonKey: 'transient:429', sameCount: 1, totalCount: 1, nextAttemptAtMs: Date.now() + 60_000, paused: false,
+    }
+    const sessionId = 'sess-pin-refresh-deferral'
+    const sessionRoutes = new SessionRouteBook()
+    sessionRoutes.pin(sessionId, account0.id)
+    const chatTokens: string[] = []
+    const client = new WorkBuddyUpstreamClient({
+      fetchImpl: (async (_url: unknown, init: RequestInit) => {
+        const token = String(((init.headers ?? {}) as Record<string, string>)['Authorization']).replace('Bearer ', '')
+        chatTokens.push(token)
+        if (token === account0.credential.accessToken) {
+          return new Response('{"code":401,"msg":"token expired"}', { status: 401 })
+        }
+        return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', { status: 200 })
+      }) as unknown as typeof fetch,
+    })
+    const shim = createWorkBuddyShim({ pool, client, catalog: new WorkBuddyCatalog(), region: 'global', sessionRoutes })
+    shims.push(shim)
+    await shim.ready
+
+    const response = await fetch(`${shim.baseUrl()}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${shim.token()}`,
+        'x-session-affinity': sessionId,
+      },
+      body: JSON.stringify({ model: 'hy4-preview', messages: [{ role: 'user', content: 'hi' }] }),
+    })
+    expect(response.status).toBe(200)
+    expect(refreshes).toBe(0)
+    expect(pool.deadCredentials()).toHaveLength(0)
+    expect(account0.credentialDeadUntilMs ?? 0).toBe(0)
+    expect(chatTokens[0]).toBe(account0.credential.accessToken)
+    expect(chatTokens[1]).toBe(account1.credential.accessToken)
+    expect(chatTokens.slice(1)).not.toContain(account0.credential.accessToken)
+    expect(sessionRoutes.pinned(sessionId)).toBe(account0.id)
+    expect(isWorkBuddyRiskCircuitOpen('cn')).toBe(false)
   })
 })
 
