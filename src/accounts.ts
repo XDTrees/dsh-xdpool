@@ -495,7 +495,8 @@ function isChannelPackSource(path: string): boolean {
  *
  * 1. the live file the desktop app is signed in with;
  * 2. a credential minted by our own channel-pack sign-in;
- * 3. the credential the upstream issued most recently (`lastRefreshAtMs`);
+ * 3. the credential the upstream issued most recently (`credentialIssuedAtMs`:
+ *    `lastRefreshAtMs`, else the JWT `iat`, else `expiresAtMs - expiresInSec`);
  * 4. the longer stored expiry, as a fallback for documents that carry no issue
  *    time (the plugin's own refreshed copy, older builds).
  *
@@ -504,15 +505,17 @@ function isChannelPackSource(path: string): boolean {
  * later than the token that actually works. Selecting on it made every upstream
  * call return 401 while a perfectly good credential sat in the same directory.
  *
- * Rank 2 exists because a scanned credential loses both of the lower tests by
- * construction: it is not the live filename, and the sign-in flow records no
- * `lastRefreshAtMs`. Ranking it below a leftover snapshot meant a user who had
- * just scanned a fresh sign-in still saw "sign-in was rejected", because the
- * abandoned file kept winning the comparison and the dead mark was never
- * cleared. The live file stays on top: that is the session the running desktop
- * app is genuinely using right now, and it is newer than anything we mint.
+ * Rank 2 exists because a scanned credential is not the live filename, so it
+ * must sit below the live sign-in. It stays ABOVE a leftover snapshot so a user
+ * who just scanned a fresh sign-in is not outranked by an abandoned file that
+ * kept winning the comparison (and never cleared the dead mark). Within a rank
+ * the issue time decides — and that used to read `lastRefreshAtMs` alone, which
+ * the pack never records, so a re-login (no `lastRefreshAtMs`) lost to the old
+ * revoked credential forever and never revived the account. `credentialIssuedAtMs`
+ * now derives the time from the JWT `iat` (then `expiresAtMs - expiresInSec`)
+ * when `lastRefreshAtMs` is absent; that is what lets a fresh re-login win.
  */
-function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): number {
+export function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): number {
   const rankOf = (credential: WorkBuddyCredential): number => {
     // Only the exact credential parsed in THIS scan is live. A remembered
     // filename (even one that still exists but contains a different login) is not.
@@ -524,15 +527,15 @@ function compareFreshness(a: WorkBuddyCredential, b: WorkBuddyCredential, liveCr
   const bRank = rankOf(b)
   if (aRank !== bRank) return bRank - aRank
 
-  const aIssued = a.lastRefreshAtMs ?? 0
-  const bIssued = b.lastRefreshAtMs ?? 0
+  const aIssued = credentialIssuedAtMs(a) ?? 0
+  const bIssued = credentialIssuedAtMs(b) ?? 0
   if (aIssued !== bIssued) return bIssued - aIssued
 
   return b.expiresAtMs - a.expiresAtMs
 }
 
 /** True when `candidate` should replace `incumbent` for the same account. */
-function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): boolean {
+export function isFresher(candidate: WorkBuddyCredential, incumbent: WorkBuddyCredential, liveCredentials: ReadonlySet<WorkBuddyCredential>): boolean {
   return compareFreshness(candidate, incumbent, liveCredentials) < 0
 }
 

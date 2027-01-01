@@ -181,6 +181,43 @@ export function checkinStateOf(input: CheckinStateInput): CheckinState {
 }
 
 /**
+ * Drop a row's stale 签到 failure badge once the reason it was set has moved on.
+ *
+ * The badge is recorded by `claimOne()` and must survive an ordinary failure: a
+ * healthy account whose 签到 got an HTTP 500 keeps its message until the user
+ * retries or the situation changes. So this clears ONLY on positive evidence the
+ * reason is gone:
+ *
+ *   - the account is now confirmed signed in today (`confirmedToday`), or
+ *   - its credential recovered this pass — `credentialDead` flipped true → false.
+ *
+ * It deliberately does NOT clear on `!credentialDead` alone: that would erase a
+ * genuine failure the moment the next render saw a healthy row. Returns the SAME
+ * map reference when nothing changed, so a React setter with it is a no-op.
+ */
+export interface CheckinFailurePruneInput {
+  failed: ReadonlyMap<string, string>
+  /** `credentialDead` from the previous account snapshot, by id. */
+  wasDead: ReadonlyMap<string, boolean>
+  /** `credentialDead` now, by id. */
+  isDead: ReadonlyMap<string, boolean>
+  /** Account ids whose check-in is confirmed for today. */
+  confirmedToday: ReadonlySet<string>
+}
+
+export function pruneCheckinFailures(input: CheckinFailurePruneInput): ReadonlyMap<string, string> {
+  const { failed, wasDead, isDead, confirmedToday } = input
+  let next: Map<string, string> | undefined
+  for (const id of failed.keys()) {
+    const recovered = wasDead.get(id) === true && isDead.get(id) !== true
+    if (!confirmedToday.has(id) && !recovered) continue
+    next ??= new Map(failed)
+    next.delete(id)
+  }
+  return next ?? failed
+}
+
+/**
  * The account a pack-managed channel will reach for next.
  *
  * The pack has no preferred-account field: each vendor's account array IS the

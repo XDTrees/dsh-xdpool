@@ -81,6 +81,7 @@ import {
   firstChoiceAccountId,
   localDateKey,
   mergeCreditStatuses,
+  pruneCheckinFailures,
   relativeAge,
   supportsCreditStatus,
   summarizePoolCredits,
@@ -2475,6 +2476,31 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
     if (poolSnapshot?.entries === previous) poolSnapshot = { ...poolSnapshot, entries: current }
     renderEntries(current)
   }, [])
+  /**
+   * 上一次渲染时每个账号的 `credentialDead` 快照。
+   *
+   * 签到失败红字（`checkinFailed`）只在两种正向证据下清除：账号今天已签，或
+   * 它的凭据从「已失效」恢复为可用（`credentialDead` true → false）。快照就是
+   * 用来发现这个边沿的 —— 不能直接按 `!credentialDead` 清，否则健康账号一次
+   * 普通签到（真实 HTTP 500 / 网络报错）会在下一帧被抹掉。
+   */
+  const prevCredentialDeadRef = useRef<ReadonlyMap<string, boolean>>(new Map())
+  useEffect(() => {
+    const isDead = new Map<string, boolean>()
+    for (const entry of entries) {
+      for (const account of entry.accounts ?? []) {
+        isDead.set(account.id, (account as { credentialDead?: boolean }).credentialDead === true)
+      }
+    }
+    const today = localDateKey()
+    const confirmedToday = new Set<string>()
+    for (const [id, day] of checkinConfirmed) {
+      if (day === today) confirmedToday.add(id)
+    }
+    const wasDead = prevCredentialDeadRef.current
+    prevCredentialDeadRef.current = isDead
+    setCheckinFailed(previous => pruneCheckinFailures({ failed: previous, wasDead, isDead, confirmedToday }))
+  }, [entries, checkinConfirmed])
   const mountedRef = useRef(true)
   /**
    * Which load is current.
@@ -4498,14 +4524,16 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           <span className="ic-picker-title">添加渠道</span>
           <button type="button" className="ic-icon-btn" aria-label="关闭" onClick={() => setAddOpen(false)}>×</button>
         </div>
-        <input
-          className="ic-picker-search"
-          type="search"
-          placeholder="搜索渠道"
-          aria-label="搜索渠道"
-          value={addQuery}
-          onChange={event => setAddQuery(event.target.value)}
-        />
+        <div className="ic-picker-search-wrap">
+          <input
+            className="ic-picker-search"
+            type="search"
+            placeholder="搜索渠道"
+            aria-label="搜索渠道"
+            value={addQuery}
+            onChange={event => setAddQuery(event.target.value)}
+          />
+        </div>
         <div className="ic-picker-list">
           {addCandidates.length === 0
             ? <p className="ic-picker-empty">{unbound.length === 0 ? '所有渠道都已登录。' : '没有匹配的渠道。'}</p>
@@ -4585,6 +4613,24 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           onExit={() => { setLoginChannelId(undefined) }}
           onSignedIn={() => {
             invalidateProviderStatusCache()
+            /*
+              重新登录成功是「凭据恢复」的明确信号：这家渠道名下旧的签到失败红字
+              已经过时。账号 id 在重登前后不变（`uin`/`uid` 经身份哈希），所以按
+              当前这家渠道的账号 id 清掉，再回读把最新的账号态拉回来。
+            */
+            const signedChannelId = loginEntry.channel.id
+            const signedIds = new Set(
+              (entriesRef.current.find(entry => entry.channel.id === signedChannelId)?.accounts ?? [])
+                .map(account => account.id),
+            )
+            if (signedIds.size > 0) {
+              setCheckinFailed(previous => {
+                if (![...previous.keys()].some(id => signedIds.has(id))) return previous
+                const next = new Map(previous)
+                for (const id of [...next.keys()]) if (signedIds.has(id)) next.delete(id)
+                return next
+              })
+            }
             void load()
             setNotice(`${loginEntry.channel.name} 已接入`)
           }}
