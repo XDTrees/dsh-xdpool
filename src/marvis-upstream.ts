@@ -29,7 +29,7 @@ import { failureMessage } from './error-body.ts'
 import { MarvisRefreshExpiredError, refreshMarvisAccount } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
 import { sanitizeToolSchemas } from './tool-schema.ts'
-import { modelLabelForLog, redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
+import { modelLabelForLog, reasonCodeForLog, redactForLog, startVerboseRequest, summarizeErrorBody, writeVerboseEntry } from './verbose-log.ts'
 
 /** Optional listener invoked whenever a live Marvis wallet read succeeds. */
 let marvisWalletObserver: ((openid: string, wallet: MarvisWallet) => void) | undefined
@@ -1495,6 +1495,14 @@ export async function marvisChat(input: {
     contentType?: string | null | undefined
     errorText?: string | undefined
     ttftMs?: number | undefined
+    /** 上游 SSE 报回来的真实模型名；仅作标签落盘，绝不替代 `model`（槽位名）。 */
+    servedModel?: string | undefined
+    /** 上游自己的 `finish_reason` 原词（stop / length / tool_calls …）。 */
+    finishReason?: string | undefined
+    /** 本次回复正文字符数：只记长度，正文永远不落盘。 */
+    replyTextChars?: number | undefined
+    /** 本次思考内容字符数：只记长度，思考内容永远不落盘。 */
+    replyReasoningChars?: number | undefined
   }): void => {
     if (vctx === undefined || plyLsfRawByZone === undefined || skipStats === undefined) return
     try {
@@ -1520,6 +1528,10 @@ export async function marvisChat(input: {
         toolsCount: diag.toolsCount,
         stream: true,
         bodyChars: lastBodyChars,
+        ...(outcome.servedModel === undefined ? {} : { servedModel: modelLabelForLog(outcome.servedModel) }),
+        ...(outcome.finishReason === undefined ? {} : { finishReason: reasonCodeForLog(outcome.finishReason) }),
+        ...(outcome.replyTextChars === undefined ? {} : { replyTextChars: Math.max(0, Math.round(outcome.replyTextChars)) }),
+        ...(outcome.replyReasoningChars === undefined ? {} : { replyReasoningChars: Math.max(0, Math.round(outcome.replyReasoningChars)) }),
         roleConvertedCount: diag.roleConversions,
         plyLsfHitCount: diag.filterBreaks,
         plyLsfHitsByZone,
@@ -1725,7 +1737,16 @@ export async function marvisChat(input: {
 
   try {
     const result = await runTurn(response)
-    emitMarvisLog({ ok: true, status: response.status, businessCode: 0, contentType: response.headers.get('content-type') })
+    emitMarvisLog({
+      ok: true,
+      status: response.status,
+      businessCode: 0,
+      contentType: response.headers.get('content-type'),
+      ...(result.servedModel === undefined ? {} : { servedModel: result.servedModel }),
+      ...(result.finishReason === undefined ? {} : { finishReason: result.finishReason }),
+      replyTextChars: result.text.length,
+      replyReasoningChars: result.reasoning.length,
+    })
     return result
   } catch (error: unknown) {
     if (error instanceof MarvisStreamError) {

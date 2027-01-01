@@ -672,6 +672,11 @@ describe('Marvis verbose outbound trace with ply/lsf zone and skip diagnostics',
     expect(e['contentType']).toContain('text/event-stream')
     expect(e['elapsedMs'] as number).toBeGreaterThanOrEqual(e['ttftMs'] as number)
     expect(e['error']).toBeUndefined()
+    // New observability fields: upstream finish word + reply lengths (this fixture has no model).
+    expect(e['finishReason']).toBe('stop')
+    expect(e['replyTextChars']).toBe(2)
+    expect(e['replyReasoningChars']).toBe(0)
+    expect(e['servedModel']).toBeUndefined()
 
     const rawZones = e['plyLsfRawByZone'] as Record<string, unknown>
     expect(Object.keys(rawZones).sort()).toEqual(['assistant', 'system', 'tool', 'tools', 'user'])
