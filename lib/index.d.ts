@@ -3448,6 +3448,17 @@ interface PoolWebAutomationJob {
 }
 /** How one item of an automation run ended. */
 type PoolWebAutomationItemStatus = 'claimed' | 'already' | 'skipped' | 'failed';
+/**
+ * The jobs a manual automation run may name.
+ *
+ * Mirrors `AUTOMATION_JOB_KINDS` in `scheduler.ts`; the card needs the list to
+ * draw one row per job, and the scheduler module cannot be imported by the
+ * browser bundle (it pulls the pool and the upstream clients). A test asserts
+ * the two lists stay identical.
+ */
+declare const POOL_AUTOMATION_JOB_KINDS: readonly ['checkin', 'report', 'tasks', 'streak', 'travel', 'compensation'];
+/** One runnable automation job. */
+type PoolWebAutomationJobKind = typeof POOL_AUTOMATION_JOB_KINDS[number];
 /** One item an automation job considered, with what happened to it. */
 interface PoolWebAutomationItem {
   /** The task board's own title, or a short label for a non-task step. */
@@ -3478,6 +3489,10 @@ interface PoolWebAutomation {
   streakHours: readonly number[];
   travelHours: readonly number[];
   compensationHours: readonly number[];
+  /** Per-job switches (jobs listed here are skipped); absent/empty means all enabled. */
+  disabledTasks?: readonly PoolWebAutomationJobKind[];
+  /** Skip the `reviveBenched` fetchCredits probe before a job. Absent reads as false. */
+  skipReviveBenched?: boolean;
   jobs: {
     checkin: PoolWebAutomationJob;
     report: PoolWebAutomationJob;
@@ -5085,6 +5100,10 @@ interface AutomationOptions {
   travelHours?: readonly number[];
   /** Hour list for the outage-compensation claim. */
   compensationHours?: readonly number[];
+  /** Per-job disabled switches; absent or [] means all six jobs are allowed to run. */
+  disabledTasks?: readonly string[];
+  /** Skip the `reviveBenched` fetchCredits probe at the start of a job. Default false. */
+  skipReviveBenched?: boolean;
   /** Per-account serial delay, in milliseconds. */
   accountDelayMs?: number;
   /** Override the gap between expert chains, in milliseconds (tests use 0). */
@@ -5269,6 +5288,8 @@ interface AutomationStatus {
   streakHours: readonly number[];
   travelHours: readonly number[];
   compensationHours: readonly number[];
+  disabledTasks?: readonly PoolWebAutomationJobKind[];
+  skipReviveBenched?: boolean;
   jobs: {
     checkin: AutomationJobState;
     report: AutomationJobState;
@@ -5341,6 +5362,8 @@ export declare class WorkBuddyScheduler {
   private streakHours;
   private travelHours;
   private compensationHours;
+  private disabledTasks;
+  private skipReviveBenched;
   private timer;
   private running;
   /** Guards against a slow run overlapping the next tick. */
@@ -5408,6 +5431,7 @@ export declare class WorkBuddyScheduler {
    */
   applyEarningsLedger(ledger: AutomationLedger): void;
   applyConfig(options: AutomationOptions): void;
+  private isJobDisabled;
   /** Hours for one job, used by the loop and the status document. */
   private hoursOf;
   /** Start the loop. Idempotent. */
@@ -6009,7 +6033,10 @@ interface PoolStatusRouteOptions {
    * Absent when the host did not wire it: the route then answers 503 instead of
    * pretending the toggle landed.
    */
-  setAutomationEnabled?: (enabled: boolean, hours?: Partial<Record<AutomationHourKey, readonly number[]>>) => Promise<AutomationStatus> | AutomationStatus;
+  setAutomationEnabled?: (enabled: boolean, hours?: Partial<Record<AutomationHourKey, readonly number[]>>, extra?: {
+    disabledTasks?: readonly PoolWebAutomationJobKind[];
+    skipReviveBenched?: boolean;
+  }) => Promise<AutomationStatus> | AutomationStatus;
   /**
    * The accounts currently ignored, for the card's "ignored" list.
    *
@@ -6455,6 +6482,10 @@ export interface AutomationConfig {
   compensationHours?: number[];
   /** How long an account rests after its credits run out, in milliseconds. */
   exhaustCooldownMs?: number;
+  /** Jobs explicitly disabled by the user; absent/empty keeps all six enabled. */
+  disabledTasks?: string[];
+  /** Skip the benched-cooldown probe at job start; absent reads as false. */
+  skipReviveBenched?: boolean;
 }
 /** Upper bound the card offers as the "default" context window, in tokens. */
 export declare const DEFAULT_CONTEXT_BUDGET = 200000;
