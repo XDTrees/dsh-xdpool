@@ -27,8 +27,28 @@ const result = { apiBase: null, phoneCipherSecret: null, qrUrls: [], pageOk: fal
 
 const originalEncode = TextEncoder.prototype.encode
 TextEncoder.prototype.encode = function (input) {
-  if (typeof input === 'string' && input.includes('/login/mp')) result.qrUrls.push(input)
+  if (typeof input === 'string' && input.startsWith('https://xiaohuanxiong.com/login/mp')) result.qrUrls.push(input)
   return originalEncode.call(this, input)
+}
+
+const originalFetch = globalThis.fetch
+globalThis.fetch = async function (input, init) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input && input.url
+  if (typeof url === 'string' && url.includes('/api/iam/v1/auth/mp/qrcode')) {
+    return new Response(JSON.stringify({
+      code: 'OK',
+      message: 'success',
+      request_id: 'req-test',
+      data: {
+        qrcode_code: 'qr-test-123',
+        scan_path: '/login/mp',
+        expires_in: 300,
+        poll_interval: 2,
+        status: 'pending',
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  return originalFetch.call(this, input, init)
 }
 
 const noop = () => {}
@@ -92,7 +112,9 @@ try {
   try {
     const response = await fetch(flow.loginUrl)
     const html = await response.text()
-    result.pageOk = response.status === 200 && html.includes('id="qrBox"') && html.includes('<svg')
+    result.pageOk = response.status === 200
+      && html.includes('id="qrBox"') && html.includes('<svg')
+      && html.includes('id="tabBrowser"') && html.includes('id="doAuthorize"')
   } finally {
     flow.result.catch(() => {})
     await flow.close()
@@ -142,7 +164,7 @@ describe('Raccoon 构建产物初始化顺序回归', () => {
       expect(parsed.qrUrls.length).toBeGreaterThan(0)
       for (const url of parsed.qrUrls) {
         expect(url).not.toContain('undefined')
-        expect(url).toMatch(/^https:\/\/xiaohuanxiong\.com\/login\/mp\?code=[0-9a-f]{32}&appname=/u)
+        expect(url).toMatch(/^https:\/\/xiaohuanxiong\.com\/login\/mp\?code=qr-test-123&appname=.*&source=platform$/u)
       }
     } finally {
       rmSync(homeDir, { recursive: true, force: true })

@@ -37965,7 +37965,7 @@ async function createGlue() {
     }
     return cachedView;
   };
-  const readString8 = (ptr, len) => decoder2.decode(heap().subarray(ptr >>> 0, (ptr >>> 0) + len));
+  const readString9 = (ptr, len) => decoder2.decode(heap().subarray(ptr >>> 0, (ptr >>> 0) + len));
   const objects = new Array(1024).fill(void 0);
   objects.push(void 0, null, true, false);
   let firstFree = objects.length;
@@ -38004,7 +38004,7 @@ async function createGlue() {
       len = v.getInt32(stack + 4, true);
       const isError = v.getInt32(stack + 12, true);
       if (isError) throw takeObject(v.getInt32(stack + 8, true));
-      return readString8(ptr, len);
+      return readString9(ptr, len);
     } finally {
       exports.__wbindgen_add_to_stack_pointer(16);
       if (ptr) exports.__wbindgen_export4(ptr, len, 1);
@@ -38034,7 +38034,7 @@ async function createGlue() {
     __wbindgen_object_drop_ref: (a) => takeObject(a),
     __wbindgen_object_clone_ref: (a) => pushObject(heapObject(a)),
     __wbindgen_cast_0000000000000001: (a, e) => pushObject(heap().subarray(a >>> 0, (a >>> 0) + e)),
-    __wbindgen_cast_0000000000000002: (a, e) => pushObject(readString8(a, e)),
+    __wbindgen_cast_0000000000000002: (a, e) => pushObject(readString9(a, e)),
     __wbg_set_08463b1df38a7e29: (a, e, t) => pushObject(heapObject(a).set(heapObject(e), heapObject(t))),
     // ⚠️ 这两个签名**方向相反**：一个写 wasm 内存，一个调 JS 对象。
     // 写反会得到 Rust panic `unreachable`。
@@ -38072,9 +38072,9 @@ async function createGlue() {
     __wbg_static_accessor_SELF_24f78b6d23f286ea: () => globalThis.self === void 0 ? 0 : pushObject(globalThis.self),
     __wbg_static_accessor_WINDOW_59fd959c540fe405: () => globalThis.window === void 0 ? 0 : pushObject(globalThis.window),
     __wbg___wbindgen_throw_81fc77679af83bc6: (p, l) => {
-      throw new Error(readString8(p, l));
+      throw new Error(readString9(p, l));
     },
-    __wbg_Error_2e59b1b37a9a34c3: (p, l) => pushObject(new Error(readString8(p, l))),
+    __wbg_Error_2e59b1b37a9a34c3: (p, l) => pushObject(new Error(readString9(p, l))),
     __wbg___wbindgen_is_object_40c5a80572e8f9d3: (id) => {
       const v = heapObject(id);
       return typeof v === "object" && v !== null;
@@ -38089,7 +38089,7 @@ async function createGlue() {
     exports,
     heap,
     view,
-    readString: readString8,
+    readString: readString9,
     writeString,
     lastLength: () => lastLength,
     heapObject,
@@ -44904,7 +44904,14 @@ var RACCOON = {
 // vendor/channel-pack/src/raccoon.ts
 var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
 var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
+var RACCOON_IAM_PREFIX = "/api/iam/v1";
+var RACCOON_IAM_QR_CREATE_PATH = "/auth/mp/qrcode";
+var RACCOON_IAM_QR_LOGIN_PATH = "/auth/mp/qrcode/login";
+var RACCOON_IAM_OK_CODE = "OK";
+var RACCOON_IAM_QR_INVALID_CODE = "AUTH_QRCODE_INVALID";
+var RACCOON_IAM_QR_EXPIRED_CODE = "AUTH_QRCODE_EXPIRED";
 var RACCOON_REQUEST_TIMEOUT_MS = 6e4;
+var RACCOON_QR_POLL_INTERVAL_MS = 2e3;
 var RACCOON_LOGIN_TIMEOUT_MS = 5 * 60 * 1e3;
 var RACCOON_QR_STATUS = {
   pending: "pending",
@@ -44937,6 +44944,35 @@ function raccoonCredentialExpiresAtMs(credential) {
 function isRaccoonExpired(credential) {
   const expiresAt = raccoonCredentialExpiresAtMs(credential);
   return expiresAt !== void 0 && expiresAt <= Date.now();
+}
+function decodeJwtIatMs(token) {
+  if (typeof token !== "string" || token.length === 0) return void 0;
+  const parts = token.split(".");
+  if (parts.length < 2) return void 0;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8"));
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return void 0;
+    const iat = payload.iat;
+    if (typeof iat !== "number" || !Number.isFinite(iat) || iat <= 0) return void 0;
+    return iat * 1e3;
+  } catch {
+    return void 0;
+  }
+}
+var RACCOON_REFRESH_LEAD_RATIO = 0.2;
+var RACCOON_MIN_REFRESH_LEAD_MS = 30 * 6e4;
+var RACCOON_MAX_REFRESH_LEAD_MS = 7 * 24 * 60 * 6e4;
+function shouldRefreshRaccoon(credential, now = Date.now()) {
+  const expiresAt = raccoonCredentialExpiresAtMs(credential);
+  if (expiresAt === void 0) return false;
+  const issuedAt = decodeJwtIatMs(credential.access_token);
+  const lifetime = issuedAt !== void 0 && expiresAt > issuedAt ? expiresAt - issuedAt : void 0;
+  if (lifetime === void 0) return now >= expiresAt;
+  const leadMs = Math.min(
+    RACCOON_MAX_REFRESH_LEAD_MS,
+    Math.max(RACCOON_MIN_REFRESH_LEAD_MS, lifetime * RACCOON_REFRESH_LEAD_RATIO)
+  );
+  return now >= expiresAt - leadMs;
 }
 function isRaccoonRefreshable(credential) {
   return typeof credential.refresh_token === "string" && credential.refresh_token.trim().length > 0;
@@ -45030,6 +45066,369 @@ function throwIfRaccoonRestricted(payload, status) {
       "ACCOUNT_RESTRICTED",
       status === void 0 ? {} : { status }
     );
+  }
+}
+
+// vendor/channel-pack/src/raccoon-authorize.ts
+import { randomBytes as randomBytes7, timingSafeEqual } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createServer as createServer2 } from "node:http";
+var RACCOON_AUTHORIZE_PATH = "/authorize";
+var RACCOON_LOOPBACK_CALLBACK_PATH = "/auth/callback";
+var RACCOON_AUTH_APPNAME = "\u529E\u516C\u5C0F\u6D63\u718A\u5BA2\u6237\u7AEF";
+var RACCOON_AUTHORIZATION_CODE_NOT_FOUND = 200035;
+var RACCOON_AUTHORIZE_TIMEOUT_MS = 5 * 60 * 1e3;
+var RACCOON_IAM_ISSUER = `${new URL(RACCOON_API_BASE).host}/iam`;
+var RACCOON_LOOPBACK_REDIRECT_RE = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}\/auth\/callback$/;
+var RACCOON_CALLBACK_URL_MAX_LENGTH = 4096;
+var RACCOON_SOCKET_TIMEOUT_MS = 2e4;
+var RACCOON_AUTHORIZE_PARAM_NAMES = Object.freeze([
+  "login_source",
+  "appname",
+  "state",
+  "redirect",
+  "ide",
+  "org",
+  "lang",
+  "desktop_callback"
+]);
+function readString3(value, fallback) {
+  return typeof value === "string" ? value : fallback;
+}
+function isRaccoonIamToken(token) {
+  if (typeof token !== "string" || token === "") return false;
+  const parts = token.split(".");
+  if (parts.length < 2) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8"));
+    if (typeof payload !== "object" || payload === null) return false;
+    const iss = payload.iss;
+    return typeof iss === "string" && iss.endsWith("/iam");
+  } catch {
+    return false;
+  }
+}
+function raccoonIamTokenIsValid(token, issuer = RACCOON_IAM_ISSUER) {
+  if (typeof token !== "string" || token === "") return false;
+  const parts = token.split(".");
+  if (parts.length < 2) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8"));
+    if (typeof payload !== "object" || payload === null) return false;
+    const claims = payload;
+    return claims.iss === issuer && typeof claims.sub === "string" && claims.sub.trim() !== "" && typeof claims.exp === "number" && Number.isFinite(claims.exp) && claims.exp > Date.now() / 1e3 && !Number.isNaN(new Date(claims.exp * 1e3).getTime());
+  } catch {
+    return false;
+  }
+}
+function buildRaccoonAuthorizeUrl({
+  port,
+  state,
+  appname = RACCOON_AUTH_APPNAME,
+  base = RACCOON_API_BASE
+}) {
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    throw new Error("authorize: \u56DE\u73AF\u7AEF\u53E3\u5FC5\u987B\u662F 1024..65535 \u7684\u6574\u6570");
+  }
+  const redirect = `http://127.0.0.1:${port}${RACCOON_LOOPBACK_CALLBACK_PATH}`;
+  if (!RACCOON_LOOPBACK_REDIRECT_RE.test(redirect)) {
+    throw new Error("authorize: \u56DE\u73AF\u5730\u5740\u5FC5\u987B\u662F http://127.0.0.1:<4~5 \u4F4D\u7AEF\u53E3>/auth/callback");
+  }
+  const expected = readString3(state, "");
+  if (!/^[a-f0-9]{64}$/.test(expected)) {
+    throw new Error("authorize: state \u5FC5\u987B\u662F 64 \u4F4D\u5C0F\u5199 hex");
+  }
+  const app = readString3(appname, "");
+  if (app === "" || app.length > 100) {
+    throw new Error("authorize: \u5E94\u7528\u540D\u5FC5\u987B\u662F 1..100 \u4E2A\u5B57\u7B26");
+  }
+  const origin = readString3(base, "") !== "" ? readString3(base, "") : RACCOON_API_BASE;
+  const url = new URL(origin);
+  if (url.protocol !== "https:") {
+    throw new Error("authorize: \u7F51\u5173 origin \u5FC5\u987B\u662F https");
+  }
+  url.pathname = RACCOON_AUTHORIZE_PATH;
+  url.search = "";
+  url.searchParams.set("login_source", "desktop");
+  url.searchParams.set("appname", app);
+  url.searchParams.set("desktop_callback", "loopback");
+  url.searchParams.set("redirect", redirect);
+  url.searchParams.set("state", expected);
+  for (const key of url.searchParams.keys()) {
+    if (!RACCOON_AUTHORIZE_PARAM_NAMES.includes(key)) {
+      throw new Error(`authorize: \u53C2\u6570\u540D ${key} \u4E0D\u5728\u5B98\u65B9\u9875\u9762\u7684\u767D\u540D\u5355\u91CC`);
+    }
+  }
+  return url.toString();
+}
+async function startRaccoonAuthorizeReceiver(options = {}) {
+  const state = options.state !== void 0 && options.state !== null ? readString3(options.state, "") : randomBytes7(32).toString("hex");
+  if (!/^[a-f0-9]{64}$/.test(state)) {
+    throw new Error("authorize: state \u5FC5\u987B\u662F 64 \u4F4D\u5C0F\u5199 hex");
+  }
+  const authorizationOrigin = readString3(options.authorizationOrigin, "") !== "" ? readString3(options.authorizationOrigin, "") : RACCOON_API_BASE;
+  const timeoutMs = typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : RACCOON_AUTHORIZE_TIMEOUT_MS;
+  let settled = false;
+  let consumed = false;
+  let server = null;
+  let timer = null;
+  let settleFn = null;
+  const finish = (value, hard = true) => {
+    settleFn?.(value, hard);
+  };
+  const result = new Promise((resolve2) => {
+    settleFn = (value, hard = true) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (server !== null) {
+        if (hard) server.closeAllConnections?.();
+        server.close();
+      }
+      resolve2(value);
+    };
+  });
+  const request2 = (req, res) => {
+    const authority = `127.0.0.1:${portOf()}`;
+    const answer = (status, body) => {
+      res.writeHead(status, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+        // ⚠️ `Connection: close`（官方接收端同款）：这个端口是「等着收凭据」的
+        //   一次性口子 ⇒ **每个请求都必须自己断开**。否则 keep-alive 的连接
+        //   会**累积**在本机上，而 `maxConnections = 8`（见下）⇒ 第 9 个
+        //   正常请求会被**拒**（连接被关）—— 那是一个「真回调进不来」的
+        //   可用性缺陷，与安全无关。
+        Connection: "close"
+      });
+      res.end(body);
+    };
+    if (settled || consumed) {
+      answer(409, "used");
+      return;
+    }
+    let reason = "";
+    let code = null;
+    try {
+      const raw = typeof req.url === "string" ? req.url : "/";
+      if (req.method !== "GET") {
+        reason = "method";
+      } else if (req.headers.host !== authority) {
+        reason = "host";
+      } else if (req.socket.remoteAddress !== "127.0.0.1") {
+        reason = "source";
+      } else if (typeof req.headers.origin === "string" && req.headers.origin !== authorizationOrigin) {
+        reason = "origin";
+      } else if (typeof req.headers["sec-fetch-dest"] === "string" && req.headers["sec-fetch-dest"] !== "document") {
+        reason = "fetch-dest";
+      } else if (raw.length > RACCOON_CALLBACK_URL_MAX_LENGTH) {
+        reason = "length";
+      } else {
+        const url = new URL(raw, `http://${authority}`);
+        if (url.origin !== `http://${authority}` || url.pathname !== RACCOON_LOOPBACK_CALLBACK_PATH || url.hash !== "") {
+          reason = "path";
+        } else {
+          const keys = [...url.searchParams.keys()];
+          if (keys.some((key) => !(key === "code" || key === "state")) || url.searchParams.getAll("state").length !== 1 || url.searchParams.getAll("code").length !== 1) {
+            reason = "keys";
+          } else {
+            const receivedState = url.searchParams.get("state") ?? "";
+            const receivedCode = (url.searchParams.get("code") ?? "").trim();
+            const stateOk = /^[a-f0-9]{64}$/.test(receivedState) && timingSafeEqual(Buffer.from(receivedState), Buffer.from(state));
+            const codeOk = receivedCode !== "" && receivedCode.length <= 4096 && !/[\x00-\x1f\x7f]/.test(receivedCode);
+            if (!stateOk) {
+              reason = "state";
+            } else if (!codeOk) {
+              reason = "code";
+            } else {
+              code = receivedCode;
+            }
+          }
+        }
+      }
+    } catch {
+      reason = "url";
+    }
+    if (code === null) {
+      answer(400, `rejected: ${reason === "" ? "callback" : reason}`);
+      return;
+    }
+    consumed = true;
+    answer(200, "authorized");
+    finish({ ok: true, code }, false);
+  };
+  let assignedPort = 0;
+  const portOf = () => assignedPort;
+  timer = setTimeout(() => finish({ ok: false, reason: "timeout" }), timeoutMs);
+  timer.unref?.();
+  server = createServer2({ maxHeaderSize: 8192 }, request2);
+  server.on("error", () => finish({ ok: false, reason: "failed" }));
+  const socketTimeoutMs = typeof options.socketTimeoutMs === "number" && Number.isFinite(options.socketTimeoutMs) && options.socketTimeoutMs > 0 ? options.socketTimeoutMs : RACCOON_SOCKET_TIMEOUT_MS;
+  server.maxConnections = 8;
+  server.headersTimeout = 5e3;
+  server.requestTimeout = 1e4;
+  server.setTimeout(socketTimeoutMs, (socket) => socket.destroy());
+  const requestedPort = typeof options.port === "number" && Number.isInteger(options.port) && options.port > 0 ? options.port : 0;
+  if (requestedPort !== 0 && (requestedPort < 1024 || requestedPort > 65535)) {
+    throw new Error("authorize: \u8BF7\u6C42\u7684\u7AEF\u53E3\u5FC5\u987B\u662F 0\uFF08\u968F\u673A\uFF09\u6216 1024..65535");
+  }
+  await new Promise((resolve2, reject) => {
+    const onError = (error) => {
+      server?.removeListener("error", onError);
+      reject(error);
+    };
+    server?.once("error", onError);
+    server?.listen(requestedPort, "127.0.0.1", () => {
+      server?.removeListener("error", onError);
+      const address = server?.address() ?? null;
+      if (address === null || typeof address === "string") {
+        reject(new Error("authorize: \u56DE\u73AF\u7AEF\u53E3\u6CA1\u6709\u7ED1\u4E0A"));
+        return;
+      }
+      assignedPort = address.port;
+      resolve2();
+    });
+  }).catch(() => {
+  });
+  const portUsable = assignedPort >= 1024 && assignedPort <= 65535;
+  if (!portUsable && assignedPort > 0) finish({ ok: false, reason: "failed" });
+  const redirect = `http://127.0.0.1:${assignedPort}${RACCOON_LOOPBACK_CALLBACK_PATH}`;
+  let authorizeUrl = "";
+  if (portUsable) {
+    try {
+      authorizeUrl = buildRaccoonAuthorizeUrl({
+        port: assignedPort,
+        state,
+        appname: options.appname,
+        base: options.base
+      });
+    } catch {
+      finish({ ok: false, reason: "failed" });
+    }
+  }
+  return {
+    state,
+    port: assignedPort,
+    redirect,
+    authorizeUrl,
+    result,
+    cancel: () => finish({ ok: false, reason: "closed" })
+  };
+}
+function openRaccoonAuthorizePage(url) {
+  try {
+    if (process.platform === "win32") {
+      execFile("rundll32.exe", ["url.dll,FileProtocolHandler", url], () => {
+      });
+      return;
+    }
+    const cmd = process.platform === "darwin" ? "open" : "xdg-open";
+    execFile(cmd, [url], () => {
+    });
+  } catch {
+  }
+}
+async function exchangeRaccoonAuthorizationCode(code, options = {}) {
+  const token = readString3(code, "").trim();
+  if (token === "") return { ok: false, reason: "invalid_response" };
+  const product = options.product ?? RACCOON;
+  const authApiBase = readString3(options.authApiBase, "") !== "" ? readString3(options.authApiBase, "") : `${product.apiBase}${product.authApiPrefix}`;
+  const iamIssuer = readString3(options.iamIssuer, "") !== "" ? readString3(options.iamIssuer, "") : RACCOON_IAM_ISSUER;
+  const effective = options.fetcher ?? globalThis.fetch;
+  let response;
+  try {
+    response = await effective(`${authApiBase}/login_with_authorization_code`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ authorization_code: token }),
+      // ⚠️ **无条件**挂截止时间，不要按「fetcher 是不是注入的」分支：生产的调用点
+      //   恒传 fetcher（`runAuthorizeRound(state, product, deps.fetcher, …)`，而
+      //   `deps.fetcher = options.fetcher ?? fetch`）⇒ 拿 `options.fetcher === undefined`
+      //   当判据会让**生产路径永远没有 signal**，上游把连接挂住时只能白等接收端的
+      //   5 分钟超时（实测：注入 fetcher 时 `signalPresent === false`）。
+      //   自己管 abort 的调用方用 `options.signal` 覆盖。
+      signal: options.signal ?? AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
+    });
+  } catch {
+    return { ok: false, reason: "network" };
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    return { ok: false, reason: "invalid_response" };
+  }
+  const envelope = payload !== null && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+  const envelopeCode = typeof envelope.code === "number" ? envelope.code : response.status >= 400 ? response.status : 0;
+  if (response.status === 401) return { ok: false, reason: "session_dead" };
+  if (envelopeCode === RACCOON_AUTHORIZATION_CODE_NOT_FOUND) {
+    return { ok: false, reason: "code_not_found" };
+  }
+  if (!response.ok || envelopeCode !== 0) return { ok: false, reason: "server_error" };
+  const data = envelope.data !== null && typeof envelope.data === "object" && !Array.isArray(envelope.data) ? envelope.data : {};
+  const accessToken = readString3(data.access_token, "");
+  if (accessToken.trim() === "") return { ok: false, reason: "invalid_response" };
+  const iam = isRaccoonIamToken(accessToken);
+  if (iam && !raccoonIamTokenIsValid(accessToken, iamIssuer)) {
+    return { ok: false, reason: "token_invalid" };
+  }
+  const refreshToken2 = readString3(data.refresh_token, "");
+  if (!iam && refreshToken2.trim() === "") {
+    return { ok: false, reason: "refresh_missing" };
+  }
+  const expMs = decodeJwtExpMs(accessToken);
+  const officeIdentity = readString3(data.office_identity, "");
+  return {
+    ok: true,
+    credential: {
+      access_token: accessToken,
+      refresh_token: refreshToken2,
+      ...expMs !== void 0 ? { expires_at: String(expMs) } : {},
+      ...officeIdentity.length > 0 ? { office_identity: officeIdentity } : {}
+    }
+  };
+}
+
+// vendor/channel-pack/src/raccoon-iam-confirm.ts
+var confirmedTokens = /* @__PURE__ */ new Set();
+async function ensureRaccoonSessionConfirmed(product, credential, fetcher, signal) {
+  const token = credential.access_token;
+  if (typeof token !== "string" || token.length === 0) return false;
+  if (!isRaccoonIamToken(token)) return true;
+  if (confirmedTokens.has(token)) return true;
+  const url = `${product.apiBase}${product.authApiPrefix}/iam/confirm`;
+  try {
+    const response = await fetcher(url, {
+      method: "POST",
+      /**
+       * ★★★ **必须有超时**（2026-11-23，正向审计④）。
+       *
+       * 第一版没有 `signal` ⇒ 这条**前置握手**能无限挂住：而它挂在
+       * `credits.requestJson` / `auth.fetchModels` / `adapter.stream` 的**前面**
+       * ⇒ 上游卡住时**整条对话**都进不去，且用户点「停止」**不生效**
+       *（`options.signal` 到不了这一层）。
+       *
+       * ⚠️ 用 `RACCOON_REQUEST_TIMEOUT_MS` —— 与 credits 那条腿**同一个常量**
+       *（本仓红线：同义判据不各写一套）。
+       */
+      signal: signal === void 0 ? AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS) : AbortSignal.any([signal, AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)]),
+      headers: raccoonHeaders(credential, product),
+      // ⚠️ 官方是 `JSON.stringify(context)`，常规场景为空对象 ⇒ 逐字发 `{}`。
+      body: "{}"
+    });
+    if (!response.ok) return false;
+    const payload = await response.json();
+    if (payload === null || typeof payload !== "object") return false;
+    if (payload.code !== 0) return false;
+    confirmedTokens.add(token);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError" && signal?.aborted === true) {
+      throw error;
+    }
+    return false;
   }
 }
 
@@ -45203,6 +45602,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
     if (credential === void 0 || credential.access_token.length === 0) {
       throw new LlmError14("raccoon: no usable credential; log in first", "MISSING_CREDENTIAL");
     }
+    await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl, options.signal);
     const messages = serializeMessages4(options.messages, imageUrls);
     const wireMessages = options.system !== void 0 && options.system.length > 0 ? [{ role: "system", content: options.system }, ...messages] : messages;
     const thinking = raccoonThinkingExtraBody(options.reasoningEffort);
@@ -45266,6 +45666,7 @@ var RaccoonAdapter = class extends LlmAdapter8 {
         throw new LlmError14("raccoon: credential expired and refresh failed", "AUTH", { status: response.status });
       }
       credential = refreshed;
+      await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl, options.signal);
       response = await send();
     }
     if (!response.ok) {
@@ -46619,7 +47020,7 @@ import { Service as Service3 } from "@deepseek-ai/cordis";
 import { credentialRef as credentialRef4 } from "@deepseek-ai/dsh-credentials";
 
 // vendor/channel-pack/src/lobsterai-oauth.ts
-import { createServer as createServer2 } from "node:http";
+import { createServer as createServer3 } from "node:http";
 import { randomUUID as randomUUID3 } from "node:crypto";
 function createLobsteraiLoginSession(nowMs = Date.now()) {
   return { uuid: randomUUID3(), firstKeyfrom: String(nowMs) };
@@ -46700,7 +47101,7 @@ async function startLobsteraiLoginFlow(options) {
   });
   result.catch(() => {
   });
-  const server = createServer2((request2, response) => {
+  const server = createServer3((request2, response) => {
     const url = new URL(request2.url ?? "/", `http://127.0.0.1:${request2.socket.localPort}`);
     if (!url.pathname.startsWith(LOBSTERAI_CALLBACK_PATH)) {
       response.writeHead(404).end("Not found");
@@ -47767,7 +48168,7 @@ import { Service as Service5 } from "@deepseek-ai/cordis";
 import { credentialRef as credentialRef6 } from "@deepseek-ai/dsh-credentials";
 
 // vendor/channel-pack/src/trae-oauth.ts
-import { createServer as createServer3 } from "node:http";
+import { createServer as createServer4 } from "node:http";
 var TRAE_CALLBACK_PORT = 18080;
 function machineTraceId(machineId, deviceId) {
   const joined = machineId + deviceId;
@@ -48019,7 +48420,7 @@ async function startTraeLoginFlow(options) {
   const machineId = generateMachineId();
   const deviceId = generateDeviceId();
   const preferredPort = options.callbackPort ?? TRAE_CALLBACK_PORT;
-  const server = createServer3();
+  const server = createServer4();
   let resultTimer;
   let rejectResult;
   let loginUrl = "";
@@ -48095,7 +48496,7 @@ async function startTraeLoginFlow(options) {
   };
 }
 async function startCallbackServer2(port = TRAE_CALLBACK_PORT, _consoleHost, timeoutMs = TRAE_LOGIN_TIMEOUT_MS) {
-  const server = createServer3();
+  const server = createServer4();
   let timer;
   let actualPort = port;
   const result = new Promise((resolve2, reject) => {
@@ -49477,7 +49878,7 @@ async function bindLoomySkip(rcode, product, fetcher = fetch) {
 }
 
 // vendor/channel-pack/src/loomy-wechat-login.ts
-import { createServer as createServer4 } from "node:http";
+import { createServer as createServer5 } from "node:http";
 import { randomUUID as randomUUID6 } from "node:crypto";
 
 // vendor/channel-pack/src/loomy-wechat.ts
@@ -49633,7 +50034,7 @@ async function startLoomyWechatLoginFlow(options) {
     rejectResult(error);
   };
   state.uuid = await fetchLoomyWechatUuid(randomUUID6(), fetcher);
-  const server = createServer4((request2, response) => {
+  const server = createServer5((request2, response) => {
     void handleRequest(request2, response, {
       state,
       product,
@@ -50544,6 +50945,7 @@ function readNumber2(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : void 0;
 }
 async function requestJson(url, credential, product, init, fetcher) {
+  await ensureRaccoonSessionConfirmed(product, credential, fetcher);
   try {
     const response = await fetcher(url, {
       method: init.method,
@@ -50662,7 +51064,6 @@ async function fetchRaccoonOnboardingStatus(product, credential, fetcher = fetch
 }
 
 // vendor/channel-pack/src/raccoon-oauth.ts
-import { randomBytes as randomBytes7 } from "node:crypto";
 function parseEnvelope2(payload, status) {
   const record = typeof payload === "object" && payload !== null && !Array.isArray(payload) ? payload : {};
   const code = typeof record.code === "number" ? record.code : status >= 400 ? status : 0;
@@ -50699,29 +51100,107 @@ async function postJson(url, body, fetcher, headers = {}) {
   throwIfRaccoonRestricted(parsed, response.status);
   return { envelope: parseEnvelope2(parsed, response.status), status: response.status };
 }
-function generateQrCode() {
-  return randomBytes7(16).toString("hex");
+function parseIamEnvelope(parsed, httpStatus) {
+  const record = typeof parsed === "object" && parsed !== null ? parsed : {};
+  const code = typeof record.code === "string" ? record.code : "";
+  const message2 = typeof record.message === "string" ? record.message : "";
+  const requestId = typeof record.request_id === "string" ? record.request_id : "";
+  const data = typeof record.data === "object" && record.data !== null ? record.data : void 0;
+  if (code.length === 0 && httpStatus >= 400) {
+    return { code: `HTTP_${httpStatus}`, message: message2, requestId, data };
+  }
+  return { code, message: message2, requestId, data };
 }
-function buildQrImageUrl(product, code) {
-  const params = new URLSearchParams({ code, appname: "\u5546\u6C64\u5C0F\u6D63\u718A\u5B98\u7F51" });
-  return `${product.apiBase}/login/mp?${params.toString()}`;
+async function postIamJson(url, body, fetcher) {
+  let response;
+  try {
+    response = await fetcher(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(RACCOON_REQUEST_TIMEOUT_MS)
+    });
+  } catch (error) {
+    throw new Error(
+      `raccoon: IAM \u8BF7\u6C42\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  let parsed;
+  try {
+    parsed = await response.json();
+  } catch {
+    parsed = void 0;
+  }
+  return { envelope: parseIamEnvelope(parsed, response.status), status: response.status };
+}
+async function createRaccoonQrTicket(product, fetcher = fetch) {
+  const { envelope, status: httpStatus } = await postIamJson(
+    `${product.apiBase}${RACCOON_IAM_PREFIX}${RACCOON_IAM_QR_CREATE_PATH}`,
+    {},
+    fetcher
+  );
+  if (envelope.code !== RACCOON_IAM_OK_CODE || envelope.data === void 0) {
+    const code = envelope.code.length > 0 ? envelope.code : `HTTP ${httpStatus}`;
+    const detail = envelope.message.length > 0 ? `\uFF1A${envelope.message}` : "";
+    throw new Error(`raccoon: \u7533\u8BF7\u626B\u7801\u4E8C\u7EF4\u7801\u5931\u8D25\uFF08${code}\uFF09${detail}`);
+  }
+  const rawCode = envelope.data.qrcode_code;
+  const rawScanPath = envelope.data.scan_path;
+  if (typeof rawCode !== "string" || rawCode.length === 0) {
+    throw new Error("raccoon: \u7533\u8BF7\u626B\u7801\u4E8C\u7EF4\u7801\u5931\u8D25\uFF08\u54CD\u5E94\u91CC\u6CA1\u6709 qrcode_code\uFF09");
+  }
+  if (typeof rawScanPath !== "string" || !rawScanPath.startsWith("/") || rawScanPath.startsWith("//")) {
+    throw new Error("raccoon: \u7533\u8BF7\u626B\u7801\u4E8C\u7EF4\u7801\u5931\u8D25\uFF08\u54CD\u5E94\u91CC\u6CA1\u6709\u53EF\u7528\u7684 scan_path\uFF09");
+  }
+  const rawExpiresIn = envelope.data.expires_in;
+  const rawPollInterval = envelope.data.poll_interval;
+  const expiresInSec = typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0 ? Math.min(rawExpiresIn, 3600) : 300;
+  const pollIntervalSec = typeof rawPollInterval === "number" && Number.isFinite(rawPollInterval) && rawPollInterval > 0 ? Math.min(rawPollInterval, 60) : RACCOON_QR_POLL_INTERVAL_MS / 1e3;
+  return {
+    code: rawCode,
+    scanPath: rawScanPath,
+    expiresInMs: Math.round(expiresInSec * 1e3),
+    // 官方前端把下界夹到 1 秒（`Math.max(1e3, …)`），照抄以免服务端给 0 时页面空转
+    pollIntervalMs: Math.max(1e3, Math.round(pollIntervalSec * 1e3))
+  };
+}
+function buildQrImageUrl(product, ticket) {
+  const url = new URL(ticket.scanPath, product.apiBase);
+  url.search = "";
+  url.searchParams.set("code", ticket.code);
+  url.searchParams.set("appname", "\u5546\u6C64\u5C0F\u6D63\u718A\u5B98\u7F51");
+  url.searchParams.set("source", "platform");
+  return url.href;
 }
 async function pollRaccoonQrLogin(product, code, fetcher = fetch) {
   let envelope;
+  let httpStatus;
   try {
-    const result = await postJson(
-      `${product.apiBase}${product.authApiPrefix}/login_with_qrcode_code`,
+    const result = await postIamJson(
+      `${product.apiBase}${RACCOON_IAM_PREFIX}${RACCOON_IAM_QR_LOGIN_PATH}`,
       { qrcode_code: code },
       fetcher
     );
     envelope = result.envelope;
-  } catch {
-    return { status: "pending" };
+    httpStatus = result.status;
+  } catch (error) {
+    return {
+      status: "error",
+      message: error instanceof Error ? error.message : String(error)
+    };
   }
-  if (envelope.code !== 0 || envelope.data === void 0) return { status: "pending" };
+  if (envelope.code === RACCOON_IAM_QR_INVALID_CODE || envelope.code === RACCOON_IAM_QR_EXPIRED_CODE || httpStatus === 401 || httpStatus === 410) {
+    return { status: "expired" };
+  }
+  if (envelope.code !== RACCOON_IAM_OK_CODE || envelope.data === void 0) {
+    const code2 = envelope.code.length > 0 ? envelope.code : `HTTP ${httpStatus}`;
+    const detail = envelope.message.length > 0 ? `\uFF1A${envelope.message}` : "";
+    return { status: "error", message: `\u626B\u7801\u72B6\u6001\u67E5\u8BE2\u5931\u8D25\uFF08${code2}\uFF09${detail}` };
+  }
   const raw = envelope.data.status;
   const status = typeof raw === "string" ? raw : "";
   const expiredAt = typeof envelope.data.expired_at === "string" ? envelope.data.expired_at : void 0;
+  if (status === RACCOON_QR_STATUS.pending) return { status: "pending" };
   if (status === RACCOON_QR_STATUS.canceled) return { status: "canceled" };
   if (status === RACCOON_QR_STATUS.logging) {
     return { status: "logging", ...expiredAt !== void 0 ? { expiredAt } : {} };
@@ -50729,7 +51208,7 @@ async function pollRaccoonQrLogin(product, code, fetcher = fetch) {
   if (status === RACCOON_QR_STATUS.success) {
     const accessToken = typeof envelope.data.access_token === "string" ? envelope.data.access_token : "";
     const refreshToken2 = typeof envelope.data.refresh_token === "string" ? envelope.data.refresh_token : "";
-    if (accessToken.length === 0) return { status: "pending" };
+    if (accessToken.length === 0) return { status: "error", message: "\u626B\u7801\u767B\u5F55\u54CD\u5E94\u7F3A\u5C11 access_token" };
     const expMs = decodeJwtExpMs(accessToken);
     return {
       status: "success",
@@ -50738,7 +51217,7 @@ async function pollRaccoonQrLogin(product, code, fetcher = fetch) {
       ...expMs !== void 0 ? { expiresAt: String(expMs) } : {}
     };
   }
-  return { status: "pending" };
+  return { status: "error", message: `\u626B\u7801\u72B6\u6001\u672A\u77E5\uFF08${status.length > 0 ? status : "\u7A7A"}\uFF09` };
 }
 async function sendRaccoonSmsCode(product, phone, captchaParam, fetcher = fetch) {
   const { envelope } = await postJson(
@@ -50811,6 +51290,7 @@ async function refreshRaccoonCredential(product, credential, fetcher = fetch) {
   };
 }
 async function fetchRaccoonUserInfo(product, credential, fetcher = fetch) {
+  await ensureRaccoonSessionConfirmed(product, credential, fetcher);
   try {
     const response = await fetcher(`${product.apiBase}${product.authApiPrefix}/user_info`, {
       method: "GET",
@@ -50837,7 +51317,7 @@ async function fetchRaccoonUserInfo(product, credential, fetcher = fetch) {
 }
 
 // vendor/channel-pack/src/raccoon-login-page.ts
-import { createServer as createServer5 } from "node:http";
+import { createServer as createServer6 } from "node:http";
 
 // vendor/channel-pack/src/raccoon-qr.ts
 var DATA_CODEWORDS = [0, 16, 28, 44, 64, 86, 108, 124, 154, 182, 216];
@@ -51223,15 +51703,41 @@ var RACCOON_LOGIN_PAGE_PATHS = {
   login: "/raccoon/login",
   poll: "/raccoon/poll",
   smsSend: "/raccoon/sms/send",
-  smsVerify: "/raccoon/sms/verify"
+  smsVerify: "/raccoon/sms/verify",
+  /** 申请一条 `/authorize` 链接（浏览器授权的**第一步**）。 */
+  authorizeStart: "/raccoon/authorize/start",
+  /** 查询这一轮授权的状态（第二步：等回调 / 换码结果）。 */
+  authorizeStatus: "/raccoon/authorize/status",
+  /** 取消这一轮等待。 */
+  authorizeCancel: "/raccoon/authorize/cancel"
 };
+async function ensureTicket(state, product, fetcher) {
+  if (state.ticket !== void 0) return state.ticket;
+  if (state.ticketInflight !== void 0) return state.ticketInflight;
+  const inflight = (async () => {
+    try {
+      const ticket = await createRaccoonQrTicket(product, fetcher);
+      state.ticket = ticket;
+      state.ticketError = void 0;
+      return ticket;
+    } catch (error) {
+      state.ticketError = error instanceof Error ? error.message : String(error);
+      return void 0;
+    } finally {
+      state.ticketInflight = void 0;
+    }
+  })();
+  state.ticketInflight = inflight;
+  return inflight;
+}
 async function startRaccoonLoginFlow(options = {}) {
   const product = options.product ?? RACCOON;
   const fetcher = options.fetcher ?? fetch;
+  const openAuthorizePage = options.openAuthorizePage ?? openRaccoonAuthorizePage;
+  const autoOpenBrowser = options.autoOpenBrowser ?? (() => true);
   const state = {
-    qrCode: generateQrCode(),
     phone: "",
-    lastExpiredAt: void 0
+    authorizeStatus: "idle"
   };
   let resolveResult;
   let rejectResult;
@@ -51252,8 +51758,16 @@ async function startRaccoonLoginFlow(options = {}) {
     settled = true;
     rejectResult(error);
   };
-  const server = createServer5((request2, response) => {
-    void handleRequest2(request2, response, { state, product, fetcher, settleOk }).catch(
+  const server = createServer6((request2, response) => {
+    void handleRequest2(request2, response, {
+      state,
+      product,
+      fetcher,
+      settleOk,
+      settleErr,
+      openAuthorizePage,
+      autoOpenBrowser
+    }).catch(
       (error) => {
         try {
           response.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" }).end(`\u5185\u90E8\u9519\u8BEF\uFF1A${error instanceof Error ? error.message : String(error)}`);
@@ -51264,10 +51778,15 @@ async function startRaccoonLoginFlow(options = {}) {
   });
   const port = await listenOnRandomPort3(server);
   const loginUrl = `http://127.0.0.1:${port}${RACCOON_LOGIN_PAGE_PATHS.login}`;
+  const closeAuthorizeReceiver = () => {
+    state.authorizeReceiver?.cancel();
+    state.authorizeReceiver = void 0;
+  };
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
+    closeAuthorizeReceiver();
     settleErr(new Error("raccoon: \u767B\u5F55\u6D41\u7A0B\u5DF2\u5173\u95ED"));
     await new Promise((resolve2) => {
       server.close(() => resolve2());
@@ -51281,6 +51800,7 @@ async function startRaccoonLoginFlow(options = {}) {
   void result.catch(() => {
   }).finally(() => {
     clearTimeout(timer);
+    closeAuthorizeReceiver();
     if (!closed) {
       closed = true;
       void new Promise((resolve2) => {
@@ -51290,16 +51810,93 @@ async function startRaccoonLoginFlow(options = {}) {
   });
   return { loginUrl, result, close };
 }
+async function runAuthorizeRound(state, product, fetcher, settleOk, settleErr, openAuthorizePage, autoOpenBrowser) {
+  const autoOpen = autoOpenBrowser() !== false;
+  if (state.authorizeReceiver !== void 0 && state.authorizeStatus === "waiting") {
+    return { url: state.authorizeReceiver.authorizeUrl, opened: false, autoOpen };
+  }
+  let receiver;
+  try {
+    receiver = await startRaccoonAuthorizeReceiver({
+      authorizationOrigin: product.apiBase
+    });
+  } catch (error) {
+    state.authorizeStatus = "failed";
+    state.authorizeReason = "bind";
+    return { url: "", opened: false, autoOpen };
+  }
+  if (receiver.authorizeUrl === "") {
+    state.authorizeStatus = "failed";
+    state.authorizeReason = "bind";
+    receiver.cancel();
+    return { url: "", opened: false, autoOpen };
+  }
+  state.authorizeReceiver = receiver;
+  state.authorizeStatus = "waiting";
+  state.authorizeReason = void 0;
+  void receiver.result.then(async (settled) => {
+    if (!settled.ok || settled.code === void 0) {
+      if (state.authorizeStatus === "waiting") {
+        state.authorizeStatus = "failed";
+        state.authorizeReason = settled.reason === "timeout" ? "timeout" : settled.reason === "closed" ? "canceled" : "bind";
+      }
+      return;
+    }
+    const exchanged = await exchangeRaccoonAuthorizationCode(settled.code, {
+      product,
+      fetcher
+    });
+    if (!exchanged.ok || exchanged.credential === void 0) {
+      state.authorizeStatus = "failed";
+      state.authorizeReason = exchanged.reason ?? "invalid_response";
+      settleErr(new Error(`raccoon: \u6D4F\u89C8\u5668\u6388\u6743\u672A\u5B8C\u6210\uFF08${state.authorizeReason ?? "\u672A\u77E5\u539F\u56E0"}\uFF09`));
+      return;
+    }
+    state.authorizeStatus = "authorized";
+    settleOk(exchanged.credential);
+  }).catch((error) => {
+    state.authorizeStatus = "failed";
+    state.authorizeReason = "network";
+    settleErr(new Error(
+      `raccoon: \u6D4F\u89C8\u5668\u6388\u6743\u672A\u5B8C\u6210\uFF08\u7F51\u7EDC\u6545\u969C\uFF09\uFF1A${error instanceof Error ? error.message : String(error)}`
+    ));
+  });
+  if (autoOpen) openAuthorizePage(receiver.authorizeUrl);
+  return { url: receiver.authorizeUrl, opened: autoOpen, autoOpen };
+}
 async function handleRequest2(request2, response, deps) {
   const url = new URL(request2.url ?? "/", `http://127.0.0.1:${request2.socket.localPort ?? 0}`);
   const { state, product } = deps;
+  const localPort = request2.socket.localPort;
+  if (typeof localPort === "number" && localPort > 0 && typeof request2.headers.host === "string" && request2.headers.host !== `127.0.0.1:${localPort}`) {
+    response.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify({ ok: false, message: "\u8BF7\u6C42\u6765\u6E90\u4E0D\u662F\u672C\u673A\u767B\u5F55\u9875" }));
+    return;
+  }
+  const fetchSite = request2.headers["sec-fetch-site"];
+  const sameSiteAllowed = fetchSite === "same-origin" || fetchSite === "same-site" || fetchSite === "none";
+  if (typeof fetchSite === "string" && !sameSiteAllowed) {
+    response.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify({ ok: false, message: "\u8BF7\u6C42\u6765\u6E90\u4E0D\u662F\u672C\u673A\u767B\u5F55\u9875" }));
+    return;
+  }
   if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.login) {
+    const ticket = await ensureTicket(state, product, deps.fetcher);
+    state.qrDelivered = ticket !== void 0;
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end(renderRaccoonLoginPage(product, state.qrCode));
+    response.end(renderRaccoonLoginPage(product, ticket, state.ticketError));
     return;
   }
   if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.poll) {
-    const polled = await pollRaccoonQrLogin(product, state.qrCode, deps.fetcher);
+    const ticket = await ensureTicket(state, product, deps.fetcher);
+    if (ticket === void 0) {
+      writeJson2(response, {
+        status: "error",
+        message: state.ticketError ?? "\u7533\u8BF7\u626B\u7801\u4E8C\u7EF4\u7801\u5931\u8D25"
+      });
+      return;
+    }
+    const polled = await pollRaccoonQrLogin(product, ticket.code, deps.fetcher);
     if (polled.status === "success" && polled.accessToken !== void 0) {
       const credential = {
         access_token: polled.accessToken,
@@ -51310,16 +51907,59 @@ async function handleRequest2(request2, response, deps) {
       writeJson2(response, { status: "success" });
       return;
     }
-    if (polled.expiredAt !== void 0) state.lastExpiredAt = polled.expiredAt;
-    if (polled.status === "canceled") {
-      state.qrCode = generateQrCode();
+    const needsRenewal = polled.status === "canceled" || polled.status === "expired";
+    let renewed;
+    if (needsRenewal) {
+      state.ticket = void 0;
+      renewed = await ensureTicket(state, product, deps.fetcher);
     }
+    const needsQr = renewed !== void 0 || state.qrDelivered !== true;
+    const qrSvg = needsQr ? renderQrSvg(buildQrImageUrl(product, renewed ?? ticket)) : void 0;
+    if (qrSvg !== void 0) state.qrDelivered = true;
     writeJson2(response, {
       status: polled.status,
       ...polled.expiredAt !== void 0 ? { expiredAt: polled.expiredAt } : {},
-      // code 变化时把新二维码给页面（页面据此换图）
-      ...polled.status === "canceled" ? { qr: renderQrSvg(buildQrImageUrl(product, state.qrCode)) } : {}
+      ...polled.message !== void 0 ? { message: polled.message } : state.ticketError !== void 0 ? { message: state.ticketError } : {},
+      // 换图/补图时把新二维码给页面（页面据此替换 `<svg>`）
+      ...qrSvg !== void 0 ? { qr: qrSvg } : {}
     });
+    return;
+  }
+  if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.authorizeStart) {
+    const round = await runAuthorizeRound(
+      state,
+      product,
+      deps.fetcher,
+      deps.settleOk,
+      deps.settleErr,
+      deps.openAuthorizePage,
+      deps.autoOpenBrowser
+    );
+    writeJson2(response, {
+      ok: round.url !== "",
+      url: round.url,
+      // ★ 页面据此分流：`autoOpen === false` ⇒ 显示「已关闭自动打开，请复制链接」；
+      //   `opened === false`（含单飞复用）⇒ 说「浏览器没自动打开？点下面链接」。
+      opened: round.opened,
+      autoOpen: round.autoOpen,
+      status: state.authorizeStatus,
+      ...state.authorizeReason !== void 0 ? { reason: state.authorizeReason } : {}
+    });
+    return;
+  }
+  if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.authorizeStatus) {
+    writeJson2(response, {
+      status: state.authorizeStatus,
+      ...state.authorizeReason !== void 0 ? { reason: state.authorizeReason } : {}
+    });
+    return;
+  }
+  if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.authorizeCancel) {
+    state.authorizeStatus = "idle";
+    state.authorizeReason = void 0;
+    state.authorizeReceiver?.cancel();
+    state.authorizeReceiver = void 0;
+    writeJson2(response, { ok: true });
     return;
   }
   if (url.pathname === RACCOON_LOGIN_PAGE_PATHS.smsSend && request2.method === "POST") {
@@ -51406,9 +52046,11 @@ function listenOnRandomPort3(server) {
     });
   });
 }
-function renderRaccoonLoginPage(product, qrCode) {
-  const code = qrCode ?? generateQrCode();
-  const qrSvg = renderQrSvg(buildQrImageUrl(product, code), { size: 200 });
+function escapeHtmlText(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function renderRaccoonLoginPage(product, ticket, error) {
+  const qrSvg = ticket !== void 0 ? renderQrSvg(buildQrImageUrl(product, ticket), { size: 200 }) : `<div class="qr-fallback">\u4E8C\u7EF4\u7801\u83B7\u53D6\u5931\u8D25<br><span>${escapeHtmlText(error ?? "\u672A\u77E5\u539F\u56E0")}</span><br>\u53EF\u6539\u7528\u300C\u6D4F\u89C8\u5668\u767B\u5F55\u300D\u6216\u300C\u77ED\u4FE1\u767B\u5F55\u300D</div>`;
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -51434,6 +52076,10 @@ function renderRaccoonLoginPage(product, qrCode) {
   .qr { width: 200px; height: 200px; display: block; margin: 0 auto; border: 1px solid #eceef1;
         border-radius: 8px; padding: 6px; box-sizing: content-box; background: #fff; }
   .qr svg { display: block; width: 100%; height: 100%; }
+  /* \u62FF\u4E0D\u5230\u7968\u636E\uFF08IAM \u7B7E\u53D1\u5931\u8D25\uFF09\u65F6\u7684\u515C\u5E95\uFF1A\u4E0D\u80FD\u53EA\u7559\u4E00\u4E2A\u7A7A\u6846\uFF0C\u5FC5\u987B\u8BF4\u660E\u539F\u56E0 */
+  .qr-fallback { display: flex; flex-direction: column; justify-content: center; align-items: center;
+                 width: 100%; height: 100%; font-size: 13px; color: #4e5969; line-height: 1.6; }
+  .qr-fallback span { font-size: 11px; color: #8a9099; word-break: break-all; padding: 0 8px; }
   .sub { font-size: 12px; color: #8a9099; margin: 10px 0 0; }
   .status { margin-top: 12px; font-size: 13px; color: #4e5969; min-height: 20px; }
   .status[data-tone="ok"] { color: #0f9d58; font-weight: 600; }
@@ -51454,13 +52100,40 @@ function renderRaccoonLoginPage(product, qrCode) {
     <h1>\u767B\u5F55 Raccoon Work</h1>
 
     <div class="tabs">
-      <button id="tabQr" data-active="1" type="button">\u5FAE\u4FE1\u626B\u7801</button>
+      <button id="tabBrowser" data-active="1" type="button">\u6D4F\u89C8\u5668\u767B\u5F55</button>
+      <button id="tabQr" data-active="0" type="button">\u5FAE\u4FE1\u626B\u7801</button>
       <button id="tabSms" data-active="0" type="button">\u77ED\u4FE1\u767B\u5F55</button>
     </div>
 
-    <div class="pane" id="paneQr" data-show="1">
+    <div class="pane" id="paneBrowser" data-show="1">
+      <!--
+        \u26A0\uFE0F \u8FD9\u6761 Tab \u662F**\u5B98\u65B9\u5BA2\u6237\u7AEF\u81EA\u5DF1\u7684\u90A3\u6761\u94FE**\uFF08/authorize \u6388\u6743\u9875 +
+        \u56DE\u73AF\u56DE\u8C03 + \u6362\u7801\uFF09\uFF0C\u4E5F\u662F**\u73B0\u5728\u552F\u4E00\u8FD8\u6D3B\u7740\u7684\u90A3\u6761**\uFF1A
+        \u626B\u7801\u786E\u8BA4\u9875 /login/mp \u81EA 2026-11-04 \u8D77**\u5168\u90E8 404**\uFF08\u5B9E\u6D4B\uFF0C\u542B\u5FAE\u4FE1
+        UA\uFF09\uFF0C\u800C\u7B7E\u53D1\u672C\u8EAB\u662F\u6210\u529F\u7684 \u21D2 \u626B\u7801 Tab \u5FC5\u7136\u8D70\u5230 404 \u9875\u3002
+        \u6388\u6743\u9875\u662F**\u6D3B\u7684**\uFF0C\u4E14\u7528\u6237\u53EF\u4EE5\u5728**\u7F51\u9875\u91CC**\u7528\u624B\u673A\u53F7\u6216\u5FAE\u4FE1\u626B\u7801\u767B\u5F55
+        \uFF08\u90A3\u662F\u9875\u9762\u81EA\u5DF1\u7684\u53E6\u4E00\u5F20\u4E8C\u7EF4\u7801\uFF0C\u4E0E\u6B7B\u6389\u7684\u90A3\u5F20\u4E0D\u662F\u540C\u4E00\u5F20\uFF09\u3002
+      -->
+      <p class="sub">\u5728\u6D4F\u89C8\u5668\u91CC\u6253\u5F00\u5546\u6C64\u5C0F\u6D63\u718A\u6388\u6743\u9875\uFF0C\u5B8C\u6210\u767B\u5F55\u540E\u81EA\u52A8\u5B8C\u6210</p>
+      <button class="primary" id="doAuthorize" type="button">\u6253\u5F00\u6388\u6743\u9875</button>
+      <p class="sub" id="authorizeLinkBox" style="display:none;">
+        <span id="authorizeLinkHint">\u6D4F\u89C8\u5668\u6CA1\u81EA\u52A8\u6253\u5F00\uFF1F</span><a id="authorizeLink" href="#" target="_blank" rel="noreferrer">\u70B9\u6B64\u6253\u5F00\u6388\u6743\u9875</a>
+        <button id="copyAuthorize" type="button" style="margin-left:8px;background:#334155;color:#f8fafc;border:1px solid #475569;border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer;">\u590D\u5236\u94FE\u63A5</button>
+      </p>
+      <button class="primary" id="cancelAuthorize" type="button" style="display:none;background:#4e5969;">\u53D6\u6D88\u7B49\u5F85</button>
+      <div class="status" id="authorizeStatus">\u672A\u5F00\u59CB</div>
+    </div>
+
+    <div class="pane" id="paneQr" data-show="0">
       <div class="qr" id="qrBox">${qrSvg}</div>
       <p class="sub">\u6253\u5F00\u5FAE\u4FE1\u626B\u4E00\u626B\uFF0C\u626B\u63CF\u4E0A\u65B9\u4E8C\u7EF4\u7801</p>
+      <!--
+        \u26A0\uFE0F \u5E38\u9A7B\u4E24\u53E5\u63D0\u793A\uFF082026-11-14/15 \u5B9E\u6D4B\u5B98\u65B9\u4E8C\u7EF4\u7801\u843D\u5730\u9875
+        /login/mp \u5168\u90E8 404\uFF0C\u542B\u5FAE\u4FE1 UA\uFF0C\u800C\u7B7E\u53D1\u672C\u8EAB\u662F**\u6210\u529F**\u7684
+        \u21D2 \u4E0D\u4F1A\u8D70\u5230 .qr-fallback \u90A3\u6761\u5206\u652F\u3002\u4E0D\u5E38\u9A7B\u63D0\u793A\u7684\u8BDD\uFF0C\u7528\u6237\u626B\u8FDB\u53BB
+        \u53EA\u770B\u5230\u4E00\u4E2A 404 \u9875\uFF0C\u800C\u754C\u9762\u4E0A\u6CA1\u6709\u4EFB\u4F55\u4E00\u53E5\u544A\u8BC9\u4ED6\u53EF\u4EE5\u6539\u7528\u522B\u7684\u5165\u53E3\u3002
+      -->
+      <p class="sub">\u626B\u5B8C\u6253\u4E0D\u5F00\u9875\u9762\uFF1F\u6539\u7528\u4E0A\u65B9\u300C\u6D4F\u89C8\u5668\u767B\u5F55\u300D\u6216\u4E0B\u65B9\u300C\u77ED\u4FE1\u767B\u5F55\u300D</p>
       <div class="status" id="qrStatus">\u7B49\u5F85\u626B\u7801\u2026</div>
     </div>
 
@@ -51482,22 +52155,37 @@ function renderRaccoonLoginPage(product, qrCode) {
 <script>
 (function () {
   'use strict';
-  var POLL_INTERVAL_MS = 2000;
+  // \u8F6E\u8BE2\u95F4\u9694\u53D6\u670D\u52A1\u7AEF\u4E0B\u53D1\u503C\uFF08poll_interval\uFF0C\u5B9E\u6D4B 2 \u79D2\uFF09\uFF1B\u7B7E\u53D1\u5931\u8D25\u65F6\u9000\u56DE\u5E38\u91CF\u3002
+  var POLL_INTERVAL_MS = ${String(ticket?.pollIntervalMs ?? RACCOON_QR_POLL_INTERVAL_MS)};
   var paths = ${JSON.stringify(RACCOON_LOGIN_PAGE_PATHS)};
 
   // \u2500\u2500 Tab \u5207\u6362 \u2500\u2500
+  // \u26A0\uFE0F \u4E09\u4E2A Tab\uFF08\u626B\u7801 / \u77ED\u4FE1 / \u6D4F\u89C8\u5668\uFF09**\u5171\u7528\u4E00\u4E2A** selectTab\uFF1A
+  // \u5224\u636E\u5199\u6210\u300C\u54EA\u4E2A\u300D\u800C\u4E0D\u662F\u300C\u4E24\u4E2A\u5E03\u5C14\u300D\u2014\u2014 \u540E\u8005\u52A0\u7B2C\u4E09\u4E2A Tab \u65F6\u5FC5\u7136\u6F0F\u4E00\u5904
+  // \uFF08\u672C\u4ED3\u5728\u522B\u5904\u5DF2\u767B\u8BB0\u8FC7\u300C\u52A0\u4E00\u4E2A\u7EF4\u5EA6\u5FD8\u4E86\u6539\u53E6\u4E00\u5904\u300D\u7684\u4E8B\u6545\u5F62\u6001\uFF09\u3002
   var tabQr = document.getElementById('tabQr');
   var tabSms = document.getElementById('tabSms');
+  var tabBrowser = document.getElementById('tabBrowser');
   var paneQr = document.getElementById('paneQr');
   var paneSms = document.getElementById('paneSms');
-  function selectTab(sms) {
-    tabQr.setAttribute('data-active', sms ? '0' : '1');
-    tabSms.setAttribute('data-active', sms ? '1' : '0');
-    paneQr.setAttribute('data-show', sms ? '0' : '1');
-    paneSms.setAttribute('data-show', sms ? '1' : '0');
+  var paneBrowser = document.getElementById('paneBrowser');
+  function selectTab(which) {
+    var active = { qr: false, sms: false, browser: false };
+    active[which] = true;
+    tabQr.setAttribute('data-active', active.qr ? '1' : '0');
+    tabSms.setAttribute('data-active', active.sms ? '1' : '0');
+    tabBrowser.setAttribute('data-active', active.browser ? '1' : '0');
+    paneQr.setAttribute('data-show', active.qr ? '1' : '0');
+    paneSms.setAttribute('data-show', active.sms ? '1' : '0');
+    paneBrowser.setAttribute('data-show', active.browser ? '1' : '0');
   }
-  tabQr.addEventListener('click', function () { selectTab(false); });
-  tabSms.addEventListener('click', function () { selectTab(true); });
+  tabQr.addEventListener('click', function () { selectTab('qr'); });
+  tabSms.addEventListener('click', function () { selectTab('sms'); });
+  tabBrowser.addEventListener('click', function () { selectTab('browser'); });
+  // \u26A0\uFE0F **\u9ED8\u8BA4\u843D\u5728\u300C\u6D4F\u89C8\u5668\u767B\u5F55\u300D**\uFF1A\u90A3\u624D\u662F\u73B0\u5728\u552F\u4E00\u8FD8\u6D3B\u7740\u7684\u90A3\u6761\u94FE
+  // \uFF08\u626B\u7801\u786E\u8BA4\u9875 /login/mp \u81EA 11-04 \u8D77\u5168 404\uFF09\u3002\u9ED8\u8BA4\u505C\u5728\u626B\u7801 Tab \u4E0A\uFF0C
+  // \u7528\u6237\u70B9\u5F00\u5C31\u770B\u5230\u4E00\u4E2A**\u5FC5\u7136 404** \u7684\u4E8C\u7EF4\u7801\u3002
+  selectTab('browser');
 
   // \u2500\u2500 \u626B\u7801\u8F6E\u8BE2 \u2500\u2500
   var qrStatus = document.getElementById('qrStatus');
@@ -51516,18 +52204,163 @@ function renderRaccoonLoginPage(product, qrCode) {
         return;
       }
       if (data.status === 'logging') { setQrStatus('\u5DF2\u626B\u7801\uFF0C\u8BF7\u5728\u5FAE\u4FE1\u4E2D\u786E\u8BA4\u2026'); return; }
-      if (data.status === 'canceled') {
+      if (data.status === 'error') {
         if (data.qr) { qrBox.innerHTML = data.qr; }
-        setQrStatus('\u4E8C\u7EF4\u7801\u5DF2\u5237\u65B0\uFF0C\u8BF7\u91CD\u65B0\u626B\u7801');
+        setQrStatus(data.message || '\u626B\u7801\u72B6\u6001\u67E5\u8BE2\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5', 'err');
         return;
       }
-      setQrStatus('\u7B49\u5F85\u626B\u7801\u2026');
+      // \u26A0\uFE0F\u26A0\uFE0F \u201Ccanceled\u201D\uFF08\u7528\u6237\u53D6\u6D88\uFF09\u4E0E \u201Cexpired\u201D\uFF08\u8FC7\u671F/\u5DF2\u88AB\u6D88\u8017\uFF09**\u90FD\u5FC5\u987B\u6362\u56FE**\u3002
+      // \u670D\u52A1\u7AEF\u4E24\u6761\u90FD\u91CD\u7B7E\u5E76\u56DE\u586B data.qr\uFF1B\u9875\u9762\u8FD9\u8FB9\u5C11\u4E00\u4E2A\u5206\u652F\u7684\u540E\u679C\u662F\uFF1A
+      // \u540E\u7AEF\u6362\u4E86\u65B0\u7801\uFF0C\u7528\u6237\u5374\u76EF\u7740**\u5DF2\u7ECF\u5931\u6548\u7684\u65E7\u7801**\u3001\u72B6\u6001\u8FD8\u5199\u7740\u300C\u7B49\u5F85\u626B\u7801\u2026\u300D
+      // \u2014\u2014 \u96F6\u62A5\u9519\u4E00\u76F4\u7B49\u5230\u8D85\u65F6\uFF08IKVA90 \u7684\u75C7\u72B6\u5C31\u662F\u8FD9\u4E48\u6B8B\u7559\u7684\uFF09\u3002
+      if (data.status === 'canceled' || data.status === 'expired') {
+        if (data.qr) { qrBox.innerHTML = data.qr; }
+        setQrStatus(data.message || '\u4E8C\u7EF4\u7801\u5DF2\u5237\u65B0\uFF0C\u8BF7\u91CD\u65B0\u626B\u7801');
+        return;
+      }
+      // \u9996\u6B21\u7B7E\u53D1\u5931\u8D25\u3001\u4E4B\u540E\u6062\u590D\uFF1A\u670D\u52A1\u7AEF\u4F1A\u987A\u5E26\u8865\u4E00\u5F20\uFF0C\u8FD9\u91CC\u540C\u6837\u8981\u6362\u4E0A\u3002
+      if (data.qr) { qrBox.innerHTML = data.qr; }
+      if (data.message) { setQrStatus(data.message, 'err'); } else { setQrStatus('\u7B49\u5F85\u626B\u7801\u2026'); }
     }).catch(function () {
-      // \u8F6E\u8BE2\u5076\u53D1\u5931\u8D25\u4E0D\u6253\u65AD\uFF08\u4E0B\u4E00\u6B21\u7EE7\u7EED\uFF09
+      setQrStatus('\u626B\u7801\u72B6\u6001\u67E5\u8BE2\u5931\u8D25\uFF0C\u6B63\u5728\u91CD\u8BD5\u2026', 'err');
     });
   }
   pollTimer = setInterval(pollOnce, POLL_INTERVAL_MS);
   pollOnce();
+
+  // \u2500\u2500 \u6D4F\u89C8\u5668\u767B\u5F55\uFF08\u5B98\u65B9\u5BA2\u6237\u7AEF\u81EA\u5DF1\u7684\u90A3\u6761\u94FE\uFF1A/authorize + \u56DE\u73AF\u56DE\u8C03 + \u6362\u7801\uFF09\u2500\u2500
+  //
+  // \u26A0\uFE0F \u9875\u9762**\u81EA\u5DF1**\u4E0D\u8DF3\u8D70\u6388\u6743\u9875\uFF1A\u8DF3\u8D70\u5C31\u79BB\u5F00\u4E86\u6211\u4EEC\u8FD9\u4E2A\u672C\u5730\u9875\uFF0C\u6362\u7801\u6210\u529F\u540E
+  // \u9875\u9762\u6536\u4E0D\u5230\u7EC8\u6001\uFF08\u7528\u6237\u770B\u5230\u7684\u4ECD\u662F\u300C\u7B49\u5F85\u4E2D\u300D\uFF09\u3002\u6240\u4EE5\u7531**\u5BBF\u4E3B\u4FA7**\u5F00\u6D4F\u89C8\u5668\uFF0C
+  // \u9875\u9762\u53EA\u8D1F\u8D23\u300C\u70B9\u4E00\u4E0B \u2192 \u8F6E\u8BE2\u72B6\u6001\u300D\u3002
+  var authorizeStatus = document.getElementById('authorizeStatus');
+  var authorizeBtn = document.getElementById('doAuthorize');
+  var authorizeCancelBtn = document.getElementById('cancelAuthorize');
+  var authorizeLinkBox = document.getElementById('authorizeLinkBox');
+  var authorizeLink = document.getElementById('authorizeLink');
+  var authorizeLinkHint = document.getElementById('authorizeLinkHint');
+  var copyAuthorizeBtn = document.getElementById('copyAuthorize');
+  var authorizeUrlValue = '';
+  var authorizePollTimer = null;
+  function setAuthorizeStatus(text, tone) {
+    authorizeStatus.textContent = text;
+    if (tone) { authorizeStatus.setAttribute('data-tone', tone); } else { authorizeStatus.removeAttribute('data-tone'); }
+  }
+  // \u539F\u56E0\u8BCD \u2192 \u4EBA\u8BDD\u3002\u26A0\uFE0F **\u53EA\u8BD1\u5C01\u95ED\u96C6\u91CC\u7684\u8BCD**\uFF1A\u5BBF\u4E3B\u90A3\u8FB9\u62A5\u56DE\u6765\u7684\u662F**\u539F\u56E0\u8BCD**
+  // \uFF08\u4E0D\u662F\u62A5\u6587\u539F\u6587 \u2014\u2014 \u62A5\u6587\u53EF\u80FD\u56DE\u663E\u90A3\u679A\u4E00\u6B21\u6027\u6388\u6743\u7801\uFF09\u3002
+  var AUTHORIZE_REASONS = {
+    code_not_found: '\u6388\u6743\u7801\u5DF2\u5931\u6548\uFF08\u8FC7\u671F\u6216\u5DF2\u4F7F\u7528\uFF09\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    session_dead: '\u7F51\u9875\u767B\u5F55\u6001\u5DF2\u5931\u6548\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    server_error: '\u6388\u6743\u670D\u52A1\u6682\u4E0D\u53EF\u7528\u2014\u2014\u8BF7\u7A0D\u540E\u91CD\u8BD5',
+    network: '\u7F51\u7EDC\u6545\u969C\u2014\u2014\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u91CD\u8BD5',
+    invalid_response: '\u5E94\u7B54\u683C\u5F0F\u5F02\u5E38\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    refresh_missing: '\u5E94\u7B54\u7F3A\u5C11\u7EED\u671F\u4EE4\u724C\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    token_invalid: '\u4EE4\u724C\u6821\u9A8C\u672A\u901A\u8FC7\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    bind: '\u672C\u673A\u56DE\u8C03\u7AEF\u53E3\u672A\u80FD\u76D1\u542C\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    timeout: '\u7B49\u5F85\u8D85\u65F6\u2014\u2014\u8BF7\u91CD\u65B0\u53D1\u8D77',
+    canceled: '\u5DF2\u53D6\u6D88\u7B49\u5F85'
+  };
+  function authorizeReasonText(reason) {
+    if (typeof reason !== 'string' || reason === '') return '\u672A\u77E5\u539F\u56E0';
+    return Object.prototype.hasOwnProperty.call(AUTHORIZE_REASONS, reason)
+      ? AUTHORIZE_REASONS[reason]
+      : '\u672A\u77E5\u539F\u56E0';
+  }
+  function stopAuthorizePolling() {
+    if (authorizePollTimer) { clearInterval(authorizePollTimer); authorizePollTimer = null; }
+  }
+  function pollAuthorizeOnce() {
+    fetch(paths.authorizeStatus).then(function (r) { return r.json(); }).then(function (data) {
+      if (data.status === 'authorized') {
+        stopAuthorizePolling();
+        setAuthorizeStatus('\u767B\u5F55\u6210\u529F\uFF0C\u53EF\u4EE5\u5173\u95ED\u6B64\u7A97\u53E3\u4E86', 'ok');
+        setTimeout(function () { window.close(); }, 1200);
+        return;
+      }
+      if (data.status === 'failed') {
+        stopAuthorizePolling();
+        setAuthorizeStatus('\u6D4F\u89C8\u5668\u6388\u6743\u672A\u5B8C\u6210\uFF1A' + authorizeReasonText(data.reason), 'err');
+        authorizeBtn.disabled = false;
+        authorizeCancelBtn.style.display = 'none';
+        return;
+      }
+      setAuthorizeStatus('\u7B49\u5F85\u6D4F\u89C8\u5668\u6388\u6743\u2026\uFF08\u5B8C\u6210\u540E\u81EA\u52A8\u5B8C\u6210\uFF09');
+    }).catch(function () {
+      // \u26A0\uFE0F **\u672C\u5730\u9875\u670D\u52A1\u5668\u5728\u767B\u5F55\u843D\u5B9A\u7684\u90A3\u4E00\u523B\u5C31\u5173\u4E86**\uFF08\u65E2\u6709\u5951\u7EA6\uFF1A\u7ED3\u679C\u843D\u5B9A\u5373\u5173
+      //   \u670D\u52A1\u5668\uFF09\u21D2 \u8F6E\u8BE2\u5931\u8D25**\u5F88\u53EF\u80FD**\u610F\u5473\u7740\u300C\u5DF2\u7ECF\u767B\u5F55\u6210\u529F\u4E86\u300D\u3002
+      //   \u90A3\u65F6\u9875\u9762\u5FC5\u987B\u8BF4\u4E00\u53E5\u8BDD\u6709\u610F\u4E49\u7684\uFF0C\u800C\u4E0D\u662F\u505C\u5728\u300C\u7B49\u5F85\u4E2D\u300D\u8BA9\u4EBA\u4EE5\u4E3A\u5361\u4F4F\u4E86\u3002
+      //   \uFF08\u771F\u6B63\u7684\u6210\u529F\u4FE1\u53F7\u6765\u81EA Jet Hub \u90A3\u8FB9\u7684\u8D26\u53F7\u5217\u8868\u3002\uFF09
+      stopAuthorizePolling();
+      setAuthorizeStatus('\u767B\u5F55\u5DF2\u5B8C\u6210\uFF08\u6216\u9875\u9762\u5DF2\u5173\u95ED\uFF09\u2014\u2014\u8BF7\u56DE\u5230\u8BBE\u7F6E\u9875\u786E\u8BA4\u8D26\u53F7\u662F\u5426\u5DF2\u6DFB\u52A0');
+    });
+  }
+  authorizeBtn.addEventListener('click', function () {
+    authorizeBtn.disabled = true;
+    setAuthorizeStatus('\u6B63\u5728\u6253\u5F00\u6388\u6743\u9875\u2026');
+    fetch(paths.authorizeStart).then(function (r) { return r.json(); }).then(function (data) {
+      if (!data.ok || !data.url) {
+        authorizeBtn.disabled = false;
+        setAuthorizeStatus('\u65E0\u6CD5\u53D1\u8D77\u6D4F\u89C8\u5668\u6388\u6743\uFF1A' + authorizeReasonText(data.reason), 'err');
+        return;
+      }
+      // \u515C\u5E95\u94FE\u63A5\uFF1A\u5BBF\u4E3B\u5F00\u6D4F\u89C8\u5668\u5931\u8D25\uFF08\u65E0\u684C\u9762\u73AF\u5883\uFF09\u6216\u300C\u81EA\u52A8\u6253\u5F00\u6D4F\u89C8\u5668\u300D\u5173\u95ED\u65F6\uFF0C
+      // \u7528\u6237\u53EF\u4EE5\u81EA\u5DF1\u70B9 / \u590D\u5236\u5230\u522B\u5904\u6253\u5F00\u3002
+      authorizeUrlValue = data.url;
+      authorizeLink.setAttribute('href', data.url);
+      copyAuthorizeBtn.textContent = '\u590D\u5236\u94FE\u63A5';
+      if (data.autoOpen === false) {
+        authorizeLinkHint.textContent = '\u5DF2\u5173\u95ED\u300C\u81EA\u52A8\u6253\u5F00\u6D4F\u89C8\u5668\u300D\uFF0C\u8BF7\u590D\u5236\u6216\u5728\u6D4F\u89C8\u5668\u6253\u5F00\uFF1A';
+        setAuthorizeStatus('\u5DF2\u5173\u95ED\u300C\u81EA\u52A8\u6253\u5F00\u6D4F\u89C8\u5668\u300D\u2014\u2014 \u8BF7\u590D\u5236\u6216\u70B9\u51FB\u4E0B\u9762\u7684\u94FE\u63A5\u5728\u6D4F\u89C8\u5668\u6253\u5F00');
+      } else {
+        authorizeLinkHint.textContent = '\u6D4F\u89C8\u5668\u6CA1\u81EA\u52A8\u6253\u5F00\uFF1F';
+        setAuthorizeStatus('\u7B49\u5F85\u6D4F\u89C8\u5668\u6388\u6743\u2026\uFF08\u5B8C\u6210\u540E\u81EA\u52A8\u5B8C\u6210\uFF09');
+      }
+      authorizeLinkBox.style.display = 'block';
+      authorizeCancelBtn.style.display = 'block';
+      stopAuthorizePolling();
+      authorizePollTimer = setInterval(pollAuthorizeOnce, POLL_INTERVAL_MS);
+      pollAuthorizeOnce();
+    }).catch(function () {
+      authorizeBtn.disabled = false;
+      setAuthorizeStatus('\u65E0\u6CD5\u53D1\u8D77\u6D4F\u89C8\u5668\u6388\u6743\uFF1A\u8BF7\u68C0\u67E5\u672C\u673A\u7F51\u7EDC\u540E\u91CD\u8BD5', 'err');
+    });
+  });
+  // \u2605 \u300C\u590D\u5236\u94FE\u63A5\u300D\uFF1A\u4E0E Jet Hub \u9762\u677F\u91CC\u90A3\u4E2A\u590D\u5236\u6309\u94AE\u540C\u6B3E\u8BED\u4E49\uFF08\u6388\u6743 URL \u5F88\u957F\uFF0C
+  //   \u624B\u5DE5\u6846\u9009\u6F0F\u4E00\u4E2A\u5B57\u7B26\u5C31\u4F1A\u5F97\u5230\u300C\u6388\u6743\u5931\u8D25\u300D\u7684\u5047\u8C61\uFF09\u3002
+  //   \u26A0\uFE0F \u9875\u9762\u662F 127.0.0.1\uFF08\u5B89\u5168\u4E0A\u4E0B\u6587\uFF09\u21D2 navigator.clipboard \u53EF\u7528\uFF1B
+  //   \u65E7\u5185\u6838\u9000\u5230 execCommand('copy')\uFF0C\u4E24\u8005\u90FD\u5931\u8D25\u65F6\u660E\u8BF4\u300C\u8BF7\u624B\u52A8\u9009\u4E2D\u300D\u3002
+  //   \u26A0\uFE0F \u672C\u6BB5\u5728\u6A21\u677F\u5B57\u7B26\u4E32\u91CC\uFF1A\u6CE8\u91CA\u4E2D**\u4E0D\u80FD\u51FA\u73B0\u53CD\u5F15\u53F7**\uFF08\u4F1A\u63D0\u524D\u7EC8\u6B62\u6A21\u677F\uFF09\u3002
+  function fallbackCopyAuthorize() {
+    var area = document.createElement('textarea');
+    area.value = authorizeUrlValue;
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, authorizeUrlValue.length);
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(area);
+    return ok;
+  }
+  copyAuthorizeBtn.addEventListener('click', function () {
+    if (!authorizeUrlValue) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(authorizeUrlValue).then(function () {
+        copyAuthorizeBtn.textContent = '\u5DF2\u590D\u5236 \u2713';
+      }, function () {
+        copyAuthorizeBtn.textContent = fallbackCopyAuthorize() ? '\u5DF2\u590D\u5236 \u2713' : '\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D';
+      });
+      return;
+    }
+    copyAuthorizeBtn.textContent = fallbackCopyAuthorize() ? '\u5DF2\u590D\u5236 \u2713' : '\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D';
+  });
+  authorizeCancelBtn.addEventListener('click', function () {
+    stopAuthorizePolling();
+    fetch(paths.authorizeCancel).then(function (r) { return r.json(); }).catch(function () {});
+    authorizeBtn.disabled = false;
+    authorizeCancelBtn.style.display = 'none';
+    authorizeLinkBox.style.display = 'none';
+    setAuthorizeStatus('\u5DF2\u53D6\u6D88\u7B49\u5F85');
+  });
 
   // \u2500\u2500 \u77ED\u4FE1\u767B\u5F55 \u2500\u2500
   var smsStatus = document.getElementById('smsStatus');
@@ -51590,10 +52423,8 @@ function renderRaccoonLoginPage(product, qrCode) {
   sendBtn.addEventListener('click', function () {
     if (!captchaReady) { captchaReady = initCaptcha(); }
     if (!captchaReady) {
-      // \u811A\u672C\u672A\u52A0\u8F7D\uFF08\u79BB\u7EBF/\u88AB\u62E6\u622A\uFF09\uFF1A\u9000\u5316\u4E3A\u76F4\u63A5\u63D0\u4EA4\uFF0C\u8BA9\u670D\u52A1\u7AEF\u62A5\u660E\u786E\u539F\u56E0
-      // \uFF08\u5B9E\u6D4B\u4F1A\u56DE captcha_verify_error\uFF0C\u9875\u9762\u636E\u6B64\u63D0\u793A\u7528\u6237\uFF09\u3002
-      setSmsStatus('\u9A8C\u8BC1\u7801\u7EC4\u4EF6\u672A\u52A0\u8F7D\uFF0C\u6B63\u5728\u5C1D\u8BD5\u76F4\u63A5\u53D1\u9001\u2026');
-      submitSmsSend('');
+      setSmsStatus('\u56FE\u5F62\u9A8C\u8BC1\u7801\u7EC4\u4EF6\u672A\u52A0\u8F7D\uFF0C\u65E0\u6CD5\u53D1\u9001\u77ED\u4FE1\uFF1B\u8BF7\u68C0\u67E5\u7F51\u7EDC\u540E\u5237\u65B0\uFF0C\u6216\u6539\u7528\u300C\u6D4F\u89C8\u5668\u767B\u5F55\u300D', 'err');
+      return;
     }
   });
 
@@ -51865,7 +52696,7 @@ var RaccoonAuth = class extends Service8 {
       if (!resolved) continue;
       const credential = parseRaccoonCredential(resolved.value);
       if (credential === void 0) continue;
-      if (!isRaccoonExpired(credential)) {
+      if (!shouldRefreshRaccoon(credential)) {
         const actual = raccoonCredentialExpiresAtMs(credential);
         if (actual !== void 0 && Math.abs((entry.expiresAt ?? 0) - actual) > 1e3) {
           try {
@@ -51908,6 +52739,7 @@ var RaccoonAuth = class extends Service8 {
   async fetchModels(pool) {
     const credential = await this.resolveForFetchModels(pool);
     if (credential === void 0) return [];
+    await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl);
     try {
       const response = await this.fetchImpl(
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,
@@ -52300,7 +53132,7 @@ function zcodeProductById(id) {
 // vendor/channel-pack/src/zcode-captcha.ts
 import { spawn as spawn2, spawnSync } from "node:child_process";
 import { existsSync as existsSync5, mkdtempSync, rmSync, writeFileSync as writeFileSync5 } from "node:fs";
-import { createServer as createServer6 } from "node:net";
+import { createServer as createServer7 } from "node:net";
 import { homedir as homedir3, tmpdir } from "node:os";
 import { basename, isAbsolute, join as join5, posix } from "node:path";
 var ZCODE_CAPTCHA_FALLBACK = {
@@ -52647,7 +53479,7 @@ async function pickFreePort() {
 }
 function isPortFree(port) {
   return new Promise((resolve2) => {
-    const server = createServer6();
+    const server = createServer7();
     server.once("error", () => resolve2(false));
     server.once("listening", () => {
       server.close(() => resolve2(true));
@@ -58054,7 +58886,7 @@ function readNumber3(source, key) {
   const value = source[key];
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
-function readString3(source, key) {
+function readString4(source, key) {
   const value = source[key];
   return typeof value === "string" ? value : "";
 }
@@ -58110,9 +58942,9 @@ async function fetchCheckinStatus(credential, product, fetcher = fetch) {
     isStreakDay: readBool(record, "is_streak_day"),
     totalCredits: readNumber3(record, "total_credits"),
     checkinDates: readStringArray(record, "checkin_dates"),
-    activityName: readString3(record, "activity_name"),
-    themeName: readString3(record, "theme_name"),
-    endTime: readString3(record, "end_time")
+    activityName: readString4(record, "activity_name"),
+    themeName: readString4(record, "theme_name"),
+    endTime: readString4(record, "end_time")
   };
 }
 async function claimDailyCheckin(credential, product, fetcher = fetch) {
@@ -58122,7 +58954,7 @@ async function claimDailyCheckin(credential, product, fetcher = fetch) {
   }
   const body = result.body;
   const code = typeof body.code === "number" ? body.code : -1;
-  const message2 = readString3(body, "msg");
+  const message2 = readString4(body, "msg");
   if (code === CODE_ALREADY_CLAIMED || code === CODE_ALREADY_CLAIMED_ALT) {
     return { kind: "already-claimed", message: message2.length > 0 ? message2 : "\u4ECA\u5929\u5DF2\u7B7E\u5230" };
   }
@@ -58137,7 +58969,7 @@ async function claimDailyCheckin(credential, product, fetcher = fetch) {
     return { kind: "failed", code, message: "\u9886\u53D6\u54CD\u5E94\u7F3A\u5C11 data \u5B57\u6BB5" };
   }
   const record = data;
-  const delayed = readString3(record, "message");
+  const delayed = readString4(record, "message");
   return {
     kind: "claimed",
     credit: readNumber3(record, "credit"),
@@ -58157,10 +58989,10 @@ function readPreciseNumber(source, baseKey) {
 }
 var PACKAGE_STATUS_EXPIRED = 3;
 function parseCreditPackage(entry) {
-  const name2 = readString3(entry, "PackageName") || readString3(entry, "SubProductName") || readString3(entry, "PackageCode");
-  const unit = readString3(entry, "CapacityUnit") || readString3(entry, "OriginUnit");
+  const name2 = readString4(entry, "PackageName") || readString4(entry, "SubProductName") || readString4(entry, "PackageCode");
+  const unit = readString4(entry, "CapacityUnit") || readString4(entry, "OriginUnit");
   const status = entry.Status;
-  const expiredTime = readString3(entry, "ExpiredTime");
+  const expiredTime = readString4(entry, "ExpiredTime");
   const deductionEndTime = readNumber3(entry, "DeductionEndTime");
   const expiredAt = expiredTime.length > 0 ? Date.parse(expiredTime.replace(" ", "T")) : Number.NaN;
   const active = status !== PACKAGE_STATUS_EXPIRED && !(Number.isFinite(expiredAt) && Date.now() >= expiredAt) && !(deductionEndTime > 0 && Date.now() >= deductionEndTime);
@@ -58171,8 +59003,8 @@ function parseCreditPackage(entry) {
     total: readPreciseNumber(entry, "CycleCapacitySize"),
     used: readPreciseNumber(entry, "CycleCapacityUsed"),
     active,
-    cycleStartTime: readString3(entry, "CycleStartTime"),
-    cycleEndTime: readString3(entry, "CycleEndTime"),
+    cycleStartTime: readString4(entry, "CycleStartTime"),
+    cycleEndTime: readString4(entry, "CycleEndTime"),
     expiredTime,
     ...deductionEndTime > 0 ? { deductionEndTime } : {}
   };
@@ -59142,7 +59974,7 @@ function readNumber4(source, key) {
   }
   return void 0;
 }
-function readString4(source, key) {
+function readString5(source, key) {
   if (typeof source !== "object" || source === null) return void 0;
   const value = source[key];
   return typeof value === "string" && value.length > 0 ? value : void 0;
@@ -59159,7 +59991,7 @@ function toPackage(name2, quota, options = {}) {
   const expMs = options.expiredTime && options.expiredTime.length > 0 ? Date.parse(options.expiredTime.replace(" ", "T")) : Number.NaN;
   return {
     name: name2,
-    unit: readString4(quota, "unit") ?? "credits",
+    unit: readString5(quota, "unit") ?? "credits",
     remaining,
     total: totalValue,
     used: usedValue,
@@ -59202,9 +60034,9 @@ async function fetchQoderCreditBalance(credential, product, fetcher = fetch) {
   if (Array.isArray(dedicated)) {
     for (const item of dedicated) {
       const pkg = toPackage(
-        readString4(item, "name") ?? readString4(item, "id") ?? "\u4E13\u7528\u8D44\u6E90\u5305",
+        readString5(item, "name") ?? readString5(item, "id") ?? "\u4E13\u7528\u8D44\u6E90\u5305",
         item,
-        { expiredTime: readString4(item, "expiresAt") ?? readString4(item, "expires_at") ?? "" }
+        { expiredTime: readString5(item, "expiresAt") ?? readString5(item, "expires_at") ?? "" }
       );
       if (pkg !== void 0) packages.push(pkg);
     }
@@ -59220,13 +60052,13 @@ function parseQoderCampaigns(body) {
   const campaigns = [];
   if (Array.isArray(raw)) {
     for (const item of raw) {
-      const id = readString4(item, "campaignId");
+      const id = readString5(item, "campaignId");
       if (id === void 0) continue;
       campaigns.push({
         campaignId: id,
-        ...readString4(item, "campaignKey") !== void 0 ? { campaignKey: readString4(item, "campaignKey") } : {},
-        ...readString4(item, "actionType") !== void 0 ? { actionType: readString4(item, "actionType") } : {},
-        ...readString4(item, "claimStatus") !== void 0 ? { claimStatus: readString4(item, "claimStatus") } : {},
+        ...readString5(item, "campaignKey") !== void 0 ? { campaignKey: readString5(item, "campaignKey") } : {},
+        ...readString5(item, "actionType") !== void 0 ? { actionType: readString5(item, "actionType") } : {},
+        ...readString5(item, "claimStatus") !== void 0 ? { claimStatus: readString5(item, "claimStatus") } : {},
         ...benefitAmount(item) !== void 0 ? { amount: benefitAmount(item) } : {}
       });
     }
@@ -59270,7 +60102,7 @@ function parseClaimResult(body) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return {};
   const root = body;
   return {
-    ...readString4(root, "status") !== void 0 ? { status: readString4(root, "status") } : {},
+    ...readString5(root, "status") !== void 0 ? { status: readString5(root, "status") } : {},
     ...typeof root.replayed === "boolean" ? { replayed: root.replayed } : {},
     ...benefitAmount(root) !== void 0 ? { amount: benefitAmount(root) } : {}
   };
@@ -59439,7 +60271,7 @@ function readNumber6(source, key) {
   }
   return void 0;
 }
-function readString5(source, key) {
+function readString6(source, key) {
   const value = source[key];
   if (typeof value !== "string") return void 0;
   const trimmed = value.trim();
@@ -59483,7 +60315,7 @@ function parseClineUsageLimits(value) {
   for (const item of raw) {
     if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
     const entry = item;
-    const type = readString5(entry, "type");
+    const type = readString6(entry, "type");
     if (type === void 0) continue;
     windows.push({
       type,
@@ -59491,7 +60323,7 @@ function parseClineUsageLimits(value) {
       // ⚠️ `resetsAt` 是 ISO 字符串。若网关某天回数字时间戳，也不要在这里
       // 猜单位（秒/毫秒），原样转成字符串交由展示层判定 —— 猜错会显示
       // 1970 年或 5 万年后的时间，比不显示更难排查。
-      resetsAt: readString5(entry, "resetsAt") ?? ""
+      resetsAt: readString6(entry, "resetsAt") ?? ""
     });
   }
   return { windows, error: serverError === "" ? void 0 : serverError };
@@ -59796,7 +60628,7 @@ function readNumber8(source, key) {
   }
   return 0;
 }
-function readString6(source, key) {
+function readString7(source, key) {
   const value = source[key];
   return typeof value === "string" ? value : "";
 }
@@ -59818,7 +60650,7 @@ function unwrapSnapEnvelope(raw, requireEnvelope) {
       return { ok: false, code: -1, message: "\u54CD\u5E94 code \u5B57\u6BB5\u65E0\u6548" };
     }
     if (code !== 0) {
-      const message2 = readString6(raw, "message") || readString6(raw, "msg");
+      const message2 = readString7(raw, "message") || readString7(raw, "msg");
       return { ok: false, code, message: message2.length > 0 ? message2 : `\u4E1A\u52A1\u7801 ${code}` };
     }
     const data = raw.data;
@@ -59882,7 +60714,7 @@ function parseCreditBalance(metrics) {
   for (const item of metrics) {
     if (typeof item !== "object" || item === null) continue;
     const record = item;
-    const name2 = readString6(record, "name");
+    const name2 = readString7(record, "name");
     const label = CREDIT_METRIC_LABELS[name2];
     if (label === void 0) continue;
     sawAnyCreditMetric = true;
@@ -59900,8 +60732,8 @@ function parseCreditBalance(metrics) {
           total: amount,
           used: 0,
           active: true,
-          cycleStartTime: readString6(record, "start_date"),
-          cycleEndTime: readString6(record, "end_date"),
+          cycleStartTime: readString7(record, "start_date"),
+          cycleEndTime: readString7(record, "end_date"),
           expiredTime: ""
         });
       }
@@ -59934,16 +60766,16 @@ async function fetchCodeArtsAccountInfoDetailed(credential, fetcher = fetch) {
   if (!result.ok) return { ok: false, message: result.message };
   const data = result.data;
   const pkg = readRecord(data, "package");
-  const packageNameCn = readString6(pkg, "package_name_cn");
-  const packageNameEn = readString6(pkg, "package_name_en");
+  const packageNameCn = readString7(pkg, "package_name_cn");
+  const packageNameEn = readString7(pkg, "package_name_en");
   return {
     ok: true,
     info: {
       isCreditPackage: readBool3(pkg, "is_credit_package"),
       isTokenPackage: readBool3(pkg, "is_token_package"),
-      specCode: readString6(pkg, "spec_code"),
+      specCode: readString7(pkg, "spec_code"),
       packageName: packageNameCn.length > 0 ? packageNameCn : packageNameEn,
-      packageStatus: readString6(pkg, "status"),
+      packageStatus: readString7(pkg, "status"),
       credit: parseCreditBalance(data.metrics)
     }
   };
@@ -59952,10 +60784,10 @@ function parseActivity(item) {
   return {
     // 用 readIdentifier 而非 readString：实测 campaignId 是**数字** 1。
     campaignId: readIdentifier(item, "campaignId"),
-    type: readString6(item, "type"),
-    title: readString6(item, "title"),
+    type: readString7(item, "type"),
+    title: readString7(item, "title"),
     claimable: readBool3(item, "claimable"),
-    status: readString6(item, "status"),
+    status: readString7(item, "status"),
     // 可领积分数：实测字段名是 `benefitAmount`（值 1000）。
     // 保留另两个候选名作兼容回退，取不到才为 0。
     amount: readNumber8(item, "benefitAmount") || readNumber8(item, "amount") || readNumber8(item, "creditAmount")
@@ -60079,7 +60911,7 @@ function readNumber9(source, key) {
   const value = source[key];
   return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
-function readString7(source, key) {
+function readString8(source, key) {
   const value = source[key];
   return typeof value === "string" ? value : "";
 }
@@ -60171,12 +61003,12 @@ async function claimTraeDailyCheckin(credential, product, fetcher = fetch, gener
     return {
       kind: "failed",
       code: 9074,
-      message: readString7(body, "message") || readString7(body, "msg") || "\u7B7E\u5230\u4EBA\u6570\u8FC7\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5",
+      message: readString8(body, "message") || readString8(body, "msg") || "\u7B7E\u5230\u4EBA\u6570\u8FC7\u591A\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5",
       errorType: "BusinessError",
       cooldownSecs: 300
     };
   }
-  const msg = readString7(body, "message") || readString7(body, "msg") || "";
+  const msg = readString8(body, "message") || readString8(body, "msg") || "";
   if (code === 0) {
     const status = await fetchTraeCheckinStatus(credential, product, fetcher);
     return {
@@ -60226,7 +61058,7 @@ async function fetchTraeCreditBalance(credential, _product, fetcher = fetch) {
     const pkg = {
       // ⚠️ 包名用 `display_desc`（实测"每月登录赠送"/"签到奖励"/"免费"），
       // 不是 `base.name` —— 后者实测为 undefined，旧代码全部回退成了"资源包"。
-      name: readString7(base, "display_desc") || readString7(entry, "display_desc") || "\u8D44\u6E90\u5305",
+      name: readString8(base, "display_desc") || readString8(entry, "display_desc") || "\u8D44\u6E90\u5305",
       unit: "credits",
       remaining: creditsLimit - used,
       total: creditsLimit,
@@ -65277,7 +66109,7 @@ function reply(rpcId, result) {
 }
 
 // vendor/channel-pack/src/openai-gateway/server.ts
-import { createServer as createServer7 } from "node:http";
+import { createServer as createServer8 } from "node:http";
 import { randomUUID as randomUUID12 } from "node:crypto";
 import { homedir as homedir5 } from "node:os";
 import { join as join10 } from "node:path";
@@ -66967,7 +67799,7 @@ function createOpenAiGateway(options) {
   return {
     async start() {
       if (server !== void 0) return;
-      const current = createServer7(requestHandler);
+      const current = createServer8(requestHandler);
       server = current;
       await new Promise((resolve2, reject) => {
         const onError = (error) => {
@@ -68672,7 +69504,7 @@ import { credentialRef as credentialRef15 } from "@deepseek-ai/dsh-credentials";
 
 // vendor/channel-pack/src/channel-fetch.ts
 var import_undici2 = __toESM(require_undici(), 1);
-import { execFile } from "node:child_process";
+import { execFile as execFile2 } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 function parseWindowsProxy(output) {
@@ -68683,7 +69515,7 @@ function parseWindowsProxy(output) {
 async function readWindowsProxy() {
   const executable = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe");
   try {
-    const { stdout } = await promisify(execFile)(executable, [
+    const { stdout } = await promisify(execFile2)(executable, [
       "query",
       "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
     ], { windowsHide: true, timeout: 2e3, maxBuffer: 64 * 1024, encoding: "utf8" });
@@ -68821,7 +69653,7 @@ function createChannelFetch(options = {}) {
 }
 
 // vendor/channel-pack/src/gemini-oauth.ts
-import { createServer as createServer8 } from "node:http";
+import { createServer as createServer9 } from "node:http";
 import { randomBytes as randomBytes15 } from "node:crypto";
 var GEMINI_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 var GEMINI_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
@@ -69023,7 +69855,7 @@ async function fetchGeminiUserInfo(accessToken, options = {}) {
 var GEMINI_CALLBACK_HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>\u6388\u6743\u5B8C\u6210</title><style>body{font:15px/1.7 -apple-system,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#0f1115;color:#e6e8eb}.b{text-align:center}.k{font-size:34px;margin-bottom:8px}</style></head><body><div class="b"><div class="k">\u2713</div><div>\u6388\u6743\u5DF2\u5B8C\u6210\uFF0C\u53EF\u4EE5\u5173\u95ED\u6B64\u9875\u56DE\u5230\u9762\u677F\u3002</div></div></body></html>`;
 function pickFreePort2() {
   return new Promise((resolve2, reject) => {
-    const probe = createServer8();
+    const probe = createServer9();
     probe.once("error", reject);
     probe.listen(0, "127.0.0.1", () => {
       const address = probe.address();
@@ -69037,7 +69869,7 @@ function pickFreePort2() {
 }
 async function listenCallback(handler, preferredPort) {
   const attempt = (port) => {
-    const primary = createServer8(handler);
+    const primary = createServer9(handler);
     return new Promise((resolve2, reject) => {
       primary.once("error", (error) => {
         if (error.code === "EADDRINUSE" && port !== 0) {
@@ -69049,7 +69881,7 @@ async function listenCallback(handler, preferredPort) {
       primary.listen(port, "127.0.0.1", () => {
         const address = primary.address();
         const assigned = typeof address === "object" && address !== null ? address.port : 0;
-        const secondary = createServer8(handler);
+        const secondary = createServer9(handler);
         secondary.once("error", () => {
           resolve2({ port: assigned, servers: [primary] });
         });
@@ -70174,12 +71006,12 @@ function registerOpencodeLlm(ctx, options) {
 }
 
 // vendor/channel-pack/src/index.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile as execFile3 } from "node:child_process";
 function lazyOpencodeUserAgent() {
   let pending;
   return () => {
     pending ??= new Promise((resolve2) => {
-      execFile2("opencode", ["--version"], { timeout: 2e3, windowsHide: true }, (_err, stdout) => {
+      execFile3("opencode", ["--version"], { timeout: 2e3, windowsHide: true }, (_err, stdout) => {
         resolve2(typeof stdout === "string" ? stdout : "");
       });
     }).then((out) => {

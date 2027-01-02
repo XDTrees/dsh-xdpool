@@ -33,6 +33,7 @@ import { AccountPool, laneAllowedIds, providerCatalogVisible } from './account-p
 import { RemoteCatalogGate, remoteModelsStale } from './remote-catalog-gate.js'
 import { settingsNamespaceFor } from './settings-compat.js'
 import { isRaccoonExpired, raccoonHeaders, throwIfRaccoonRestricted, type RaccoonCredential } from './raccoon.js'
+import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 import {
   RACCOON,
   RACCOON_DEFAULT_EFFORT,
@@ -376,6 +377,8 @@ export class RaccoonAdapter extends LlmAdapter {
     if (credential === undefined || credential.access_token.length === 0) {
       throw new LlmError('raccoon: no usable credential; log in first', 'MISSING_CREDENTIAL')
     }
+    // ★ IAM 令牌必须先做业务会话确认，否则业务端点回 200901。
+    await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl, options.signal)
 
     const messages = serializeMessages(options.messages, imageUrls)
 
@@ -464,6 +467,7 @@ export class RaccoonAdapter extends LlmAdapter {
         throw new LlmError('raccoon: credential expired and refresh failed', 'AUTH', { status: response.status })
       }
       credential = refreshed
+      await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl, options.signal)
       response = await send()
     }
 

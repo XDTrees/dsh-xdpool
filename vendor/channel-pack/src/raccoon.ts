@@ -9,10 +9,9 @@
  *
  * ## 三个必须记住的坑
  *
- * 1. **官方桌面端的登录链路不可复用**：它靠 `office-raccoon://auth/callback`
- *    自定义协议回调，而本插件是宿主侧 Node 进程，收不到该回调；且
- *    `/code/authorize` 页面的回调地址是**写死的**，改不成 localhost。
- *    故改为「客户端本地生成 code + 自行轮询」—— 实测任意自造 code 都被接受。
+ * 1. **扫码已迁到 IAM**：`qrcode_code` 必须由 `POST /api/iam/v1/auth/mp/qrcode`
+ *    签发，旧轮询端点已成僵尸；且 `/login/mp` 落地页 404，浏览器授权（`/authorize`
+ *    + 回环回调 + 换码，见 `raccoon-authorize.ts`）才是当前可用登录链。
  * 2. **手机号必须 AES-128-CFB 加密**（密钥见 `RACCOON_PHONE_CIPHER_SECRET`），
  *    否则 `send_sms` 回 `100003 params_encryted_error`。
  * 3. **每日 300 积分没有端点**：服务端按日自动发放（`daily_grant`）。
@@ -34,6 +33,24 @@ export const RACCOON_LLM_PREFIX = '/api/web/llm/v2'
 export const RACCOON_POINTS_PREFIX = '/api/web/points/v1'
 /** 桌面端端点前缀（含一次性登录奖励）。 */
 export const RACCOON_DESKTOP_PREFIX = '/api/web/desktop/v1'
+
+/** IAM 服务前缀（扫码登录在 2026-11-14 前后整体迁到 IAM，与业务 API 前缀不同）。 */
+export const RACCOON_IAM_PREFIX = '/api/iam/v1'
+
+/** IAM 签发扫码二维码的路径（`POST`，服务端生成 `qrcode_code`）。 */
+export const RACCOON_IAM_QR_CREATE_PATH = '/auth/mp/qrcode'
+
+/** IAM 轮询扫码状态的路径（`POST`）。 */
+export const RACCOON_IAM_QR_LOGIN_PATH = '/auth/mp/qrcode/login'
+
+/** IAM 信封的成功码（字符串 `'OK'`，业务 API 是数字 `0`）。 */
+export const RACCOON_IAM_OK_CODE = 'OK'
+
+/** IAM 的二维码失效码（轮询时下发，HTTP 401）。 */
+export const RACCOON_IAM_QR_INVALID_CODE = 'AUTH_QRCODE_INVALID'
+
+/** IAM 的二维码真过期码（轮询时下发，HTTP 410）。 */
+export const RACCOON_IAM_QR_EXPIRED_CODE = 'AUTH_QRCODE_EXPIRED'
 
 /**
  * 续期提前窗口（秒）。
@@ -152,6 +169,50 @@ export function raccoonCredentialExpiresAtMs(credential: RaccoonCredential): num
 export function isRaccoonExpired(credential: RaccoonCredential): boolean {
   const expiresAt = raccoonCredentialExpiresAtMs(credential)
   return expiresAt !== undefined && expiresAt <= Date.now()
+}
+
+/**
+ * 从 JWT 读 `iat`（毫秒）。只用于推算寿命，读不到返回 `undefined`。
+ */
+export function decodeJwtIatMs(token: string): number | undefined {
+  if (typeof token !== 'string' || token.length === 0) return undefined
+  const parts = token.split('.')
+  if (parts.length < 2) return undefined
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8'))
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined
+    const iat = (payload as Record<string, unknown>).iat
+    if (typeof iat !== 'number' || !Number.isFinite(iat) || iat <= 0) return undefined
+    return iat * 1000
+  } catch {
+    return undefined
+  }
+}
+
+/** 提前续期的比例：寿命的 20%。 */
+export const RACCOON_REFRESH_LEAD_RATIO = 0.2
+
+/** 提前量的下限：不能小于它，否则短寿命凭据会「一拿到就刷」。 */
+export const RACCOON_MIN_REFRESH_LEAD_MS = 30 * 60_000
+
+/** 提前量的上限：寿命读不到时的兜底。 */
+export const RACCOON_MAX_REFRESH_LEAD_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * 该不该续期：按剩余寿命比例提前（实测 access/refresh 同寿命 30 天、同时到期，
+ * 「已过期才刷」在结构上永远赶不上）。
+ */
+export function shouldRefreshRaccoon(credential: RaccoonCredential, now = Date.now()): boolean {
+  const expiresAt = raccoonCredentialExpiresAtMs(credential)
+  if (expiresAt === undefined) return false
+  const issuedAt = decodeJwtIatMs(credential.access_token)
+  const lifetime = issuedAt !== undefined && expiresAt > issuedAt ? expiresAt - issuedAt : undefined
+  if (lifetime === undefined) return now >= expiresAt
+  const leadMs = Math.min(
+    RACCOON_MAX_REFRESH_LEAD_MS,
+    Math.max(RACCOON_MIN_REFRESH_LEAD_MS, lifetime * RACCOON_REFRESH_LEAD_RATIO),
+  )
+  return now >= expiresAt - leadMs
 }
 
 /**

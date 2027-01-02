@@ -1039,16 +1039,17 @@ describe('Raccoon #280 设备号派生、请求头与 requestJson（直测 TS �
 })
 
 describe('Raccoon TS 接线结构守卫（替代原 bundle 切片断言，语义不减）', () => {
-  it('对话/chat、积分 requestJson、user_info、catalog 四处全部走 raccoonHeaders（非注释计数 5 = 1 定义 + 4 调用）', () => {
+  it('对话/chat、积分 requestJson、user_info、catalog、IAM confirm 五处全部走 raccoonHeaders（非注释计数 6 = 1 定义 + 5 调用）', () => {
     let count = 0
     for (const f of readdirSync(srcDir).filter(f => f.startsWith('raccoon') && f.endsWith('.ts'))) {
       count += (stripCommentLines(readSrc(f)).match(/raccoonHeaders\(/g) ?? []).length
       expect(readSrc(f)).not.toContain('chatDeviceId')
     }
-    expect(count).toBe(5)
+    expect(count).toBe(6)
     expect(readSrc('raccoon-auth.ts')).toContain('raccoonHeaders(')
     expect(readSrc('raccoon-oauth.ts')).toContain('raccoonHeaders(')
     expect(readSrc('raccoon-credits.ts')).toContain('raccoonHeaders(')
+    expect(readSrc('raccoon-iam-confirm.ts')).toContain('raccoonHeaders(')
   })
 
   it('RaccoonAdapter 每次 send 重建头、刷新后先替换 credential 再 send、无 600ms 节流', () => {

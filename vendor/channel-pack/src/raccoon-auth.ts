@@ -24,7 +24,7 @@ import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
 import type { ClaimOutcome, CreditBalance } from './credits.js'
 import {
-  isRaccoonExpired,
+  shouldRefreshRaccoon,
   isRaccoonRefreshable,
   raccoonCredentialExpiresAtMs,
   raccoonDisplayName,
@@ -43,6 +43,7 @@ import {
   refreshRaccoonCredential,
 } from './raccoon-oauth.js'
 import { RACCOON, raccoonSupportsImage, type RaccoonProduct } from './raccoon-product.js'
+import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 import {
   startRaccoonLoginFlow,
   type StartedRaccoonLoginFlow,
@@ -421,10 +422,9 @@ export class RaccoonAuth extends Service {
       // 判据用「不一致」而不是「账号池已过期」：后者会漏掉「账号池值偏小但
       // 尚未过期」的情形（同样会让 UI 显示错误的剩余时间）。
       //
-      // 判据沿用本 provider 原有的「**已过期**才刷」（不是共享的 1 小时 lead）：
-      // raccoon 的 access_token 寿命约 3 小时，30 分钟的定时器足以覆盖，
-      // 提前 1 小时刷只会多打请求 —— lead-time 过滤的目的恰恰是**减少**无谓请求。
-      if (!isRaccoonExpired(credential)) {
+      // 实测 access/refresh 同寿命 30 天、同时到期，「已过期才刷」永远赶不上；
+      // 判据见 shouldRefreshRaccoon：now >= exp - 寿命 × 20%（夹在上下限之间）。
+      if (!shouldRefreshRaccoon(credential)) {
         const actual = raccoonCredentialExpiresAtMs(credential)
         // 容忍 1 秒误差（毫秒时间戳来自 JWT 的秒级 exp，换算后可能有舍入）
         if (actual !== undefined && Math.abs((entry.expiresAt ?? 0) - actual) > 1000) {
@@ -477,6 +477,8 @@ export class RaccoonAuth extends Service {
     const credential = await this.resolveForFetchModels(pool)
     if (credential === undefined) return []
 
+    // ★ IAM 业务会话确认：不确认 ⇒ model_catalog 回 200901 ⇒ 目录恒空。
+    await ensureRaccoonSessionConfirmed(this.product, credential, this.fetchImpl)
     try {
       const response = await this.fetchImpl(
         `${this.product.apiBase}${this.product.llmApiPrefix}/model_catalog`,

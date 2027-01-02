@@ -6,7 +6,7 @@
 
 | 文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `pack.js` | 3022011 | `795d7b901d063a1d37db3cb974344be2ae3e4173699b5defd3176ae39f709966` |
+| `pack.js` | 3066470 | `4971a246812d02726d9f174a426c5172229f99a57a49ab942884eadb48dd6917` |
 | `qoder-auth-wasm.wasm` | 298606 | `6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d` |
 | `NOTICE.md` | 7340 | `9c8cd3aeaf1c9706fc4241ce98e97db49f86a90e0cb29de3687666af5e930436` |
 | `LICENSE` | 1081 | `a8f900ad112a64743a0fbf8a567c34d1d421270e75380383891dba97298f2050` |
@@ -54,6 +54,7 @@
   - 后续热修重建备注（2026-12-30）：TRAE 无唯一顶层 `subagent` 且模型误调原生 `Agent`/`Task` 时不再静默空完成，改为抛出 `INVALID_REQUEST` 可读诊断；重建后 `pack.js` **3,021,637 字节**，SHA-256 `1ef15fb1e8eeb237667eb1fb400f5a53dc213ba41cb773b4eebd3f8450125655`。
   - 后续热修重建备注（2026-12-31）：TRAE B1——`system` 超过 64,000 字符阈值时不再走会被上游整段丢弃的 `raw_rules[0]`，改为按 `opencode-trae-auth` 0.2.114 的 `variablesOf(..., prompt, ...)` 约定把组合后的主提示写入 `render_context.variables.raw_input` / `input`（`query` / `user_input` 保持原始用户提示），同时清空 `raw_rules` 与 `custom_agent_prompt`；重建后 `pack.js` **3,021,962 字节**，SHA-256 `73a404321688d2734d1b985c9b3cfdf3854e24debbf21b9d893a2fa20e5901d5`。
   - 后续热修重建备注（2027-01-02）：修复 Raccoon 循环依赖导致的 `RACCOON_API_BASE` / `RACCOON_PHONE_CIPHER_SECRET` 早于赋值读取 —— 常量抽到零依赖 `raccoon-constants.ts`，`raccoon-product.ts` 改为从它导入，`raccoon.ts` 导入并重导出保持导出面；重建后 `pack.js` **3,022,011 字节**，SHA-256 `795d7b901d063a1d37db3cb974344be2ae3e4173699b5defd3176ae39f709966`。
+  - 后续热修重建备注（2027-01-02）：Raccoon 登录修复 —— 扫码迁到 IAM 签发/轮询并识别 `AUTH_QRCODE_INVALID`/`AUTH_QRCODE_EXPIRED`，登录页新增默认「浏览器登录」（`/authorize` + 回环回调 + 换码），补 IAM 业务会话确认与按寿命比例续期，轮询网络/未知状态改为显式 error；重建后 `pack.js` **3,066,470 字节**，SHA-256 `4971a246812d02726d9f174a426c5172229f99a57a49ab942884eadb48dd6917`。
 
 ## esbuild 构建参数（与 `scripts/build-channel-pack.mjs` 一致）
 

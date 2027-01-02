@@ -32,6 +32,7 @@ import {
   type RaccoonCredential,
 } from './raccoon.js'
 import { RACCOON, type RaccoonProduct } from './raccoon-product.js'
+import { ensureRaccoonSessionConfirmed } from './raccoon-iam-confirm.js'
 import type { ClaimOutcome, CreditBalance, CreditPackage } from './credits.js'
 
 /** 登录奖励的默认额度（服务端未在 popup 里给出时兜底）。 */
@@ -93,6 +94,7 @@ export async function requestJson(
   init: { method: string; body?: string },
   fetcher: typeof fetch,
 ): Promise<Envelope> {
+  await ensureRaccoonSessionConfirmed(product, credential, fetcher)
   try {
     const response = await fetcher(url, {
       method: init.method,
