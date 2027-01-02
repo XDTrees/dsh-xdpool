@@ -6,10 +6,11 @@
  * the real model, and the id is the slot. Showing the slot name would tell a reader nothing about
  * what actually answered.
  *
- * Aligned with upstream `facron2004/magpie-marvis` `0.2.65` (`src/context.mjs`, TABLE +
- * LEGACY_DISPLAY_ALIASES): seven live slots; the old 400-rejected `claude-*` / `gpt-5.4` rows are
- * gone. Old slot ids still resolve through {@link MARVIS_LEGACY_MODEL_IDS} so persisted settings
- * and old sessions keep their meaning (a disabled old id keeps disabling the slot that replaced it).
+ * Aligned with upstream `facron2004/magpie-marvis` (`src/context.mjs`, TABLE +
+ * LEGACY_DISPLAY_ALIASES): the live slots below; the old 400-rejected `claude-*` / `gpt-5.4`
+ * rows are gone. Old slot ids still resolve through {@link MARVIS_LEGACY_MODEL_IDS} so persisted
+ * settings and old sessions keep their meaning (a disabled old id keeps disabling the slot that
+ * replaced it).
  *
  * @module dsh-xdpool/marvis-models
  */
@@ -28,7 +29,7 @@ export interface MarvisModel {
 }
 
 /**
- * The seven models the account can use (upstream `0.2.65` TABLE order).
+ * The live models the account can use.
  *
  * The `auto` family (`main-auto`, `file-auto`, `computer-auto`, `browser-auto`) routes to the
  * same slot behaviour, so only `main-auto` is listed. The display name `auto` matches upstream;
@@ -36,6 +37,11 @@ export interface MarvisModel {
  *
  * `HY-Vision-2.0-instruct` and `venus-vision-llm` publish a 32k window (no reasoning ladder);
  * `venus-vision-llm` also declares tools, while `HY-Vision-2.0-instruct` does not.
+ *
+ * 2027-01-02 probed once each through this channel: `deepseek-v4-flash-official` and
+ * `deepseek-v4.1-flash-h20` both answered HTTP 200 with content and echoed their own slot
+ * name as `servedModel`. The first one's upstream `servedModel` is `deepseek-v4-flash-official`
+ * (a v4 id), so its display name deliberately says `V4 Flash` instead of `V4.1`.
  */
 export const MARVIS_MODELS: readonly MarvisModel[] = [
   {
@@ -57,6 +63,22 @@ export const MARVIS_MODELS: readonly MarvisModel[] = [
   {
     id: 'deepseek-v4-flash-volcengine',
     name: 'DeepSeek V4 Flash',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'high', 'max'],
+    vision: true,
+    tools: true,
+  },
+  {
+    id: 'deepseek-v4-flash-official',
+    name: 'DeepSeek V4 Flash Official',
+    contextWindow: 1_000_000,
+    efforts: ['low', 'high', 'max'],
+    vision: true,
+    tools: true,
+  },
+  {
+    id: 'deepseek-v4.1-flash-h20',
+    name: 'DeepSeek V4.1 Flash H20',
     contextWindow: 1_000_000,
     efforts: ['low', 'high', 'max'],
     vision: true,

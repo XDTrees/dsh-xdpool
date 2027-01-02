@@ -165,9 +165,11 @@ describe('the business signature', () => {
 })
 
 describe('the catalogue', () => {
-  it('has the seven live slots aligned with upstream 0.2.65', () => {
-    expect(MARVIS_MODELS).toHaveLength(7)
+  it('has the nine live slots (seven upstream + two probed candidates)', () => {
+    expect(MARVIS_MODELS).toHaveLength(9)
     expect(findMarvisModel(MARVIS_DEFAULT_MODEL)).toBeDefined()
+    expect(findMarvisModel('deepseek-v4-flash-official')?.name).toBe('DeepSeek V4 Flash Official')
+    expect(findMarvisModel('deepseek-v4.1-flash-h20')?.name).toBe('DeepSeek V4.1 Flash H20')
   })
 
   it('shows the REAL model, not the slot name', () => {
