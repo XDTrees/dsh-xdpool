@@ -146,6 +146,19 @@ export const POOL_MARVIS_OPTIONS_PATH = '/dsh-xdpool/marvis/options'
 /** Marvis 的本地签名组件状态：GET 读，POST 强制重新检测并静默拷贝。 */
 export const POOL_MARVIS_NATIVE_PATH = '/dsh-xdpool/marvis/native'
 
+/** One Marvis slot's servedModel observation summary, keyed by slot id. */
+export interface PoolWebMarvisServedModel {
+  /** The real model name the upstream last reported in the response `model` field. */
+  last: string
+  /** When that observation was recorded (epoch ms). */
+  lastAt: number
+  /** Last N observations aggregated by model name (N = 20, counts sum to at most 20). */
+  recent: readonly { model: string; count: number }[]
+}
+
+/** Read-only servedModel summary for every observed Marvis slot. */
+export type PoolWebMarvisServedModels = Readonly<Record<string, PoolWebMarvisServedModel>>
+
 /** AStudio (科大讯飞 Astron Studio): the stored accounts. */
 export const POOL_ASTUDIO_SESSION_PATH = '/dsh-xdpool/astudio/session'
 /** AStudio: browser sign-in on the web console (phone + SMS code). */

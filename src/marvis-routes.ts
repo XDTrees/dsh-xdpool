@@ -50,6 +50,7 @@ import {
   type MarvisFirstLineOption,
 } from './marvis-upstream.ts'
 import { MARVIS_MODELS, canonicalMarvisModelId } from './marvis-models.ts'
+import { marvisServedModelSnapshot } from './marvis-served-model.ts'
 
 /** The routes' dependencies. */
 export interface MarvisRouteOptions {
@@ -155,6 +156,8 @@ export function registerMarvisRoutes(ctx: Context, deps: MarvisRouteOptions): vo
             signedIn: accounts.length > 0,
             accounts,
             models: MARVIS_MODELS.map(model => ({ id: model.id, name: model.name })),
+            /** Read-only per-slot observed response models (slot id stays `main-auto`). */
+            servedModel: marvisServedModelSnapshot(),
             /** The device this machine presents; shown so a support thread can compare. */
             guid: deviceGuid(),
           })

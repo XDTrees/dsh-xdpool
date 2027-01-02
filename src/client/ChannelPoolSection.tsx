@@ -154,6 +154,7 @@ import type {
   PoolWebAutomationJobKind,
   PoolWebChannel,
   PoolWebChannelModel,
+  PoolWebMarvisServedModel,
 } from '../status-paths.ts'
 import type { XdPoolSettingsKey } from './locales.ts'
 
@@ -1025,9 +1026,46 @@ async function saveMarvisFirstLine(
   }
 }
 
+/** Narrow the session route's read-only servedModel summary to safe, bounded rows. */
+function parseMarvisServedModels(raw: unknown): Readonly<Record<string, PoolWebMarvisServedModel>> {
+  const out: Record<string, PoolWebMarvisServedModel> = {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [slot, value] of Object.entries(raw as Record<string, unknown>)) {
+    const slotId = slot.trim()
+    if (slotId === '' || value === null || typeof value !== 'object' || Array.isArray(value)) continue
+    const record = value as { last?: unknown; lastAt?: unknown; recent?: unknown }
+    const last = typeof record.last === 'string' ? record.last.trim() : ''
+    if (last === '') continue
+    const lastAt = typeof record.lastAt === 'number' && Number.isFinite(record.lastAt)
+      ? Math.max(0, Math.round(record.lastAt))
+      : 0
+    const recent: { model: string; count: number }[] = []
+    if (Array.isArray(record.recent)) {
+      for (const item of record.recent) {
+        if (item === null || typeof item !== 'object') continue
+        const row = item as { model?: unknown; count?: unknown }
+        const model = typeof row.model === 'string' ? row.model.trim() : ''
+        const count = typeof row.count === 'number' && Number.isFinite(row.count) && row.count > 0
+          ? Math.floor(row.count)
+          : 0
+        if (model === '' || count <= 0) continue
+        recent.push({ model, count })
+        if (recent.length >= 20) break
+      }
+    }
+    recent.sort((a, b) => b.count - a.count || a.model.localeCompare(b.model))
+    out[slotId] = { last, lastAt, recent }
+  }
+  return out
+}
+
 /** Marvis 的账号与模型。没登录 / 读不到都答 undefined。 */
 async function readMarvisSession(): Promise<
-  { accounts: readonly ChannelAccount[]; models: readonly { id: string; name: string }[] } | undefined
+  {
+    accounts: readonly ChannelAccount[]
+    models: readonly { id: string; name: string }[]
+    servedModel: Readonly<Record<string, PoolWebMarvisServedModel>>
+  } | undefined
 > {
   try {
     const response = await fetch(POOL_MARVIS_SESSION_PATH, { credentials: 'same-origin' })
@@ -1036,6 +1074,7 @@ async function readMarvisSession(): Promise<
         signedIn?: boolean
         accounts?: readonly { openid?: unknown; nickname?: unknown; loginType?: unknown }[]
         models?: readonly { id?: unknown; name?: unknown }[]
+        servedModel?: unknown
       }
       | undefined
     if (body?.signedIn !== true || !Array.isArray(body.accounts)) return undefined
@@ -1052,7 +1091,7 @@ async function readMarvisSession(): Promise<
     const models = (Array.isArray(body.models) ? body.models : [])
       .filter((model): model is { id: string; name: string } =>
         typeof model.id === 'string' && model.id !== '' && typeof model.name === 'string')
-    return { accounts, models }
+    return { accounts, models, servedModel: parseMarvisServedModels(body.servedModel) }
   } catch {
     return undefined
   }
@@ -2678,6 +2717,8 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
   /** Marvis 本地签名组件的状态；`undefined` = 还没读到。 */
   const [marvisNative, setMarvisNative] = useState<MarvisNativeState | undefined>(undefined)
   const [marvisNativeChecking, setMarvisNativeChecking] = useState(false)
+  /** Marvis 各槽位最近观察到的实际 servedModel（只读汇总，来自 session 路由）。 */
+  const [marvisServedModels, setMarvisServedModels] = useState<Readonly<Record<string, PoolWebMarvisServedModel>> | undefined>(undefined)
   const [usageBusy, setUsageBusy] = useState(false)
   /** pack 的全局自动签到开关（读 usage.autoCheckin）；undefined = 尚未读到，绝不抢报「关」。 */
   const [packAutoClaimEnabled, setPackAutoClaimEnabled] = useState<boolean | undefined>(undefined)
@@ -2807,6 +2848,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
       ])
       if (mountedRef.current) setMarvisFirstLine(marvisFirstLineOptions)
       if (mountedRef.current) setMarvisNative(marvisNativeState)
+      if (mountedRef.current) setMarvisServedModels(marvisSession?.servedModel)
       const channels = channelsRaw.filter(channel => !REGION_OWNED_CHANNELS.has(channel.id))
       // `account.list` filters by provider on its very first line
       // (pool.listAccounts), so an empty payload matches nothing and answers
@@ -6302,6 +6344,7 @@ export function ChannelPoolSection({ t, active, autoClaim, autoClaimBusy, onAuto
           modelError={chosenEntry.modelError}
           allClosed={status?.closed === true}
           modelsTotal={status?.modelsTotal}
+          servedModels={channel.id === 'marvis' ? marvisServedModels : undefined}
         />
       </div>
     </main>

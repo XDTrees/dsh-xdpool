@@ -1394,10 +1394,17 @@ export async function marvisChat(input: {
   reasoningEffort?: string
   signal: AbortSignal
   onDelta?: (delta: MarvisDelta) => void
+  /**
+   * Called once as soon as an SSE frame reports a non-empty `model` (the real upstream model).
+   *
+   * Firing on the first frame rather than at turn end lets callers record the observation even
+   * when a probe stops reading early. Exceptions thrown here are ignored.
+   */
+  onServedModel?: (servedModel: string) => void
   /** Continue an earlier exchange, when the caller kept one. */
   conversationId?: string
 }): Promise<MarvisResult> {
-  const { account, model, messages, system, signal, onDelta } = input
+  const { account, model, messages, system, signal, onDelta, onServedModel } = input
   const images = await resolveMarvisImages(messages, input.resolveImages, signal)
   const firstLine: MarvisFirstLineOption = {
     mode: normalizeFirstLineMode(input.firstLine?.mode),
@@ -1598,6 +1605,7 @@ export async function marvisChat(input: {
     let text = ''
     let reasoning = ''
     let servedModel: string | undefined
+    let servedModelReported = false
     let conversationId: string | undefined
     let finishReason: string | undefined
     const usage = { input: 0, output: 0, cached: 0 }
@@ -1638,7 +1646,17 @@ export async function marvisChat(input: {
             const message = typeof parsed['msg'] === 'string' ? parsed['msg'] : `code=${String(parsed['code'])}`
             throw new MarvisStreamError(message, res.status, parsed['code'], payload)
           }
-          if (typeof parsed['model'] === 'string' && parsed['model'] !== '') servedModel = parsed['model']
+          if (typeof parsed['model'] === 'string' && parsed['model'] !== '') {
+            servedModel = parsed['model']
+            if (!servedModelReported) {
+              servedModelReported = true
+              try {
+                onServedModel?.(servedModel)
+              } catch {
+                /* observation must never break a turn */
+              }
+            }
+          }
           const conversation = parsed['conversation_id'] ?? parsed['conversationId']
           if (typeof conversation === 'string' && conversation !== '') conversationId = conversation
 

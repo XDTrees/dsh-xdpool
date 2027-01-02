@@ -49,6 +49,7 @@ import {
 } from './marvis-upstream.ts'
 import { refreshMarvisAccount, MarvisRefreshExpiredError } from './marvis-refresh.ts'
 import { saveMarvisAccount } from './marvis-store.ts'
+import { recordMarvisServedModel } from './marvis-served-model.ts'
 import {
   clearMarvisDeviceCooldown,
   marvisDeviceCooldownEpoch,
@@ -572,6 +573,8 @@ export class MarvisHostAdapter extends LlmAdapter {
         let done = false
         let failure: Error | undefined
         let finished: MarvisResult | undefined
+        /** First servedModel seen in this attempt (SSE frame callback; one record per turn). */
+        let reportedServedModel: string | undefined
         let emittedAny = false
 
         const turn = marvisChat({
@@ -588,6 +591,11 @@ export class MarvisHostAdapter extends LlmAdapter {
           ...(stop === undefined ? {} : { stop }),
           ...(effort === undefined ? {} : { reasoningEffort: effort }),
           signal,
+          onServedModel: (served) => {
+            if (reportedServedModel !== undefined) return
+            reportedServedModel = served
+            recordMarvisServedModel(modelId, served)
+          },
           onDelta: delta => { queue.push(delta) },
         })
           .then((result) => { finished = result })
@@ -792,6 +800,10 @@ export class MarvisHostAdapter extends LlmAdapter {
             index: block.index,
             block: { type: 'tool-call', id: ToolCallId(block.callId), name: block.name, arguments: block.args },
           }
+        }
+
+        if (reportedServedModel === undefined && finished?.servedModel !== undefined) {
+          recordMarvisServedModel(modelId, finished.servedModel)
         }
 
         const used = finished?.usage

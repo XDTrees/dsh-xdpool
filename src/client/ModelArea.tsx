@@ -25,7 +25,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import type { PoolWebChannelModel } from '../status-paths.ts'
+import type { PoolWebChannelModel, PoolWebMarvisServedModel } from '../status-paths.ts'
 import { probeChannelModel, type ChannelModel, type ChannelModelProbe } from './channel-rpc.ts'
 import { clampMenuPosition, collectPromoBadgeLabels, filterModelAreaModels, promoBadgeHoverTitle, resolveModelFilter, type ModelFilter } from './model-area-view.ts'
 import type { PromoBadgeMeta } from '../wb-promo.ts'
@@ -42,6 +42,43 @@ import { bareModelId } from '../model-visibility.ts'
 
 /** 用户的图像三态答案。`default` 是「收回我的意见」。 */
 type ImageAnswer = 'on' | 'off' | 'default'
+
+/** `MM-DD HH:mm` in local time; empty when the timestamp is missing. */
+function servedAtText(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const date = new Date(ms)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+function servedRecentTotal(recent: readonly { model: string; count: number }[]): number {
+  return recent.reduce((sum, row) => sum + Math.max(0, row.count), 0)
+}
+
+/** Compact `model×N` list (top 6) for tooltips/menu/dialog. */
+function servedDistributionText(recent: readonly { model: string; count: number }[]): string {
+  const rows = recent.filter(row => row.model !== '' && row.count > 0)
+  if (rows.length === 0) return ''
+  const shown = rows.slice(0, 6).map(row => `${row.model}×${String(row.count)}`).join(', ')
+  return rows.length > 6 ? `${shown} 等 ${String(rows.length)} 种` : shown
+}
+
+function shortServedModel(model: string): string {
+  return model.length > 24 ? `${model.slice(0, 23)}…` : model
+}
+
+function servedTooltipText(slotId: string, served: PoolWebMarvisServedModel): string {
+  const lines = [`实际响应: ${served.last}`]
+  const at = servedAtText(served.lastAt)
+  if (at !== '') lines.push(`最近: ${at}`)
+  if (slotId === 'main-auto') {
+    const distribution = servedDistributionText(served.recent)
+    if (distribution !== '') {
+      lines.push(`最近 ${String(servedRecentTotal(served.recent))} 次: ${distribution}`)
+    }
+  }
+  return lines.join('\n')
+}
 
 /** One model's display facts, computed the same way every page computes them. */
 interface ModelView {
@@ -170,6 +207,13 @@ export interface ModelAreaProps {
    * provider + model，所以由页面注入自己那一条；其余渠道不传，走默认。
    */
   onProbe?: ((modelId: string) => Promise<ChannelModelProbe>) | undefined
+  /**
+   * Marvis 各槽位最近观察到的实际 servedModel。
+   *
+   * `main-auto` 胶囊显示轻量副标（`→ 实际模型`）与完整 tooltip/菜单/弹窗明细；
+   * 其他槽位只在 `last` 与槽位 ID 不一致时于 tooltip 等位置补充「实际响应」。
+   */
+  servedModels?: Readonly<Record<string, PoolWebMarvisServedModel>> | undefined
 }
 
 /**
@@ -315,6 +359,9 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
     && effectiveVision(menuView, answerFor(modelImages, menuModel.id), props.visionUnknown === true)
   const dialogModel = dialogId === null ? undefined : models.find(model => model.id === dialogId)
   const menuProbe = menu === null ? undefined : probes.get(menu.modelId)
+  const menuServed = menuModel === undefined ? undefined : props.servedModels?.[menuModel.id]
+  const menuServedVisible = menuModel !== undefined && menuServed !== undefined
+    && (menuModel.id === 'main-auto' || menuServed.last !== menuModel.id)
 
   return (
     <section className={props.compact === true ? 'sec ic-models ic-models-compact' : 'sec ic-sec ic-models'}>
@@ -452,6 +499,10 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                 const rate = rateText(view.mult)
                 const probe = probes.get(model.id)
                 const capacity = view.native === undefined ? undefined : formatModelCapacity(view.native)
+                const served = props.servedModels?.[model.id]
+                const servedVisible = served !== undefined && (model.id === 'main-auto' || served.last !== model.id)
+                const servedNote = servedVisible && served !== undefined ? servedTooltipText(model.id, served) : undefined
+                const pillTitle = servedNote === undefined ? model.id : `${model.id}\n${servedNote}`
                 return (
                   <span key={model.id} className="ic-model-pill-wrap">
                     <button
@@ -461,7 +512,7 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       data-answer={answer}
                       aria-pressed={on}
                       disabled={busy}
-                      title={model.id}
+                      title={pillTitle}
                       onClick={() => { onToggle(model.id, !on) }}
                       onContextMenu={(event) => {
                         event.preventDefault()
@@ -471,6 +522,12 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
                       }}
                     >
                       <span className="ic-model-chip-name">{baseName(model.name)}</span>
+                      {model.id === 'main-auto' && served !== undefined ? (
+                        <span className="ic-model-chip-tag" data-served="true"
+                          title={servedTooltipText(model.id, served)}>
+                          {`→ ${shortServedModel(served.last)}`}
+                        </span>
+                      ) : null}
                       {rate === undefined || view.free ? null : (
                         <span className="ic-model-chip-mult">{rate}</span>
                       )}
@@ -588,6 +645,21 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
               </span>
             )}
           </button>
+          {menuModel !== undefined && menuServed !== undefined && menuServedVisible ? (
+            <>
+              <div className="ic-model-menu-split" role="separator" />
+              <div className="ic-model-menu-label" data-served="true"
+                title={servedTooltipText(menuModel.id, menuServed)}>
+                {`实际响应: ${menuServed.last}${servedAtText(menuServed.lastAt) === '' ? '' : ` · ${servedAtText(menuServed.lastAt)}`}`}
+              </div>
+              {menuModel.id === 'main-auto' && menuServed.recent.length > 0 ? (
+                <div className="ic-model-menu-label" data-served="true"
+                  title={servedTooltipText(menuModel.id, menuServed)}>
+                  {`最近 ${String(servedRecentTotal(menuServed.recent))} 次: ${servedDistributionText(menuServed.recent)}`}
+                </div>
+              ) : null}
+            </>
+          ) : null}
           <button type="button" className="ic-model-menu-item" role="menuitem"
             onClick={() => { copyText(menuModel.id); setMenu(null) }}>
             复制模型 ID
@@ -645,6 +717,7 @@ export function ModelArea(props: ModelAreaProps): ReactElement {
           model={dialogModel}
           view={viewOf(dialogModel, facts)}
           answer={answerFor(modelImages, dialogModel.id)}
+          served={props.servedModels?.[dialogModel.id]}
           onCancel={() => { setDialogId(null) }}
           onSave={(answer, budget) => {
             const current = answerFor(modelImages, dialogModel.id)
@@ -694,12 +767,13 @@ export function portalLayer(content: ReactElement): ReactElement {
  * 其余（名字、ID）只是给用户一个可以复制的落点。改动在「完成」时一次交出，
  * 取消就整份丢掉 —— 半份生效的设置比没有设置更难解释。
  */
-export function ModelSettingsDialog({ t, providerId, model, view, answer, onCancel, onSave }: {
+export function ModelSettingsDialog({ t, providerId, model, view, answer, served, onCancel, onSave }: {
   t?: Translate | undefined
   providerId: string
   model: ChannelModel
   view: ModelView
   answer: ImageAnswer
+  served?: PoolWebMarvisServedModel | undefined
   onCancel: () => void
   onSave: (answer: ImageAnswer, budget: number | undefined) => void
 }): ReactElement {
@@ -721,6 +795,18 @@ export function ModelSettingsDialog({ t, providerId, model, view, answer, onCanc
           </button>
         </div>
         <p className="ic-model-dialog-id num">{model.id}</p>
+        {served !== undefined && (model.id === 'main-auto' || served.last !== model.id) ? (
+          <>
+            <p className="ic-model-dialog-note" data-served="true">
+              {`实际响应: ${served.last}${servedAtText(served.lastAt) === '' ? '' : ` · ${servedAtText(served.lastAt)}`}`}
+            </p>
+            {model.id === 'main-auto' && served.recent.length > 0 ? (
+              <p className="ic-model-dialog-note" data-served="true">
+                {`最近 ${String(servedRecentTotal(served.recent))} 次分布: ${servedDistributionText(served.recent)}`}
+              </p>
+            ) : null}
+          </>
+        ) : null}
         <label className="ic-model-dialog-row">
           <span>上下文窗口</span>
           <select
