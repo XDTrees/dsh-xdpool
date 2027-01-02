@@ -44804,6 +44804,10 @@ import { LlmAdapter as LlmAdapter8, LlmError as LlmError14, ReasoningEffortId as
 import { createCipheriv as createCipheriv2, createHash as createHashRaccoon, randomBytes as randomBytes6 } from "node:crypto";
 import { LlmError as LlmError13 } from "@deepseek-ai/dsh-llm";
 
+// vendor/channel-pack/src/raccoon-constants.ts
+var RACCOON_API_BASE = "https://xiaohuanxiong.com";
+var RACCOON_PHONE_CIPHER_SECRET = "senseraccoon2023";
+
 // vendor/channel-pack/src/raccoon-product.ts
 var RACCOON_EFFORT_ON = "on";
 var RACCOON_EFFORT_OFF = "off";
@@ -44898,10 +44902,8 @@ var RACCOON = {
 };
 
 // vendor/channel-pack/src/raccoon.ts
-var RACCOON_API_BASE = "https://xiaohuanxiong.com";
 var RACCOON_POINTS_PREFIX = "/api/web/points/v1";
 var RACCOON_DESKTOP_PREFIX = "/api/web/desktop/v1";
-var RACCOON_PHONE_CIPHER_SECRET = "senseraccoon2023";
 var RACCOON_REQUEST_TIMEOUT_MS = 6e4;
 var RACCOON_LOGIN_TIMEOUT_MS = 5 * 60 * 1e3;
 var RACCOON_QR_STATUS = {

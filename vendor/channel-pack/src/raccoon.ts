@@ -22,9 +22,9 @@
 import { createCipheriv, createHash as createHashRaccoon, randomBytes } from 'node:crypto'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { RACCOON } from './raccoon-product.js'
+import { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET } from './raccoon-constants.js'
 
-/** API 基址。 */
-export const RACCOON_API_BASE = 'https://xiaohuanxiong.com'
+export { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET } from './raccoon-constants.js'
 
 /** 认证端点前缀。 */
 export const RACCOON_AUTH_PREFIX = '/api/web/auth/v1'
@@ -34,15 +34,6 @@ export const RACCOON_LLM_PREFIX = '/api/web/llm/v2'
 export const RACCOON_POINTS_PREFIX = '/api/web/points/v1'
 /** 桌面端端点前缀（含一次性登录奖励）。 */
 export const RACCOON_DESKTOP_PREFIX = '/api/web/desktop/v1'
-
-/**
- * 手机号传输层加密密钥。
- *
- * ⚠️ 这是**公开常量**（客户端把它硬编码在前端 bundle 里），只用于防止手机号
- * 明文出现在日志/代理里，**不是安全边界**。故放在本文件不引入新的泄露面。
- * 与 Loomy 的 AccessKey 同性质。
- */
-export const RACCOON_PHONE_CIPHER_SECRET = 'senseraccoon2023'
 
 /**
  * 续期提前窗口（秒）。

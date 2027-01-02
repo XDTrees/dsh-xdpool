@@ -19,7 +19,7 @@
  *   `GET /api/web/llm/v2/model_catalog` 取 `visible:true` 的 6 条
  */
 
-import { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET } from './raccoon.js'
+import { RACCOON_API_BASE, RACCOON_PHONE_CIPHER_SECRET } from './raccoon-constants.js'
 import { RACCOON_REQUEST_IMAGE_MAX_BYTES } from './image-budget.js'
 
 /**
